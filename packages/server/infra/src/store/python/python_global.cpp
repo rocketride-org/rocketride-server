@@ -34,7 +34,7 @@ std::condition_variable IPythonGlobalBase::s_registryIdle;
 std::set<IPythonGlobalBase *> IPythonGlobalBase::s_registry;
 int IPythonGlobalBase::s_sweepsInside = 0;
 std::condition_variable IPythonGlobalBase::s_sweepEnded;
-Opt<async::Thread> IPythonGlobalBase::s_sweeper;
+std::optional<async::Thread> IPythonGlobalBase::s_sweeper;
 std::atomic<uint64_t> IPythonGlobalBase::s_lastIncarnation{0};
 
 //-------------------------------------------------------------------------
@@ -118,14 +118,14 @@ IPythonGlobalBase::IPythonGlobalBase(const FactoryArgs &args) noexcept
         // Determine the package to import from serviceDef.nodePath, if
         // specified, or from pipeType.logicalType - otherwise
         auto servicePath = serviceDef.nodePath
-                               ? _cast<TextView>(serviceDef.nodePath)
-                               : _cast<TextView>(pipeType.logicalType);
+                               ? static_cast<TextView>(serviceDef.nodePath)
+                               : static_cast<TextView>(pipeType.logicalType);
         m_modulePath = _ts(servicePath);
 
         // The factory kind config.node reports for every control, resolved
         // here while the service definition is visible
         if (serviceDef.physicalType)
-            m_physicalType = _ts(_cast<TextView>(serviceDef.physicalType));
+            m_physicalType = _ts(static_cast<TextView>(serviceDef.physicalType));
 
         // Are we supporting our endpoint?
         if (endpoint->pipeType.logicalType == pipeType.logicalType &&
@@ -261,14 +261,14 @@ IPythonGlobalBase::~IPythonGlobalBase() noexcept {
     // Leave the registry once no sweep holds us (a sweep that snapshotted
     // us may still be in our sweepIdle); take the thread with us when we
     // were the last
-    Opt<async::Thread> retire;
+    std::optional<async::Thread> retire;
     _block() {
         std::unique_lock<std::mutex> guard(s_registryLock);
 
         s_registryIdle.wait(guard, [this] { return m_sweepHold == 0; });
         s_registry.erase(this);
         if (s_registry.empty()) {
-            retire = _mv(s_sweeper);
+            retire = std::move(s_sweeper);
             s_sweeper.reset();
         }
     }
@@ -300,7 +300,7 @@ IPythonGlobalBase::~IPythonGlobalBase() noexcept {
 ///		stack built without a pipeline (a filter stack named by type)
 ///		uses the stack position
 //-------------------------------------------------------------------------
-Opt<size_t> IPythonGlobalBase::stackIndex() noexcept {
+std::optional<size_t> IPythonGlobalBase::stackIndex() noexcept {
     // Step 1: the pipeline's component order, when there is one
     auto &components = endpoint->config.pipeline.components();
     if (components.isArray()) {
@@ -694,7 +694,7 @@ ErrorOr<IPythonGlobalBase::SlotPtr> IPythonGlobalBase::acquireSlot(
 
         // A RELEASED SLOT IS NOT JOINED. The server releases a control's
         // slots when its configuration changed, and a release can only MARK
-        // one a binding still holds (releaseGlobals, GlobalSlot::released):
+        // one a binding still std::holds_alternative (releaseGlobals, GlobalSlot::released):
         // it is retired by whichever binding lets go of it last. Until then
         // the slot was still this key's entry in the map, so a claim arriving
         // in that window joined it and ran on the configuration the slot was
@@ -725,7 +725,7 @@ ErrorOr<IPythonGlobalBase::SlotPtr> IPythonGlobalBase::acquireSlot(
             const bool defaultSlot = key.controlId.empty();
             json::Value connConfig;
             if (config)
-                connConfig = _mv(*config);
+                connConfig = std::move(*config);
             else if (defaultSlot || !m_stackIndex)
                 connConfig = pipeType.connConfig;
 
@@ -736,7 +736,7 @@ ErrorOr<IPythonGlobalBase::SlotPtr> IPythonGlobalBase::acquireSlot(
                               "- no frame of this control has carried one to "
                               "this engine");
             else
-                ccode = buildSlot(*slot, contextControlId, _mv(connConfig),
+                ccode = buildSlot(*slot, contextControlId, std::move(connConfig),
                                   binding);
 
             // A build that failed is not a slot: the next open tries again
@@ -834,7 +834,7 @@ void IPythonGlobalBase::retireSlot(const SlotPtr &slot,
     // Step 2: end it; a failed endGlobal is reported, and the slot goes
     // either way
     if (auto ccode = endSlot(*slot); ccode && ::rocketride::config::monitor())
-        ::rocketride::config::monitor()->error(_mv(ccode));
+        ::rocketride::config::monitor()->error(std::move(ccode));
 
     // Step 3: out of the map only now, with the old global ended; the key
     // is erased only while it still names this slot
@@ -1130,7 +1130,7 @@ bool IPythonGlobalBase::stopSweep(std::chrono::milliseconds wait) noexcept {
     // timed join, so the thread is taken for the join only once it has left:
     // that join is short. Asked again on each wake: a global built meanwhile
     // may have started another thread
-    Opt<async::Thread> retire;
+    std::optional<async::Thread> retire;
     bool ended = false;
     _block() {
         std::unique_lock<std::mutex> guard(s_registryLock);

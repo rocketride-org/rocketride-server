@@ -28,7 +28,7 @@ namespace rocketride::index::db {
 template <>
 class WordDb<file::Mode::READ> {
 public:
-    _const auto LogLevel = Lvl::WordDb;
+    static constexpr auto LogLevel = Lvl::WordDb;
 
     WordDb() = default;
 
@@ -37,7 +37,7 @@ public:
     ~WordDb() noexcept { close(); }
 
     TextView lookupWord(WordId id) const noexcept {
-        return _visit(overloaded{[&](const detail::Local &db) noexcept {
+        return std::visit(overloaded{[&](const detail::Local &db) noexcept {
                                      return db.lookupWord(id);
                                  },
                                  [&](const detail::Remote &db) noexcept {
@@ -51,7 +51,7 @@ public:
     }
 
     TextView lookupWord(const ProxyWord &addr) const noexcept {
-        return _visit(overloaded{[&](const detail::Local &db) noexcept {
+        return std::visit(overloaded{[&](const detail::Local &db) noexcept {
                                      return db.lookupWord(addr);
                                  },
                                  [&](const detail::Remote &db) noexcept {
@@ -65,7 +65,7 @@ public:
     }
 
     WordIdList lookupWordIds(iTextView word) const noexcept {
-        return _visit(overloaded{[&](const detail::Local &db) noexcept {
+        return std::visit(overloaded{[&](const detail::Local &db) noexcept {
                                      return db.lookupWordIds(word);
                                  },
                                  [&](const detail::Remote &db) noexcept {
@@ -79,7 +79,7 @@ public:
     }
 
     WordId lookupWordId(TextView word) const noexcept {
-        return _visit(overloaded{[&](const detail::Local &db) noexcept {
+        return std::visit(overloaded{[&](const detail::Local &db) noexcept {
                                      return db.lookupWordId(word);
                                  },
                                  [&](const detail::Remote &db) noexcept {
@@ -93,7 +93,7 @@ public:
     }
 
     DocIdList lookupDocIds(WordId wordId) const noexcept {
-        return _visit(overloaded{[&](const detail::Local &db) noexcept {
+        return std::visit(overloaded{[&](const detail::Local &db) noexcept {
                                      return db.lookupDocIds(wordId);
                                  },
                                  [&](const detail::Remote &db) noexcept {
@@ -109,7 +109,7 @@ public:
     template <typename ContainerT,
               typename = std::enable_if<traits::IsContainerV<ContainerT>>>
     void lookupDocIds(WordId wordId, ContainerT &out) const noexcept {
-        return _visit(overloaded{[&](const detail::Local &db) noexcept {
+        return std::visit(overloaded{[&](const detail::Local &db) noexcept {
                                      db.lookupDocIds(wordId, out);
                                  },
                                  [&](const detail::Remote &db) noexcept {
@@ -123,7 +123,7 @@ public:
     }
 
     DocId lookupDocId(const DocHash &hash) const noexcept {
-        return _visit(overloaded{[&](const detail::Local &db) noexcept {
+        return std::visit(overloaded{[&](const detail::Local &db) noexcept {
                                      return db.lookupDocId(hash);
                                  },
                                  [&](const detail::Remote &db) noexcept {
@@ -136,14 +136,14 @@ public:
                       m_db);
     }
 
-    Opt<DocHash> lookupDocHash(DocId docId) const noexcept {
-        return _visit(overloaded{[&](const detail::Local &db) noexcept {
+    std::optional<DocHash> lookupDocHash(DocId docId) const noexcept {
+        return std::visit(overloaded{[&](const detail::Local &db) noexcept {
                                      return db.lookupDocHash(docId);
                                  },
                                  [&](const detail::Remote &db) noexcept {
                                      return db.lookupDocHash(docId);
                                  },
-                                 [&](std::monostate) noexcept -> Opt<DocHash> {
+                                 [&](std::monostate) noexcept -> std::optional<DocHash> {
                                      dev::fatality(_location,
                                                    "Word DB not opened");
                                  }},
@@ -151,7 +151,7 @@ public:
     }
 
     bool hasDocId(DocId docId) const noexcept {
-        return _visit(overloaded{[&](const detail::Local &db) noexcept {
+        return std::visit(overloaded{[&](const detail::Local &db) noexcept {
                                      return db.hasDocId(docId);
                                  },
                                  [&](const detail::Remote &db) noexcept {
@@ -165,7 +165,7 @@ public:
     }
 
     WordIdListReturnType lookupDocWordIdList(DocId docId) const noexcept {
-        return _visit(
+        return std::visit(
             overloaded{[&](const detail::Local &db) noexcept {
                            return db.lookupDocWordIdList(docId);
                        },
@@ -179,7 +179,7 @@ public:
     }
 
     ErrorOr<Metadata> getDocMetadata(DocId docId) const noexcept {
-        return _visit(
+        return std::visit(
             overloaded{[&](const detail::Local &db) noexcept {
                            return db.getDocMetadata(docId);
                        },
@@ -194,7 +194,7 @@ public:
 
     template <typename T>
     void lookupDocMetadataWordIds(DocId docId, T &cnt) const noexcept {
-        return _visit(overloaded{[&](const detail::Local &db) noexcept {
+        return std::visit(overloaded{[&](const detail::Local &db) noexcept {
                                      db.lookupDocMetadataWordIds(docId, cnt);
                                  },
                                  [&](const detail::Remote &db) noexcept {
@@ -208,7 +208,7 @@ public:
     }
 
     size_t docCount() const noexcept {
-        return _visit(overloaded{[&](const detail::Local &db) noexcept {
+        return std::visit(overloaded{[&](const detail::Local &db) noexcept {
                                      return db.docCount();
                                  },
                                  [&](const detail::Remote &db) noexcept {
@@ -222,7 +222,7 @@ public:
     }
 
     size_t docWordCount(DocId docId) const noexcept {
-        return _visit(overloaded{[&](const detail::Local &db) noexcept {
+        return std::visit(overloaded{[&](const detail::Local &db) noexcept {
                                      return db.docWordCount(docId);
                                  },
                                  [&](const detail::Remote &db) noexcept {
@@ -236,7 +236,7 @@ public:
     }
 
     size_t docWordCount() const noexcept {
-        return _visit(overloaded{[&](const detail::Local &db) noexcept {
+        return std::visit(overloaded{[&](const detail::Local &db) noexcept {
                                      return db.docWordCount();
                                  },
                                  [&](const detail::Remote &db) noexcept {
@@ -250,7 +250,7 @@ public:
     }
 
     size_t wordCount() const noexcept {
-        return _visit(overloaded{[&](const detail::Local &db) noexcept {
+        return std::visit(overloaded{[&](const detail::Local &db) noexcept {
                                      return db.wordCount();
                                  },
                                  [&](const detail::Remote &db) noexcept {
@@ -264,7 +264,7 @@ public:
     }
 
     size_t uniqueWordCount() const noexcept {
-        return _visit(overloaded{[&](const detail::Local &db) noexcept {
+        return std::visit(overloaded{[&](const detail::Local &db) noexcept {
                                      return db.uniqueWordCount();
                                  },
                                  [&](const detail::Remote &db) noexcept {
@@ -278,7 +278,7 @@ public:
     }
 
     size_t wordStringsSize() const noexcept {
-        return _visit(overloaded{[&](const detail::Local &db) noexcept {
+        return std::visit(overloaded{[&](const detail::Local &db) noexcept {
                                      return db.wordStringsSize();
                                  },
                                  [&](const detail::Remote &db) noexcept {
@@ -292,7 +292,7 @@ public:
     }
 
     const FlatWordIdIndex<> &wordIdIndex() const noexcept {
-        return _visit(
+        return std::visit(
             overloaded{
                 [&](const detail::Local &db) noexcept
                     -> const FlatWordIdIndex<> & { return db.wordIdIndex(); },
@@ -306,7 +306,7 @@ public:
 
 #ifdef KEEP_CASE_INDEX
     const FlatWordCaseIndex<> &wordCaseIndex() const noexcept {
-        return _visit(overloaded{[&](const detail::Local &db) noexcept
+        return std::visit(overloaded{[&](const detail::Local &db) noexcept
                                      -> const FlatWordCaseIndex<> & {
                                      return db.wordCaseIndex();
                                  },
@@ -324,7 +324,7 @@ public:
 #endif
 
     const FlatWordNoCaseIndex<> &wordNoCaseIndex() const noexcept {
-        return _visit(overloaded{[&](const detail::Local &db) noexcept
+        return std::visit(overloaded{[&](const detail::Local &db) noexcept
                                      -> const FlatWordNoCaseIndex<> & {
                                      return db.wordNoCaseIndex();
                                  },
@@ -341,7 +341,7 @@ public:
     }
 
     const FlatDocIdIndex<> &docIdIndex() const noexcept {
-        return _visit(
+        return std::visit(
             overloaded{
                 [&](const detail::Local &db) noexcept
                     -> const FlatDocIdIndex<> & { return db.docIdIndex(); },
@@ -354,7 +354,7 @@ public:
     }
 
     const FlatWordDocIdSetIndex<> &wordDocIdSetIndex() const noexcept {
-        return _visit(overloaded{[&](const detail::Local &db) noexcept
+        return std::visit(overloaded{[&](const detail::Local &db) noexcept
                                      -> const FlatWordDocIdSetIndex<> & {
                                      return db.wordDocIdSetIndex();
                                  },
@@ -371,7 +371,7 @@ public:
     }
 
     size_t docWordIdListCount(const DocHash &docHash) const noexcept {
-        return _visit(overloaded{[&](const detail::Local &db) noexcept {
+        return std::visit(overloaded{[&](const detail::Local &db) noexcept {
                                      return db.docWordIdListCount(docHash);
                                  },
                                  [&](const detail::Remote &db) noexcept {
@@ -385,7 +385,7 @@ public:
     }
 
     Stats stats() const noexcept {
-        return _visit(
+        return std::visit(
             overloaded{
                 [&](const detail::Local &db) noexcept { return db.stats(); },
                 [&](const detail::Remote &db) noexcept { return db.stats(); },
@@ -414,7 +414,7 @@ public:
             if (!stream) return stream.ccode();
 
             // For now, open word DB from the stream
-            return open(_mv(*stream));
+            return open(std::move(*stream));
         } else {
             return APERRT(Ec::InvalidParam, "Protocol not supported",
                           url.protocol());
@@ -423,11 +423,11 @@ public:
 
     Error open(StreamPtr stream) noexcept {
         LOGT("Opening word DB stream", stream);
-        return m_db.emplace<detail::Remote>().open(_mv(stream));
+        return m_db.emplace<detail::Remote>().open(std::move(stream));
     }
 
     void close() noexcept {
-        _visit(overloaded{[&](detail::Local &db) noexcept { db.close(); },
+        std::visit(overloaded{[&](detail::Local &db) noexcept { db.close(); },
                           [&](detail::Remote &db) noexcept { db.close(); },
                           [&](std::monostate) noexcept {}},
                m_db);
@@ -441,6 +441,6 @@ public:
 
 private:
     // We either construct a local db, or a remote one, based on the open params
-    Variant<std::monostate, detail::Local, detail::Remote> m_db;
+    std::variant<std::monostate, detail::Local, detail::Remote> m_db;
 };
 }  // namespace rocketride::index::db

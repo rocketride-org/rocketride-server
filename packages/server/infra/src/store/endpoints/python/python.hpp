@@ -39,13 +39,13 @@ class IFilterInstance;
 /// @details
 ///		Declare our factory info
 //-------------------------------------------------------------------------
-_const auto Type = "python"_tv;
+inline constexpr auto Type = "python"_tv;
 
 //-------------------------------------------------------------------------
 ///	@details
 ///		The trace flag for this filter
 //-------------------------------------------------------------------------
-_const auto Level = Lvl::DebugOut;
+inline constexpr auto Level = Lvl::DebugOut;
 
 //-------------------------------------------------------------------------
 /// @details
@@ -76,13 +76,13 @@ public:
     ///	@details
     ///		The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Level;
+    static constexpr auto LogLevel = Level;
 
     //-----------------------------------------------------------------
     /// @details
     ///		Declare our factory info
     //-----------------------------------------------------------------
-    _const auto Factory = Factory::makeFactory<IFilterEndpoint, Parent>(Type);
+    static constexpr auto Factory = Factory::makeFactory<IFilterEndpoint, Parent>(Type);
 
 private:
     //-----------------------------------------------------------------
@@ -119,13 +119,13 @@ public:
     ///	@details
     ///		The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Level;
+    static constexpr auto LogLevel = Level;
 
     //-----------------------------------------------------------------
     /// @details
     ///		Declare our factory info
     //-----------------------------------------------------------------
-    _const auto Factory = Factory::makeFactory<IFilterGlobal, Parent>(Type);
+    static constexpr auto Factory = Factory::makeFactory<IFilterGlobal, Parent>(Type);
 };
 
 //-------------------------------------------------------------------------
@@ -142,13 +142,13 @@ public:
     ///	@details
     ///		The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Level;
+    static constexpr auto LogLevel = Level;
 
     //-----------------------------------------------------------------
     /// @details
     ///		Declare our factory info
     //-----------------------------------------------------------------
-    _const auto Factory = Factory::makeFactory<IFilterInstance, Parent>(Type);
+    static constexpr auto Factory = Factory::makeFactory<IFilterInstance, Parent>(Type);
 
     //-----------------------------------------------------------------
     // Constructor/destructor

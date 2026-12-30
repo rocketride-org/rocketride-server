@@ -61,7 +61,7 @@ public:
         if (entry.parentUniqueName) {
             // Pop the top entry until it is the parent of the adding one or the
             // items itself
-            _forever() {
+            while (true) {
                 if (m_entryPath.empty()) {
                     // The parent entry was not found on the stack
                     return APERRL(JobScan, Ec::InvalidFormat,
@@ -138,7 +138,7 @@ public:
     file::Path path() const noexcept {
         file::Path res;
         for (const auto &e : m_entryPath) res /= e.name();
-        return _mv(res);
+        return res;
     }
 
     //-----------------------------------------------------------------
@@ -149,7 +149,7 @@ public:
     file::Path uniquePath() const noexcept {
         file::Path res;
         for (const auto &e : m_entryPath) res /= e.uniqueName();
-        return _mv(res);
+        return res;
     }
 
     //-----------------------------------------------------------------

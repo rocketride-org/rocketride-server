@@ -35,14 +35,14 @@ public:
     using PathType = FilePath<ChrT, AllocT>;
     using StrType = typename PathType::StrType;
     using EntryType = typename ScannerType::EntryType;
-    _const auto LogLevel = ScannerType::LogLevel;
+    static constexpr auto LogLevel = ScannerType::LogLevel;
 
     // Declare an attribute so we can toggle result types based on
     // whether EntryType in the scanSner is void or not
-    _const auto HasEntry = !std::is_void_v<EntryType>;
+    static constexpr auto HasEntry = !std::is_void_v<EntryType>;
 
     Scanner(PathType path = {}, const AllocT &allocator = {}) noexcept
-        : m_path(_mv(path), allocator) {}
+        : m_path(std::move(path), allocator) {}
 
     // Initiate a find from the start of the dir
     template <typename... Args>
@@ -53,10 +53,10 @@ public:
     }
 
     // Read the next scanned item, if we have an entry type
-    // defined it will return a Pair<StrType, EntryType>, otherwise
+    // defined it will return a std::pair<StrType, EntryType>, otherwise
     // just a StrType (both wrapped in an ErrorOr)
     auto next() noexcept -> ErrorOr<
-        std::conditional_t<HasEntry, Pair<StrType, EntryType>, StrType>> {
+        std::conditional_t<HasEntry, std::pair<StrType, EntryType>, StrType>> {
         if constexpr (HasEntry) {
             StrType name{m_path.get_allocator()};
             EntryType entry;
@@ -64,7 +64,7 @@ public:
 
             LOGT("Next {} isDir", name, entry.isDir);
 
-            return makePair(_mv(name), _mv(entry));
+            return std::make_pair(std::move(name), std::move(entry));
         } else {
             StrType name{m_path.get_allocator()};
 

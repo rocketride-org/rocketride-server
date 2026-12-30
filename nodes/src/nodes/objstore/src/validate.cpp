@@ -53,7 +53,7 @@ Error IBaseEndpoint::validateConfig(bool syntaxOnly) noexcept {
                                  "pattern:",
                                  bucket);
                 if (chr == '/' || chr == '\\' || chr == '%' ||
-                    _cast<unsigned char>(chr) < 0x20 || chr == 0x7f)
+                    static_cast<unsigned char>(chr) < 0x20 || chr == 0x7f)
                     return APERR(Ec::Error,
                                  "A bucket name cannot hold '/', '\\', '%' or "
                                  "a control character:",

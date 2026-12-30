@@ -118,12 +118,12 @@ StandInResult standInSend(TextView method, const Text &url,
 }
 
 /// An S3 ListObjectsV2 reply
-_const TextView ListBucketResult =
+inline constexpr TextView ListBucketResult =
     R"(<?xml version="1.0" encoding="UTF-8"?>
 <ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Name>reports</Name><Prefix>2026/</Prefix><KeyCount>1</KeyCount><Contents><Key>2026/q4.csv</Key><Size>5</Size></Contents></ListBucketResult>)"_tv;
 
 /// An Azure List Blobs reply
-_const TextView EnumerationResults =
+inline constexpr TextView EnumerationResults =
     R"(<?xml version="1.0" encoding="utf-8"?>
 <EnumerationResults ContainerName="docs"><Blobs><Blob><Name>a.txt</Name></Blob></Blobs></EnumerationResults>)"_tv;
 
@@ -281,7 +281,7 @@ TEST_CASE("egress: the stand-in proxy stops while a client never reads its reply
     address.sin_family = AF_INET;
     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     address.sin_port = htons((unsigned short)proxy->port());
-    REQUIRE(::connect(client.socket, _reCast<sockaddr *>(&address),
+    REQUIRE(::connect(client.socket, reinterpret_cast<sockaddr *>(&address),
                       sizeof(address)) == 0);
     // Host names the stand-in, as R310's guard requires
     const Text request =
@@ -344,7 +344,7 @@ StandInRaw standInRaw(int port, const Text &request) {
     address.sin_family = AF_INET;
     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     address.sin_port = htons((unsigned short)port);
-    bool sent = ::connect(socket, _reCast<sockaddr *>(&address),
+    bool sent = ::connect(socket, reinterpret_cast<sockaddr *>(&address),
                           sizeof(address)) == 0 &&
                 ::send(socket, request.data(), (int)request.size(), 0) ==
                     (int)request.size();

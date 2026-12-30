@@ -119,11 +119,11 @@ template <class T>
 class Shared {
 public:
     Shared() = default;
-    explicit Shared(T value) : m_value(_mv(value)) {}
+    explicit Shared(T value) : m_value(std::move(value)) {}
 
     void set(T value) {
         std::lock_guard guard{m_lock};
-        m_value = _mv(value);
+        m_value = std::move(value);
     }
 
     T get() const {
@@ -472,7 +472,7 @@ TEST_CASE("msservices: a SharePoint source takes its app from its connection") {
         // string view and to a const char *, so find() had two overloads to
         // choose from and the call was ambiguous. The line above it compiles
         // because a literal is already a const char *
-        REQUIRE(endpoint.ccode().message().find(_cast<TextView>(Tenant))
+        REQUIRE(endpoint.ccode().message().find(static_cast<TextView>(Tenant))
                 != Text::npos);
 
         // And nothing signed in with it
@@ -705,8 +705,8 @@ struct PagedDrive {
     void answer(std::vector<test::StandInReply> answers,
                 std::map<size_t, test::StandInReply> later = {}) {
         std::lock_guard guard{lock};
-        pages = _mv(answers);
-        again = _mv(later);
+        pages = std::move(answers);
+        again = std::move(later);
     }
 
     /// How often page N was asked, read under the lock
@@ -1555,7 +1555,7 @@ TEST_CASE(
     REQUIRE(scanned == Ec::ShortRead);
     INFO(scanned.message());
     const Text origin = _ts("127.0.0.1:", elsewhere.port());
-    REQUIRE(scanned.message().find(_cast<TextView>(origin)) != Text::npos);
+    REQUIRE(scanned.message().find(static_cast<TextView>(origin)) != Text::npos);
     REQUIRE(scanned.message().find("graph-token") == Text::npos);
 
     // And the Graph origin itself was asked with the token: the check above

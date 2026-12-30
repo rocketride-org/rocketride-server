@@ -79,7 +79,7 @@ TEST_CASE("transform::what a provider stat record stores") {
     // Why: `_tj` of a type with a `__jsonSchema` renders each member through
     // `toJsonEx`, whose dispatch has NO arithmetic branch at all (json/
     // to_json.hpp) - a uint64 falls through to the string fallback. So every
-    // number in this record is text, and an empty `Opt<SystemStamp>` is a
+    // number in this record is text, and an empty `std::optional<SystemStamp>` is a
     // json null. Those two together are why the reader this batch removed
     // could not round-trip the record, and why a reader needs a json pair for
     // these members rather than an error path.

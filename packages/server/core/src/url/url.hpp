@@ -40,32 +40,32 @@ public:
     //-----------------------------------------------------------------
     class PROTOCOL_CAPS {
     public:
-        _const uint32_t SECURITY =
+        static constexpr uint32_t SECURITY =
             BIT(0);  // Supports the file permissions interface
-        _const uint32_t FILESYSTEM = BIT(1);  // Is a filesystem interface
-        _const uint32_t SUBSTREAM = BIT(2);  // Supports the substream interface
-        _const uint32_t NETWORK = BIT(3);    // Uses a network interface
-        _const uint32_t DATANET =
+        static constexpr uint32_t FILESYSTEM = BIT(1);  // Is a filesystem interface
+        static constexpr uint32_t SUBSTREAM = BIT(2);  // Supports the substream interface
+        static constexpr uint32_t NETWORK = BIT(3);    // Uses a network interface
+        static constexpr uint32_t DATANET =
             BIT(4);  // Uses datanet or streamnet interfaces
-        _const uint32_t SYNC = BIT(
+        static constexpr uint32_t SYNC = BIT(
             5);  // Uses delta queries to track changes in Microsoft Graph data
-        _const uint32_t INTERNAL =
+        static constexpr uint32_t INTERNAL =
             BIT(6);  // Internal - will not be returned in services.json
-        _const uint32_t CATALOG = BIT(7);  // Supports data catalog operations
-        _const uint32_t NOMONITOR =
+        static constexpr uint32_t CATALOG = BIT(7);  // Supports data catalog operations
+        static constexpr uint32_t NOMONITOR =
             BIT(8);  // Do not monitor for excessive failures
-        _const uint32_t NOINCLUDE =
+        static constexpr uint32_t NOINCLUDE =
             BIT(9);  // Source endpoint does not use include, just call
                      // scanObjects with an empty path
-        _const uint32_t INVOKE =
+        static constexpr uint32_t INVOKE =
             BIT(10);  // Does this driver support the invoke function?
-        _const uint32_t REMOTING =
+        static constexpr uint32_t REMOTING =
             BIT(11);  // Does this driver support the remoting execution?
-        _const uint32_t GPU = BIT(12);     // Does this driver requires a GPU?
-        _const uint32_t NOSAAS = BIT(13);  // Driver is not saas compat
-        _const uint32_t FOCUS = BIT(14);   // Focus on this the driver
-        _const uint32_t DEPRECATED = BIT(15);    // Driver is deprecated
-        _const uint32_t EXPERIMENTAL = BIT(16);  // Driver is experimental
+        static constexpr uint32_t GPU = BIT(12);     // Does this driver requires a GPU?
+        static constexpr uint32_t NOSAAS = BIT(13);  // Driver is not saas compat
+        static constexpr uint32_t FOCUS = BIT(14);   // Focus on this the driver
+        static constexpr uint32_t DEPRECATED = BIT(15);    // Driver is deprecated
+        static constexpr uint32_t EXPERIMENTAL = BIT(16);  // Driver is experimental
     };
 
     //-----------------------------------------------------------------
@@ -172,7 +172,7 @@ public:
     //-------------------------------------------------------------
     Url() = default;
     Url(const Url &url) noexcept { copy(url); }
-    Url(Url &&url) noexcept { move(_mv(url)); }
+    Url(Url &&url) noexcept { move(std::move(url)); }
 
     //-------------------------------------------------------------
     // Construct from a text string
@@ -191,11 +191,11 @@ public:
     // Set a url
     //-------------------------------------------------------------
     Url &operator=(const Url &url) noexcept { return copy(url); }
-    Url &operator=(Url &&url) noexcept { return move(_mv(url)); }
+    Url &operator=(Url &&url) noexcept { return move(std::move(url)); }
     Url &operator=(const TextView &url) noexcept { return copy(url); }
     Url &operator=(const char *url) noexcept { return copy(TextView(url)); }
     Url &operator=(const Text &url) noexcept { return copy(url.toView()); }
-    Url &operator=(Text &&url) noexcept { return move(_mv(url)); }
+    Url &operator=(Text &&url) noexcept { return move(std::move(url)); }
 
     //-------------------------------------------------------------
     // Block conversion from raw path to Url
@@ -238,7 +238,7 @@ public:
     ///		The number of components to return
     //-------------------------------------------------------------
     auto subpath(size_t startingIndex,
-                 Opt<size_t> size = {}) const noexcept {
+                 std::optional<size_t> size = {}) const noexcept {
         auto &fullPath = buildFullPath();
         return fullPath.subpth(startingIndex, size);
     }
@@ -290,7 +290,7 @@ public:
     ///	@param[in]	path
     ///		Path for the file
     //-------------------------------------------------------------
-    Url sub(size_t compIndexStart, Opt<size_t> size = {}) const noexcept {
+    Url sub(size_t compIndexStart, std::optional<size_t> size = {}) const noexcept {
         return Url{m_protocol, subpath(compIndexStart, size), m_queryString};
     }
 
@@ -458,7 +458,7 @@ public:
     static Error __fromJson(Url &url, const json::Value &val) noexcept {
         auto urlStr = _fjc<Text>(val);
         if (!urlStr) return urlStr.ccode();
-        url = Url(_mv(*urlStr));
+        url = Url(std::move(*urlStr));
         return {};
     }
 
@@ -769,12 +769,12 @@ private:
     }
 
     Url &move(Text &&url) noexcept {
-        m_url = _mv(url);
+        m_url = std::move(url);
         return construct();
     }
 
     Url &move(Url &&url) noexcept {
-        if (this != &url) return move(_mv(url.m_url));
+        if (this != &url) return move(std::move(url.m_url));
         return *this;
     }
 
@@ -799,7 +799,7 @@ private:
             // ASSERTD_MSG(!key.contains("."), "Query key contains period",
             // m_url);
             if (key.contains(".")) continue;
-            m_queryParams[_mv(key)] = _mv(unescaped);
+            m_queryParams[std::move(key)] = std::move(unescaped);
         }
     }
 

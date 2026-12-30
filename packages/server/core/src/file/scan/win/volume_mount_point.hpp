@@ -36,12 +36,12 @@ public:
     using PathType = FilePath<ChrT, AllocT>;
     using StrType = typename PathType::StrType;
     using ViewType = typename PathType::ViewType;
-    using PathArray = Array<WCHAR, MAX_PATH + 1>;
+    using PathArray = std::array<WCHAR, MAX_PATH + 1>;
 
     using Prefix = PathPrefixList<ViewType>;
     using Prefix16 = PathPrefixList<Utf16View>;
 
-    _const auto LogLevel = LevelT;
+    static constexpr auto LogLevel = LevelT;
 
     // Close on destruct
     ~VolumeMountPoint() noexcept { close(); }
@@ -57,11 +57,11 @@ public:
 
         // We may need to resize so start with a default
         m_names.resize(MAX_PATH + 1);
-        _forever() {
+        while (true) {
             // Volume path names wants a path prefix, and trailing sep
             DWORD len;
             if (!::GetVolumePathNamesForVolumeNameW(
-                    path, m_names.data(), _cast<DWORD>(m_names.size()), &len)) {
+                    path, m_names.data(), static_cast<DWORD>(m_names.size()), &len)) {
                 if (::GetLastError() == ERROR_MORE_DATA) {
                     m_names.resize(len);
                     continue;

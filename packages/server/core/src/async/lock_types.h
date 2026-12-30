@@ -32,5 +32,5 @@ using SharedLock = Lock<SharedMutex>;
 using MutexLock = Lock<LockApi<Mutex>>;
 using SpinLock = Lock<LockApi<AtomicFlag<>>>;
 
-using MutexLockSharedPtr = SharedPtr<MutexLock>;
+using MutexLockSharedPtr = std::shared_ptr<MutexLock>;
 }  // namespace rocketride::async

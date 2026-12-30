@@ -28,10 +28,10 @@ namespace rocketride::crypto {
 // A hash represents a low level byte array of hashed characters
 template <size_t DigestLenT>
 struct Hash {
-    _const auto DigestLen = DigestLenT;
-    _const auto StrLen = DigestLenT * 2;
+    static constexpr auto DigestLen = DigestLenT;
+    static constexpr auto StrLen = DigestLenT * 2;
 
-    Array<uint8_t, DigestLenT> data;
+    std::array<uint8_t, DigestLenT> data;
 
     template <typename Buffer>
     void __toString(Buffer& buff) const noexcept;
@@ -39,10 +39,10 @@ struct Hash {
     template <typename Buffer>
     static Error __fromString(Hash& hash, const Buffer& buff) noexcept;
 
-    operator uint8_t*() noexcept { return _cast<uint8_t*>(&data.front()); }
+    operator uint8_t*() noexcept { return static_cast<uint8_t*>(&data.front()); }
 
     operator const uint8_t*() const noexcept {
-        return _cast<const uint8_t*>(&data.front());
+        return static_cast<const uint8_t*>(&data.front());
     }
 
     bool operator==(const Hash& other) const noexcept {

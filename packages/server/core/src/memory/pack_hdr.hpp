@@ -25,7 +25,7 @@
 
 namespace rocketride::memory {
 
-_const auto PackSig = makeId("ApPack");
+inline constexpr auto PackSig = makeId("ApPack");
 
 #pragma pack(push, 1)
 // Pack header is whats used to marshal data in ap, its very simple but

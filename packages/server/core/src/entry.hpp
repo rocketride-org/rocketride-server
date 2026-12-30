@@ -35,25 +35,25 @@ namespace rocketride::flags {
 //-------------------------------------------------------------------------
 class ENTRY_FLAGS {
 public:
-    _const uint32_t NONE = 0;
-    _const uint32_t INDEX = BIT(0);
-    _const uint32_t CLASSIFY = BIT(1);
-    _const uint32_t OCR = BIT(2);
-    _const uint32_t MAGICK = BIT(3);
+    static constexpr uint32_t NONE = 0;
+    static constexpr uint32_t INDEX = BIT(0);
+    static constexpr uint32_t CLASSIFY = BIT(1);
+    static constexpr uint32_t OCR = BIT(2);
+    static constexpr uint32_t MAGICK = BIT(3);
     // From TikaApi, following 2 flags are reserved
     // public static final int IMGREC = 1 << 4; // Use Object recognition within
     // an image public static final int AUDTTS = 1 << 5; // Use text to speech
     // on audio/video formats
-    _const uint32_t SIGNING = BIT(6);
-    _const uint32_t OCR_DONE = BIT(7);
-    _const uint32_t PERMISSIONS = BIT(8);
-    _const uint32_t VECTORIZE = BIT(9);
+    static constexpr uint32_t SIGNING = BIT(6);
+    static constexpr uint32_t OCR_DONE = BIT(7);
+    static constexpr uint32_t PERMISSIONS = BIT(8);
+    static constexpr uint32_t VECTORIZE = BIT(9);
 };
 
 class ENTRY_IFLAGS {
 public:
-    _const uint32_t NONE = 0;
-    _const uint32_t DELETED = BIT(0);
-    _const uint32_t SCANNED = BIT(1);
+    static constexpr uint32_t NONE = 0;
+    static constexpr uint32_t DELETED = BIT(0);
+    static constexpr uint32_t SCANNED = BIT(1);
 };
 }  // namespace rocketride::flags

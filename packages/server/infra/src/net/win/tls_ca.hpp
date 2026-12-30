@@ -40,7 +40,7 @@ namespace rocketride::net {
 // signing certificates used for trust chain validation.
 class TlsCa final {
     struct Initializer final {
-        _const auto LogLevel = Lvl::Tls;
+        static constexpr auto LogLevel = Lvl::Tls;
 
         Initializer() noexcept {
             PCCERT_CONTEXT pContext{NULL};
@@ -70,11 +70,11 @@ class TlsCa final {
                 }
 
                 LOGT("Certificate loaded from certificate store with id:",
-                     _reCast<uintptr_t>(x509), " and data:",
+                     reinterpret_cast<uintptr_t>(x509), " and data:",
                      memory::DataView{
                          pContext->pbCertEncoded,
-                         _reCast<uintptr_t>(pEncoded) -
-                             _reCast<uintptr_t>(pContext->pbCertEncoded)});
+                         reinterpret_cast<uintptr_t>(pEncoded) -
+                             reinterpret_cast<uintptr_t>(pContext->pbCertEncoded)});
 
                 m_certs.push_back(x509);
             }
@@ -94,12 +94,12 @@ class TlsCa final {
             for (auto cert : m_certs) {
                 if (X509_STORE_add_cert(store, cert)) {
                     LOGT("Certificate added from certificate store with id:",
-                         _reCast<uintptr_t>(cert));
+                         reinterpret_cast<uintptr_t>(cert));
                 } else {
                     LOGT(
                         "Failed to add certificate from certificate store with "
                         "id:",
-                        _reCast<uintptr_t>(cert));
+                        reinterpret_cast<uintptr_t>(cert));
                 }
             }
             return store;
@@ -110,7 +110,7 @@ class TlsCa final {
     };
 
 public:
-    _const auto LogLevel = Lvl::Tls;
+    static constexpr auto LogLevel = Lvl::Tls;
 
     TlsCa() noexcept : m_initalizer(m_singleton.get()) {}
 

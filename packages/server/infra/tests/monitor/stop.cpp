@@ -84,8 +84,8 @@ void checkStopCancel(TextView type) {
             APERR(Ec::Cancelled, "Too many consecutive failures:", 5);
         auto flush = APERR(Ec::Cancelled, "Unable to flush the queue");
         auto text = stopWritten([&] {
-            mon.error(_mv(failures));
-            mon.warning(_mv(flush));
+            mon.error(std::move(failures));
+            mon.warning(std::move(flush));
         });
         REQUIRE(stopWrote(text, "Too many consecutive failures"));
         REQUIRE(stopWrote(text, "Unable to flush the queue"));
@@ -101,8 +101,8 @@ void checkStopCancel(TextView type) {
             auto flush = APERR(Ec::Cancelled, "Unable to flush the queue");
             Error returned;
             auto text = stopWritten([&] {
-                returned = mon.error(_mv(wait));
-                mon.warning(_mv(flush));
+                returned = mon.error(std::move(wait));
+                mon.warning(std::move(flush));
             });
             REQUIRE_FALSE(stopWrote(text, "Condition wait"));
             REQUIRE_FALSE(stopWrote(text, "Unable to flush the queue"));
@@ -120,7 +120,7 @@ void checkStopCancel(TextView type) {
             auto wrapped = APERR(cancel, "Scanning path failed", "/");
             Error returned;
             auto text = stopWritten(
-                [&] { returned = mon.error(_mv(wrapped)); });
+                [&] { returned = mon.error(std::move(wrapped)); });
             REQUIRE_FALSE(stopWrote(text, "Scanning path failed"));
             REQUIRE_FALSE(stopWrote(text, "Thread globally cancelled"));
             REQUIRE(mon.errors().size() == 1);
@@ -131,8 +131,8 @@ void checkStopCancel(TextView type) {
             auto full = APERR(Ec::Failed, "Disk full");
             auto empty = APERR(Ec::Warning, "Files not found");
             auto text = stopWritten([&] {
-                mon.error(_mv(full));
-                mon.warning(_mv(empty));
+                mon.error(std::move(full));
+                mon.warning(std::move(empty));
             });
             REQUIRE(stopWrote(text, "Disk full"));
             REQUIRE(stopWrote(text, "Files not found"));

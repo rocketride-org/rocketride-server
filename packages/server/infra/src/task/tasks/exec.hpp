@@ -45,13 +45,13 @@ public:
     ///	@details
     ///		The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Lvl::JobExec;
+    static constexpr auto LogLevel = Lvl::JobExec;
 
     //-----------------------------------------------------------------
     /// @details
     ///		Define our factory info
     //-----------------------------------------------------------------
-    _const auto Factory = Factory::makeFactory<Task, ITask>("exec");
+    static constexpr auto Factory = Factory::makeFactory<Task, ITask>("exec");
 
     //-----------------------------------------------------------------
     /// @details
@@ -229,7 +229,7 @@ public:
         int iterCount = 0;
 
         // Do this until we run out of input files
-        _forever() {
+        while (true) {
             // Format it
             Text batchIdString = _tso(Format::HEX | Format::FILL, batchId);
 

@@ -37,14 +37,14 @@ public:
 
     static_assert(traits::IsPodV<DataT>, "Only pod types allow for data type");
 
-    _const auto IsConst = std::is_const_v<DataT>;
+    static constexpr auto IsConst = std::is_const_v<DataT>;
 
     DataView() = default;
 
     DataView(const DataView &) = default;
 
     DataView(DataView &&data) noexcept
-        : m_data(_exch(data.m_data, nullptr)), m_size(_exch(data.m_size, 0)) {}
+        : m_data(std::exchange(data.m_data, nullptr)), m_size(std::exchange(data.m_size, 0)) {}
 
     DataView &operator=(const DataView &data) noexcept {
         if (this == &data) return *this;
@@ -57,8 +57,8 @@ public:
     DataView &operator=(DataView &&data) noexcept {
         if (this == &data) return *this;
 
-        m_data = _exch(data.m_data, nullptr);
-        m_size = _exch(data.m_size, 0);
+        m_data = std::exchange(data.m_data, nullptr);
+        m_size = std::exchange(data.m_size, 0);
         return *this;
     }
 
@@ -76,27 +76,27 @@ public:
     template <typename Iter>
     DataView(Iter beg, Iter end) noexcept {
         m_size = std::distance(beg, end);
-        if (m_size) m_data = _reCast<DataT *>(&(*beg));
+        if (m_size) m_data = reinterpret_cast<DataT *>(&(*beg));
     }
 
     // Construct from immutable container
     template <typename T, typename = std::enable_if_t<traits::HasValueTypeV<T>>>
-    DataView(const T &data, Opt<size_t> size = {}) noexcept {
+    DataView(const T &data, std::optional<size_t> size = {}) noexcept {
         static_assert(
             sizeof(DataT) == sizeof(typename T::value_type),
             "Cannot construct view from fundamentally different type sizes");
-        if (!data.empty()) m_data = _reCast<DataT *>(&data.front());
+        if (!data.empty()) m_data = reinterpret_cast<DataT *>(&data.front());
         m_size = size.value_or<size_t>(data.size());
         ASSERT(m_size <= data.size());
     }
 
     // Construct from mutable container
     template <typename T, typename = std::enable_if_t<traits::HasValueTypeV<T>>>
-    DataView(T &data, Opt<size_t> size = {}) noexcept {
+    DataView(T &data, std::optional<size_t> size = {}) noexcept {
         static_assert(
             sizeof(DataT) == sizeof(typename T::value_type),
             "Cannot construct view from fundamentally different type sizes");
-        if (!data.empty()) m_data = _reCast<DataT *>(&data.front());
+        if (!data.empty()) m_data = reinterpret_cast<DataT *>(&data.front());
         m_size = size.value_or<size_t>(data.size());
     }
 
@@ -106,14 +106,14 @@ public:
         static_assert(
             sizeof(DataT) == sizeof(T),
             "Cannot construct view from fundamentally different type sizes");
-        m_data = _reCast<DataT *>(&data[0]);
+        m_data = reinterpret_cast<DataT *>(&data[0]);
         m_size = N;
     }
 
     template <typename T, typename = std::enable_if_t<std::is_void_v<T>>>
     DataView(T *data, size_t size) noexcept {
         ASSERT(data);
-        m_data = _reCast<DataType *>(data);
+        m_data = reinterpret_cast<DataType *>(data);
         m_size = size;
     }
 
@@ -181,7 +181,7 @@ public:
 
     template <typename T = DataType>
     DataView<const T> sliceAt(size_t offset = 0,
-                              Opt<size_t> size = {}) const noexcept {
+                              std::optional<size_t> size = {}) const noexcept {
         auto avail = sizeAt(offset);
         auto requested = size.value_or(avail);
         if (requested > avail) requested = avail;
@@ -190,12 +190,12 @@ public:
     }
 
     template <typename T = DataType>
-    auto slice(Opt<size_t> size = {}) const noexcept {
+    auto slice(std::optional<size_t> size = {}) const noexcept {
         return sliceAt(0, size);
     }
 
     template <typename T = DataType>
-    DataView<T> sliceAt(size_t offset = 0, Opt<size_t> size = {}) noexcept {
+    DataView<T> sliceAt(size_t offset = 0, std::optional<size_t> size = {}) noexcept {
         auto avail = sizeAt(offset);
         auto requested = size.value_or(avail);
         if (requested > avail) requested = avail;
@@ -204,7 +204,7 @@ public:
     }
 
     template <typename T = DataType>
-    auto slice(Opt<size_t> size = {}) noexcept {
+    auto slice(std::optional<size_t> size = {}) noexcept {
         return sliceAt(0, size);
     }
 
@@ -384,7 +384,7 @@ public:
 
     template <typename T = DataType>
     decltype(auto) castAt(size_t offset,
-                          Opt<size_t> expectedLength = {}) noexcept {
+                          std::optional<size_t> expectedLength = {}) noexcept {
         if constexpr (traits::IsStrViewV<T>) {
             static_assert(
                 sizeof(DataType) == sizeof(traits::IdentifyValueType<T>),
@@ -394,27 +394,27 @@ public:
             return T{&at(offset, len), len};
         } else if constexpr (IsConst) {
             auto len = expectedLength.value_or(sizeof(T));
-            return _reCast<const T *>(&at(offset, len));
+            return reinterpret_cast<const T *>(&at(offset, len));
         } else {
             auto len = expectedLength.value_or(sizeof(T));
-            return _reCast<T *>(&at(offset, len));
+            return reinterpret_cast<T *>(&at(offset, len));
         }
     }
 
     template <typename T = DataType,
               typename = std::enable_if_t<std::is_standard_layout_v<T>>>
     decltype(auto) castAt(size_t offset,
-                          Opt<size_t> expectedLength = {}) const noexcept {
-        return _reCast<const T *>(&at(offset, expectedLength));
+                          std::optional<size_t> expectedLength = {}) const noexcept {
+        return reinterpret_cast<const T *>(&at(offset, expectedLength));
     }
 
     template <typename T = DataType>
-    decltype(auto) cast(Opt<size_t> expectedLength = {}) noexcept {
+    decltype(auto) cast(std::optional<size_t> expectedLength = {}) noexcept {
         return castAt<T>(0, expectedLength);
     }
 
     template <typename T = DataType>
-    decltype(auto) cast(Opt<size_t> expectedLength = {}) const noexcept {
+    decltype(auto) cast(std::optional<size_t> expectedLength = {}) const noexcept {
         return castAt<T>(0, expectedLength);
     }
 
@@ -483,7 +483,7 @@ struct std::hash<::rocketride::memory::DataView<DataT>> {
     size_t operator()(
         const ::rocketride::memory::DataView<DataT> &view) const noexcept {
         // Cast to uint8_t string view for hashing
-        auto strView = _cast<::rocketride::string::StrView<uint8_t>>(view);
+        auto strView = static_cast<::rocketride::string::StrView<uint8_t>>(view);
 
         // Custom hash implementation since
         // std::hash<std::basic_string_view<uint8_t>> is not provided by the

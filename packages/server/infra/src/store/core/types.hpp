@@ -171,18 +171,18 @@ using ServiceInstancePtr = Ptr<IServiceFilterInstance>;
 //-------------------------------------------------------------------------
 // Define these so we can store the shared ptr inside the objects themselves
 //-------------------------------------------------------------------------
-using ServiceEndpointWeak = WeakPtr<IServiceEndpoint>;
-using ServiceGlobalWeak = WeakPtr<IServiceFilterGlobal>;
-using ServiceInstanceWeak = WeakPtr<IServiceFilterInstance>;
-using ServicePipeWeak = WeakPtr<IServiceFilterInstancePipe>;
+using ServiceEndpointWeak = std::weak_ptr<IServiceEndpoint>;
+using ServiceGlobalWeak = std::weak_ptr<IServiceFilterGlobal>;
+using ServiceInstanceWeak = std::weak_ptr<IServiceFilterInstance>;
+using ServicePipeWeak = std::weak_ptr<IServiceFilterInstancePipe>;
 
 //-------------------------------------------------------------------------
 // We pass shared_ptr around
 //-------------------------------------------------------------------------
-using ServiceEndpoint = SharedPtr<IServiceEndpoint>;
-using ServiceGlobal = SharedPtr<IServiceFilterGlobal>;
-using ServiceInstance = SharedPtr<IServiceFilterInstance>;
-using ServicePipe = SharedPtr<IServiceFilterInstancePipe>;
+using ServiceEndpoint = std::shared_ptr<IServiceEndpoint>;
+using ServiceGlobal = std::shared_ptr<IServiceFilterGlobal>;
+using ServiceInstance = std::shared_ptr<IServiceFilterInstance>;
+using ServicePipe = std::shared_ptr<IServiceFilterInstancePipe>;
 
 //-------------------------------------------------------------------------
 // Vectors holding our stacks

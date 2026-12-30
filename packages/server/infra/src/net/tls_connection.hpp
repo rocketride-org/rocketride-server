@@ -36,8 +36,8 @@ protected:
     using ErrorCategorySingleton = Singleton<ErrorCategory>;
 
 public:
-    _const auto LogLevel = Lvl::Tls;
-    _const char *const PreferredCiphers{
+    static constexpr auto LogLevel = Lvl::Tls;
+    static constexpr const char *const PreferredCiphers{
         "TLS_AES_256_GCM_SHA384:TLS_AES_128_GCM_SHA256"};
 
     struct Options {
@@ -193,7 +193,7 @@ public:
         // Error codes: http://www.openssl.org/docs/apps/verify.html
 
         if (auto res = SSL_get_verify_result(m_ssl); res != X509_V_OK)
-            return toError(_cast<unsigned long>(res), "SSL_get_verify_result");
+            return toError(static_cast<unsigned long>(res), "SSL_get_verify_result");
 
         return {};
     }
@@ -279,7 +279,7 @@ protected:
         const char *name() const noexcept override { return "tls"; }
         std::string message(int code) const override {
             char buffer[256]{};
-            ERR_error_string_n(_cast<unsigned long>(code), buffer,
+            ERR_error_string_n(static_cast<unsigned long>(code), buffer,
                                sizeof(buffer) / sizeof(char));
             return std::string{buffer};
         }
@@ -344,7 +344,7 @@ protected:
         auto guardOutput = util::Scope{[&]() noexcept {
             if (success) {
                 LOG(Tls, "TLS {} is {}", label,
-                    _ts(_reCast<const char *>(utf8)));
+                    _ts(reinterpret_cast<const char *>(utf8)));
                 return;
             }
             LOG(Tls, "TLS {} is not available", label);
@@ -406,7 +406,7 @@ protected:
             if (!utf8) continue;
 
             auto len2 =
-                _cast<decltype(len1)>(strlen(_reCast<const char *>(utf8)));
+                static_cast<decltype(len1)>(strlen(reinterpret_cast<const char *>(utf8)));
             if (len1 != len2) {
                 LOG(Tls,
                     "strlen(...) and ASN1_STRING size do not match (embedded "
@@ -419,7 +419,7 @@ protected:
             // we skip the candidate and move on to the next.
             // Another policy would be to fail since it probably
             // indicates the client is under attack.
-            LOG(Tls, "Tls {} is {}", label, _reCast<const char *>(utf8));
+            LOG(Tls, "Tls {} is {}", label, reinterpret_cast<const char *>(utf8));
             success = true;
         }
     }
@@ -430,7 +430,7 @@ protected:
 
     static Error toError(unsigned long err, TextView label) {
         auto makeError = [](unsigned long err) noexcept -> auto {
-            return std::error_code{_cast<int>(err),
+            return std::error_code{static_cast<int>(err),
                                    ErrorCategorySingleton::get()};
         };
         const char *const str = ERR_reason_error_string(err);

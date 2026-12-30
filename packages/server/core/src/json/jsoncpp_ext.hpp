@@ -85,7 +85,7 @@ inline ErrorOr<T> Value::lookupInternal(TextView path,
         auto res = _fjc<T>(*val, std::forward<Args>(args)...);
         if (res.check()) return res;
 
-        return _mv(res.value());
+        return std::move(res.value());
     }
 }
 

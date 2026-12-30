@@ -25,7 +25,7 @@
 
 namespace rocketride::index::search {
 
-_const auto NearWordLimit = 10;
+inline constexpr auto NearWordLimit = 10;
 
 // Options for interacting with the word store/words
 struct Options {
@@ -50,9 +50,9 @@ struct Options {
 
 class QueryCtx {
 public:
-    _const auto LogLevel = Lvl::Search;
+    static constexpr auto LogLevel = Lvl::Search;
 
-    QueryCtx(const WordDbRead& db, DocId docId, Opt<Options> opts = {}) noexcept
+    QueryCtx(const WordDbRead& db, DocId docId, std::optional<Options> opts = {}) noexcept
         : m_db(db),
           m_docId(docId),
           m_opts(opts ? *opts : Options()),
@@ -120,7 +120,7 @@ private:
     const DocId m_docId;
     const Options m_opts;
 
-    mutable Opt<WordIdListReturnType> m_docWordIdList;
+    mutable std::optional<WordIdListReturnType> m_docWordIdList;
     bool m_contextDisabled = false;
     json::Value m_contexts;
 };

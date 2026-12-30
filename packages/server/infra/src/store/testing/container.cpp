@@ -92,10 +92,10 @@ Error IFilterTest::connect(
         if (!endpoint) return endpoint.ccode();
 
         // Allocate a block of memory
-        if (auto ccode = Memory::alloc(MAX_TAGSIZE, &m_pBuffer)) return ccode;
+        if (auto ccode = Memory::alloc(store::MAX_TAGSIZE, &m_pBuffer)) return ccode;
 
         // Save the endpoint
-        m_endpoint = _mv(*endpoint);
+        m_endpoint = std::move(*endpoint);
 
         // finished TARGET mode
         return {};
@@ -111,7 +111,7 @@ Error IFilterTest::connect(
     if (!endpoint) return endpoint.ccode();
 
     // Allocate a block of memory
-    if (auto ccode = Memory::alloc(MAX_TAGSIZE, &m_pBuffer)) return ccode;
+    if (auto ccode = Memory::alloc(store::MAX_TAGSIZE, &m_pBuffer)) return ccode;
 
     // Save the endpoint
     m_endpoint = *endpoint;
@@ -308,7 +308,7 @@ Error IFilterTest::writeTagData(ServicePipe pipe, size_t size,
     while (size) {
         // Determine how much we can send
         auto chunk = size;
-        if (chunk > MAX_IOSIZE) chunk = MAX_IOSIZE;
+        if (chunk > store::MAX_IOSIZE) chunk = store::MAX_IOSIZE;
 
         // Get a generic ptr
         Byte *pSendBuffer = (Byte *)pData;
@@ -657,7 +657,7 @@ Error IFilterTest::getTagBuffer(TAG **ppTag) noexcept {
     // If it is not there, allocate it
     if (!m_pTagBuffer) {
         // Allocate it now
-        if (auto ccode = Memory::alloc(MAX_TAGSIZE, &m_pTagBuffer))
+        if (auto ccode = Memory::alloc(store::MAX_TAGSIZE, &m_pTagBuffer))
             return ccode;
     }
 

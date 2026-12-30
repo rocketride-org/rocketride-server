@@ -81,7 +81,7 @@ public:
     }
 
     ErrorOr<bool> wait(time::Duration timeout) noexcept {
-        DWORD ms_timeout = _cast<DWORD>(timeout.asMilliseconds().count());
+        DWORD ms_timeout = static_cast<DWORD>(timeout.asMilliseconds().count());
         DWORD res = ::WaitForSingleObject(m_handle, ms_timeout);
 
         switch (res) {
@@ -100,12 +100,12 @@ public:
     }
 
     static ErrorOr<size_t> waitAny(
-        std::initializer_list<Ref<Event>> events) noexcept {
+        std::initializer_list<std::reference_wrapper<Event>> events) noexcept {
         return waitMany(events, false);
     }
 
     static ErrorOr<size_t> waitAll(
-        std::initializer_list<Ref<Event>> events) noexcept {
+        std::initializer_list<std::reference_wrapper<Event>> events) noexcept {
         return waitMany(events, true);
     }
 
@@ -113,22 +113,22 @@ private:
     Event(const Event &) = delete;
     void operator=(const Event &) = delete;
 
-    static ErrorOr<size_t> waitMany(std::initializer_list<Ref<Event>> events,
+    static ErrorOr<size_t> waitMany(std::initializer_list<std::reference_wrapper<Event>> events,
                                     bool waitAll) noexcept {
         if (!events.size())
             return APERR(Ec::InvalidParam, "require at least 1 event");
 
         auto handles =
-            _cast<HANDLE *>(::_alloca(sizeof(HANDLE) * events.size()));
+            static_cast<HANDLE *>(::_alloca(sizeof(HANDLE) * events.size()));
         std::transform(events.begin(), events.end(), handles,
                        [](Event &e) { return e.m_handle; });
 
         DWORD res =
-            ::WaitForMultipleObjects(_cast<DWORD>(events.size()), handles,
+            ::WaitForMultipleObjects(static_cast<DWORD>(events.size()), handles,
                                      waitAll ? TRUE : FALSE, INFINITE);
 
         if (WAIT_OBJECT_0 <= res && res < WAIT_OBJECT_0 + events.size())
-            return _cast<size_t>(res - WAIT_OBJECT_0);
+            return static_cast<size_t>(res - WAIT_OBJECT_0);
         if (WAIT_ABANDONED_0 <= res && res < WAIT_ABANDONED_0 + events.size())
             return APERR(Ec::AccessDenied, "wait abandoned");
         if (res == WAIT_TIMEOUT) return APERR(Ec::Timeout, "wait timeout");

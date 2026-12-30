@@ -164,7 +164,7 @@ public:
     //---------------------------------------------------------------------
     /// @details Looks up an arg, optionally removes it, and returns it
     //---------------------------------------------------------------------
-    Opt<Text> option(TextView arg, bool rem = false,
+    std::optional<Text> option(TextView arg, bool rem = false,
                      bool caseAware = true) noexcept {
         return lookupOrRemoveInternal(arg, rem, caseAware);
     }
@@ -223,7 +223,7 @@ protected:
     //---------------------------------------------------------------------
     /// @details Looks up and optional removes an argument from the args
     //---------------------------------------------------------------------
-    Opt<Text> lookupOrRemoveInternal(TextView arg, bool rem,
+    std::optional<Text> lookupOrRemoveInternal(TextView arg, bool rem,
                                      bool caseAware) noexcept {
         for (size_t i = 0; i < m_args_processed.size(); i++) {
             if (matches(arg, m_args_processed[i], caseAware)) {
@@ -253,7 +253,7 @@ protected:
     // set argv[0]), we hold an overridden exec path here if set
     // otherwise we assume argv[0] is the exec path if this is empty
     //---------------------------------------------------------------------
-    Opt<file::Path> m_execPath;
+    std::optional<file::Path> m_execPath;
 
     //---------------------------------------------------------------------
     // Here's where we hold the Text converted arguments in a vector

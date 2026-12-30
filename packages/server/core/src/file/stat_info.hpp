@@ -48,7 +48,7 @@ struct StatInfo final {
 
     // Windows doesn't provide a direct mapping to unix st_ctime
     // so we only fill it when it exists
-    Opt<time::SystemStamp> changeTime;
+    std::optional<time::SystemStamp> changeTime;
 
     // Size of the file
     uint64_t size = {};

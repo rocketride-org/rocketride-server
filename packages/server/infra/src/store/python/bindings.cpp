@@ -627,7 +627,7 @@ void defineInstanceApi(PyClass &cls) {
         // this first touch if the binding has not reached the node yet
         .def_property_readonly("pyInstance", f(+[](I &self) -> py::object {
                                    IPythonInstanceBase *pySelf =
-                                       _dynCast<IPythonInstanceBase *>(&self);
+                                       dynamic_cast<IPythonInstanceBase *>(&self);
                                    return pySelf ? pySelf->boundInstance()
                                                  : py::none();
                                }))
@@ -764,14 +764,14 @@ void defineInstanceApi(PyClass &cls) {
 ///		declarations, unchanged; the API listing test compares the two)
 ///----------------------------------------------------------------------------
 static py::object targetObjectUrl(IServiceFilterInstance &self) {
-    auto *pySelf = _dynCast<IPythonInstanceBase *>(&self);
+    auto *pySelf = dynamic_cast<IPythonInstanceBase *>(&self);
     if (pySelf && pySelf->getTargetObjectUrl().fullpath())
         return py::str(_ts(pySelf->getTargetObjectUrl()));
     return py::none();
 }
 
 static py::object targetObjectPath(IServiceFilterInstance &self) {
-    auto *pySelf = _dynCast<IPythonInstanceBase *>(&self);
+    auto *pySelf = dynamic_cast<IPythonInstanceBase *>(&self);
     if (pySelf && pySelf->getTargetObjectPath())
         return py::str(pySelf->getTargetObjectPath());
     return py::none();
@@ -1094,7 +1094,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     //-------------------------------------------------------------
     /// @details
     ///		Sends the engine's metrics snapshot now. The engine
-    ///		builds it through the entry point it holds (ai.web.metrics'
+    ///		builds it through the entry point it std::holds_alternative (ai.web.metrics'
     ///		_build_snapshot, bound once by _bindMetrics), writes the
     ///		>MET line, and only then marks it written (_snapshot_written),
     ///		which delivers its closed request trees: a snapshot that
@@ -1243,7 +1243,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
             if (pipe && pipe->traceId != 0) {
                 json::Value envelope(json::objectValue);
                 envelope["traceId"] = static_cast<json::UInt64>(pipe->traceId);
-                envelope["notes"] = _mv(value);
+                envelope["notes"] = std::move(value);
                 MONITOR(other, "USR", envelope.stringify(false));
             } else {
                 MONITOR(other, "USR", value.stringify(false));
@@ -1541,7 +1541,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                 py::isinstance<py::str>(arg)
                     ? py::str(arg).attr("encode")("utf-8").cast<std::string>()
                     : std::string(py::str(arg));
-            params.push_back(_mv(s));
+            params.push_back(std::move(s));
             if (!messageStr.empty()) messageStr += ' ';
             appendArg(arg, messageStr);
         }
@@ -1618,7 +1618,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
             if (!scope) throw scope.ccode();
 
             auto result =
-                store::pipeline::validatePipelineOrComponent(_mv(root));
+                store::pipeline::validatePipelineOrComponent(std::move(root));
             if (!result) throw result.ccode();
             return pyjson::jsonToDict(*result);
         },
@@ -1693,7 +1693,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     py::class_<Entry>(engLib, "Entry")
         .PYINIT(py::init<>())
         .PYINIT(py::init([](const std::string &url) {
-            return Entry(_mv(Url(_cast<TextView>(url))));
+            return Entry(std::move(Url(static_cast<TextView>(url))));
         }))
 
         .PYBIND_ENTRY_PROP_READONLY_EX(std::string, fileName, url, hasFileName)
@@ -1776,7 +1776,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                                  // Append the next param to error message
                                  Text s = std::string(py::str(args[i]));
                                  if (errmsg) errmsg.append(" ");
-                                 errmsg.append(_mv(s));
+                                 errmsg.append(std::move(s));
                              }
 
                              auto ccode = APERR(code, errmsg);
@@ -2145,7 +2145,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                 auto value = obj.getSyncToken(key);
                 if (value.hasCcode()) throw value.ccode();
 
-                return _mv(std::string(*value));
+                return std::string(*value);
             })
 
         .PYBIND_FUNCTION(setToken,
@@ -2292,7 +2292,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                              auto value = keystore->getValue(key);
                              if (value.hasCcode()) throw value.ccode();
 
-                             return _mv(std::string(*value));
+                             return std::string(*value);
                          })
         .PYBIND_FUNCTION(
             getValue,
@@ -2301,7 +2301,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                 auto value = keystore->getValue(partition, key);
                 if (value.hasCcode()) throw value.ccode();
 
-                return _mv(std::string(*value));
+                return std::string(*value);
             })
         .PYBIND_FUNCTION(
             setValue,
@@ -2323,7 +2323,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                              auto value = keystore->getSecureValue(key);
                              if (value.hasCcode()) throw value.ccode();
 
-                             return _mv(std::string(*value));
+                             return std::string(*value);
                          })
         .PYBIND_FUNCTION(
             setSecureValue,
@@ -2509,20 +2509,20 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
         .PYBIND_PROP_READWRITE_CUSTOM(
             data,
             [](const IOBuffer &obj) -> py::bytes {
-                auto data = _reCast<const char *>(&obj.data[0]);
-                auto dataSize = _cast<py::ssize_t>(obj.dataSize);
+                auto data = reinterpret_cast<const char *>(&obj.data[0]);
+                auto dataSize = static_cast<py::ssize_t>(obj.dataSize);
                 return py::bytes(data, dataSize);
             },
             [](IOBuffer &obj, py::bytes bytes) {
                 auto info = py::buffer(bytes).request();
                 if (info.size * info.itemsize >
-                    _cast<py::ssize_t>(obj.dataSize))
+                    static_cast<py::ssize_t>(obj.dataSize))
                     throw APERR(Ec::OutOfRange, "IOBuffer[", obj.dataSize,
                                 "]: writing py::bytes[",
                                 info.size * info.itemsize, "]: data to large");
-                std::memcpy(_cast<void *>(&obj.data[0]), info.ptr,
+                std::memcpy(static_cast<void *>(&obj.data[0]), info.ptr,
                             info.size * info.itemsize);
-                obj.dataSize = _cast<Dword>(info.size * info.itemsize);
+                obj.dataSize = static_cast<Dword>(info.size * info.itemsize);
             });
 
     //-------------------------------------------------------------
@@ -2830,9 +2830,9 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
             data,
             [](const TAG &tag) -> py::object {
                 if (tag.tagId == TAG_ID::SDAT || tag.tagId == TAG_ID::OENC) {
-                    auto dataTag = _reCast<const TAG_VALUE_DATA &>(tag);
-                    auto data = _reCast<const char *>(dataTag.data.data);
-                    auto dataSize = _cast<py::size_t>(dataTag.size);
+                    auto dataTag = reinterpret_cast<const TAG_VALUE_DATA &>(tag);
+                    auto data = reinterpret_cast<const char *>(dataTag.data.data);
+                    auto dataSize = static_cast<py::size_t>(dataTag.size);
                     return py::bytes(data, dataSize);
                 } else {
                     return py::none();
@@ -2842,9 +2842,9 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
             value,
             [](const TAG &tag) -> py::str {
                 if (tag.tagId == TAG_ID::OMET) {
-                    auto strTag = _reCast<const TAG_VALUE_STRING &>(tag);
-                    auto value = _reCast<const char *>(strTag.data.value);
-                    auto valueSize = _cast<py::size_t>(strTag.size);
+                    auto strTag = reinterpret_cast<const TAG_VALUE_STRING &>(tag);
+                    auto value = reinterpret_cast<const char *>(strTag.data.value);
+                    auto valueSize = static_cast<py::size_t>(strTag.size);
                     return py::str(value, valueSize);
                 } else {
                     return py::none();
@@ -2853,7 +2853,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
         .PYBIND_PROP_READONLY_CUSTOM(asBytes,
                                      [](const TAG &tag) -> py::bytes {
                                          return py::bytes(
-                                             _reCast<const char *>(&tag),
+                                             reinterpret_cast<const char *>(&tag),
                                              sizeof(TAG) + tag.size);
                                      })
         .PYBIND_PROP_READONLY(TAG, py::size_t, size, size)

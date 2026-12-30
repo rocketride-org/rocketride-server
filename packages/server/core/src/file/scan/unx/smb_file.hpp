@@ -32,7 +32,7 @@ struct SmbFile final {
     using EntryType = StatInfo;
     using PathType = FilePath<ChrT, AllocT>;
     using StrType = typename PathType::StrType;
-    _const auto LogLevel = LevelT;
+    static constexpr auto LogLevel = LevelT;
 
     // Close on destruction
     ~SmbFile() noexcept { close(); }
@@ -61,7 +61,7 @@ struct SmbFile final {
     }
     // Read using read / stat
     Error readImpl(StrType &name, EntryType &entry) noexcept {
-        _forever() {
+        while (true) {
             // Behold, the Sub-Mariner
             auto nameOr = smb::client().readDirectory(m_handle);
             if (!nameOr) return nameOr.ccode();
@@ -77,7 +77,7 @@ struct SmbFile final {
             if (!info) continue;
             if (m_dirOnly && !info->isDir) continue;
 
-            entry = _mv(*info);
+            entry = std::move(*info);
             return {};
         }
     }
@@ -85,7 +85,7 @@ struct SmbFile final {
     Error readplus2Impl(StrType &name, EntryType &entry) noexcept {
         PlatStatInfo platStatInfo;
 
-        _forever() {
+        while (true) {
             // Behold, the Sub-Mariner
             auto nameOr =
                 smb::client().readplus2Directory(m_handle, platStatInfo);
@@ -112,7 +112,7 @@ struct SmbFile final {
 
     // Close a directory scan
     void close() noexcept {
-        if (auto h = _exch(m_handle, 0)) {
+        if (auto h = std::exchange(m_handle, 0)) {
             smb::client().closeDirectory(h);
             m_path = {};
             m_parentPath = {};

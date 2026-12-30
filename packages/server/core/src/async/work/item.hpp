@@ -33,7 +33,7 @@ public:
     Item() = default;
 
     // Construct an item from a context
-    Item(ItemCtxPtr ctx) noexcept : m_ctx(_mv(ctx)) {}
+    Item(ItemCtxPtr ctx) noexcept : m_ctx(std::move(ctx)) {}
 
     // Atomically cancels the work item in the executor, will block
     // if actively executing
@@ -42,12 +42,12 @@ public:
     }
 
     // Move construction and assignment
-    Item(Item &&item) noexcept { operator=(_mv(item)); }
+    Item(Item &&item) noexcept { operator=(std::move(item)); }
 
     Item &operator=(Item &&item) noexcept {
         if (this == &item) return *this;
         if (m_ctx) m_ctx->stop();
-        m_ctx = _mv(item.m_ctx);
+        m_ctx = std::move(item.m_ctx);
         return *this;
     }
 
@@ -56,7 +56,7 @@ public:
     Item &operator=(const Item &) = delete;
 
     // Boolean cast, equates to true if context is valid
-    explicit operator bool() const noexcept { return _cast<bool>(m_ctx); }
+    explicit operator bool() const noexcept { return static_cast<bool>(m_ctx); }
 
     // Deref operator forwards our context ptr
     auto operator->() const noexcept {
@@ -70,7 +70,7 @@ public:
     }
 
     // Detaches this item from the context
-    auto detach() noexcept { return _mv(m_ctx); }
+    auto detach() noexcept { return std::move(m_ctx); }
 
     template <typename Buffer>
     auto __toString(Buffer &buff) const noexcept {

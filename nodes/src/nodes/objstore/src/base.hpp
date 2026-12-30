@@ -41,19 +41,19 @@ class IBaseGlobal;
 ///  @details
 ///    The trace flag for this filter
 //-------------------------------------------------------------------------
-_const auto Level = Lvl::ServiceObjectStore;
+inline constexpr auto Level = Lvl::ServiceObjectStore;
 
 //-------------------------------------------------------------------------
 ///  @details
 ///    The S3 connection's credential type, and the config field its
 ///    scopes are read from (the services files' "credentials" block)
 //-------------------------------------------------------------------------
-_const auto CredentialType = "s3"_tv;
-_const auto BucketsField = "buckets"_tv;
+inline constexpr auto CredentialType = "s3"_tv;
+inline constexpr auto BucketsField = "buckets"_tv;
 
 // The old endpoint key a converted node keeps (O14/A9): the server fills the
 // conversion's pin to it from the run's connection, or leaves the field out
-_const auto StateKeyField = "stateKey"_tv;
+inline constexpr auto StateKeyField = "stateKey"_tv;
 
 //-------------------------------------------------------------------------
 // Define our configuration info. The store, its keys and its region are
@@ -110,7 +110,7 @@ struct AWSConfig {
                                  "name");
                 Text bucket = item.asString();
                 if (!awsConfig.lists(bucket))
-                    awsConfig.buckets.push_back(_mv(bucket));
+                    awsConfig.buckets.push_back(std::move(bucket));
             }
         }
 
@@ -189,7 +189,7 @@ class BindingExecutor : public Aws::Utils::Threading::Executor {
 public:
     explicit BindingExecutor(
         std::shared_ptr<Aws::Utils::Threading::Executor> inner) noexcept
-        : m_inner(inner ? _mv(inner)
+        : m_inner(inner ? std::move(inner)
                         : Aws::MakeShared<
                               Aws::Utils::Threading::DefaultExecutor>(
                               "ObjectStoreClient")) {}
@@ -201,8 +201,8 @@ public:
 protected:
     bool SubmitToThread(std::function<void()> &&task) override {
         return m_inner->Submit(
-            [binding = egress::currentBinding(), task = _mv(task)]() mutable {
-                egress::BindingScope scope{_mv(binding)};
+            [binding = egress::currentBinding(), task = std::move(task)]() mutable {
+                egress::BindingScope scope{std::move(binding)};
                 task();
             });
     }
@@ -240,7 +240,7 @@ inline Error errorFromS3Error(std::shared_ptr<Aws::S3::S3Client> &client,
         if (status == 401 || status == 403) return Ec::NoPermissions;
         return Ec::Exception;
     };
-    Ec errorCode = statusOf(_cast<int>(e.GetResponseCode()));
+    Ec errorCode = statusOf(static_cast<int>(e.GetResponseCode()));
 
     // NOTHING CAME BACK from the store: not a refusal, a connectivity
     // failure (the SDK makes no request, so there is no status). A private
@@ -255,7 +255,7 @@ inline Error errorFromS3Error(std::shared_ptr<Aws::S3::S3Client> &client,
     // default-constructed one reads 0. Measured: a connection refused by a
     // closed port arrives as -1, which read as a status of its own and
     // gave the person "the store answered HTTP -1 with no response body"
-    if (_cast<int>(e.GetResponseCode()) < 100) {
+    if (static_cast<int>(e.GetResponseCode()) < 100) {
         const Text detail = Text{e.GetMessage()};
         // The advice is chosen BEFORE the macro: a preprocessor directive
         // cannot sit inside a macro's argument list
@@ -298,14 +298,14 @@ inline Error errorFromS3Error(std::shared_ptr<Aws::S3::S3Client> &client,
         if (errorCode == Ec::NoPermissions)
             return APERRLL(ServiceObjectStore, Ec::NoPermissions, _location,
                            _ts("The store refused this request (HTTP ",
-                               _cast<int>(e.GetResponseCode()),
+                               static_cast<int>(e.GetResponseCode()),
                                "); check the connection's key and its "
                                "permissions on this bucket"));
         // Every status that reaches here is a real one: a code below the
         // first HTTP status returned above
         return APERRLL(ServiceObjectStore, errorCode, _location,
                        _ts("The store answered HTTP ",
-                           _cast<int>(e.GetResponseCode()),
+                           static_cast<int>(e.GetResponseCode()),
                            " with no response body"));
     }
 
@@ -340,7 +340,7 @@ inline Error errorFromS3Error(std::shared_ptr<Aws::S3::S3Client> &client,
     }
 
     // Create the error
-    return APERRLL(ServiceObjectStore, errorCode, _location, _mv(msg));
+    return APERRLL(ServiceObjectStore, errorCode, _location, std::move(msg));
 }
 
 template <typename Type>
@@ -409,7 +409,7 @@ public:
     ///  @details
     ///    The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Level;
+    static constexpr auto LogLevel = Level;
 
     //-----------------------------------------------------------------
     // Constructor/destructor
@@ -473,7 +473,7 @@ public:
     Text m_type;
 
 protected:
-    ErrorOr<SharedPtr<Aws::S3::S3Client>> getScanClient() noexcept;
+    ErrorOr<std::shared_ptr<Aws::S3::S3Client>> getScanClient() noexcept;
     void resetScanClient() noexcept;
 
 private:
@@ -482,7 +482,7 @@ private:
     ///    Cached client shared by the scanner threads, reset on error
     ///    so the next scan re-connects
     //-----------------------------------------------------------------
-    SharedPtr<Aws::S3::S3Client> m_scanClient;
+    std::shared_ptr<Aws::S3::S3Client> m_scanClient;
     mutable async::MutexLock m_scanClientLock;
 };
 
@@ -508,7 +508,7 @@ public:
     ///  @details
     ///    The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Level;
+    static constexpr auto LogLevel = Level;
 };
 
 //-------------------------------------------------------------------------
@@ -524,7 +524,7 @@ public:
     ///  @details
     ///    The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Level;
+    static constexpr auto LogLevel = Level;
 
     //-----------------------------------------------------------------
     // Constructor/destructor
@@ -539,25 +539,25 @@ public:
     ///	@details
     ///		Marker for AWS related memory allocations
     //-----------------------------------------------------------------
-    _const auto AllocTag = "ObjectStoreClient";
+    static constexpr auto AllocTag = "ObjectStoreClient";
 
     //-----------------------------------------------------------------
     ///  @details
     ///    Number of ThreadTasks used to download the data from S3.
     //-----------------------------------------------------------------
-    _const auto AwsThreadExecutorPoolSize = 25;
+    static constexpr auto AwsThreadExecutorPoolSize = 25;
 
     //-----------------------------------------------------------------
     ///	@details
     ///		Default size of the single part at multipart upload
     //-----------------------------------------------------------------
-    _const auto AwsDefaultPartSize = 8_mb;
+    static constexpr auto AwsDefaultPartSize = 8_mb;
 
     //-----------------------------------------------------------------
     ///	@details
     ///		Max number of parts at multipart upload
     //-----------------------------------------------------------------
-    _const auto AwsMaxPartNumber = 10000;
+    static constexpr auto AwsMaxPartNumber = 10000;
 
     //-----------------------------------------------------------------
     // Public API
@@ -590,7 +590,7 @@ public:
     ///    Get a new AWS client, aimed at the egress proxy with the
     ///    node's credential
     //-----------------------------------------------------------------
-    static ErrorOr<SharedPtr<Aws::S3::S3Client>> getClient(
+    static ErrorOr<std::shared_ptr<Aws::S3::S3Client>> getClient(
         const IServiceConfig &config) noexcept;
 
 protected:

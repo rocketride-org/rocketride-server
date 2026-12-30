@@ -30,8 +30,8 @@ namespace rocketride::async::work {
 
 class Item;
 class ItemCtx;
-using ItemCtxPtr = SharedPtr<ItemCtx>;
-using ItemCtxWPtr = WeakPtr<ItemCtx>;
+using ItemCtxPtr = std::shared_ptr<ItemCtx>;
+using ItemCtxWPtr = std::weak_ptr<ItemCtx>;
 class Executor;
 
 }  // namespace rocketride::async::work

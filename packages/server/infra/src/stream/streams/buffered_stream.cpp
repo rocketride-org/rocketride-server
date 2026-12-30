@@ -26,7 +26,7 @@
 namespace rocketride::stream {
 
 BufferedStream::BufferedStream(StreamPtr io, Options opts) noexcept(false)
-    : Parent(_mv(io)), m_ioThread(_location, _tsd<' '>("I/O", mode(), path())) {
+    : Parent(std::move(io)), m_ioThread(_location, _tsd<' '>("I/O", mode(), path())) {
     *m_buffs.init(opts);
     startIo();
 }
@@ -64,7 +64,7 @@ void BufferedStream::write(InputData data) noexcept(false) {
     while (data) {
         auto buff = *m_buffs.writerPop();
         m_offset += buff.cursor.copyConsume(data);
-        *m_buffs.writerPush(_mv(buff));
+        *m_buffs.writerPush(std::move(buff));
     }
 }
 
@@ -89,7 +89,7 @@ size_t BufferedStream::read(OutputData data) noexcept(false) {
         m_offset += len;
         sizeRead += len;
 
-        *m_buffs.readerPush(_mv(*buff));
+        *m_buffs.readerPush(std::move(*buff));
     }
 
     return sizeRead;
@@ -107,7 +107,7 @@ void BufferedStream::ioReader() const noexcept {
         if (!readLen) m_buffs.cancel(readLen.ccode()).rethrow();
 
         if (*readLen == 0) {
-            m_buffs.writerPush(_mv(*buff));
+            m_buffs.writerPush(std::move(*buff));
             m_buffs.complete();
             break;
         }
@@ -116,7 +116,7 @@ void BufferedStream::ioReader() const noexcept {
         std::advance(buff->cursor, *readLen);
 
         // Force it on the used list here
-        if (m_buffs.writerPush(_mv(*buff), true)) break;
+        if (m_buffs.writerPush(std::move(*buff), true)) break;
     }
 }
 
@@ -134,7 +134,7 @@ void BufferedStream::ioWriter() noexcept {
         // Wrote the whole thing; invalidate the cursor
         buff->cursor = {};
 
-        if (m_buffs.readerPush(_mv(*buff))) break;
+        if (m_buffs.readerPush(std::move(*buff))) break;
     }
 }
 

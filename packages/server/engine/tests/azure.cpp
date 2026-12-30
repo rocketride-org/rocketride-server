@@ -204,12 +204,12 @@ struct Rig {
     //-----------------------------------------------------------------
     explicit Rig(json::Value fields = {}) {
         REQUIRE(provider);
-        serve(fields.isObject() ? _mv(fields) : connection(provider.url()));
+        serve(fields.isObject() ? std::move(fields) : connection(provider.url()));
     }
 
     /// Serve this connection as the node's azure_blob one, in place of what
     /// was served
-    void serve(json::Value fields) { serveType("azure_blob", _mv(fields)); }
+    void serve(json::Value fields) { serveType("azure_blob", std::move(fields)); }
 
     //-----------------------------------------------------------------
     /// @details
@@ -226,7 +226,7 @@ struct Rig {
         // taken away
         served.reset();
         served.emplace(
-            std::map<std::string, json::Value>{{type, _mv(fields)}});
+            std::map<std::string, json::Value>{{type, std::move(fields)}});
     }
 
     /// The node's service config, as the server writes it for a run: the
@@ -555,7 +555,7 @@ TEST_CASE(
     const auto open = [&](TextView certificate) {
         auto fields = connection(rig.provider.url());
         fields["caCertificate"] = Text{certificate};
-        rig.serve(_mv(fields));
+        rig.serve(std::move(fields));
         return rig.source();
     };
 
@@ -1164,7 +1164,7 @@ TEST_CASE(
         // names as its endpoint
         auto fields = connection(tls.url());
         fields["caCertificate"] = certificate;
-        rig.serve(_mv(fields));
+        rig.serve(std::move(fields));
 
         auto endpoint = rig.source();
         REQUIRE_NO_ERROR(endpoint);

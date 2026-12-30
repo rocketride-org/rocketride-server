@@ -27,7 +27,7 @@ namespace rocketride::error {
 
 namespace {
 inline void postProcess(const Error &ccode, Location location,
-                        Opt<Lvl> lvl = {}) noexcept {
+                        std::optional<Lvl> lvl = {}) noexcept {
     // Not an error; bail
     if (ccode == Ec::NoErr) return;
 

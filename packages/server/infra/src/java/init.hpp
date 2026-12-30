@@ -141,7 +141,7 @@ inline std::vector<Text> parseJvmEnvOptions(TextView value) {
             }
             ++i;
         }
-        tokens.push_back(_mv(token));
+        tokens.push_back(std::move(token));
     }
     return tokens;
 }

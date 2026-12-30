@@ -33,7 +33,7 @@ int g_gmatchCount = 0;
 // the mode, the mode may be invalid so a check post construction
 // is advised
 Glob::Glob(Text expression, uint32_t flags, bool caseAware) noexcept
-    : m_pattern(_mv(expression)), m_flags(flags), m_caseAware(caseAware) {
+    : m_pattern(std::move(expression)), m_flags(flags), m_caseAware(caseAware) {
     if (m_parseCcode = init(); m_parseCcode) {
         LOGT("Error parsing glob pattern: {}", m_parseCcode);
         m_mode = Mode::INVALID;
@@ -84,7 +84,7 @@ Glob::Rule Glob::loadExact(Cursor &cursor) const noexcept {
         cursor.advance();
     }
 
-    return Rule{Rule::Type::EXACT, _mv(exact)};
+    return Rule{Rule::Type::EXACT, std::move(exact)};
 }
 
 // Parses an any rule, which is ? or *, handles muliple stacked
@@ -123,7 +123,7 @@ done:
 // checking additional, non escaped characters to include them
 // in the count
 size_t Glob::countEscaped(TextView str,
-                          Opt<TextChr> additional) const noexcept {
+                          std::optional<TextChr> additional) const noexcept {
     bool escaped = false;
     size_t count = {};
 
@@ -189,10 +189,10 @@ done:
     if (cursor.valid()) cursor.advance();
 
     if (negation)
-        return Rule{Rule::Type::RANGE_NEGATE, _mv(characters), rangeStart,
+        return Rule{Rule::Type::RANGE_NEGATE, std::move(characters), rangeStart,
                     rangeEnd};
 
-    return Rule{Rule::Type::RANGE, _mv(characters), rangeStart, rangeEnd};
+    return Rule{Rule::Type::RANGE, std::move(characters), rangeStart, rangeEnd};
 }
 
 // Initializes the glob entry, this is called post construction,
@@ -225,11 +225,11 @@ Error Glob::init() noexcept {
 
         if (!rule) return {Ec::StringParse, _location, "Glob: ", rule.value};
 
-        globRules.emplace_back(_mv(rule));
+        globRules.emplace_back(std::move(rule));
     }
 
     // Stash the rules for processing the glob
-    m_rules = _mv(globRules);
+    m_rules = std::move(globRules);
 
     // Now set our mode based on some obvious states
     if (m_rules.size() == 2 && m_rules[1].type == Rule::Type::ANY_MANY &&

@@ -35,12 +35,12 @@ TEST_CASE("net::Tls") {
 
     auto logScope = test::enableTestLogging(Lvl::JobSearchBatch, Lvl::Tls);
 
-    _const InternetConnection::Type types[2] = {
+    static constexpr InternetConnection::Type types[2] = {
         InternetConnection::Type::Insecure,
         InternetConnection::Type::Secure,
     };
 
-    _const int maxAttempts{5};
+    static constexpr int maxAttempts{5};
 
     for (auto type : types) {
         bool success{false};
@@ -56,7 +56,7 @@ TEST_CASE("net::Tls") {
                 continue;
             }
 
-            _const TextView rawData{"GET " HOST_RESOURCE
+            static constexpr TextView rawData{"GET " HOST_RESOURCE
                                     " HTTP/1.1\r\nHost: " HOST_NAME
                                     "\r\nConnection: close\r\n\r\n"};
             *connection.write(memory::viewCast(rawData));

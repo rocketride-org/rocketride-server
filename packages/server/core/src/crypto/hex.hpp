@@ -27,17 +27,17 @@ namespace rocketride::crypto {
 
 // Lowercase hex digits, matching the literal used in pack_number.hpp so encoded
 // output stays byte-for-byte identical to the previous string::format path.
-_const char HexLower[] = "0123456789abcdef";
+inline constexpr char HexLower[] = "0123456789abcdef";
 
 // Reverse lookup: hex character -> nibble value, 0xFF for anything that is
 // not a hex digit. Case-insensitive (a-f and A-F) to match the previous _fsh.
-_const auto HexReverse = [] {
+inline constexpr auto HexReverse = [] {
     std::array<uint8_t, 256> table{};
     for (auto &entry : table) entry = 0xFF;
-    for (uint8_t i = 0; i < 10; ++i) table[_cast<size_t>('0') + i] = i;
+    for (uint8_t i = 0; i < 10; ++i) table[static_cast<size_t>('0') + i] = i;
     for (uint8_t i = 0; i < 6; ++i) {
-        table[_cast<size_t>('a') + i] = 10 + i;
-        table[_cast<size_t>('A') + i] = 10 + i;
+        table[static_cast<size_t>('a') + i] = 10 + i;
+        table[static_cast<size_t>('A') + i] = 10 + i;
     }
     return table;
 }();
@@ -53,8 +53,8 @@ inline Buffer hexDecode(TextView input) noexcept {
     Buffer result;
     result.resize(pairs);
     static_assert(sizeof(char) == sizeof(uint8_t));
-    auto buffer{_reCast<uint8_t *>(result.data())};
-    auto src{_reCast<const uint8_t *>(input.data())};
+    auto buffer{reinterpret_cast<uint8_t *>(result.data())};
+    auto src{reinterpret_cast<const uint8_t *>(input.data())};
 
     // Mirror the accumulate-and-break-on-invalid behavior of the previous _fsh
     // decode for a two-character field: an invalid high nibble yields 0, an
@@ -67,7 +67,7 @@ inline Buffer hexDecode(TextView input) noexcept {
         else if (lo == 0xFF)
             buffer[i] = hi;
         else
-            buffer[i] = _cast<uint8_t>((hi << 4) | lo);
+            buffer[i] = static_cast<uint8_t>((hi << 4) | lo);
     }
     return result;
 }
@@ -77,7 +77,7 @@ inline Text hexEncode(InputData input) noexcept {
     if (!input) return {};
 
     auto bytes{input.byteSize()};
-    auto ptr{_reCast<const uint8_t *>(input.data())};
+    auto ptr{reinterpret_cast<const uint8_t *>(input.data())};
 
     Text result;
     result.reserve(bytes * 2);

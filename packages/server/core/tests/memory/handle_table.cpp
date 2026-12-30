@@ -42,7 +42,7 @@ struct MyAwesomeClass {
     int val1 = 0;
     int val2 = 1234;
     Text name = "Stuff";
-    Ref<int> destructCount;
+    std::reference_wrapper<int> destructCount;
 };
 
 using TestTable = HandleTable<MyAwesomeClass>;
@@ -175,7 +175,7 @@ TEST_CASE("memory::HandleTable") {
         tasks << async::work::submit(_location, "Get/put loop 2", getPutLoop);
         tasks << async::work::submit(_location, "Get/put loop 3", getPutLoop);
         tasks << async::work::submit(_location, "Get/put loop 4",
-                                     _mv(getPutLoop));
+                                     std::move(getPutLoop));
 
         // Let them churn a bit
         async::sleep(.5s);

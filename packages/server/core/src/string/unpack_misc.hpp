@@ -37,7 +37,7 @@ inline Error unpackSystemStamp(time::SystemStamp &stamp,
             time::parseDateTime(buf.toString(), time::ISO_8601_DATE_TIME_FMT);
         if (!res) res = time::parseDateTime(buf.toString(), time::DEF_FMT);
         if (!res) return ccode;
-        stamp = _mv(*res);
+        stamp = std::move(*res);
         return {};
     }
 
@@ -49,7 +49,7 @@ template <typename T, typename B>
 inline Error unpackOptional(T &arg, const FormatOptions &opts,
                             B &buf) noexcept {
     if (buf.empty()) {
-        arg = NullOpt;
+        arg = std::nullopt;
         return {};
     }
 

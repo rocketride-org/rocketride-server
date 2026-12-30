@@ -28,12 +28,12 @@ namespace rocketride::string {
 TEST_CASE("string::fromString") {
     SECTION("Opt") {
         REQUIRE(_fs<int>("4") == 4);
-        REQUIRE(_fs<Opt<int>>("4") == 4);
-        REQUIRE(_fs<Opt<int>>("") == NullOpt);
+        REQUIRE(_fs<std::optional<int>>("4") == 4);
+        REQUIRE(_fs<std::optional<int>>("") == std::nullopt);
 
-        REQUIRE(_fs<Count>("{max}") == MaxValue<Count::ValueType>);
-        REQUIRE(_fs<Opt<Count>>("{max}") == MaxValue<Count::ValueType>);
-        REQUIRE(_fs<Opt<Count>>("") == NullOpt);
+        REQUIRE(_fs<Count>("{max}") == std::numeric_limits<Count::ValueType>::max());
+        REQUIRE(_fs<std::optional<Count>>("{max}") == std::numeric_limits<Count::ValueType>::max());
+        REQUIRE(_fs<std::optional<Count>>("") == std::nullopt);
     }
 
     SECTION("Hex") {

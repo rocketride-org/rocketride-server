@@ -70,7 +70,7 @@ Error IFilterInstance::ioControl(IOCTRL *pCommand) noexcept {
                              "The hash has not yet been finalized");
 
             // This is for us, return the hash
-            auto ioctrlHash = _cast<IOCTRL_HASH *>(pCommand);
+            auto ioctrlHash = static_cast<IOCTRL_HASH *>(pCommand);
             ioctrlHash->m_hash = _ts(m_hash);
             return {};
         }
@@ -94,7 +94,7 @@ Error IFilterInstance::isEqualTagHash(const TAG_HASH *pTag) noexcept {
     if (!m_isFinalized)
         return APERR(Ec::InvalidCommand, "The hash has not yet been finalized");
 
-    bool same = std::memcmp(pTag->data.data, _cast<uint8_t *>(m_hash),
+    bool same = std::memcmp(pTag->data.data, static_cast<uint8_t *>(m_hash),
                             m_hash.DigestLen) == 0;
     if (!same) return APERR(Ec::Bug, "Hash is different to the provided one.");
     return {};
@@ -117,9 +117,9 @@ Error IFilterInstance::writeHashTag() noexcept {
     // Build the hash tag
     auto pHashTag = TAG_HASH::build(pTagBuffer);
 
-    std::memcpy(pHashTag->data.data, _cast<uint8_t *>(m_hash),
+    std::memcpy(pHashTag->data.data, static_cast<uint8_t *>(m_hash),
                 m_hash.DigestLen);
-    pHashTag->setHashSize(_cast<Dword>(m_hash.DigestLen));
+    pHashTag->setHashSize(static_cast<Dword>(m_hash.DigestLen));
     if (auto ccode = Parent::writeTag(pHashTag)) return ccode;
     return {};
 }
@@ -162,7 +162,7 @@ Error IFilterInstance::writeTag(const TAG *pTag) noexcept {
             // it down again since we will write what we computed
             // out during the close method, which would result in
             // a double hash tag being written
-            return isEqualTagHash(_cast<const TAG_HASH *>(pTag));
+            return isEqualTagHash(static_cast<const TAG_HASH *>(pTag));
         }
 
         case TAG_OBJECT_END::ID: {

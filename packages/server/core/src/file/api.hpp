@@ -140,7 +140,7 @@ inline ErrorOr<string::Str<ChrT, TraitsT, AllocT>> fetchString(
     string::Str<ChrT, TraitsT, AllocT> str(allocator);
     str.resize(length);
     auto sizeRead = stream.read(
-        {_reCast<uint8_t *>(_constCast<ChrT *>(str.c_str())), length});
+        {reinterpret_cast<uint8_t *>(const_cast<ChrT *>(str.c_str())), length});
     if (sizeRead.check()) return sizeRead.ccode();
 
     // Check for truncated characters
@@ -167,7 +167,7 @@ template <typename ChrT, typename TraitsT, typename AllocT>
 inline ErrorOr<string::Str<ChrT, TraitsT, AllocT>> fetchStringEx(
     const Path &path, size_t defaultReadSize,
     const AllocT &allocator) noexcept {
-    Opt<FileStream> stream{std::in_place_t{}};
+    std::optional<FileStream> stream{std::in_place_t{}};
     if (auto ccode = stream->open(path, Mode::READ)) return ccode;
 
     auto fileLength = stream->size();
@@ -184,8 +184,8 @@ inline ErrorOr<string::Str<ChrT, TraitsT, AllocT>> fetchStringEx(
         return fetchString<ChrT, TraitsT, AllocT>(*stream, *fileLength,
                                                   allocator);
 
-    _const size_t bounded = 1_gb;
-    _forever() {
+    static constexpr size_t bounded = 1_gb;
+    while (true) {
         auto result = fetchString<ChrT, TraitsT, AllocT>(
             *stream, defaultReadSize * sizeof(ChrT), allocator);
         if (result.check()) return result.ccode();
@@ -223,7 +223,7 @@ inline ErrorOr<size_t> fetch(
 
 // Copies a file from a source path (complete) to a target dir
 inline Error copy(const Path &src, const Path &dst) noexcept {
-    ErrorCode ec;
+    std::error_code ec;
     if (isFile(src)) {
         if (auto ccode = mkdir(dst.parent())) return ccode;
     }
@@ -234,7 +234,7 @@ inline Error copy(const Path &src, const Path &dst) noexcept {
 
 // Renames a file
 inline Error rename(const Path &src, const Path &dst) noexcept {
-    ErrorCode ec;
+    std::error_code ec;
     if (isFile(src)) {
         if (auto ccode = mkdir(dst.parent())) return ccode;
     }
@@ -288,7 +288,7 @@ inline Error mkdir(const Path &path) noexcept {
         return {};
     }
 #endif  // ROCKETRIDE_PLAT_UNX
-    ErrorCode ec;
+    std::error_code ec;
     std::filesystem::create_directories(path, ec);
     if (ec) return APERR(ec, "mkdir", path);
     return {};

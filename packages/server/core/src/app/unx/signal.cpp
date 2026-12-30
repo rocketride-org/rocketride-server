@@ -63,7 +63,7 @@ std::atomic<bool> g_fatalInProgress{false};
 std::optional<async::Thread> g_listener;
 
 // List of signals to intercept not including every single one of them
-_const std::array SigList = {
+constexpr std::array SigList = {
     // Termination request signal
     SIGTERM,
 

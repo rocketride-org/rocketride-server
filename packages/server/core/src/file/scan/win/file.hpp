@@ -35,7 +35,7 @@ struct File final {
     using StrType = typename PathType::StrType;
     using ViewType = typename PathType::ViewType;
 
-    _const auto LogLevel = LevelT;
+    static constexpr auto LogLevel = LevelT;
 
     // Open a find operation
     Error open(const PathType &path, bool dirOnly = false) noexcept {
@@ -63,7 +63,7 @@ struct File final {
     // Reads another entry from an open find file handle
     Error read(StrType &name, EntryType &entry) noexcept {
         if (!m_hFind) return APERRT(Ec::InvalidState, "File scanner not open");
-        while (_exch(m_first, false) ||
+        while (std::exchange(m_first, false) ||
                ::FindNextFileW(m_hFind.get(), &m_entry)) {
             if (m_dirOnly &&
                 !(m_entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))

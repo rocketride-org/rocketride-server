@@ -49,16 +49,16 @@ Error executeTaskManifestFile(const file::Path &path) noexcept;
 namespace {
 
 /// A token no log line may ever show
-_const TextView Sentinel = "SENTINEL-TOKEN-5f3a"_tv;
+inline constexpr TextView Sentinel = "SENTINEL-TOKEN-5f3a"_tv;
 
 /// An owner's env value (it can carry a key) no log line may ever show
-_const TextView EnvSentinel = "SENTINEL-ENV-VALUE-8c1d"_tv;
+inline constexpr TextView EnvSentinel = "SENTINEL-ENV-VALUE-8c1d"_tv;
 
 /// A secret stored in a COMPONENT'S CONFIG, which no log line and no monitor
 /// message may show. It has its own sentinel because the engine no longer
 /// seals such a value: where these lines once carried an opaque token, they
 /// would now carry the credential itself
-_const TextView ConfigSentinel = "SENTINEL-CONFIG-VALUE-3b7e"_tv;
+inline constexpr TextView ConfigSentinel = "SENTINEL-CONFIG-VALUE-3b7e"_tv;
 
 /// A monitor that records every info() payload. The engine PRINTS its info on
 /// stdout (App::info writes a >INF line), which is why what reaches it
@@ -83,8 +83,8 @@ public:
 };
 
 /// A full control id, and its label part
-_const TextView Control = "=control/0123456789abcdef0123456789abcdef"_tv;
-_const TextView Hex = "0123456789abcdef0123456789abcdef"_tv;
+inline constexpr TextView Control = "=control/0123456789abcdef0123456789abcdef"_tv;
+inline constexpr TextView Hex = "0123456789abcdef0123456789abcdef"_tv;
 
 json::Value parse(TextView text) {
     auto value = json::parse(text);
@@ -294,10 +294,10 @@ TEST_CASE("egress: no log line carries the token") {
             rocketride::monitor::Monitor::FactoryArgs{"TestConsole"});
         rocketride::Ptr<rocketride::monitor::Monitor> mine(
             capture, [](rocketride::monitor::Monitor *p) { delete p; });
-        auto saved = _mv(::rocketride::config::monitor());
-        ::rocketride::config::monitor() = _mv(mine);
+        auto saved = std::move(::rocketride::config::monitor());
+        ::rocketride::config::monitor() = std::move(mine);
         util::Guard restore{[] {}, [&] {
-                                ::rocketride::config::monitor() = _mv(saved);
+                                ::rocketride::config::monitor() = std::move(saved);
                             }};
 
         auto path = test::testPath() / "egress-component-secret.json";
@@ -344,10 +344,10 @@ TEST_CASE("egress: no log line carries the token") {
             rocketride::monitor::Monitor::FactoryArgs{"TestConsole"});
         rocketride::Ptr<rocketride::monitor::Monitor> mine(
             capture, [](rocketride::monitor::Monitor *p) { delete p; });
-        auto saved = _mv(::rocketride::config::monitor());
-        ::rocketride::config::monitor() = _mv(mine);
+        auto saved = std::move(::rocketride::config::monitor());
+        ::rocketride::config::monitor() = std::move(mine);
         util::Guard restore{[] {}, [&] {
-                                ::rocketride::config::monitor() = _mv(saved);
+                                ::rocketride::config::monitor() = std::move(saved);
                             }};
 
         const auto folder = test::testPath() / "egress-configure-service";
@@ -594,9 +594,9 @@ TEST_CASE("egress: which roots a connection's CA is trusted beside") {
         const auto decoy = (folder / "decoy.pem").gen();
         const auto was = [](const char *name) {
             const auto *value = std::getenv(name);
-            return value ? Opt<Text>{Text{value}} : Opt<Text>{};
+            return value ? std::optional<Text>{Text{value}} : std::optional<Text>{};
         };
-        const auto saved = std::vector<std::pair<Text, Opt<Text>>>{
+        const auto saved = std::vector<std::pair<Text, std::optional<Text>>>{
             {"SSL_CERT_FILE", was("SSL_CERT_FILE")},
             {"CURL_CA_BUNDLE", was("CURL_CA_BUNDLE")}};
         //  ... and one that was UNSET is put back unset, which an empty

@@ -37,7 +37,7 @@ Error DecryptCtx::update(size_t inlen, const uint8_t *in, size_t *outlen,
 
     if (!EVP_DecryptUpdate(m_ctx, out, &_outlen, in, _nc<int>(inlen)))
         return APERRT(Ec::Cipher, "Unable to update decryption", lastError());
-    *outlen = _cast<size_t>(_outlen);
+    *outlen = static_cast<size_t>(_outlen);
     return {};
 }
 
@@ -45,7 +45,7 @@ Error DecryptCtx::finalize(size_t *outlen, uint8_t *out) noexcept {
     auto _outlen = _nc<int>(*outlen);
     if (!EVP_DecryptFinal_ex(m_ctx, out, &_outlen))
         return APERRT(Ec::Cipher, "Unable to finalize decryption", lastError());
-    *outlen = _cast<size_t>(_outlen);
+    *outlen = static_cast<size_t>(_outlen);
     return {};
 }
 

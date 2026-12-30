@@ -791,9 +791,9 @@ public:
             // Save it: in range it replaces, at size() it appends, and
             // either way the array stays dense
             if (index == now)
-                m_pjson->append(_mv(item));
+                m_pjson->append(std::move(item));
             else
-                (*m_pjson)[index] = _mv(item);
+                (*m_pjson)[index] = std::move(item);
 
             // AND IT RETURNS. This fell through to the throw below, so
             // every assignment by index wrote its value and then raised
@@ -869,7 +869,7 @@ public:
         refuseIfSnapshot();
         // Create a value
         auto item = json::Value(json::objectValue);
-        m_pjson->operator=(_mv(item));
+        m_pjson->operator=(std::move(item));
     }
 
     //-------------------------------------------------------------
@@ -926,17 +926,17 @@ public:
 
         // Move items up to the insertion index
         for (unsigned i = 0; i < insertIndex; ++i)
-            newArray.append(_mv((*m_pjson)[i]));
+            newArray.append(std::move((*m_pjson)[i]));
 
         // Add the new item
-        newArray.append(_mv(item));
+        newArray.append(std::move(item));
 
         // Copy the remaining items
         for (unsigned i = insertIndex; i < m_pjson->size(); ++i)
-            newArray.append(_mv((*m_pjson)[i]));
+            newArray.append(std::move((*m_pjson)[i]));
 
         // Replace the old array
-        m_pjson->operator=(_mv(newArray));
+        m_pjson->operator=(std::move(newArray));
         return;
     }
 
@@ -984,7 +984,7 @@ public:
         }
 
         // Replace the old array
-        m_pjson->operator=(_mv(newArray));
+        m_pjson->operator=(std::move(newArray));
         return;
     }
 

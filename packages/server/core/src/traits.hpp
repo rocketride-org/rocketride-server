@@ -515,18 +515,18 @@ template <typename T>
 struct ContainerTraits {
     using ValueType = IdentifyValueType<T>;
 
-    _const auto IsConst = std::is_const<T>::value;
-    _const auto IsValueTypeConst = std::is_const<ValueType>::value;
-    _const auto IsValueTypeIntegral = std::is_integral_v<ValueType>;
+    static constexpr auto IsConst = std::is_const<T>::value;
+    static constexpr auto IsValueTypeConst = std::is_const<ValueType>::value;
+    static constexpr auto IsValueTypeIntegral = std::is_integral_v<ValueType>;
 
-    _const auto IsSequence = traits::IsSequenceContainerV<T>;
-    _const auto IsAssociative = traits::IsAssociativeContainerV<T>;
+    static constexpr auto IsSequence = traits::IsSequenceContainerV<T>;
+    static constexpr auto IsAssociative = traits::IsAssociativeContainerV<T>;
 
-    _const auto HasResize =
+    static constexpr auto HasResize =
         traits::IsDetectedExact<void, traits::DetectResizeMethod, T>{};
-    _const auto HasSize =
+    static constexpr auto HasSize =
         traits::IsDetectedExact<size_t, traits::DetectSizeMethod, T>{};
-    _const auto HasReserve =
+    static constexpr auto HasReserve =
         traits::IsDetectedExact<void, traits::DetectReserveMethod, T>{};
 };
 
@@ -558,7 +558,7 @@ using DetectOutputIterator =
     decltype(std::iterator_traits<T>::iterator_category());
 
 template <typename T>
-_const auto IsOutputIteratorV =
+inline constexpr auto IsOutputIteratorV =
     traits::IsDetectedExact<std::output_iterator_tag, DetectOutputIterator,
                             T>{};
 
@@ -567,7 +567,7 @@ using IfOutputIterator = std::enable_if_t<IsOutputIteratorV<T>>;
 
 // IsCopyable
 template <typename T>
-_const auto IsCopyableV =
+inline constexpr auto IsCopyableV =
     std::is_copy_constructible_v<T> || std::is_copy_assignable_v<T>;
 
 }  // namespace rocketride::traits

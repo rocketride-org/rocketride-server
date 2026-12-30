@@ -46,7 +46,7 @@ TEST_CASE("Error") {
         auto ccode = APERR(Ec::NotFound);
         auto ccode_loc = ccode.location();
         REQUIRE(ccode_loc);
-        auto ccode2 = _mv(ccode);
+        auto ccode2 = std::move(ccode);
         auto ccode2_loc = ccode2.location();
         REQUIRE(ccode2_loc);
         REQUIRE(ccode_loc == ccode2_loc);

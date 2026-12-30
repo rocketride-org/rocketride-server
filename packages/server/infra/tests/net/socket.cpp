@@ -49,10 +49,10 @@ namespace sockettest {
 
 #if ROCKETRIDE_PLAT_WIN
 using RawSocket = SOCKET;
-_const RawSocket BadSocket = INVALID_SOCKET;
-_const int ErrAddrInUse = WSAEADDRINUSE;
-_const int ErrConnRefused = WSAECONNREFUSED;
-_const int ErrTimedOut = WSAETIMEDOUT;
+inline constexpr RawSocket BadSocket = INVALID_SOCKET;
+inline constexpr int ErrAddrInUse = WSAEADDRINUSE;
+inline constexpr int ErrConnRefused = WSAECONNREFUSED;
+inline constexpr int ErrTimedOut = WSAETIMEDOUT;
 
 inline void closeRaw(RawSocket s) noexcept { ::closesocket(s); }
 
@@ -65,10 +65,10 @@ inline int pollAccept(RawSocket s, int ms) noexcept {
 }
 #else
 using RawSocket = int;
-_const RawSocket BadSocket = -1;
-_const int ErrAddrInUse = EADDRINUSE;
-_const int ErrConnRefused = ECONNREFUSED;
-_const int ErrTimedOut = ETIMEDOUT;
+inline constexpr RawSocket BadSocket = -1;
+inline constexpr int ErrAddrInUse = EADDRINUSE;
+inline constexpr int ErrConnRefused = ECONNREFUSED;
+inline constexpr int ErrTimedOut = ETIMEDOUT;
 
 inline void closeRaw(RawSocket s) noexcept { ::close(s); }
 

@@ -40,7 +40,7 @@ inline bool sleepCheck(time::Duration wait, bool global) noexcept {
 
     auto start = time::now();
     time::Duration totalWaited;
-    _forever() {
+    while (true) {
         if (totalWaited >= wait) return false;
 
         // Sleep from the first step, never yield-spin: callers poll in a
@@ -57,7 +57,7 @@ inline bool sleepCheck(time::Duration wait, bool global) noexcept {
 
         if (cancelled(global)) return true;
 
-        totalWaited += time::now() - _exch(start, time::now());
+        totalWaited += time::now() - std::exchange(start, time::now());
     }
 }
 
@@ -68,7 +68,7 @@ inline Error sleepCheck(Location location, time::Duration wait,
 
     auto start = time::now();
     time::Duration totalWaited;
-    _forever() {
+    while (true) {
         if (totalWaited >= wait) return {};
 
         // Same ladder as above, with no yield spin.
@@ -83,7 +83,7 @@ inline Error sleepCheck(Location location, time::Duration wait,
 
         if (auto ccode = cancelled(location, global)) return ccode;
 
-        totalWaited += time::now() - _exch(start, time::now());
+        totalWaited += time::now() - std::exchange(start, time::now());
     }
 
     return {};

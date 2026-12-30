@@ -43,7 +43,7 @@ struct Listener : Catch::EventListenerBase {
 
     void testRunStarting(Catch::TestRunInfo const& info) override {
         auto guard = lock();
-        m_run = _mv((std::string)info.name);
+        m_run = std::move((std::string)info.name);
         updatePrefix();
     }
 
@@ -66,7 +66,7 @@ struct Listener : Catch::EventListenerBase {
     }
 
     static auto currentPrefix() noexcept {
-        return makePair(lock(), TextView{m_prefix});
+        return std::make_pair(lock(), TextView{m_prefix});
     }
 
 private:
@@ -77,8 +77,8 @@ private:
         if (m_section && m_section != m_case) m_prefix += "(" + m_section + ")";
     }
 
-    _inline Text m_prefix, m_run, m_section, m_case;
-    _inline async::MutexLock m_lock;
+    static inline Text m_prefix, m_run, m_section, m_case;
+    static inline async::MutexLock m_lock;
 };
 
 CATCH_REGISTER_LISTENER(Listener)
@@ -103,7 +103,7 @@ Error TestMain() noexcept {
         // system temp dir, is shared with every other process on the machine
         // that writes or cleans up crash dumps.
         if (auto dumpDir = plat::env("RR_CRASH_DUMP_DIR"))
-            dev::crashDumpLocation(_cast<file::Path>(dumpDir));
+            dev::crashDumpLocation(static_cast<file::Path>(dumpDir));
         plat::minidumpRegister();
 
         auto crash = [] {
@@ -182,7 +182,7 @@ Error TestMain() noexcept {
         // 		"--abort"	// Treat any assertion failure as a test failure
         // 	};
         // 	if (auto retCode =
-        // session.applyCommandLine(_cast<int>(catch2Options.size()),
+        // session.applyCommandLine(static_cast<int>(catch2Options.size()),
         // &catch2Options.front())) 		return APERRL(Test, Ec::InvalidParam, "Error
         // in Catch2 configuration", retCode);
         // }

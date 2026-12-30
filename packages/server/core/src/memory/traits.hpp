@@ -56,7 +56,7 @@ using DetectValidateMethod = decltype(std::declval<ArgType &>().__validate());
 
 // Self validating method for post fromData hook
 template <typename T>
-_const auto HasValidateV =
+inline constexpr auto HasValidateV =
     traits::IsDetectedExact<Error, traits::DetectValidateMethod, T>{} ||
     traits::IsDetectedExact<void, traits::DetectValidateMethod, T>{};
 

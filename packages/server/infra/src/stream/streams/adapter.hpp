@@ -27,10 +27,10 @@ namespace rocketride::memory::adapter {
 // Specialize the io adapter to write out to a stream with
 // ap libs toBinary/fromBinary hooks
 template <>
-class Output<StreamPtr, AlwaysT> {
+class Output<StreamPtr> {
 public:
-    Output(StreamPtr stream, Opt<file::Path> path = {}) noexcept
-        : m_stream(_mv(stream)), m_path(_mv(path)) {}
+    Output(StreamPtr stream, std::optional<file::Path> path = {}) noexcept
+        : m_stream(std::move(stream)), m_path(std::move(path)) {}
 
     Size_t offset() const noexcept { return m_offset; }
 
@@ -58,15 +58,15 @@ public:
 
 private:
     StreamPtr m_stream;
-    Opt<file::Path> m_path;
+    std::optional<file::Path> m_path;
     size_t m_offset{};
 };
 
 template <>
-class Input<StreamPtr, AlwaysT> {
+class Input<StreamPtr> {
 public:
-    Input(StreamPtr stream, Opt<file::Path> path = {}) noexcept
-        : m_stream(_mv(stream)), m_path(_mv(path)) {}
+    Input(StreamPtr stream, std::optional<file::Path> path = {}) noexcept
+        : m_stream(std::move(stream)), m_path(std::move(path)) {}
 
     Size_t offset() const noexcept { return m_offset; }
 
@@ -76,7 +76,7 @@ public:
         APERR_THROW(Ec::NotSupported, "Cannot reposition stream input adapter");
     }
 
-    size_t read(OutputData data, Opt<size_t> min = {}) const noexcept(false) {
+    size_t read(OutputData data, std::optional<size_t> min = {}) const noexcept(false) {
         const auto length = m_stream->read(data);
         if (length < min.value_or(length))
             APERR_THROW(Ec::Read, "Read", length, "required", min);
@@ -97,13 +97,13 @@ public:
 
 private:
     StreamPtr m_stream;
-    Opt<file::Path> m_path;
+    std::optional<file::Path> m_path;
     mutable size_t m_offset{};
 };
 
 }  // namespace rocketride::memory::adapter
 
 namespace rocketride::stream {
-using InputStream = memory::adapter::Input<StreamPtr, AlwaysT>;
-using OutputStream = memory::adapter::Output<StreamPtr, AlwaysT>;
+using InputStream = memory::adapter::Input<StreamPtr>;
+using OutputStream = memory::adapter::Output<StreamPtr>;
 }  // namespace rocketride::stream

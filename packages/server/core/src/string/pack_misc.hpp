@@ -178,7 +178,7 @@ inline Error pack(const T &arg, const FormatOptions &opts, B &buff,
     } else if constexpr (std::is_convertible_v<T, const std::exception &>) {
         return packStdException(arg, opts, buff);
     } else if constexpr (traits::IsSameTypeV<async::SystemTid, T>) {
-        return pack(_reCast<uintptr_t>(arg), opts, buff, PackTag::Number{});
+        return pack(reinterpret_cast<uintptr_t>(arg), opts, buff, PackTag::Number{});
     } else if constexpr (traits::IsOptionalV<T>) {
         return packOptional(arg, opts, buff);
     } else if constexpr (std::is_null_pointer_v<T>) {
@@ -188,15 +188,15 @@ inline Error pack(const T &arg, const FormatOptions &opts, B &buff,
         return {};
     } else if constexpr (traits::IsSameTypeV<T, std::error_code>) {
         buff << arg.category().name() << ":"
-             << string::toHex(_cast<uint32_t>(arg.value()));
+             << string::toHex(static_cast<uint32_t>(arg.value()));
         return {};
     } else if constexpr (traits::IsSameTypeV<T, time::SystemStamp>) {
         buff << time::formatDateTime(arg);
         return {};
-    } else if constexpr (traits::IsSameTypeV<T, InitList<TextView>>) {
+    } else if constexpr (traits::IsSameTypeV<T, std::initializer_list<TextView>>) {
         bool delim = false;
         for (auto &entry : arg) {
-            if (_exch(delim, true) && opts.delimiter())
+            if (std::exchange(delim, true) && opts.delimiter())
                 buff << opts.delimiter();
             buff << entry;
         }

@@ -118,7 +118,7 @@ public:
     ///	@details
     ///		The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Lvl::Python;
+    static constexpr auto LogLevel = Lvl::Python;
 
     //-----------------------------------------------------------------
     // Constructor/destructor
@@ -182,13 +182,13 @@ private:
 ///		1, 15 minutes), unless the server released its key first. The
 ///		next open rebuilds it from its config
 //-------------------------------------------------------------------------
-_const int CONST_IGLOBAL_IDLE_SECONDS = 900;
+inline constexpr int CONST_IGLOBAL_IDLE_SECONDS = 900;
 
 //-------------------------------------------------------------------------
 /// @details
 ///		How often the engine-wide sweep runs over every node's controls
 //-------------------------------------------------------------------------
-_const int CONST_IGLOBAL_SWEEP_SECONDS = 60;
+inline constexpr int CONST_IGLOBAL_SWEEP_SECONDS = 60;
 
 //-------------------------------------------------------------------------
 /// @details
@@ -241,7 +241,7 @@ _const int CONST_IGLOBAL_STOP_SECONDS = 2;
 ///
 ///		It is a bound on runaway growth, not an invariant
 //-------------------------------------------------------------------------
-_const size_t CONST_IGLOBAL_MAX_CALLER_SLOTS = 256;
+inline constexpr size_t CONST_IGLOBAL_MAX_CALLER_SLOTS = 256;
 
 //-------------------------------------------------------------------------
 /// @details
@@ -411,7 +411,7 @@ public:
     ///	@details
     ///		The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Lvl::Python;
+    static constexpr auto LogLevel = Lvl::Python;
 
     //-----------------------------------------------------------------
     ///	@details
@@ -627,7 +627,7 @@ private:
     void capCallerSlots(const SlotKey &wanted) noexcept;
     static void forEachGlobal(
         const std::function<void(IPythonGlobalBase &)> &visit) noexcept;
-    Opt<size_t> stackIndex() noexcept;
+    std::optional<size_t> stackIndex() noexcept;
     Text componentName() noexcept;
     GlobalContext makeContext(const Text &controlId,
                               const json::Value &connConfig);
@@ -702,7 +702,7 @@ private:
     ///		pipeline did not declare): such a node runs on its own
     ///		connConfig and never takes another component's by position
     //-------------------------------------------------------------
-    Opt<size_t> m_stackIndex;
+    std::optional<size_t> m_stackIndex;
 
     //-------------------------------------------------------------
     /// @details
@@ -750,7 +750,7 @@ private:
     //-------------------------------------------------------------
     static int s_sweepsInside;
     static std::condition_variable s_sweepEnded;
-    static Opt<async::Thread> s_sweeper;
+    static std::optional<async::Thread> s_sweeper;
 
     //-------------------------------------------------------------
     /// @details
@@ -776,7 +776,7 @@ public:
     ///	@details
     ///		The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Lvl::Python;
+    static constexpr auto LogLevel = Lvl::Python;
 
     //-----------------------------------------------------------------
     // Constructor/destructor

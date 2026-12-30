@@ -59,13 +59,13 @@ Error TikaInstance::extractTextFromPath(const file::Path &path, long flags,
     // Define this so we catch exceptions and can set breakpoints
     const auto _extract = localfcn()->Error {
         // Setup
-        auto userData = _reCast<jlong>(&ctx);
+        auto userData = reinterpret_cast<jlong>(&ctx);
         auto javaPath = methods.m_jni.createString(path.plat(false));
 
         // Call it
         if (!methods.m_jni.invokeStaticMethod<jboolean>(
                 methods.m_class, methods.m_extractTextFromPathMethodId,
-                javaPath, _cast<jlong>(flags), userData))
+                javaPath, static_cast<jlong>(flags), userData))
             return APERR(Ec::Failed, "Failed to parse");
         return {};
     };
@@ -116,7 +116,7 @@ Error TikaInstance::extractTextFromBuffer(const file::Path &path,
         auto javaStream = TikaStream(buffer, methods.m_jni);
 
         // Setup: the declared content type goes as a string, empty for none
-        auto userData = _reCast<jlong>(&ctx);
+        auto userData = reinterpret_cast<jlong>(&ctx);
         auto javaPath = methods.m_jni.createString(path.plat(false));
         auto javaContentType = methods.m_jni.createString(contentType);
 
@@ -126,7 +126,7 @@ Error TikaInstance::extractTextFromBuffer(const file::Path &path,
         if (!methods.m_jni.invokeStaticMethod<jboolean>(
                 methods.m_class, methods.m_extractTextFromStreamMethodId,
                 javaStream.stream(), javaPath, javaContentType,
-                _cast<jlong>(size), _cast<jlong>(flags), userData))
+                static_cast<jlong>(size), static_cast<jlong>(flags), userData))
             return APERR(Ec::Failed, "Failed to parse");
         LOG(Parse, "extractTextFromStream", path.fileName(), size, "done");
         return {};

@@ -115,7 +115,7 @@ public:
     ///	@details
     ///		The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = LvlT;
+    static constexpr auto LogLevel = LvlT;
 
     //-----------------------------------------------------------------
     /// @details
@@ -304,7 +304,7 @@ private:
     /// @details
     ///		Current header we loaded from the request stream
     //-----------------------------------------------------------------
-    Opt<PipeTaskHeader> m_header;
+    std::optional<PipeTaskHeader> m_header;
 
     //-----------------------------------------------------------------
     /// @details

@@ -47,7 +47,7 @@ Error IBaseSysInstance<LvlT>::checkChanged(Entry &object) noexcept {
     auto statOr = file::stat(osPath, true);
     if (!statOr) return statOr.ccode();
 
-    auto stat = _mv(*statOr);
+    auto stat = std::move(*statOr);
 
     // Defaut to no change
     object.changed(false);

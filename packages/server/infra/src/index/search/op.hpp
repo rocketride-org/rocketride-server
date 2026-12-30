@@ -108,7 +108,7 @@ inline constexpr size_t getOperandCount(OpCode opCode) noexcept {
 
 APUTIL_DEFINE_ENUM_ITER(OpCode)
 
-_const Array<iTextView, EnumIndex(OpCode::_end)> OpCodeNames{
+inline constexpr std::array<iTextView, EnumIndex(OpCode::_end)> OpCodeNames{
     iTextView{},        "engine.in"_tv,   "engine.near"_tv, "engine.any"_tv,
     "engine.phrase"_tv, "engine.glob"_tv, "engine.like"_tv, "engine.regexp"_tv,
     "engine.load"_tv,   "engine.and"_tv,  "engine.or"_tv,   "engine.not"_tv,

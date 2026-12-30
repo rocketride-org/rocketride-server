@@ -39,13 +39,13 @@ class IFilterInstance;
 /// @details
 ///		Declare our factory info
 //-------------------------------------------------------------------------
-_const auto Type = "pipe"_itv;
+inline constexpr auto Type = "pipe"_itv;
 
 //-------------------------------------------------------------------------
 ///	@details
 ///		The trace flag for this filter
 //-------------------------------------------------------------------------
-_const auto Level = Lvl::ServicePipe;
+inline constexpr auto Level = Lvl::ServicePipe;
 
 //-------------------------------------------------------------------------
 /// @details
@@ -87,13 +87,13 @@ public:
     ///	@details
     ///		The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Level;
+    static constexpr auto LogLevel = Level;
 
     //-----------------------------------------------------------------
     /// @details
     ///		Declare our factory info
     //-----------------------------------------------------------------
-    _const auto Factory = Factory::makeFactory<IFilterGlobal, Parent>(Type);
+    static constexpr auto Factory = Factory::makeFactory<IFilterGlobal, Parent>(Type);
 
     //-----------------------------------------------------------------
     // Constructor/destructor
@@ -169,13 +169,13 @@ public:
     ///	@details
     ///		The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Level;
+    static constexpr auto LogLevel = Level;
 
     //-----------------------------------------------------------------
     /// @details
     ///		Declare our factory info
     //-----------------------------------------------------------------
-    _const auto Factory = Factory::makeFactory<IFilterInstance, Parent>(Type);
+    static constexpr auto Factory = Factory::makeFactory<IFilterInstance, Parent>(Type);
 
     //-----------------------------------------------------------------
     // Constructor/destructor
@@ -192,7 +192,7 @@ public:
     //-----------------------------------------------------------------
     ///		Our global data
     //-----------------------------------------------------------------
-    SharedPtr<IFilterGlobal> global;
+    std::shared_ptr<IFilterGlobal> global;
 
     //-----------------------------------------------------------------
     // Binding identity - set by IServiceEndpoint::getPipe() each time
@@ -390,9 +390,9 @@ public:
     ///		the child to engine-level work instead of its parent's request
     //-----------------------------------------------------------------
     void adoptCaller(py::object value, CallerKey key, Text binding) {
-        m_caller = _mv(value);
-        m_callerKey = _mv(key);
-        setBinding(_mv(binding));
+        m_caller = std::move(value);
+        m_callerKey = std::move(key);
+        setBinding(std::move(binding));
     }
 
     //-----------------------------------------------------------------
@@ -432,7 +432,7 @@ public:
         std::atomic_store_explicit(
             &m_binding,
             binding.empty() ? std::shared_ptr<const Text>{}
-                            : std::make_shared<const Text>(_mv(binding)),
+                            : std::make_shared<const Text>(std::move(binding)),
             std::memory_order_release);
     }
 
@@ -509,9 +509,9 @@ public:
         }
         if (id && py::isinstance<py::str>(id))
             binding = id.cast<std::string>();
-        m_caller = value.is_none() ? py::object{} : _mv(value);
-        m_callerKey = _mv(captured);
-        setBinding(_mv(binding));
+        m_caller = value.is_none() ? py::object{} : std::move(value);
+        m_callerKey = std::move(captured);
+        setBinding(std::move(binding));
     }
 
     //-----------------------------------------------------------------
@@ -644,13 +644,13 @@ public:
 ///		Maximum nesting of Binder::callMethods on one pipe before the
 ///		call fails with Ec::Recursion
 //-------------------------------------------------------------------------
-_const int CONST_MAX_BIND_DEPTH = 64;
+inline constexpr int CONST_MAX_BIND_DEPTH = 64;
 
 //-------------------------------------------------------------------------
 /// @details
 ///		The bits of IFilterInstance::requestState: the caller's cancel was
 ///		accepted, and the close pass has begun
 //-------------------------------------------------------------------------
-_const uint32_t REQUEST_CANCELLED = 0x1;
-_const uint32_t REQUEST_CLOSING = 0x2;
+inline constexpr uint32_t REQUEST_CANCELLED = 0x1;
+inline constexpr uint32_t REQUEST_CLOSING = 0x2;
 }  // namespace rocketride::store::filter::pipe

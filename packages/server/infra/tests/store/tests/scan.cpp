@@ -86,11 +86,11 @@ bool scanWarnedNotFound(bool stop) {
     REQUIRE(capture);
     auto *recorder = (*capture).get();
 
-    auto previous = _mv(rocketride::config::monitor());
+    auto previous = std::move(rocketride::config::monitor());
     rocketride::config::monitor() =
-        castMovePtr<rocketride::monitor::Monitor>(_mv(*capture));
+        castMovePtr<rocketride::monitor::Monitor>(std::move(*capture));
     util::Guard monitorScope{
-        [&] { rocketride::config::monitor() = _mv(previous); }};
+        [&] { rocketride::config::monitor() = std::move(previous); }};
 
     auto endpoint = IServiceEndpoint::getSourceEndpoint(
         {.jobConfig = task,

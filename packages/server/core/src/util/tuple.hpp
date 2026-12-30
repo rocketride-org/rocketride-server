@@ -120,50 +120,50 @@ constexpr auto justEvens(const std::tuple<Es...> &input) noexcept(false) {
 
 // Iterate a tuple
 template <typename F, typename... Ts, size_t... Is>
-void forEach(const Tuple<Ts...> &tuple, F &&func,
+void forEach(const std::tuple<Ts...> &tuple, F &&func,
              std::index_sequence<Is...>) noexcept(false) {
     using expander = int[];
-    (void)expander{0, ((void)func(get<Is>(tuple)), 0)...};
+    (void)expander{0, ((void)func(std::get<Is>(tuple)), 0)...};
 }
 
 template <typename F, typename... Ts>
-inline void forEach(const Tuple<Ts...> &tuple, F &&func) noexcept(false) {
+inline void forEach(const std::tuple<Ts...> &tuple, F &&func) noexcept(false) {
     forEach(tuple, std::forward<F>(func),
             std::make_index_sequence<sizeof...(Ts)>());
 }
 
 template <typename F, typename... Ts, size_t... Is>
-void forEach(Tuple<Ts...> &tuple, F &&func,
+void forEach(std::tuple<Ts...> &tuple, F &&func,
              std::index_sequence<Is...>) noexcept(false) {
     using expander = int[];
-    (void)expander{0, ((void)func(get<Is>(tuple)), 0)...};
+    (void)expander{0, ((void)func(std::get<Is>(tuple)), 0)...};
 }
 
 template <typename F, typename... Ts>
-inline void forEach(Tuple<Ts...> &tuple, F &&func) noexcept(false) {
+inline void forEach(std::tuple<Ts...> &tuple, F &&func) noexcept(false) {
     forEach(tuple, std::forward<F>(func),
             std::make_index_sequence<sizeof...(Ts)>());
 }
 
 // Iterate two tuples at once (they must be the same size)
 template <typename F, typename... Ts1, typename... Ts2, size_t... Is>
-void forEach(const Tuple<Ts1...> &tuple1, const Tuple<Ts2...> &tuple2, F &&func,
+void forEach(const std::tuple<Ts1...> &tuple1, const std::tuple<Ts2...> &tuple2, F &&func,
              std::index_sequence<Is...>) noexcept(false) {
     using expander = int[];
-    (void)expander{0, ((void)func(get<Is>(tuple1), get<Is>(tuple2)), 0)...};
+    (void)expander{0, ((void)func(std::get<Is>(tuple1), std::get<Is>(tuple2)), 0)...};
 }
 
 template <typename F, typename... Ts1, typename... Ts2>
-inline void forEach(const Tuple<Ts1...> &tuple1, const Tuple<Ts2...> &tuple2,
+inline void forEach(const std::tuple<Ts1...> &tuple1, const std::tuple<Ts2...> &tuple2,
                     F &&func) noexcept(false) {
-    static_assert(std::tuple_size_v<Tuple<Ts1...>> ==
-                  std::tuple_size_v<Tuple<Ts2...>>);
+    static_assert(std::tuple_size_v<std::tuple<Ts1...>> ==
+                  std::tuple_size_v<std::tuple<Ts2...>>);
     forEach(tuple1, tuple2, std::forward<F>(func),
             std::make_index_sequence<sizeof...(Ts1)>());
 }
 
 template <typename F, typename... Ts1, typename... Ts2>
-inline auto forEach(const Pair<Tuple<Ts1...>, Tuple<Ts2...>> &pair,
+inline auto forEach(const std::pair<std::tuple<Ts1...>, std::tuple<Ts2...>> &pair,
                     F &&func) noexcept(false) {
     return forEach(pair.first, pair.second, std::forward<F>(func));
 }

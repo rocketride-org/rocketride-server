@@ -34,7 +34,7 @@ public:
     using CharacterType = ChrT;
     using ViewType = StrView<CharacterType>;
     using StrType = Str<CharacterType>;
-    _const auto SlabSize = SlabSizeT;
+    static constexpr auto SlabSize = SlabSizeT;
 
     // Declare default construction
     StrPack() = default;
@@ -65,7 +65,7 @@ public:
                   "Entry should be standard layout");
 
     // This headers overhead
-    _const auto EntryOverhead = offsetof(Entry, data);
+    static constexpr auto EntryOverhead = offsetof(Entry, data);
 
 public:
     decltype(auto) operator==(const StrPack &pack) const noexcept {
@@ -138,10 +138,10 @@ private:
     static Entry *fromView(ViewType view) noexcept {
         if (!view) return nullptr;
 
-        auto data = _reCast<const unsigned char *>(view.data());
+        auto data = reinterpret_cast<const unsigned char *>(view.data());
         data -= EntryOverhead;
 
-        return _reCast<Entry *>(_constCast<unsigned char *>(data));
+        return reinterpret_cast<Entry *>(const_cast<unsigned char *>(data));
     }
 
     // Convert an entry ptr to a view
@@ -180,7 +180,7 @@ private:
 
     // Define our current slab, we add this to the slabs array and
     // consume it until its full before moving to another
-    Opt<BufferView> m_currentSlab;
+    std::optional<BufferView> m_currentSlab;
 
     // Keep the last entry around while we add to it, when the next
     // entry is added we'll link it to this before replacing it

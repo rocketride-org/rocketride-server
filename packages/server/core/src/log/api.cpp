@@ -40,9 +40,9 @@ async::MutexLock::Guard consoleLock() noexcept {
     return lock.acquire();
 }
 
-Atomic<bool> &initialized() noexcept {
+std::atomic<bool> &initialized() noexcept {
     // Start out initialized as we are mostly concerned with tear down guards
-    static Atomic<bool> init = {true};
+    static std::atomic<bool> init = {true};
     return init;
 }
 

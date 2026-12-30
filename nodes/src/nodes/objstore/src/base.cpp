@@ -55,7 +55,7 @@ namespace rocketride::store::filter::objstore::base {
 ///	@returns
 ///		Error or the new client
 //-----------------------------------------------------------------
-ErrorOr<SharedPtr<Aws::S3::S3Client>> IBaseInstance::getClient(
+ErrorOr<std::shared_ptr<Aws::S3::S3Client>> IBaseInstance::getClient(
     const IServiceConfig &config) noexcept {
     // Step 1: the connection's own fields, asked for from the server
     auto fields = egress::credentialFields(config, "s3"_tv);
@@ -100,7 +100,7 @@ ErrorOr<SharedPtr<Aws::S3::S3Client>> IBaseInstance::getClient(
     // whatever parses it next, and a query or a fragment has no place in
     // a store's address
     for (const auto c : address) {
-        const auto byte = _cast<unsigned char>(c);
+        const auto byte = static_cast<unsigned char>(c);
         if (byte < 0x20 || byte == 0x7F || c == ' ')
             return APERR(Ec::InvalidParam,
                          "This node's S3 connection's endpoint holds a "
@@ -261,7 +261,7 @@ ErrorOr<SharedPtr<Aws::S3::S3Client>> IBaseInstance::getClient(
     // roots, or none for the SDK's own trust (egress::connectionTrust)
     auto trusted = egress::connectionTrust(*fields);
     if (!trusted) return trusted.ccode();
-    Opt<egress::TrustBundle> held = _mv(*trusted);
+    std::optional<egress::TrustBundle> held = std::move(*trusted);
 
     // WHETHER caFile CAN BE APPLIED, decided here rather than inside the
     // lambda below: _call is a macro, so the whole lambda is one of its
@@ -374,8 +374,8 @@ ErrorOr<SharedPtr<Aws::S3::S3Client>> IBaseInstance::getClient(
         Aws::Auth::AWSCredentials keys{std::string{accessKeyId},
                                        std::string{secretAccessKey},
                                        std::string{sessionToken}};
-        SharedPtr<Aws::S3::S3Client> client = Aws::MakeShared<Aws::S3::S3Client>(
-            AllocTag, _mv(keys), clientCfg,
+        std::shared_ptr<Aws::S3::S3Client> client = Aws::MakeShared<Aws::S3::S3Client>(
+            AllocTag, std::move(keys), clientCfg,
             Aws::Client::AWSAuthV4Signer::PayloadSigningPolicy::Never,
             /*useVirtualAddressing*/ false);
 
@@ -391,9 +391,9 @@ ErrorOr<SharedPtr<Aws::S3::S3Client>> IBaseInstance::getClient(
         // client does and a rebuild cannot touch it
         if (held) {
             auto pair = std::make_shared<
-                std::pair<SharedPtr<Aws::S3::S3Client>, egress::TrustBundle>>(
-                _mv(client), _mv(*held));
-            return SharedPtr<Aws::S3::S3Client>(pair, pair->first.get());
+                std::pair<std::shared_ptr<Aws::S3::S3Client>, egress::TrustBundle>>(
+                std::move(client), std::move(*held));
+            return std::shared_ptr<Aws::S3::S3Client>(pair, pair->first.get());
         }
         return client;
     });
@@ -424,7 +424,7 @@ Error IBaseInstance::ensureClient() noexcept {
     auto clientOr = getClient(endpoint.config);
     if (!clientOr) return clientOr.ccode();
 
-    m_streamClient = _mv(*clientOr);
+    m_streamClient = std::move(*clientOr);
 
     return {};
 }
@@ -525,7 +525,7 @@ Error IBaseEndpoint::setConfig(const json::Value &jobConfig,
 //-----------------------------------------------------------------
 Error IBaseEndpoint::extractBucketAndKeyFromPath(TextView path, Text &bucket,
                                                  Text &prefixOrKey) noexcept {
-    _const auto delimiter = '/';
+    constexpr auto delimiter = '/';
 
     prefixOrKey = path;
     while (prefixOrKey.starts_with(delimiter)) prefixOrKey.erase(0, 1);

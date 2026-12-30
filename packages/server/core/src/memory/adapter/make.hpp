@@ -26,29 +26,29 @@
 namespace rocketride::memory::adapter {
 
 template <typename T>
-inline auto makeInput(T &&in, Opt<file::Path> path = {}) noexcept {
+inline auto makeInput(T &&in, std::optional<file::Path> path = {}) noexcept {
     if constexpr (concepts::IsInputV<T>) {
         if (!path || in.path() == path.value()) return in;
         if constexpr (traits::IsDetectedExact<
                           T, concepts::DetectConstMakeMethod, T>{})
-            return in.make(_mvOpt(path));
+            return in.make(*std::exchange(path, std::nullopt));
         else
-            return makeInput(*in, _mv(path));
+            return makeInput(*in, std::move(path));
     } else
-        return Input<traits::StripT<T>>(std::forward<T>(in), _mv(path));
+        return Input<traits::StripT<T>>(std::forward<T>(in), std::move(path));
 }
 
 template <typename T>
-inline auto makeOutput(T &&out, Opt<file::Path> path = {}) noexcept {
+inline auto makeOutput(T &&out, std::optional<file::Path> path = {}) noexcept {
     if constexpr (concepts::IsOutputV<T>) {
         if (!path || out.path() == path.value()) return out;
         if constexpr (traits::IsDetectedExact<T, concepts::DetectMakeMethod,
                                               T>{})
-            return out.make(_mvOpt(path));
+            return out.make(*std::exchange(path, std::nullopt));
         else
-            return makeOutput(*out, _mv(path));
+            return makeOutput(*out, std::move(path));
     } else
-        return Output<traits::StripT<T>>{std::forward<T>(out), _mv(path)};
+        return Output<traits::StripT<T>>{std::forward<T>(out), std::move(path)};
 }
 
 }  // namespace rocketride::memory::adapter

@@ -54,7 +54,7 @@ inline auto __transform(const StatInfo &prov, file::StatInfo &fs) noexcept {
             read.ccode().message());
         return;
     }
-    fs = _mv(*read);
+    fs = std::move(*read);
 }
 
 //---------------------------------------------------------------------
@@ -107,9 +107,9 @@ Error IFilterEndpoint::processEntry(
 
     time_t createTime = convertFromAzureDateTime(blob.Details.CreatedOn);
     object.createTime(createTime);
-    /*metadata["Content-Type"] = _cast<Text>(blob.properties().content_type());
+    /*metadata["Content-Type"] = static_cast<Text>(blob.properties().content_type());
     if (!metadata.empty())
-        object.metadata(_mv(metadata));*/
+        object.metadata(std::move(metadata));*/
 
     // Add the object
     return addObject(object);

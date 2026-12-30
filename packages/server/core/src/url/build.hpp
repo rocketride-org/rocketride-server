@@ -29,7 +29,7 @@ namespace rocketride::url {
 // or constexpr scopes for global definitions in url schemas
 template <typename T = TextView>
 constexpr auto defineParameter(TextView key, T def = {}) noexcept {
-    return ParameterDefinition<T>(key, _mv(def));
+    return ParameterDefinition<T>(key, std::move(def));
 }
 
 // Builder helpers
@@ -40,9 +40,9 @@ template <typename T = Text>
 inline decltype(auto) parameter(Text key, T val) noexcept {
     if constexpr (traits::IsOptionalV<T>) {
         if (!val) return ParameterValue<T>{};
-        return ParameterValue<T>{.key = _mv(key), .val = _mvOpt(val)};
+        return ParameterValue<T>{.key = std::move(key), .val = *std::exchange(val, std::nullopt)};
     } else {
-        return ParameterValue<Text>{.key = _mv(key), .val = _ts(val)};
+        return ParameterValue<Text>{.key = std::move(key), .val = _ts(val)};
     }
 }
 
@@ -58,7 +58,7 @@ inline decltype(auto) parameter(const ParameterDefinition<T> &def,
 }
 
 inline decltype(auto) authority(Text auth) noexcept {
-    return Authority{_mv(auth)};
+    return Authority{std::move(auth)};
 }
 
 inline decltype(auto) authority(TextView ip, uint16_t port) noexcept {
@@ -66,15 +66,15 @@ inline decltype(auto) authority(TextView ip, uint16_t port) noexcept {
 }
 
 inline decltype(auto) protocol(Text name) noexcept {
-    return Protocol{_mv(name)};
+    return Protocol{std::move(name)};
 }
 
 inline decltype(auto) component(Text component) noexcept {
-    return Component{_mv(component)};
+    return Component{std::move(component)};
 }
 
 inline decltype(auto) protocolWithoutAuthority(Text name) noexcept {
-    return ProtocolWithoutAuthority{_mv(name)};
+    return ProtocolWithoutAuthority{std::move(name)};
 }
 
 template <typename T = file::Path>

@@ -33,9 +33,9 @@ namespace rocketride::string::icu {
 using namespace ::icu;
 
 // Default max word size
-_const size_t DefMaxWordSize = 256;
+inline constexpr size_t DefMaxWordSize = 256;
 
 // Alias our rule based break iterator
-using BreakPtr = UniquePtr<BreakIterator>;
+using BreakPtr = std::unique_ptr<BreakIterator>;
 
 }  // namespace rocketride::string::icu

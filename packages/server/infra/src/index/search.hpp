@@ -36,7 +36,7 @@ inline bool searchWords(search::QueryCtx &ctx,
 
     // Cache results per thread, to improve responsiveness as the result heap
     // will get re-used the next time the thread searches for something
-    _thread_local async::Tls<Results> results(_location);
+    static thread_local async::Tls<Results> results(_location);
     results->reset();
 
     // If we're using filtering, then we know this document matched all
@@ -90,7 +90,7 @@ inline bool searchWords(search::QueryCtx &ctx,
             default:
                 // Unhandled opcode (shouldn't be possible with compiled ops)
                 APERRL_THROW(Search, Ec::Bug, "Unhandled opcode",
-                             _cast<int>(op.opCode));
+                             static_cast<int>(op.opCode));
                 break;
         }
 
@@ -116,7 +116,7 @@ inline bool searchWords(search::QueryCtx &ctx, const search::CompiledOps &ops,
                         Error &ccode) noexcept {
     auto res = _call([&] { return searchWords(ctx, ops); });
     if (res.check()) {
-        ccode = _mv(res.ccode());
+        ccode = std::move(res.ccode());
         return false;
     }
     return res.value();
@@ -154,12 +154,12 @@ inline DocIdSet selectDocsContainingAllWords(
                 docsContainingAllWords.begin(), docsContainingAllWords.end(),
                 docsContainingThisWord.begin(), docsContainingThisWord.end(),
                 std::inserter(merged, merged.end()));
-            docsContainingAllWords = _mv(merged);
+            docsContainingAllWords = std::move(merged);
 
             // If no docs contained all of the words, done
             if (docsContainingAllWords.empty()) return {};
         } else
-            docsContainingAllWords = _mv(docsContainingThisWord);
+            docsContainingAllWords = std::move(docsContainingThisWord);
     }
 
     return docsContainingAllWords;
@@ -289,7 +289,7 @@ inline DocIdSet selectDocs(const WordDbRead &db,
         if (docIdStack.empty())
             APERRL_THROW(Search, Ec::InvalidParam, "Malformed search", ops);
 
-        auto docIds = _mv(docIdStack.top());
+        auto docIds = std::move(docIdStack.top());
         docIdStack.pop();
         return docIds;
     };
@@ -354,7 +354,7 @@ inline DocIdSet selectDocs(const WordDbRead &db,
                 popDocIds();
                 std::transform(db.docIdIndex().begin(), db.docIdIndex().end(),
                                std::inserter(docIds, docIds.begin()),
-                               [](const Pair<DocId, DocHash> &item) -> DocId {
+                               [](const std::pair<DocId, DocHash> &item) -> DocId {
                                    return item.first;
                                });
 
@@ -364,11 +364,11 @@ inline DocIdSet selectDocs(const WordDbRead &db,
             default:
                 // Shouldn't be possible with compiled ops
                 APERRL_THROW(Search, Ec::InvalidParam, "Invalid opcode",
-                             _cast<int>(op.opCode));
+                             static_cast<int>(op.opCode));
                 break;
         }
 
-        docIdStack.emplace(_mv(docIds));
+        docIdStack.emplace(std::move(docIds));
     };
 
     // Is this possible?

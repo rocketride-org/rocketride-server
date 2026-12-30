@@ -31,21 +31,21 @@ template <typename T>
 class Queue {
 public:
     // Construct the queue, set a max to block push calls
-    Queue(size_t maxDepth = MaxValue<size_t>) noexcept
+    Queue(size_t maxDepth = std::numeric_limits<size_t>::max()) noexcept
         : m_max(std::max<size_t>(1, maxDepth)) {}
 
     // Construct the queue, set a max to block push calls, share a lock
-    Queue(MutexLock &lock, size_t maxDepth = MaxValue<size_t>) noexcept
+    Queue(MutexLock &lock, size_t maxDepth = std::numeric_limits<size_t>::max()) noexcept
         : m_max(std::max<size_t>(1, maxDepth)), m_lock(lock) {}
 
-    Queue(Queue &queue, size_t maxDepth = MaxValue<size_t>) noexcept
+    Queue(Queue &queue, size_t maxDepth = std::numeric_limits<size_t>::max()) noexcept
         : m_max(std::max<size_t>(1, maxDepth)), m_lock(queue.m_lock) {}
 
-    Queue(Queue &&queue) noexcept : m_items(_mv(queue.m_items)) {}
+    Queue(Queue &&queue) noexcept : m_items(std::move(queue.m_items)) {}
 
     ~Queue() noexcept {}
 
-    void setDepth(size_t maxDepth = MaxValue<size_t>) {
+    void setDepth(size_t maxDepth = std::numeric_limits<size_t>::max()) {
         m_max = std::max<size_t>(1, maxDepth);
     }
 
@@ -81,7 +81,7 @@ public:
     }
 
     // Resets the state of this queue
-    auto reset(Opt<size_t> maxDepth = {}) noexcept {
+    auto reset(std::optional<size_t> maxDepth = {}) noexcept {
         auto guard = lock();
         m_max = maxDepth.value_or(m_max);
         ASSERT(m_max != 0);
@@ -105,12 +105,12 @@ public:
 
     // Cancels operations on this queue, any waiting thread will be
     // woken up with a cancellation error
-    const Error &cancel(Opt<Error> reason = {}) const noexcept {
+    const Error &cancel(std::optional<Error> reason = {}) const noexcept {
         auto guard = lock();
 
         if (!m_cancelled) {
             if (reason)
-                m_cancelled.emplace(_mv(*reason));
+                m_cancelled.emplace(std::move(*reason));
             else
                 m_cancelled.emplace(Ec::Cancelled, _location,
                                     "Queue cancelled");
@@ -140,7 +140,7 @@ public:
             }))
             return APERR(ec, "Failed to wait on queue condition");
 
-        m_items.emplace_back(_mv(item));
+        m_items.emplace_back(std::move(item));
         m_condPush.notifyOne(guard);
 
         if (m_cancelled) return *m_cancelled;
@@ -148,15 +148,15 @@ public:
         return {};
     }
 
-    Error pushCopy(T item) noexcept { return push(_mv(item)); }
+    Error pushCopy(T item) noexcept { return push(std::move(item)); }
 
     // Attempts to pop an item off the queue if it is ready to go
-    Opt<T> tryPop() noexcept {
+    std::optional<T> tryPop() noexcept {
         auto guard = lock();
 
         if (m_items.empty() || m_cancelled) return {};
 
-        auto item = _mv(m_items.back());
+        auto item = std::move(m_items.back());
         m_items.pop_back();
         m_condPop.notifyAll(guard);
         return item;
@@ -164,7 +164,7 @@ public:
 
     // Pop an item off the queue, will wait until an item is added
     // or if the thread was cancelled
-    ErrorOr<T> pop(Opt<time::Duration> maxWait = {}) noexcept {
+    ErrorOr<T> pop(std::optional<time::Duration> maxWait = {}) noexcept {
         auto guard = lock();
 
         util::Guard countScope{[this] { m_popWaitCount++; },
@@ -185,7 +185,7 @@ public:
             return APERR(Ec::Completed, "Queue completed");
         }
 
-        auto item = _mv(m_items.front());
+        auto item = std::move(m_items.front());
         m_items.pop_front();
         m_condPop.notifyAll(guard);
         return item;
@@ -286,7 +286,7 @@ public:
     auto end() noexcept { return m_items.end(); }
 
     // Returns held ccode
-    Opt<Error> &cancelCode() noexcept { return m_cancelled; }
+    std::optional<Error> &cancelCode() noexcept { return m_cancelled; }
 
     Condition &condPush() noexcept { return m_condPush; }
 
@@ -306,13 +306,13 @@ private:
     std::deque<T> m_items;
 
     // Cancel reason code
-    mutable Opt<Error> m_cancelled;
+    mutable std::optional<Error> m_cancelled;
 
     // Number of pop waiters
-    Atomic<size_t> m_popWaitCount = {};
+    std::atomic<size_t> m_popWaitCount = {};
 
     // Number of push waiters
-    Atomic<size_t> m_pushWaitCount = {};
+    std::atomic<size_t> m_pushWaitCount = {};
 
     // Completed flag, completion is an attribute that
     bool m_completed = false;

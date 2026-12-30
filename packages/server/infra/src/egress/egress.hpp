@@ -119,7 +119,7 @@ public:
     TrustBundle() = default;
     ~TrustBundle() noexcept;
 
-    TrustBundle(TrustBundle &&other) noexcept : m_path(_mv(other.m_path)) {
+    TrustBundle(TrustBundle &&other) noexcept : m_path(std::move(other.m_path)) {
         other.m_path = {};
     }
     TrustBundle &operator=(TrustBundle &&other) noexcept;
@@ -223,11 +223,11 @@ ROCKETRIDE_CORE_API Text operatorCertificates() noexcept;
 /// engine has no roots file (Windows), the server's CA alone never
 /// replaces the system store: a bundle is made only when the connection
 /// names a CA, as before, and then carries the server's CA beside it
-ROCKETRIDE_CORE_API ErrorOr<Opt<TrustBundle>> connectionTrust(
+ROCKETRIDE_CORE_API ErrorOr<std::optional<TrustBundle>> connectionTrust(
     const json::Value &fields, TextView operatorPem) noexcept;
 
 /// connectionTrust() with the operator's CA (operatorCertificates())
-ROCKETRIDE_CORE_API ErrorOr<Opt<TrustBundle>> connectionTrust(
+ROCKETRIDE_CORE_API ErrorOr<std::optional<TrustBundle>> connectionTrust(
     const json::Value &fields) noexcept;
 
 /// The task JSON for a log line: every secret under `egress`, every value
@@ -285,12 +285,12 @@ ROCKETRIDE_CORE_API SharedBinding exchangeBinding(SharedBinding binding) noexcep
 class BindingScope {
 public:
     explicit BindingScope(SharedBinding binding) noexcept
-        : m_previous(exchangeBinding(_mv(binding))) {}
+        : m_previous(exchangeBinding(std::move(binding))) {}
     explicit BindingScope(Text binding)
         : BindingScope(binding.empty()
                            ? SharedBinding{}
-                           : std::make_shared<const Text>(_mv(binding))) {}
-    ~BindingScope() noexcept { exchangeBinding(_mv(m_previous)); }
+                           : std::make_shared<const Text>(std::move(binding))) {}
+    ~BindingScope() noexcept { exchangeBinding(std::move(m_previous)); }
 
     BindingScope(const BindingScope &) = delete;
     BindingScope &operator=(const BindingScope &) = delete;

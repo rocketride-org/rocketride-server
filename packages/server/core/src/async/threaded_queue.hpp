@@ -34,15 +34,15 @@ class ThreadedQueue : public Queue<T> {
     using Parent = Queue<T>;
 
 public:
-    _const auto LogLevel = Lvl::Buffer;
+    static constexpr auto LogLevel = Lvl::Buffer;
 
-    using CallbackType = Function<void()>;
+    using CallbackType = std::function<void()>;
 
     // Starts one of the queue's threads, given it and its index; tests
     // replace it (setStarter) to make a chosen thread's start fail
-    using StarterType = Function<Error(async::Thread &, uint32_t)>;
+    using StarterType = std::function<Error(async::Thread &, uint32_t)>;
 
-    ThreadedQueue(size_t maxDepth = MaxValue<size_t>) : Parent(maxDepth) {};
+    ThreadedQueue(size_t maxDepth = std::numeric_limits<size_t>::max()) : Parent(maxDepth) {};
     ~ThreadedQueue() noexcept {
         // Same as stop
         stop();
@@ -115,7 +115,7 @@ public:
 
     // For tests: start each thread through starter instead of Thread::start
     void setStarter(StarterType &&starter) noexcept {
-        m_starter = _mv(starter);
+        m_starter = std::move(starter);
     }
 
     // Force stops all the threads and deinits the queues

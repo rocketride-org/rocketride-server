@@ -114,7 +114,7 @@ Error IFilterEndpoint::beginEndpoint(OPEN_MODE openMode_) noexcept {
         // roots, or none for the SDK's own trust (egress::connectionTrust)
         auto trusted = egress::connectionTrust(*fields);
         if (!trusted) return trusted.ccode();
-        Opt<egress::TrustBundle> held = _mv(*trusted);
+        std::optional<egress::TrustBundle> held = std::move(*trusted);
 
         auto options = clientOptions(*fields, held);
         if (!options) return options.ccode();
@@ -122,7 +122,7 @@ Error IFilterEndpoint::beginEndpoint(OPEN_MODE openMode_) noexcept {
         // The bundle becomes a HANDLE that each client built from it keeps
         // a copy of (ownTrust). The endpoint's own copy is replaced here,
         // and an earlier one lives on in whatever was built from it
-        auto trust = held ? std::make_shared<egress::TrustBundle>(_mv(*held))
+        auto trust = held ? std::make_shared<egress::TrustBundle>(std::move(*held))
                           : std::shared_ptr<egress::TrustBundle>{};
 
         // The provider's own address, signed with the connection's key.
@@ -134,14 +134,14 @@ Error IFilterEndpoint::beginEndpoint(OPEN_MODE openMode_) noexcept {
                     Azure::Storage::StorageSharedKeyCredential>(
                     std::string{account}, std::string{accountKey});
                 built = ownTrust(new Azure::Storage::Blobs::BlobServiceClient(
-                                     std::string{serviceUrl}, _mv(shared),
+                                     std::string{serviceUrl}, std::move(shared),
                                      *options),
                                  trust);
             }))
             return ccode;
 
-        m_client.m_trust = _mv(trust);
-        m_client.m_blobServiceClient = _mv(built);
+        m_client.m_trust = std::move(trust);
+        m_client.m_blobServiceClient = std::move(built);
     }
 
     // Prefix the include and exclude paths with the account label, as
@@ -196,7 +196,7 @@ Error IFilterEndpoint::beginEndpoint(OPEN_MODE openMode_) noexcept {
 //-------------------------------------------------------------------------
 ErrorOr<Azure::Storage::Blobs::BlobClientOptions>
 IFilterEndpoint::clientOptions(const json::Value &fields,
-                              const Opt<egress::TrustBundle> &trust) noexcept {
+                              const std::optional<egress::TrustBundle> &trust) noexcept {
     using Azure::Core::Http::HttpStatusCode;
 
     Azure::Storage::Blobs::BlobClientOptions options;
@@ -234,7 +234,7 @@ IFilterEndpoint::clientOptions(const json::Value &fields,
         auto bundle = file::fetchString(trust->path());
         if (!bundle) return bundle.ccode();
         transport.ExpectedTlsRootCertificates =
-            pemBodies(_cast<TextView>(*bundle));
+            pemBodies(static_cast<TextView>(*bundle));
         if (transport.ExpectedTlsRootCertificates.empty())
             return APERR(Ec::InvalidParam,
                          "This connection's CA certificate (optional) field "
@@ -313,7 +313,7 @@ static std::vector<std::string> pemBodies(TextView text) noexcept {
         for (auto at = begin + Begin.size(); at < end; ++at)
             if (!std::isspace((unsigned char)pem[at])) body += pem[at];
         if (body.empty()) return {};
-        bodies.push_back(_mv(body));
+        bodies.push_back(std::move(body));
     }
     return bodies;
 }
@@ -322,7 +322,7 @@ static std::vector<std::string> pemBodies(TextView text) noexcept {
 /// @details
 ///		Whether a failed request says the blob itself is gone. Azure names
 ///		a 404's cause in x-ms-error-code, a HEAD's included (the SDK reads
-///		it into ErrorCode): BlobNotFound is the blob gone, ContainerNotFound
+///		it into std::error_code): BlobNotFound is the blob gone, ContainerNotFound
 ///		(or any other code) is not. A 404 with no code is decided by the
 ///		container: one GetProperties per container for the endpoint's
 ///		life, cached, and only a container that answered is there. Any
@@ -442,7 +442,7 @@ ErrorOr<Path> IFilterEndpoint::processPath(
     // Format is: /<account name>/<container name>/path
     if (type == PATH_PROCESSING_TYPE::ACCOUNT_AND_CONTAINER &&
         path.count() <
-            _cast<size_t>(PATH_PROCESSING_TYPE::ACCOUNT_AND_CONTAINER)) {
+            static_cast<size_t>(PATH_PROCESSING_TYPE::ACCOUNT_AND_CONTAINER)) {
         MONERR(error, Ec::InvalidParam,
                "Expecting Azure account name and container name in the path");
         return APERR(
@@ -451,7 +451,7 @@ ErrorOr<Path> IFilterEndpoint::processPath(
     }
     // Format is: /<container name>/path
     if (type == PATH_PROCESSING_TYPE::CONTAINER_ONLY &&
-        path.count() < _cast<size_t>(PATH_PROCESSING_TYPE::CONTAINER_ONLY)) {
+        path.count() < static_cast<size_t>(PATH_PROCESSING_TYPE::CONTAINER_ONLY)) {
         MONERR(error, Ec::InvalidParam,
                "Expecting Azure container name in the path");
         return APERR(Ec::InvalidParam,
@@ -467,7 +467,7 @@ ErrorOr<Path> IFilterEndpoint::processPath(
     }
 
     // container is in first/second position, everything else is a path
-    auto containerName = path[_cast<uint32_t>(type) - 1];
+    auto containerName = path[static_cast<uint32_t>(type) - 1];
 
     // Only a container the node lists: a request for any other would ask
     // the proxy for access its connection was never asked to allow, so it
@@ -508,7 +508,7 @@ ErrorOr<Path> IFilterEndpoint::processPath(
                      containerName);
     }
 
-    return path.subpth(_cast<uint32_t>(type));
+    return path.subpth(static_cast<uint32_t>(type));
 }
 
 ErrorOr<const Azure::Storage::Blobs::Models::BlobContainerAccessPolicy>

@@ -38,7 +38,7 @@ inline ErrorOr<Ptr<T>> Factory::make(Location location,
         if (!res) return res.ccode();
 
         // Cast it
-        return castMovePtr<T>(_mv(*res));
+        return castMovePtr<T>(std::move(*res));
     } else {
         // Directly instantiate
         return T::__factory(location, 0, {std::forward<Args>(args)...});
@@ -56,7 +56,7 @@ inline ErrorOr<Ptr<T>> Factory::makeFlag(Location location,
         if (!res) return res.ccode();
 
         // Cast it
-        return castMovePtr<T>(_mv(*res));
+        return castMovePtr<T>(std::move(*res));
     } else {
         // Directly instantiate
         return T::__factory(location, requiredFlags,
@@ -71,7 +71,7 @@ inline ErrorOr<Ptr<T>> Factory::find(Location location, uint32_t requiredFlags,
                                      TextView name, Args &&...args) noexcept {
     // Lookup the factory registration
     auto factory = findFactory(T::FactoryType, name);
-    if (!factory) return _mv(factory.ccode());
+    if (!factory) return std::move(factory.ccode());
 
     if (requiredFlags && !(factory->flags & requiredFlags))
         return APERR(Ec::InvalidParam,
@@ -79,12 +79,12 @@ inline ErrorOr<Ptr<T>> Factory::find(Location location, uint32_t requiredFlags,
                      factory->flags, requiredFlags);
 
     // Instantiate as the root type, then cast to T
-    auto factoryCallback = _reCast<Method<T>>(factory->method);
+    auto factoryCallback = reinterpret_cast<Method<T>>(factory->method);
     auto ptr = factoryCallback(
         location, typename T::FactoryArgs{std::forward<Args>(args)...});
-    if (!ptr) return _mv(ptr.ccode());
+    if (!ptr) return std::move(ptr.ccode());
 
-    return castMovePtr<T>(_mv(*ptr));
+    return castMovePtr<T>(std::move(*ptr));
 }
 
 // Object deleter, called when a Ptr destructs with a live held
@@ -102,7 +102,7 @@ inline void Factory::objectDeleter(T *instance) noexcept {
     // is enabled
     if (enabled)
         log::write(_location, "Destroying: {} ptr: {,x}", util::typeName<T>(),
-                   _reCast<uintptr_t>(instance));
+                   reinterpret_cast<uintptr_t>(instance));
 #endif
 
     delete instance;
@@ -117,7 +117,7 @@ inline ErrorOr<Ptr<C>> Factory::objectConstructor(Location location,
     auto res = error::call(_location,
                            [&] { return new T(std::forward<Args>(args)...); });
     if (!res) return res.ccode();
-    return objectWrapper<C>(location, _mv(*res));
+    return objectWrapper<C>(location, std::move(*res));
 }
 
 // Called to report a constructed instance ptr. We are able to track
@@ -144,14 +144,14 @@ inline Ptr<T> Factory::objectWrapper(Location location, F *instance) noexcept {
     // log if either factory log level or the types log level
     if (Log && enabled && location) {
         log::write(_location, "Instantiated: {} location: {} ptr: {,x}",
-                   util::typeName<F>(), location, _reCast<uintptr_t>(instance));
+                   util::typeName<F>(), location, reinterpret_cast<uintptr_t>(instance));
     }
 #endif
 
     // Now poly cast to the resulting type, this does a static cast on release
     // builds, and a dynamic cast in debug builds, it will assert if the cast
     // is invalid on debug essentially
-    return Ptr<T>{_polyCast<T *>(instance), &Factory::objectDeleter};
+    return Ptr<T>{boost::polymorphic_downcast<T *>(instance), &Factory::objectDeleter};
 }
 
 }  // namespace rocketride

@@ -42,9 +42,9 @@ public:
 
     using PathType = FilePath<ChrT, AllocT>;
     using StrType = typename PathType::StrType;
-    using ArrayName = Array<WCHAR, MAX_PATH + 1>;
+    using ArrayName = std::array<WCHAR, MAX_PATH + 1>;
 
-    _const auto LogLevel = LevelT;
+    static constexpr auto LogLevel = LevelT;
 
     // Initiate a find from the start of the dir
     Error open(const StrType &) noexcept {
@@ -54,7 +54,7 @@ public:
         // Start a new find operation
         ArrayName name;
         m_hFind.reset(
-            ::FindFirstVolumeW(&name.front(), _cast<DWORD>(name.size())));
+            ::FindFirstVolumeW(&name.front(), static_cast<DWORD>(name.size())));
         if (!m_hFind)
             return APERRT(::GetLastError(), "Failed to find a first volume");
 
@@ -68,13 +68,13 @@ public:
     // given to us at scan time
     Error read(StrType &name) noexcept {
         if (m_firstVol) {
-            name = &_mvOpt(m_firstVol).front();
+            name = &(*std::exchange(m_firstVol, std::nullopt)).front();
             return {};
         }
 
         ArrayName nextName;
         if (::FindNextVolumeW(m_hFind.get(), &nextName.front(),
-                              _cast<DWORD>(nextName.size()))) {
+                              static_cast<DWORD>(nextName.size()))) {
             name = &nextName.front();
             return {};
         }
@@ -86,7 +86,7 @@ public:
     void close() noexcept { m_hFind.reset(); }
 
 private:
-    Opt<ArrayName> m_firstVol;
+    std::optional<ArrayName> m_firstVol;
     wil::unique_hfindvolume m_hFind;
 };
 

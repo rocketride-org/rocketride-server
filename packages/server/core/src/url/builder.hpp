@@ -69,19 +69,19 @@ struct Builder final {
     // direct
     // << stream operator from a temp var
     decltype(auto) operator<<(Protocol &&protocol) noexcept {
-        m_protocol = _mv(protocol);
+        m_protocol = std::move(protocol);
         return *this;
     }
 
     // Render the URL as if it had an authority, i.e. always use "://"
     decltype(auto) operator<<(ProtocolWithoutAuthority &&protocol) noexcept {
-        m_protocol = _mv(protocol);
+        m_protocol = std::move(protocol);
         m_withoutAuthority = true;
         return *this;
     }
 
     decltype(auto) operator<<(Authority &&authority) noexcept {
-        m_authority = _mv(authority);
+        m_authority = std::move(authority);
         return *this;
     }
 
@@ -99,7 +99,7 @@ struct Builder final {
     decltype(auto) operator<<(ParameterValue<T> &&attrib) noexcept {
         auto v = _ts(attrib.val);
         auto [iter, inserted] = m_parameters.emplace(
-            makePair(_mv(attrib.key), encode(_ts(attrib.val))));
+            std::make_pair(std::move(attrib.key), encode(_ts(attrib.val))));
         ASSERTD_MSG(inserted, "Duplicate URL query parameter", iter->first);
         return *this;
     }

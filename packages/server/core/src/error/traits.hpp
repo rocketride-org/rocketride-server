@@ -30,17 +30,17 @@ using DetectDeref =
 
 template <typename ResultT>
 struct ResultTraits {
-    _const auto IsVoid = std::is_void_v<ResultT>;
-    _const auto IsSmartPtr = traits::IsSmartPtrV<ResultT>;
-    _const auto IsValue =
+    static constexpr auto IsVoid = std::is_void_v<ResultT>;
+    static constexpr auto IsSmartPtr = traits::IsSmartPtrV<ResultT>;
+    static constexpr auto IsValue =
         !std::is_void_v<ResultT> && !traits::IsSmartPtrV<ResultT>;
-    _const auto IsIntegral = std::is_integral_v<ResultT>;
-    _const auto IsCopyable = std::is_copy_constructible_v<ResultT> ||
+    static constexpr auto IsIntegral = std::is_integral_v<ResultT>;
+    static constexpr auto IsCopyable = std::is_copy_constructible_v<ResultT> ||
                              std::is_copy_assignable_v<ResultT>;
-    _const auto IsBool = traits::IsSameTypeV<ResultT, bool>;
-    _const auto IsNumeric = std::is_arithmetic_v<ResultT>;
-    _const auto IsBoolOrCopyable = IsBool || IsCopyable;
-    _const auto HasDeref = traits::IsDetected<DetectDeref, ResultT>{};
+    static constexpr auto IsBool = traits::IsSameTypeV<ResultT, bool>;
+    static constexpr auto IsNumeric = std::is_arithmetic_v<ResultT>;
+    static constexpr auto IsBoolOrCopyable = IsBool || IsCopyable;
+    static constexpr auto HasDeref = traits::IsDetected<DetectDeref, ResultT>{};
 };
 
 }  // namespace rocketride::error

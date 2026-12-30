@@ -27,11 +27,11 @@ namespace rocketride::async {
 
 // The context thread holds the thread name, and its cancellation flag.
 namespace {
-thread_local Variant<std::monostate, ThreadCtx *, ThreadCtx> g_thisCtx = {};
+thread_local std::variant<std::monostate, ThreadCtx *, ThreadCtx> g_thisCtx = {};
 }  // namespace
 
 ThreadCtx *ThreadApi::thisCtx(TextView name, bool markReady) noexcept {
-    return _visit(
+    return std::visit(
         overloaded{// Caller of the thread supplied a context ptr on start
                    [](ThreadCtx *ctx) noexcept { return ctx; },
                    // We already implicitly instantiated a thread context
@@ -47,26 +47,26 @@ ThreadCtx *ThreadApi::thisCtx(TextView name, bool markReady) noexcept {
 }
 
 bool ThreadApi::hasCtx() noexcept {
-    return _visit(
+    return std::visit(
         overloaded{[](ThreadCtx *ctx) noexcept { return ctx->isReady(); },
                    [](ThreadCtx &ctx) noexcept { return ctx.isReady(); },
                    [&](std::monostate) noexcept { return false; }},
         g_thisCtx);
 }
 
-void ThreadApi::setThisCtx(Variant<std::monostate, ThreadCtx *> ctx) noexcept {
-    _visit([&](auto &ctx) noexcept { g_thisCtx = ctx; }, ctx);
+void ThreadApi::setThisCtx(std::variant<std::monostate, ThreadCtx *> ctx) noexcept {
+    std::visit([&](auto &ctx) noexcept { g_thisCtx = ctx; }, ctx);
 }
 
-Opt<async::Thread> g_failsafe;
+std::optional<async::Thread> g_failsafe;
 
-Atomic<bool> &globalCancelFlag() noexcept {
-    static Atomic<bool> flag;
+std::atomic<bool> &globalCancelFlag() noexcept {
+    static std::atomic<bool> flag;
     return flag;
 }
 
-Atomic<time::Duration> &globalCancelFailsafe() noexcept {
-    static Atomic<time::Duration> duration{10s};
+std::atomic<time::Duration> &globalCancelFailsafe() noexcept {
+    static std::atomic<time::Duration> duration{10s};
     return duration;
 }
 

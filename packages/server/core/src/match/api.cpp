@@ -32,7 +32,7 @@ namespace rocketride::glob {
 // name itself can be a glob, this function will attempt to
 // extract this and match it against an os name, while also
 // pruning the callers string
-Opt<plat::Type> parseAndRemoveOsQualifier(Text &pattern) noexcept {
+std::optional<plat::Type> parseAndRemoveOsQualifier(Text &pattern) noexcept {
     // Extract the first instance of a <>
     auto comps = string::split(pattern, ">", false, 1);
 
@@ -51,7 +51,7 @@ Opt<plat::Type> parseAndRemoveOsQualifier(Text &pattern) noexcept {
     if (!osMatch.valid()) return {};
 
     // See if we match any os type names
-    Opt<plat::Type> osType;
+    std::optional<plat::Type> osType;
     util::anyOf(plat::TypeNames, [&](const auto &osName) noexcept {
         if (osMatch.matches(osName)) {
             osType = plat::mapName(osName);
@@ -84,7 +84,7 @@ Error createPathMatcher(Text path, uint32_t flags, Glob &matcher,
     }
 
     // Save the path
-    matcher = {_mv(path), flags, caseAware};
+    matcher = {std::move(path), flags, caseAware};
 
     if (matcher.failed())
         return {matcher.ccode(), _location, "Invalid glob", path};

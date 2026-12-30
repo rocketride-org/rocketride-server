@@ -50,7 +50,7 @@ struct FastDataFactory {
                          const Path &path) noexcept(false) {
         std::vector<async::work::Item> tasks;
         for (auto i = 0; i < count; i++) {
-            tasks.emplace_back(_mv(*async::work::submit(
+            tasks.emplace_back(std::move(*async::work::submit(
                 _location, "Generator",
                 [i, maxSize, maxDepth,
                  path = path]() mutable noexcept -> std::vector<Path> {
@@ -88,7 +88,7 @@ struct FastDataFactory {
         std::set<Path> result;
         for (auto &task : tasks) {
             for (auto &&file : *task->result<std::vector<Path>>())
-                result.insert(_mv(file));
+                result.insert(std::move(file));
         }
 
         return result;

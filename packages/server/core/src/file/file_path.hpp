@@ -57,7 +57,7 @@ public:
     using ViewType = typename Api::ViewType;
     using CompListType = std::vector<ViewType>;
 
-    _const auto GenericSepChr = _cast<ChrT>(GenSep);
+    static constexpr auto GenericSepChr = static_cast<ChrT>(GenSep);
 
     // Compose global path type as our primary types
     using Type = PathType;
@@ -67,12 +67,12 @@ public:
 
     ~FilePath() = default;
 
-    FilePath(FilePath &&path) noexcept { move(_mv(path)); }
+    FilePath(FilePath &&path) noexcept { move(std::move(path)); }
 
     FilePath(const FilePath &path) noexcept { copy(path); }
 
     FilePath &operator=(FilePath &&path) noexcept {
-        move(_mv(path));
+        move(std::move(path));
         return *this;
     }
 
@@ -81,7 +81,7 @@ public:
         return *this;
     }
 
-    FilePath(StrType &&path) noexcept : m_path(_mv(path)) { construct(); }
+    FilePath(StrType &&path) noexcept : m_path(std::move(path)) { construct(); }
 
     // Construct from something other then a FilePath, the goal here
     // is to do zero work besides copying a string on construction
@@ -157,9 +157,9 @@ private:
         else if constexpr (traits::IsFilePathV<T>)
             m_path = path.str();
         else if constexpr (std::is_convertible_v<T, const ChrT *>)
-            m_path = _cast<const ChrT *>(path);
+            m_path = static_cast<const ChrT *>(path);
         else if constexpr (std::is_convertible_v<T, TextView>)
-            m_path = _cast<TextView>(path);
+            m_path = static_cast<TextView>(path);
         else {
             // Make this a little more obvious when we don't have a handler for
             // an unknown arg type
@@ -174,7 +174,7 @@ private:
     // Internal constructor when creating new paths
     FilePath(Type type, ViewType prefix, size_t length = 0,
              const CompListType &comps = {},
-             Opt<CRef<CompListType>> moreComps = {}) noexcept
+             std::optional<std::reference_wrapper<const CompListType>> moreComps = {}) noexcept
         : m_type(type) {
         // Build another base path so we can reference our own views to it
         m_path = build(type, prefix, length, comps, moreComps);
@@ -191,7 +191,7 @@ private:
     // Concatenates a path from a type prefix and components
     static StrType build(PathType type, ViewType prefix, size_t length,
                          const CompListType &comps,
-                         Opt<CRef<CompListType>> moreComps = {}) noexcept {
+                         std::optional<std::reference_wrapper<const CompListType>> moreComps = {}) noexcept {
         // Use the comps to build a new path, but don't use the
         // comps directly as they are views to another path
         StrType path;
@@ -207,13 +207,13 @@ private:
         auto first = true;
 
         for (auto &comp : comps) {
-            if (!_exch(first, false)) path.append(GenericSepChr);
+            if (!std::exchange(first, false)) path.append(GenericSepChr);
             path.append(comp);
         }
 
         if (moreComps) {
             for (auto &comp : moreComps->get()) {
-                if (!_exch(first, false)) path.append(GenericSepChr);
+                if (!std::exchange(first, false)) path.append(GenericSepChr);
                 path.append(comp);
             }
         }
@@ -468,7 +468,7 @@ public:
 
     // Extracts a relative sub path
     FilePath subpth(size_t compIndexStart,
-                    Opt<size_t> size = {}) const noexcept {
+                    std::optional<size_t> size = {}) const noexcept {
         // If start of sub path is out of bounds, return empty path
         if (compIndexStart >= count()) return {};
 
@@ -502,11 +502,11 @@ public:
     // Raw string literal casting so we can be used directly with
     // operating system apis
     explicit operator const Utf16Chr *() const noexcept {
-        return _cast<const Utf16Chr *>(gen());
+        return static_cast<const Utf16Chr *>(gen());
     }
 
     explicit operator const Utf8Chr *() const noexcept {
-        return _cast<const Utf8Chr *>(gen());
+        return static_cast<const Utf8Chr *>(gen());
     }
 
     FilePath operator/(const FilePath &path) const noexcept {
@@ -628,7 +628,7 @@ private:
     auto move(FilePath &&path) noexcept {
         if (this == &path) return;
         reset();
-        m_path = _mv(path.m_path);
+        m_path = std::move(path.m_path);
         m_view = m_path;
     }
 
@@ -655,22 +655,22 @@ private:
 
     // Cached platform path, two forms, one with trailing sep, another without,
     // so we can cache both
-    mutable Opt<StrType> m_plat, m_platTrailingSep;
+    mutable std::optional<StrType> m_plat, m_platTrailingSep;
 
     // Cached long platform path, two forms just like m_plat
-    mutable Opt<StrType> m_platLong, m_platLongTrailingSep;
+    mutable std::optional<StrType> m_platLong, m_platLongTrailingSep;
 
     // Cached generic path form, always as unix separator form
-    mutable Opt<StrType> m_gen;
+    mutable std::optional<StrType> m_gen;
 
     // Cached prefix, extracted from m_path
-    mutable Opt<ViewType> m_prefix;
+    mutable std::optional<ViewType> m_prefix;
 
     // Cached component view vector, views back to main path with no allocations
-    mutable Opt<CompListType> m_components;
+    mutable std::optional<CompListType> m_components;
 
     // Path type, lazily parsed on first use of type() api
-    mutable Opt<Type> m_type;
+    mutable std::optional<Type> m_type;
 };
 
 // Global operators for Str

@@ -28,7 +28,7 @@ namespace rocketride::perms {
 // api that is not const aware and all based around void *'s
 class Sid {
 public:
-    _const auto LogLevel = Lvl::Permissions;
+    static constexpr auto LogLevel = Lvl::Permissions;
 
     Sid() = default;
     Sid(const Sid &) = default;
@@ -39,11 +39,11 @@ public:
     ~Sid() = default;
 
     bool operator!=(const Sid &sid) const {
-        return _cast<InputData>(*this) != _cast<InputData>(sid);
+        return static_cast<InputData>(*this) != static_cast<InputData>(sid);
     }
 
     bool operator==(const Sid &sid) const {
-        return _cast<InputData>(*this) == _cast<InputData>(sid);
+        return static_cast<InputData>(*this) == static_cast<InputData>(sid);
     }
 
     bool empty() const noexcept { return m_length == 0; }
@@ -107,11 +107,11 @@ public:
             return {};
         }
 
-        return _cast<size_t>(*count);
+        return static_cast<size_t>(*count);
     }
 
     DWORD subauthority(size_t index) const noexcept {
-        auto value = ::GetSidSubAuthority(ptr(), _cast<DWORD>(index));
+        auto value = ::GetSidSubAuthority(ptr(), static_cast<DWORD>(index));
         if (!value) {
             // This should only be possible if the SID is invalid or if the
             // index is out of bounds
@@ -133,7 +133,7 @@ public:
     // Get the SID of the AD domain or machine to which the SID belongs
     Sid domainSid() const noexcept {
         unsigned char domainSid[SECURITY_MAX_SID_SIZE];
-        auto domainSidLength = _cast<DWORD>(std::size(domainSid));
+        auto domainSidLength = static_cast<DWORD>(std::size(domainSid));
         // Failures are expected; do not log errors
         if (!::GetWindowsAccountDomainSid(ptr(), domainSid, &domainSidLength))
             return {};
@@ -143,13 +143,13 @@ public:
 
     // Implement < operator so Sid can be used as a std::map key
     bool operator<(const Sid &sid) const noexcept {
-        return _cast<InputData>(*this) < _cast<InputData>(sid);
+        return static_cast<InputData>(*this) < static_cast<InputData>(sid);
     }
 
     template <typename T = void>
     T *ptr() const noexcept {
         if (!empty())
-            return _reCast<T *>(_constCast<uint8_t *>(&m_sid.front()));
+            return reinterpret_cast<T *>(const_cast<uint8_t *>(&m_sid.front()));
         return nullptr;
     }
 
@@ -205,7 +205,7 @@ public:
     }
 
 private:
-    Array<uint8_t, SECURITY_MAX_SID_SIZE> m_sid;
+    std::array<uint8_t, SECURITY_MAX_SID_SIZE> m_sid;
     size_t m_length = {};
 };
 
