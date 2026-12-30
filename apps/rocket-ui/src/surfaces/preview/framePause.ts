@@ -102,7 +102,8 @@ export function pauseWhenAway(win: Window, onPaused: (paused: boolean) => void):
 						return nextId;
 					}
 					return native((time) => {
-						run = time - lastFrame > SAME_RUN_MS ? 1 : run + 1;
+						// callbacks of one frame share its time, and count once
+						if (time !== lastFrame) run = time - lastFrame > SAME_RUN_MS ? 1 : run + 1;
 						lastFrame = time;
 						callback(time);
 					});

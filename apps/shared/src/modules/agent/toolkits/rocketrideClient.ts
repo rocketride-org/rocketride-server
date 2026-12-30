@@ -545,7 +545,7 @@ function callFailure(method: string, err: unknown): Error {
 /** Whether a pipeline has no response node, so a run of it that worked replies with nothing: one that only stores, or sends on. */
 function repliesNothing(pipeline: JsonObject): boolean {
 	const { components } = unwrap(pipeline);
-	return Array.isArray(components) && components.length > 0 && !components.some((c) => isJsonObject(c) && /(^|\.)response(_|$)/.test(String(c.provider)));
+	return Array.isArray(components) && components.length > 0 && !components.some((c) => isJsonObject(c) && /(^|\.)response(_|$)/i.test(String(c.provider)));
 }
 
 /** The run a call names: its token, or for restart, its project and source (and a team for a team's deployed run), or a pipe address. */

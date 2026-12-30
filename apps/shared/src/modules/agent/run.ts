@@ -847,8 +847,10 @@ export async function runAgent(request: string, callback: (type: string, content
 	// opens builds only once the folder's boot approval is asked again (confirmBuild), the first build
 	// included; once this turn has ended there is no chat to ask in, so the builder builds nothing new
 	const showView = host.showView?.bind(host);
-	const showFor = (show: NonNullable<AgentHost['showView']>) => (view: UserView, early?: boolean): Promise<void> =>
-		show(view, {
+	const showFor = (show: NonNullable<AgentHost['showView']>) => async (view: UserView, early?: boolean): Promise<void> => {
+		// step: Stop can land while a new app is scaffolded: a turn that has ended opens nothing by itself
+		if (early && runEnded.signal.aborted) throw new Error(SHOWN_BUILDER_ENDED);
+		return show(view, {
 			early,
 			conversationId: options.conversationId ?? '',
 			confirmBuild: () => {
@@ -858,6 +860,7 @@ export async function runAgent(request: string, callback: (type: string, content
 				return approvals.confirmBoot(SHOW_VIEW_TOOL, view.app.id, `apps/${view.app.folder}`);
 			},
 		});
+	};
 	// step: in Builder mode a new app opens by itself at its scaffold (openEarly), the first moment its folder exists.
 	// `created` below is the one place that asks for it
 	const views = showView ? new ShowViewToolkit(vfs, showFor(showView), host.startScreen?.shown() ?? false) : undefined;

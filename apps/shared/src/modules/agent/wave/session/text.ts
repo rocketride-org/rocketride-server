@@ -362,22 +362,23 @@ function plainConclusion(text: string): string {
 	const parsed = tryParse((WHOLE_FENCE.exec(text)?.[1] ?? text).trim());
 	if (!parsed.ok || typeof parsed.value !== 'object' || parsed.value === null) return text;
 	const answer = isJsonObject(parsed.value) ? asText(parsed.value.answer) : '';
-	return answer.trim() ? answer : longestText(parsed.value);
+	return answer.trim() ? answer : allText(parsed.value);
 }
 
 /** A text that is one fenced block, untagged or tagged json, with nothing around it. */
 const WHOLE_FENCE = /^\s*```(?:json)?[ \t]*\r?\n([\s\S]*?)```\s*$/i;
 
-/** The longest text in a JSON value, passing over tool calls and the model's own `thought`; blank when there is none. */
-function longestText(value: unknown): string {
+/** Every text in a JSON value, a paragraph each, passing over tool calls and the model's own `thought`; blank when there is none. */
+function allText(value: unknown): string {
 	if (typeof value === 'string') return value.trim() ? value : '';
 	if (typeof value !== 'object' || value === null) return '';
 	if ('tool' in value || 'tool_calls' in value || 'function' in value) return '';
 	if ('name' in value && ['args', 'arguments', 'input', 'parameters'].some((key) => key in value)) return '';
 	return Object.entries(value)
 		.filter(([key]) => key !== 'thought')
-		.map(([, inner]) => longestText(inner))
-		.reduce((longest, inner) => (inner.length > longest.length ? inner : longest), '');
+		.map(([, inner]) => allText(inner))
+		.filter(Boolean)
+		.join('\n\n');
 }
 
 /** A reply that asked for nothing, with the reason it could not be used. */

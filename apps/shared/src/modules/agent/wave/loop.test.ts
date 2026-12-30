@@ -227,7 +227,7 @@ test('a text reply that is only an answer finishes the run, and a wrapped conclu
 
 test('a text conclusion wrapped in JSON under any key shows its text, and a tool call in any form is never shown', async () => {
 	const conclude = async (reply: string) => (await loop(scripted([raw('{}'), raw('{}'), raw(reply)], false))).answer;
-	for (const reply of [JSON.stringify({ status: 'partial', summary: 'The game is built.' }), '```json\n{"response": "The game is built."}\n```']) {
+	for (const reply of [JSON.stringify({ status: 'partial', summary: 'The game is built.', warning: 'It was not tried in the preview.' }), '```json\n{"response": "The game is built."}\n```']) {
 		const answer = await conclude(reply);
 		assert.ok(answer.includes('The game is built.') && !answer.includes('{'), answer);
 	}
