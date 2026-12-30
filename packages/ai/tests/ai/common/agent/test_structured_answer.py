@@ -772,6 +772,37 @@ def test_a_final_reply_that_is_part_of_a_cut_off_reply_is_cut_off():
     assert 'cut off at its output limit' in ii.instance.written[0].error.message
 
 
+def test_a_final_reply_read_out_of_a_cut_off_envelope_is_cut_off():
+    """
+    The model answers in an envelope and is cut off inside its content: the driver hands on the content it salvaged.
+
+    That content is the reply's text with the JSON string's escapes read, so it is no part of the reply as the
+    model wrote it. It is still that reply's, and the error still says the reply was cut off.
+    """
+    ii = _IInstance(_Tools())
+    ii._agent_host.llm = _Replies(('{"type":"final","content":"{\\"animals\\": [\\"tiger\\",\\n \\"li', 'max_tokens'))
+
+    def run(driver: AgentBase, context: AgentContext, _question: Any) -> Tuple[str, Any]:
+        driver.call_llm(context, 'Answer in JSON.')
+        # What the Deep Agent delivers: the envelope's content, unescaped
+        return '{"animals": ["tiger",\n "li', {'stop_reason': 'done'}
+
+    _driver(run).run_agent(ii, _question(expect_json=True))
+
+    message = ii.instance.written[0].error.message
+    assert 'cut off at its output limit' in message and 'not valid JSON' in message
+
+
+def test_an_unescaped_late_reply_does_not_make_a_complete_final_reply_cut_off():
+    """Reading the escapes of a late cut-off reply does not make an unrelated final reply part of it."""
+    late = ('{"formatted": "a \\"quoted\\" va', 'max_tokens')
+
+    error = _json_run_with_a_late_call(('A tiger, "quoted".', 'end_turn'), late).error
+
+    assert error is not None and 'not valid JSON' in error.message
+    assert 'cut off' not in error.message
+
+
 def test_a_cut_off_reply_that_is_still_json_is_the_answer():
     """Why the model stopped matters only for a reply that cannot be the answer."""
     answer = _json_run_with(_Model('{"animal": "tiger"}', 'max_tokens'))
