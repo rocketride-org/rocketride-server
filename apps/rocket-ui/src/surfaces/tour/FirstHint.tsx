@@ -33,17 +33,18 @@ const WIDTH = 264;
 const GAP = 10;
 const EDGE = 8;
 
-// What is on view now: a tour, or one hint. Nothing else opens meanwhile.
-let showing: string | null = null;
+// What is on view now: a tour (by name), or one hint (by its own token: two previews each mount the
+// Publish hint, and only the one on view may give the place back). Nothing else opens meanwhile.
+let showing: string | object | null = null;
 const listeners = new Set<() => void>();
 const subscribe = (listener: () => void): (() => void) => {
 	listeners.add(listener);
 	return () => void listeners.delete(listener);
 };
-const holder = (): string | null => showing;
+const holder = (): string | object | null => showing;
 
 /** A tour takes the place (true) or gives it back (false): no hint opens while one is on view, and a hint on view leaves. */
-export function holdHints(by: string, on: boolean): void {
+export function holdHints(by: string | object, on: boolean): void {
 	if (!on && showing !== by) return;
 	showing = on ? by : null;
 	listeners.forEach((listener) => listener());
@@ -75,7 +76,7 @@ export interface FirstHintProps {
 	id: HintId;
 	/** The thing the hint is about. */
 	anchor: React.RefObject<HTMLElement>;
-	/** The person has reached it: the hint shows now, if it never has. */
+	/** The person has reached it, and it is on view: the hint shows now, if it never has, and leaves when this ends. */
 	reached: boolean;
 	/** Which side of the anchor it prefers. Default 'bottom'. */
 	side?: 'top' | 'bottom';
@@ -89,26 +90,27 @@ const FirstHintOn: React.FC<FirstHintProps> = ({ id, anchor, reached, side = 'bo
 	const [at, setAt] = useState<{ left: number; top: number } | null>(null);
 	const bubble = useRef<HTMLDivElement>(null);
 	const held = useSyncExternalStore(subscribe, holder, holder);
+	const me = useRef({}).current;
 
 	const close = useCallback(() => {
 		setOpen(false);
-		holdHints(key, false);
-	}, [key]);
+		holdHints(me, false);
+	}, [me]);
 
 	// step: shown the first time it is reached in Builder, and recorded as it shows, so it is never shown twice
 	const due = reached && ready && modeReady && mode === 'builder' && isFirstUse(key);
 	useEffect(() => {
 		if (!due || open || showing !== null || !anchor.current) return;
-		holdHints(key, true);
+		holdHints(me, true);
 		setOpen(true);
 		markUsed(key);
-	}, [due, open, held, key, anchor, markUsed]);
+	}, [due, open, held, me, key, anchor, markUsed]);
 
-	// step: gone when the mode changes or a tour takes the place, and the place is given back when this goes
+	// step: gone when its thing is no longer reached, the mode changes or a tour takes the place, and the place is given back when this goes
 	useEffect(() => {
-		if (open && (mode !== 'builder' || held !== key)) close();
-	}, [open, mode, held, key, close]);
-	useEffect(() => () => holdHints(key, false), [key]);
+		if (open && (!reached || mode !== 'builder' || held !== me)) close();
+	}, [open, reached, mode, held, me, close]);
+	useEffect(() => () => holdHints(me, false), [me]);
 
 	// step: it leaves by itself after a while, and at once when its thing is pressed
 	useEffect(() => {

@@ -9,7 +9,7 @@
  * build shows its reason here, with one press that asks the agent to fix it.
  */
 
-import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { CSSProperties } from 'react';
 import { ArrowLeft, Monitor, RefreshCw, Rocket, Smartphone } from 'lucide-react';
 import { Button, commonStyles, Disclosure } from 'shell';
@@ -21,6 +21,7 @@ import { sessionBeside } from '../mode/stagePlace';
 import { chatAbout } from '../start/chatAbout';
 import { BUILD_FAILED } from './firstBuild';
 import { FirstHint } from '../tour/FirstHint';
+import { PreviewPlace } from './AppBuilderProvider';
 
 /** The two frames Builder offers. */
 export type PreviewFrame = 'fill' | 'phone';
@@ -149,6 +150,7 @@ export const BuilderPreviewBar: React.FC<BuilderPreviewBarProps> = ({ host, appI
 	// publishing packs the files as they are now, which until the build is up are not what the person sees
 	const pending = unbuilt || watch?.state === 'held';
 	const notShown = pending || (!!watch && watch.state !== 'ok' && watch.state !== 'idle');
+	const onView = useContext(PreviewPlace) === 'shown';
 	const waits = running ? 'Making changes' : awaiting ? 'Ready to run' : 'Showing the previous version';
 
 	const status = offline ? 'Reconnecting…' : firstBuild ? undefined : pending ? waits : refreshing ? 'Refreshing…' : watch && STATUS_TEXT[watch.state];
@@ -191,8 +193,8 @@ export const BuilderPreviewBar: React.FC<BuilderPreviewBarProps> = ({ host, appI
 							</Button>
 						)}
 						<span ref={publishRef} className="rr-bar-publish" style={styles.publish}>
-							{/* the first time Publish can be pressed, a one-time hint says what it gives */}
-							<FirstHint id="publish" anchor={publishRef} reached={!notShown && !offline} />
+							{/* the first time Publish can be pressed, a one-time hint says what it gives; not for an app off the stage, whose bar is not drawn */}
+							<FirstHint id="publish" anchor={publishRef} reached={!notShown && !offline && onView} />
 							<Button variant="primary" disabled={notShown || offline} title={pending ? 'Run the latest changes first' : notShown ? 'Publish once the app is running' : undefined} onClick={() => onPublishing(true)}>
 								<span key="publish" className="rr-bar-swap">
 									<Rocket size={15} className="rr-bar-rocket" />
