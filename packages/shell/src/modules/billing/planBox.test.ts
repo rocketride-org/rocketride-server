@@ -28,7 +28,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { allowanceCaption, planActions, planAlert, planName, ringPercent } from './planBox';
+import { changeLine, planChangeDirection } from './planChange';
 import { PLATFORM_APP_ID, PLATFORM_APP_NAME } from './platform';
+import type { CheckoutPlan } from '../checkout/types';
 
 test('a member is offered nothing, on any plan and in any state', () => {
 	for (const [held, alert] of [
@@ -71,6 +73,7 @@ test('the ring is the share of the allowance left, full with no allowance, empty
 test("the plan's name: a held plan's own, else Free plan", () => {
 	assert.equal(planName({ appId: PLATFORM_APP_ID, status: '', plan: null }), 'Free plan');
 	assert.equal(planName({ appId: PLATFORM_APP_ID, status: 'canceled', plan: 'Pro' }), 'Free plan');
+	assert.equal(planName({ appId: PLATFORM_APP_ID, status: '', plan: null, allowance: null }), 'No plan');
 	assert.equal(planName({ appId: PLATFORM_APP_ID, status: 'active', plan: 'Pro' }), 'Pro plan');
 	assert.equal(planName({ appId: PLATFORM_APP_ID, status: 'active', plan: 'Team Plan' }), 'Team Plan');
 	assert.equal(planName({ appId: PLATFORM_APP_ID, status: 'active', plan: null }), `${PLATFORM_APP_NAME} plan`);
@@ -81,4 +84,33 @@ test('the caption says how often the tokens come: a month or a year for a held p
 	assert.equal(allowanceCaption({ tokens: 240000, periodStart: null, periodDays: 365, interval: 'year' }), 'left of 240,000 a year');
 	assert.equal(allowanceCaption({ tokens: 1000, periodStart: null, periodDays: 30 }), 'left of 1,000 every 30 days');
 	assert.equal(allowanceCaption(null), 'tokens left');
+});
+
+/** One of RocketRide's plans. */
+const tier = (nickname: string, order: number, interval: 'month' | 'year', amountCents: number, tokens: number): CheckoutPlan => ({
+	id: `${nickname}-${interval}`,
+	appId: PLATFORM_APP_ID,
+	stripePriceId: `price_${nickname}_${interval}`,
+	nickname,
+	amountCents,
+	currency: 'usd',
+	interval,
+	metadata: { order, credits: { recurring: { tokens } } },
+	isActive: true,
+	createdAt: null,
+});
+
+test('a plan change goes by tier, then period, as the server decides it, never by the raw amount', () => {
+	const pro = tier('Pro', 300, 'month', 25000, 15000);
+	const proYearly = tier('Pro', 300, 'year', 275000, 15000);
+	assert.equal(planChangeDirection(proYearly, tier('Team', 400, 'month', 75000, 30000)), 'upgrade');
+	assert.equal(planChangeDirection(pro, tier('Builder', 200, 'year', 55000, 2500)), 'downgrade');
+	assert.equal(planChangeDirection(pro, proYearly), 'upgrade');
+	assert.equal(planChangeDirection(proYearly, pro), 'downgrade');
+});
+
+test('an upgrade at the same period says the difference is charged today; one that changes the period says what is billed', () => {
+	const builder = tier('Builder', 200, 'month', 5000, 2500);
+	assert.equal(changeLine(builder, tier('Pro', 300, 'month', 25000, 15000), 'Jan 19'), 'Starts now. The difference for the rest of this period is charged today, and the extra tokens for it arrive when the payment clears. From Jan 19 you pay $250 a month and get 15,000 tokens a month.');
+	assert.match(changeLine(builder, tier('Pro', 300, 'year', 275000, 15000), 'Jan 19'), /\$2,750 yearly price is billed today/);
 });

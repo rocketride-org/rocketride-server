@@ -188,7 +188,7 @@ export interface ShellProps {
  */
 const Shell: React.FC<ShellProps> = ({ config }) => {
 	const cm = ConnectionManager.getInstance();
-	const { RR_ZITADEL_URL, RR_ZITADEL_CLIENT_ID } = config.apiConfig;
+	const { RR_ZITADEL_URL, RR_ZITADEL_CLIENT_ID, RR_ZITADEL_IDP_GOOGLE, RR_ZITADEL_IDP_MICROSOFT } = config.apiConfig;
 
 	// ── Telemetry host ────────────────────────────────────────────────────
 	// Boot the one telemetry transport from the probe-served config. Keyless
@@ -410,7 +410,7 @@ const Shell: React.FC<ShellProps> = ({ config }) => {
 			// leaves the sign-in flow byte-identical to before.
 			const authProvider = CloudAuthProvider.getInstance();
 			if (RR_ZITADEL_URL && RR_ZITADEL_CLIENT_ID) {
-				authProvider.initialize({ zitadelUrl: RR_ZITADEL_URL, clientId: RR_ZITADEL_CLIENT_ID, relayOrigin: devRelayOrigin() });
+				authProvider.initialize({ zitadelUrl: RR_ZITADEL_URL, clientId: RR_ZITADEL_CLIENT_ID, idps: { google: RR_ZITADEL_IDP_GOOGLE, microsoft: RR_ZITADEL_IDP_MICROSOFT }, relayOrigin: devRelayOrigin() });
 			}
 
 			// Initialise the client singleton (idempotent). The uri is the
@@ -700,7 +700,7 @@ const Shell: React.FC<ShellProps> = ({ config }) => {
 
 	// Sign-in request from marketplace
 	useEffect(() => {
-		return cm.on('shell:loginRequest', ({ appId, register, auto, signupProperties }: { appId?: string; register?: boolean; auto?: boolean; signupProperties?: SignupProperties }) => {
+		return cm.on('shell:loginRequest', ({ appId, register, auto, signupProperties, idp, createAccount }: { appId?: string; register?: boolean; auto?: boolean; signupProperties?: SignupProperties; idp?: 'google' | 'microsoft'; createAccount?: boolean }) => {
 			if (appId) {
 				cm.setPendingAppId(appId);
 				loginTargetRef.current = appId;
@@ -721,7 +721,7 @@ const Shell: React.FC<ShellProps> = ({ config }) => {
 				// flow lands on the IdP login page, which offers Register). The auth:start
 				// fact and the round-trip stamp are raised inside startOAuth, behind its
 				// one-shot guard, for this and every other entry.
-				cm.startOAuth(register, { appId, auto, signupProperties });
+				cm.startOAuth(register, { appId, auto, signupProperties, idp, createAccount });
 			} else {
 				if (mountedRef.current) setShowApiKeyLogin(true);
 			}

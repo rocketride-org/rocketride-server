@@ -275,6 +275,10 @@ export default defineConfig(({ command }) => {
 				// Zitadel OAuth2 client ID registered for this SPA.
 				'process.env.RR_ZITADEL_CLIENT_ID': e('RR_ZITADEL_CLIENT_ID'),
 
+				// Ids of the Google and Microsoft identity providers in Zitadel.
+				'process.env.RR_ZITADEL_IDP_GOOGLE': e('RR_ZITADEL_IDP_GOOGLE'),
+				'process.env.RR_ZITADEL_IDP_MICROSOFT': e('RR_ZITADEL_IDP_MICROSOFT'),
+
 				// OAuth broker root URL — read at module load by shared/config/oauth.ts;
 				// the shell bundles shared from source so it must define this (like rslib/vscode).
 				'process.env.REACT_APP_OAUTH_ROOT_URL': e('REACT_APP_OAUTH_ROOT_URL'),

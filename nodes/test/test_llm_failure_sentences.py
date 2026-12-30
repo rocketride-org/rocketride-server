@@ -117,13 +117,11 @@ CASES = {
     'llm_openai': (
         'openai_client.py',
         {
-            'refused key': (_refused, 'Invalid API key.'),
-            'rate limit': (_limited, 'Rate limit exceeded. Please try again later.'),
+            **_first_use('OpenAI', 'OpenAI'),
             'unreachable': (
                 lambda: openai.APIConnectionError(message=f'Connection error for {REQUEST_ID}.', request=REQUEST),
-                'Failed to connect to the OpenAI API.',
+                f'OpenAI: could not reach OpenAI (unreachable): {FIX}',
             ),
-            'raw': (lambda: RuntimeError(f'socket closed for {MASKED} {REQUEST_ID}'), None),
         },
     ),
     'llm_openai_api': (

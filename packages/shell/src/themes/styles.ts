@@ -656,6 +656,8 @@ const overlay: CSSProperties = {
 const modalOverlay: CSSProperties = {
 	position: 'fixed',
 	inset: 0,
+	// A parent's spacing rule must not move the backdrop off the page's edges
+	margin: 0,
 	display: 'flex',
 	alignItems: 'center',
 	justifyContent: 'center',

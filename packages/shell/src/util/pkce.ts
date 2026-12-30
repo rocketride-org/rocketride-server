@@ -233,6 +233,8 @@ export function clearStoredRedirectUri(): void {
  *                        when there is none. Like the rest of this URL it
  *                        stays in browser history and reaches the identity
  *                        provider's request logs.
+ * @param to            - Optional: `idpId` is the id of an external identity provider to go
+ *                        straight to; `createAccount` asks for the registration form.
  * @returns The fully formed authorization URL string ready for browser navigation.
  */
 export function buildAuthUrl(
@@ -242,6 +244,7 @@ export function buildAuthUrl(
     challenge: string,
     _register = false,
     state?: string,
+    to?: { idpId?: string; createAccount?: boolean },
 ): string {
     // Assemble the standard OAuth 2.0 authorization request parameters.
     // The scope includes openid and profile for basic identity, email and phone
@@ -262,7 +265,13 @@ export function buildAuthUrl(
     // dead-ends returning users on the sign-up form with no path to log in
     // ("could not sign up at this time"), so the register flag no longer maps
     // to it. The parameter is kept so callers' intent stays visible at call sites.
-    params.set('prompt', 'login');
+    // Only a caller that asks for the registration form by name (createAccount,
+    // a page that is nothing but sign-up) gets prompt=create.
+    // An external identity provider's id sends the visitor straight to that
+    // provider, which signs a new person up or an existing one in. No prompt
+    // goes with it: a prompt would put Zitadel's own page in front of the provider.
+    if (to?.idpId) params.set('scope', `${params.get('scope')} urn:zitadel:iam:org:idp:id:${to.idpId}`);
+    else params.set('prompt', to?.createAccount ? 'create' : 'login');
     // The state is not written to site storage, but it is part of this URL: the
     // browser keeps it in history (callers navigate with assign() on purpose) and
     // the identity provider sees it in its request logs. Only the callback URL is

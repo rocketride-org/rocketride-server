@@ -328,9 +328,10 @@ const AccountProvider: React.FC<IAccountProviderProps> = ({ onSubscribe, embedde
 	const handleUpgradeSubscription = useCallback(
 		async (appId: string, newPriceId: string) => {
 			if (!client || !orgId) throw new Error('Not connected');
-			await client.billing.upgradeSubscription(orgId, appId, newPriceId);
+			const result = await client.billing.upgradeSubscription(orgId, appId, newPriceId);
 			// Re-fetch billing data to reflect the updated subscription
 			loadBilling();
+			return result;
 		},
 		[client, orgId, loadBilling]
 	);

@@ -45,6 +45,7 @@ import { CreditsPanel } from '../../billing/components/CreditsPanel';
 import { TopUpModal } from '../../billing/components/TopUpModal';
 import { TOKEN_PACKS_LOAD_FAILED } from '../../billing/components/billingLoad';
 import { UpgradeModal } from '../../billing/components/UpgradeModal';
+import type { PlanChangeResult } from '../../billing/planChange';
 import type { CheckoutPlan } from '../../checkout/types';
 import { Badge, parseWireDate } from './shared';
 import { formatCount, owedTokens } from './billingReads';
@@ -427,7 +428,7 @@ export interface BillingPanelProps {
 	/** Reads the prices again after a failed read. */
 	onRetryPrices?: () => void;
 	/** Called when the user confirms a plan change. */
-	onUpgradeSubscription?: (appId: string, newPriceId: string) => Promise<void>;
+	onUpgradeSubscription?: (appId: string, newPriceId: string) => Promise<PlanChangeResult | void>;
 
 	// ── On-demand billing reads ─────────────────────────────────────────────
 	/**
@@ -841,6 +842,13 @@ export const BillingPanel: React.FC<BillingPanelProps> = ({ isConnected, subscri
 					plans={allPlans.filter((p) => p.appId === upgradeTarget.appId)}
 					currentPriceId={upgradeTarget.stripePriceId}
 					currentPlanName={upgradeTarget.planNickname}
+					appId={upgradeTarget.appId}
+					renewsAt={upgradeTarget.currentPeriodEnd}
+					currentInterval={upgradeTarget.billingInterval}
+					status={upgradeTarget.status}
+					cancelAtPeriodEnd={upgradeTarget.cancelAtPeriodEnd}
+					plansError={pricesError}
+					onRetryPlans={onRetryPrices}
 					onUpgrade={(newPriceId) => onUpgradeSubscription(upgradeTarget.appId, newPriceId)}
 					onClose={() => setUpgradeTarget(null)}
 				/>

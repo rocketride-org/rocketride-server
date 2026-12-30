@@ -104,10 +104,11 @@ export function ringPercent(tokens: number, allowance: number | null): number {
  * The plan's name as the box shows it.
  *
  * @param plan - The sign-in reply's platformPlan.
- * @returns The held plan's name with " plan" after it ("Team plan"), else "Free plan".
+ * @returns The held plan's name with " plan" after it ("Team plan"), else "Free plan",
+ *   or "No plan" for a workspace the server says gets no free tokens (a null allowance).
  */
 export function planName(plan: PlatformPlan): string {
-	if (!holdsPlatformPlan(plan)) return NO_PLAN;
+	if (!holdsPlatformPlan(plan)) return plan.allowance === null ? 'No plan' : NO_PLAN;
 	const name = (plan.plan ?? PLATFORM_APP_NAME).trim();
 	return /\bplan$/i.test(name) ? name : `${name} plan`;
 }
