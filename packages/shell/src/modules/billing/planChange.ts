@@ -94,7 +94,7 @@ export function changeLine(current: CheckoutPlan | null, target: CheckoutPlan, d
 	if (current.stripePriceId === target.stripePriceId) return `This is your current plan.${day ? ` It renews on ${day}.` : ''}`;
 	const until = day ?? 'your next renewal';
 	if (planChangeDirection(current, target) === 'downgrade') {
-		if (current.nickname === target.nickname && current.interval !== target.interval) return `Yearly billing runs until ${until}, then ${priceEach(target)}.`;
+		if (current.nickname === target.nickname && current.interval !== target.interval) return `Your ${cadence(current)} billing runs until ${until}, then ${priceEach(target)}.`;
 		return `You keep ${current.nickname} until ${until}, then ${target.nickname} at ${priceEach(target)}.`;
 	}
 	if (billedNow(current, target)) {
@@ -136,7 +136,7 @@ export function changeReceipt(current: CheckoutPlan | null, target: CheckoutPlan
 	if (way === null) return `Your change to ${target.nickname} was accepted.`;
 	if (way === 'downgrade') {
 		// The plan stays and only its billing changes: "you keep Pro until" would say Pro ends
-		if (current && current.nickname === target.nickname && current.interval !== target.interval) return `Change scheduled. Yearly billing runs until ${until}.`;
+		if (current && current.nickname === target.nickname && current.interval !== target.interval) return `Change scheduled. Your ${cadence(current)} billing runs until ${until}.`;
 		return `Change scheduled. You keep ${current?.nickname ?? 'your current plan'} until ${until}.`;
 	}
 	if (current && billedNow(current, target)) return `Your plan is now ${target.nickname}, billed ${cadence(target)}. New tokens arrive when the payment clears.`;
