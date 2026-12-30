@@ -598,7 +598,7 @@ def test_a_failed_read_of_the_collections_model_is_tried_again_on_the_next_quest
 
 
 class _PermissionedStore(_FakeStore):
-    """A store whose get applies the filter as drivers do: object, table and permission ids."""
+    """A store whose get applies the filter as drivers do: object, table, permission, parent, node and trash."""
 
     def __init__(self, chunks):
         super().__init__(create_result=True)
@@ -616,36 +616,50 @@ class _PermissionedStore(_FakeStore):
                 continue
             if docFilter.permissions is not None and meta.permissionId not in docFilter.permissions:
                 continue
+            if docFilter.parents is not None and meta.parent not in docFilter.parents:
+                continue
+            if docFilter.parent is not None and meta.parent != docFilter.parent:
+                continue
+            if docFilter.nodeId is not None and meta.nodeId != docFilter.nodeId:
+                continue
+            # Drivers read only active chunks unless the filter asks for the trash
+            if bool(meta.isDeleted) != bool(docFilter.isDeleted):
+                continue
             found.append(chunk.model_copy(deep=True))
         return found
 
 
-def _permissioned_get(**filter_fields):
-    question = Question(type=QuestionType.GET)
-    question.filter.permissions = [1]
-    for name, value in filter_fields.items():
-        setattr(question.filter, name, value)
-    return question
-
-
 @pytest.mark.parametrize('isTable', [False, True], ids=['full-document', 'full-table'])
-def test_a_full_read_joins_only_the_chunks_the_question_may_see(isTable):
-    # One object whose chunks carry different permission ids: the second read dropped the question's permissions.
+@pytest.mark.parametrize(
+    'question_filter, shown, hidden',
+    [
+        ({'permissions': [1]}, {'permissionId': 1}, {'permissionId': 2}),
+        ({'parents': ['/open']}, {'parent': '/open'}, {'parent': '/restricted'}),
+        ({'parent': '/open'}, {'parent': '/open'}, {'parent': '/restricted'}),
+        ({'nodeId': 'node-a'}, {'nodeId': 'node-a'}, {'nodeId': 'node-b'}),
+        ({'isDeleted': True}, {'isDeleted': True}, {'isDeleted': False}),
+    ],
+    ids=['permissions', 'parents', 'parent', 'nodeId', 'isDeleted'],
+)
+def test_a_full_read_joins_only_the_chunks_the_question_may_see(isTable, question_filter, shown, hidden):
+    # One object whose two chunks differ in one filtered field: the second read must keep the question's filter.
     store = _PermissionedStore(
         [
             Doc(
                 page_content='open ',
-                metadata=DocMetadata(objectId='obj', chunkId=0, permissionId=1, isTable=isTable, tableId=0),
+                metadata=DocMetadata(objectId='obj', chunkId=0, isTable=isTable, tableId=0, **shown),
                 score=0,
             ),
             Doc(
                 page_content='restricted',
-                metadata=DocMetadata(objectId='obj', chunkId=1, permissionId=2, isTable=isTable, tableId=0),
+                metadata=DocMetadata(objectId='obj', chunkId=1, isTable=isTable, tableId=0, **hidden),
                 score=0,
             ),
         ]
     )
-    question = _permissioned_get(fullTables=True) if isTable else _permissioned_get(fullDocuments=True)
+    question = Question(type=QuestionType.GET)
+    for name, value in {**question_filter, ('fullTables' if isTable else 'fullDocuments'): True}.items():
+        setattr(question.filter, name, value)
 
     docs = _search_results(store, question)
 

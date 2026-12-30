@@ -299,9 +299,16 @@ class DocumentStoreBase(ABC):
 
         # Now, we can do our queries
         for objectId in tableIds.keys():
-            # Build the filter; keep the question's permissions so only chunks the caller may see are joined
+            # Keep the question's permission, parent, node and trash filters: join only chunks the caller may see
             tableFilter = DocFilter(
-                isTable=True, objectIds=[objectId], tableIds=tableIds[objectId], permissions=questionFilter.permissions
+                isTable=True,
+                objectIds=[objectId],
+                tableIds=tableIds[objectId],
+                permissions=questionFilter.permissions,
+                parents=questionFilter.parents,
+                parent=questionFilter.parent,
+                nodeId=questionFilter.nodeId,
+                isDeleted=questionFilter.isDeleted,
             )
 
             # Get all the table chunks for these tables in
@@ -388,8 +395,15 @@ class DocumentStoreBase(ABC):
         # Now, we have a collection of object ids we need to retrieve
         newDocs: Dict[Tuple[str, int], Doc] = {}
         for objectId in objectIds.keys():
-            # Build the filter; keep the question's permissions so only chunks the caller may see are joined
-            docFilter = DocFilter(objectIds=[objectId], permissions=questionFilter.permissions)
+            # Keep the question's permission, parent, node and trash filters: join only chunks the caller may see
+            docFilter = DocFilter(
+                objectIds=[objectId],
+                permissions=questionFilter.permissions,
+                parents=questionFilter.parents,
+                parent=questionFilter.parent,
+                nodeId=questionFilter.nodeId,
+                isDeleted=questionFilter.isDeleted,
+            )
 
             # Get all the table chunks for these tables in
             # the document
