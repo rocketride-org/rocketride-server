@@ -18,9 +18,14 @@ Documents go in by upload: the user opens the storing pipeline's Playground and 
 - **Another vector database:** swap the store node on both sides for `qdrant`, `pinecone`, `chroma`, `postgres` or another one, with its connection name. Read its settings with getService.
 - **Passage size:** the splitter's `strlen` (characters, default 512).
 
-## "Is it working?" and "is my file in?"
+## "What is stored?", "is it empty?", "is my file in?"
 
-Never answer from memory. Read the storing pipeline's log (RUN_AND_DEBUG.md) for its latest run: how many files completed, how many failed, and the error. Answer with the counts first, "1 file failed, 0 stored", then the reason in plain words.
+Never answer from memory, and change or run nothing to find out. Two calls answer it:
+
+1. `{"method":"log.streams","params":[{"projectId":"<the storing pipeline's project_id>","source":"<its source id>"}]}` lists each log with its runs (`chapters`).
+2. `{"method":"log.read","params":[{"projectId":"<project_id>","source":"<source id>","owner":"<owner>","runKind":"<runKind>"},{"fromSeq":<the latest run's beginSeq>}]}` shows how many files completed, how many failed, and the error. Read an earlier run the same way when the user asks about it.
+
+Answer with the counts first, "1 file failed, 0 stored", then the reason in plain words. Add any test note you stored in this chat; a test run under another token logs under that token as its project_id. Say what you can't know: the log shows what was sent to the collection, not what is in it now, and old runs drop out of it. No runs in the log means nothing recorded, not an empty collection.
 
 ## Answers find nothing
 
@@ -29,4 +34,5 @@ Check in this order, and report what you found rather than guessing:
 1. **Was it stored?** An upload tick means the file arrived, not that it was stored. Read the storing pipeline's log (RUN_AND_DEBUG.md) for failed files and the error.
 2. **Same place?** `collection`, `scope` and embedding model must be equal in both pipelines.
 3. **Score too strict?** Set `score` on the search node to 0.2. 0.2 is the lowest the store returns, and a right passage often scores under 0.4, so a higher score loses answers and does not stop made-up ones. The prompt's instructions do that.
-4. **A long table?** A price list is split every few rows, and only the first piece has the column names, so a late row can be missed. Say so plainly; OpenAI embeddings (above) find such rows more often.
+4. **A general question?** "Summarize the key points" is close to no passage, so it finds nothing although documents are stored. Ask about a name, a date or a topic in them.
+5. **A long table?** A price list is split every few rows, and only the first piece has the column names, so a late row can be missed. Say so plainly; OpenAI embeddings (above) find such rows more often.

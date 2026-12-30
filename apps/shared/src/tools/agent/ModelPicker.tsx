@@ -29,7 +29,8 @@ import type { ReactNode } from 'react';
 import { ChevronDown, TriangleAlert } from 'lucide-react';
 import { Button } from 'shell';
 import type { AgentSession } from '../../modules/agent/agent';
-import type { MediaSettingsStore } from '../../modules/agent/host';
+import { builderMedia, builderProviders } from '../../modules/agent/connectModel';
+import { findAgentHost, type MediaSettingsStore } from '../../modules/agent/host';
 import type { MediaKind, MediaOffer, ProviderOffer } from '../../modules/agent/model';
 import { cannotRun, DISABLED_ENTRY, focusFirstIn, mayMoveFocus, MODEL_KINDS, NO_PROVIDER, type ModelKind } from './ModelPanel';
 import { ModelTray } from './ModelTray';
@@ -47,6 +48,9 @@ const TRAY_LABEL = 'Models';
 
 /** The button's hover text while every chosen model can run. */
 const MODELS_TITLE = 'The models this chat uses';
+
+/** The start screen of a host that has none: never shown. */
+const NO_START_SCREEN = { shown: () => false, subscribe: () => () => undefined };
 
 /** What the picker says of a chat whose own model is not offered now, and the model it uses instead. */
 export function notOfferedText(own: string, uses: string): string {
@@ -125,7 +129,11 @@ export function useModelPicker({ session, mediaStore, disabled, offers, mediaOff
 	// step: the person's media settings, followed live: a change made in any chat or on the start screen redraws the button's warning
 	const { settings: mediaSettings } = useMediaSettings(mediaStore);
 	const { offered, read } = useOfferRead(offers, refreshKey);
-	const { offered: mediaOffered, read: readMedia } = useOfferRead(mediaOffers, refreshKey);
+	const { offered: mediaRead, read: readMedia } = useOfferRead(mediaOffers, refreshKey);
+	// step: a host whose start screen is on (Builder mode) offers its own providers, under its own names; any other host every one
+	const startScreen = findAgentHost()?.startScreen ?? NO_START_SCREEN;
+	const builder = useSyncExternalStore(startScreen.subscribe, startScreen.shown);
+	const mediaOffered = builder && typeof mediaRead !== 'string' ? builderMedia(mediaRead) : mediaRead;
 	const [open, setOpen] = usePickerOpen(disabled);
 	// a key being saved keeps the tray, so its answer is shown
 	const [busy, setBusy] = useState(false);
@@ -217,7 +225,7 @@ export function useModelPicker({ session, mediaStore, disabled, offers, mediaOff
 			<>
 				{noProvider && <div style={styles.trayLine}>{NO_PROVIDER}</div>}
 				{notOffered && <div style={styles.trayLine}>{notOfferedText(notOffered, title)}</div>}
-				<ModelTray key={serving ? `ask-${serving.kind}` : 'models'} ref={trayRef} id={trayId} label={TRAY_LABEL} onClose={close} providers={offered} media={mediaOffered} model={model} setModel={(choice) => session.setModel(choice)} mediaStore={mediaStore} disabled={disabled} onOpenConnection={openConnection} onPicked={picked} onBusy={setBusy} onLeave={leave} ask={serving ?? undefined} />
+				<ModelTray key={serving ? `ask-${serving.kind}` : 'models'} ref={trayRef} id={trayId} label={TRAY_LABEL} onClose={close} providers={builder && all ? builderProviders(all, model?.provider) : offered} media={mediaOffered} model={model} setModel={(choice) => session.setModel(choice)} mediaStore={mediaStore} disabled={disabled} onOpenConnection={openConnection} onPicked={picked} onBusy={setBusy} onLeave={leave} ask={serving ?? undefined} />
 			</>
 		) : null;
 	return { button, tray };

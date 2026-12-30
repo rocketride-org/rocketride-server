@@ -27,7 +27,7 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { allowanceCaption, planActions, planAlert, planName, ringPercent } from './planBox';
+import { allowanceCaption, compactCount, planActions, planAlert, planName, ringPercent } from './planBox';
 import { changeLine, planChangeDirection } from './planChange';
 import { PLATFORM_APP_ID, PLATFORM_APP_NAME } from './platform';
 import type { CheckoutPlan } from '../checkout/types';
@@ -68,6 +68,10 @@ test('the ring is the share of the allowance left, full with no allowance, empty
 	assert.equal(ringPercent(0, null), 0);
 	assert.equal(ringPercent(-5, 1000), 0);
 	assert.equal(ringPercent(1, 3), 33.3);
+});
+
+test('the short count is rounded down, never up', () => {
+	assert.deepEqual([-5, 7, 978, 3599, 26999, 999999, 1290000].map(compactCount), ['0', '7', '978', '3.5K', '26K', '999K', '1.2M']);
 });
 
 test("the plan's name: a held plan's own, else Free plan", () => {

@@ -144,10 +144,19 @@ export interface SessionOptions {
 
 /**
  * How long one send waits for an answer. A provider sometimes holds the connection and never
- * answers, and nothing below the agent gives up. The slowest real answer seen was 65 s, and slower
- * models write big files more slowly.
+ * answers, and nothing below the agent gives up. The slowest real answer seen was 65 s, but a slow
+ * model writing one big file has run past three minutes, so the limit leaves room for that.
  */
-export const MODEL_CALL_LIMIT_MS = 180_000;
+export const MODEL_CALL_LIMIT_MS = 300_000;
+
+/** Added to the one retry of a send that got no answer in time: the same request would run out of time the same way. */
+const SMALLER_NOTE = { title: 'After a timeout', text: 'Your last reply took too long and was dropped, so nothing in it was kept. Do less in this reply: write one file, or a smaller first version of a large file that already works, and add the rest in later steps.' };
+
+/** The request again, asking for a smaller reply. */
+function smaller(request: ModelRequest): ModelRequest {
+	if (request.kind === 'turn') return { ...request, system: { ...request.system, instructions: [...request.system.instructions, SMALLER_NOTE] } };
+	return { ...request, spec: { ...request.spec, instructions: [...request.spec.instructions, SMALLER_NOTE] } };
+}
 
 /** How many times one reply is continued after the output limit before the session takes it as it stands. */
 const MAX_CONTINUATIONS = 2;
@@ -333,7 +342,8 @@ class Session implements ModelSession {
 				return await this.attempt(request, false, purpose);
 			} catch (first) {
 				if (!(first instanceof ModelFailure) || !first.retryable || signal.aborted) throw first;
-				return await this.attempt(request, true, purpose);
+				// step: a send that ran out of time is asked for less, since the same request would run out again
+				return await this.attempt(first instanceof NoAnswerInTime ? smaller(request) : request, true, purpose);
 			}
 		} catch (error) {
 			if (error instanceof RunStopped || signal.aborted) return { kind: 'stopped' };

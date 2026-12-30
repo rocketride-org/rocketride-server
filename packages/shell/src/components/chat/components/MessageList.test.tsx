@@ -13,7 +13,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 
 import type { ChatAskView, ChatMessage, ChatTurnView } from '../types';
 import { ApproveCard } from './ApproveCard';
-import { foldThinking } from './foldThinking';
+import { foldEntries, foldThinking } from './foldThinking';
 import { MessageList, type MessageListProps } from './MessageList';
 
 const noop = (): undefined => undefined;
@@ -61,6 +61,10 @@ describe('MessageList', () => {
 		const thread = [row(1, 'user', 'go'), step(2), row(3, 'status', 'Approved: Write x', { sseType: 'approval' }), step(4), row(5, 'user', 'also this'), step(6), row(7, 'bot', 'Done', { elapsedMs: 3000 }), step(8)];
 		const shape = foldThinking(thread).map((it) => (it.kind === 'message' ? it.message.id : { rows: it.messages.map((m) => m.id), closing: it.closing?.id }));
 		assert.deepEqual(shape, [1, { rows: [2, 4, 6], closing: 7 }, 3, 5, 7, { rows: [8], closing: undefined }]);
+	});
+
+	it('counts every step a row stands for', () => {
+		assert.equal(foldEntries([{ ...step(1), times: 14 }, step(2)]).steps, 15);
 	});
 
 	it('lets renderCard replace the stock card in any look, and null keep it', () => {

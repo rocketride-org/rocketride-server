@@ -201,15 +201,17 @@ function store(engine: Record<string, unknown> = {}, extra: AgentSessionFile[] =
 			if (!files.has(path)) throw new Error('File not found');
 			return files.get(path);
 		},
-		fsReadJson: async () => {
-			throw new Error('File not found');
+		fsReadJson: async (path: string) => {
+			if (!files.has(path)) throw new Error('File not found');
+			return JSON.parse(files.get(path) as string);
 		},
 		fsWriteJson: async (path: string, value: unknown) => {
 			written.set(path, value);
 			files.set(path, JSON.stringify(value));
 		},
-		fsReadJsonVersioned: async () => {
-			throw new Error('File not found');
+		fsReadJsonVersioned: async (path: string) => {
+			if (!files.has(path)) throw new Error('File not found');
+			return { value: JSON.parse(files.get(path) as string), version: null };
 		},
 		fsWriteJsonVersioned: async (path: string, value: unknown) => {
 			written.set(path, value);
@@ -305,22 +307,38 @@ function shown(vfs: StagedFileSystem, path: string): Promise<string | null> {
 // TEAMS AND KEYS
 // =============================================================================
 
-test('a conversation from another team is refused, one saved before scopes records its team before the model or a pasted key is reached, and a group is never taken for a scope', async () => {
+test("a chat is listed and opened only in its own workspace, one saved before workspaces goes to the first that lists it, and a new chat keeps the workspace it was made in", async () => {
 	const key = `sk-proj-${'h'.repeat(40)}`;
+	const catalog = '.agents/agent.test/catalog.json';
 	const written = store();
+	// step: another workspace's chat does not open, and nothing is saved
 	setAgentHost(hostIn('team-b'));
-	// step: the scope rule refuses first, so the key goes nowhere and nothing is saved
-	const other = await AgentSession.getSession(TEAM_A_SESSION);
-	await assert.rejects(other.execute(`Use ${key}`, undefined, turn()), /belongs to team a/);
+	await assert.rejects(AgentSession.getSession(TEAM_A_SESSION), { message: 'This chat belongs to another workspace. Switch back to that workspace to continue it.' });
 	assert.equal(written.size, 0);
-	// step: a turn can end without the idle save (a pasted key, or an unmount at a team switch), so the team is saved first
+	// step: a chat made in team a stays team a's when the workspace changes under it
+	setAgentHost(hostIn('team-a'));
+	const made = AgentSession.newSession();
+	setAgentHost(hostIn('team-b'));
+	await assert.rejects(made.execute(`Use ${key}`, undefined, turn()), /belongs to another workspace/);
+	await made.save([]);
+	assert.equal((written.get(sessionPath(made.sessionId)) as AgentSessionFile).scopeKey, 'team-a');
+	assert.equal((written.get(catalog) as { sessions: AgentSessionMeta[] }).sessions.find((row) => row.sessionId === made.sessionId)?.scopeKey, 'team-a');
+	// step: a chat saved before workspaces belongs to the first workspace that lists it
+	await AgentSession.saveSessionMeta({ sessionId: OLD_SESSION, date: 1, title: 'Edit' });
+	assert.deepEqual((await AgentSession.getSessions()).map((row) => row.sessionId), [OLD_SESSION]);
+	setAgentHost(hostIn('team-a'));
+	assert.deepEqual((await AgentSession.getSessions()).map((row) => row.sessionId), [made.sessionId]);
+	assert.deepEqual(await AgentSession.foreignSessions([OLD_SESSION, made.sessionId]), [OLD_SESSION]);
+	await assert.rejects(AgentSession.getSession(OLD_SESSION), /belongs to another workspace/);
+	setAgentHost(hostIn('team-b'));
 	const old = await AgentSession.getSession(OLD_SESSION);
 	await assert.rejects(old.execute(`Use ${key}`, undefined, turn()), /looks like it contains a key/);
+	await old.save(old.messages);
 	assert.equal((written.get(sessionPath(OLD_SESSION)) as AgentSessionFile).scopeKey, 'team-b');
 	assert.ok(![...written.values()].some((file) => JSON.stringify(file).includes(key)), 'a saved file holds the key');
 	// step: the playground lists a new conversation under the group its catalog row carries
 	const grouped = AgentSession.newSession('conn-x');
-	assert.deepEqual({ group: grouped.meta().group, scopeKey: grouped.scopeKey }, { group: 'conn-x', scopeKey: undefined });
+	assert.deepEqual({ group: grouped.meta().group, scopeKey: grouped.scopeKey }, { group: 'conn-x', scopeKey: 'team-b' });
 });
 
 test("a pasted key the chat does not offer to save (the person has that provider's connection already, or it is no model provider's) is held back, saying in plain words where a key belongs", async () => {
@@ -1164,6 +1182,18 @@ test("a new conversation with nothing picked starts on Anthropic's node default 
 	assert.ok(failed instanceof Error);
 	assert.equal(failed.message, NO_MODEL_MESSAGE);
 	assert.equal(engine.started.length, sends, 'nothing was sent');
+});
+
+test("in Builder mode a turn with nothing picked asks Anthropic's Opus 5.6, not the node's default; a last pick is kept, and outside Builder nothing changes", async () => {
+	const anthropic = node({ title: 'Anthropic', credentials: 'anthropic', default: 'claude-sonnet-5-5', models: { 'claude-opus-5-6': 'Claude Opus 5.6', 'claude-sonnet-5-5': 'Claude Sonnet 5.5' } });
+	const engine = connectedEngine({ now: 'good' }, [doneReply('One.'), doneReply('Two.'), doneReply('Three.')]);
+	store({ ...engine, ...nodeReads({ 'rocketride.llm_anthropic': anthropic }, []) });
+	const asks = async (builder: boolean, last?: ModelChoice): Promise<string | undefined> => {
+		const startScreen = { shown: () => builder, subscribe: () => () => undefined, View: () => null };
+		setAgentHost({ ...hostOver(workspace({}).vfs), startScreen, lastModel: { read: () => last, write: () => undefined } });
+		return (await AgentSession.newSession().execute('Build it.', undefined, turn())).turn.model;
+	};
+	assert.deepEqual([await asks(true), await asks(true, { provider: 'anthropic', model: 'claude-sonnet-5-5' }), await asks(false)], ['claude-opus-5-6', 'claude-sonnet-5-5', 'claude-sonnet-5-5']);
 });
 
 test("a new conversation whose last pick its node now marks deprecated starts on the node's default and keeps it", async () => {

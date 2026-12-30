@@ -8,10 +8,13 @@
  * pipe picker (C.16c) in the conversation's place. A tile's Open opens that
  * agent at once, and the Playground picks its way in (`pickSource`), so
  * there is no source step (W4). Simple titles it "Choose an agent";
- * Advanced keeps the developer words.
+ * Advanced keeps the developer words. In the browser app a person with no
+ * published agent gets a way to the builder; the dev tool, which is already
+ * beside it, keeps the picker's own empty answer.
  */
 
 import React, { type CSSProperties } from 'react';
+import { Button, ConnectionManager, EmptyState } from 'shell';
 import { PipePicker } from 'shared/components/pipe-picker';
 import type { IPipeChoice } from 'shared/components/pipe-picker';
 
@@ -28,6 +31,25 @@ const styles = {
 		boxSizing: 'border-box',
 	} as CSSProperties,
 };
+
+// =============================================================================
+// EMPTY STATE
+// =============================================================================
+
+/** The builder app's id (rocket-ui's APP_ID). */
+const BUILDER_APP_ID = 'rocketride.pipeBuilder';
+
+const NO_AGENTS = (
+	<EmptyState
+		title="No agents yet"
+		description="Build one, publish it, and it shows up here."
+		action={
+			<Button variant="primary" onClick={() => ConnectionManager.getInstance().emit('shell:switchApp', { appId: BUILDER_APP_ID })}>
+				Build an agent
+			</Button>
+		}
+	/>
+);
 
 // =============================================================================
 // COMPONENT
@@ -51,6 +73,6 @@ export interface IAgentPickerProps {
  */
 export const AgentPicker: React.FC<IAgentPickerProps> = ({ simple, writeLink, onChoose }) => (
 	<div style={styles.landing}>
-		<PipePicker interfaceType="source" interfaceLabel={simple ? 'way in' : 'source'} title={simple ? 'Choose an agent' : 'Choose a pipeline'} subtitle={simple ? 'Agents shared with you, your teams and your organization. Search to find more in the store.' : 'Pipelines published to you, your teams and your organization, or search the store. To try your own Play run, enter its address.'} chooseLabel="Open" writeLink={writeLink} onChoosePipe={(pipe) => onChoose(pipe.address, pipe.name)} onChoose={(choice: IPipeChoice) => onChoose(choice.address, choice.pipeName)} />
+		<PipePicker interfaceType="source" interfaceLabel={simple ? 'way in' : 'source'} title={simple ? 'Choose an agent' : 'Choose a pipeline'} subtitle={simple ? 'Agents shared with you, your teams and your organization. Search to find more in the store.' : 'Pipelines published to you, your teams and your organization, or search the store. To try your own Play run, enter its address.'} chooseLabel="Open" writeLink={writeLink} emptyOwn={writeLink ? NO_AGENTS : undefined} onChoosePipe={(pipe) => onChoose(pipe.address, pipe.name)} onChoose={(choice: IPipeChoice) => onChoose(choice.address, choice.pipeName)} />
 	</div>
 );

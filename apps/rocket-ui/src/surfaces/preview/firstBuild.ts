@@ -86,10 +86,15 @@ export interface BuildStep {
 	text: string;
 }
 
-/** The last turn's steps, oldest first: file names without their folders. After the turn, the app's own start is. */
-export function buildSteps(messages: readonly ChatMessage[], running: boolean): BuildStep[] {
+/**
+ * The last turn's steps, oldest first: file names without their folders, and a step that repeats the one before it
+ * once. While no step runs, `wait` (the chat's own line for it) is the last; after the turn, the app's own start is.
+ */
+export function buildSteps(messages: readonly ChatMessage[], running: boolean, wait: string | null = null): BuildStep[] {
 	const opening = messages.map((m) => m.sender === 'user' && !m.queued).lastIndexOf(true);
 	const steps = messages.slice(opening + 1).filter((m) => m.sseType === 'step');
 	const rows = steps.map((m) => ({ id: m.id, text: m.text.replace(/\S*\/(?=\S)/g, '') }));
-	return running ? rows : [...rows, { id: -1, text: 'Starting the app' }];
+	const once = rows.filter((row, i) => row.text !== rows[i - 1]?.text);
+	if (running) return wait === null ? once : [...once, { id: -2, text: wait }];
+	return [...once, { id: -1, text: 'Starting the app' }];
 }

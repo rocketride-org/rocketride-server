@@ -11,11 +11,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import type { IConnectionType } from 'shell';
+import type { IConnection, IConnectionType } from 'shell';
 import { keyTypeOf } from 'shared/modules/agent/connectModel';
 import { modelAmong, type ModelChoice, type OfferConnection, type ProviderOffer } from 'shared/modules/agent/model';
 import type { ModelSetup } from 'shared/modules/agent/modelEngine';
-import { readinessOf } from './readiness';
+import { allowedSetup, modelAllowedBy, readinessOf } from './readiness';
+import { shortModels } from './shortModels';
 
 const offer = (id: string, connection: OfferConnection | null = null): ProviderOffer => ({
 	id,
@@ -58,6 +59,38 @@ test("the turn's model on a provider whose node could not be read cannot be chec
 	const keepsOwn = (): ModelChoice => ({ provider: 'openai', model: 'm-openai' });
 	assert.deepEqual(readinessOf({ setup: unread, typesRead: true }, keepsOwn), { kind: 'failed' });
 	assert.deepEqual(readinessOf({ setup: unread, typesRead: true }, turnOver(undefined, undefined)), { kind: 'ready' }, 'a model on a provider that was read is told as before');
+});
+
+test('a model its connection does not allow moves to the next allowed one, or shows the card when none is; an entry that is missing never blocks', () => {
+	const provider: ProviderOffer = { ...ANTHROPIC, models: { kind: 'listed', offers: ['a', 'b', 'c'].map((model) => ({ model, title: model })), retired: [], default: 'a' } };
+	const setup: ModelSetup = { providers: [provider], ready: [provider], unread: [], media: [] };
+	const read = { setup, typesRead: true };
+	const narrowing = [{ type: 'anthropic', scopes: [{ field: 'model', kind: 'choice', title: 'Model' }] }] as unknown as IConnectionType[];
+	const allowedOver = (types: IConnectionType[], scopes: Record<string, unknown>) => modelAllowedBy([{ type: 'anthropic', name: 'anthropic', used: true, scopes }] as unknown as IConnection[], types);
+	const over = (types: IConnectionType[], scopes: Record<string, unknown>) => readinessOf(read, turnOver(undefined, undefined), allowedOver(types, scopes));
+	assert.deepEqual(over([{ type: 'anthropic' }] as unknown as IConnectionType[], { model: [] }), { kind: 'ready' }, 'the type narrows no model');
+	assert.deepEqual(over(narrowing, {}), { kind: 'ready' }, 'the connection says nothing of models');
+	assert.deepEqual(over(narrowing, { model: ['c', 'b'] }), { kind: 'ready', use: { provider: 'anthropic', model: 'b' } });
+	const none = over(narrowing, { model: [] });
+	assert.ok(none.kind === 'connect' && none.reason === 'no-models' && none.provider === 'anthropic');
+	assert.deepEqual(none.setup.ready, [], 'the tray opens the connection, and does not offer to use it');
+	assert.equal(none.setup.providers[0].connection?.ready, false, "the tray's panel reads the providers: the connection is one to open");
+	// the chip and the tray are drawn over the allowed models only
+	assert.equal(allowedSetup(setup, allowedOver(narrowing, {})), setup, 'nothing refused: the setup as read');
+	const some = allowedSetup(setup, allowedOver(narrowing, { model: ['c', 'b'] }));
+	assert.deepEqual(some.providers[0].models, { kind: 'listed', offers: ['b', 'c'].map((model) => ({ model, title: model })), retired: [], default: 'b' });
+	assert.equal(some.ready[0], some.providers[0]);
+});
+
+test("the short model list is each ready provider's default, plus the model asked when it is another one", () => {
+	const names = (ready: ProviderOffer[], asked?: ModelChoice) => shortModels({ ready }, asked).map((row) => `${row.choice.model}${row.current ? '*' : ''}`);
+	const openai = offer('openai', serving('openai'));
+	const typed: ProviderOffer = { ...offer('compatible', serving('compatible')), models: { kind: 'typed' } };
+	assert.deepEqual(names([ANTHROPIC, openai], { provider: 'openai', model: 'm-openai' }), ['m-anthropic', 'm-openai*']);
+	assert.deepEqual(names([ANTHROPIC, openai], { provider: 'openai', model: 'other' }), ['m-anthropic', 'other*', 'm-openai']);
+	assert.deepEqual(names([ANTHROPIC, offer('mistral', serving('mistral'))]), ['m-anthropic'], 'a provider Builder does not offer');
+	assert.deepEqual(names([ANTHROPIC, typed]), ['m-anthropic']);
+	assert.deepEqual(names([ANTHROPIC, typed], { provider: 'compatible', model: 'mine' }), ['m-anthropic', 'mine*']);
 });
 
 test('a key alone connects a provider that lists its models and whose type is nothing but a key under a standard name', () => {

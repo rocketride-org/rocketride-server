@@ -114,7 +114,7 @@ export interface PreviewApp {
 export type UserView =
 	/** The user's App Builder for the app, switched to its Design stage. */
 	| { readonly kind: 'app'; readonly app: PreviewApp }
-	/** The user's canvas for the pipeline file at `path`, a workspace path under pipelines/ (pipelines/support.pipe). */
+	/** The user's canvas for the pipeline file at `path`, a workspace path under pipelines/ or an app's own pipelines/ (apps/daybook-ui/pipelines/ask.pipe). */
 	| { readonly kind: 'pipeline'; readonly path: string };
 
 /**
@@ -251,12 +251,6 @@ export interface AgentHost {
 	 * one scope leave it out.
 	 */
 	readonly scopeKey?: string;
-	/**
-	 * A scope's name for the user (a team's name), when the host has it.
-	 *
-	 * @returns The name, or undefined to name the scope by its id.
-	 */
-	scopeName?(scopeKey: string): string | undefined;
 	/** The open editor that holds a path, for the agent's question about unsaved changes; without it a dirty file is refused. */
 	editor?(path: string): EditorControl | null;
 	/**
@@ -336,10 +330,14 @@ export interface AgentHost {
 	 *   opens where any open would (the active group).
 	 * @param opts.confirmBuild - The folder's boot approval again (Approvals.confirmBoot); a rejection builds
 	 *   nothing. A builder this opened keeps the latest call's, for builds after the call returns.
+	 * @param opts.early - The run opens an app it just created, with no call of the model's: an app already open
+	 *   is only brought beside the chat, and nothing is asked or built: the builder waits for a check's approval, or
+	 *   the user's own. `confirmBuild` then always rejects, so a host that ignores this still builds nothing. Rejects
+	 *   where there is no room beside the chat (Builder's stage is off, as in a narrow window).
 	 * @throws When another team's workspace is current, the editor area is gone or closes during the open,
 	 *   or the view did not open.
 	 */
-	showView?(view: UserView, opts: { conversationId: string; confirmBuild: BootConfirm }): Promise<void>;
+	showView?(view: UserView, opts: { conversationId: string; confirmBuild: BootConfirm; early?: boolean }): Promise<void>;
 	/**
 	 * Calls `closed` once, when a conversation's chat is really gone: the last tab of it closed (by the
 	 * user, or by deleting the conversation), or this team's editor area was torn down (a team switch,
@@ -361,7 +359,8 @@ export interface AgentHost {
 	/**
 	 * The user's last pick of a model, which a new conversation starts from. read() returns undefined
 	 * before any pick and for a garbled value; a conversation with no model of its own and no last pick
-	 * starts on DEFAULT_PROVIDER at its node's default (modelAmong).
+	 * starts on DEFAULT_PROVIDER at its node's default (modelAmong), or at Builder's model for it (builderStart)
+	 * while the start screen's mode is on.
 	 */
 	lastModel?: { read(): ModelChoice | undefined; write(choice: ModelChoice): void };
 	/**
@@ -458,6 +457,13 @@ export interface AgentStartScreen {
 	subscribe(onChange: () => void): () => void;
 	/** The start screen itself. */
 	readonly View: ComponentType<AgentStartViewProps>;
+	/**
+	 * The start screen's own way of giving way to the chat. Called with the conversation's element as the first
+	 * message is sent, while the start screen is still drawn; what it returns is called once, before the chat's first
+	 * frame shows, and says whether it moves the chat itself. When it does not, or throws, or a host leaves this out,
+	 * the composer's short slide plays. The message is sent either way.
+	 */
+	leave?(conversation: HTMLElement): (() => boolean) | undefined;
 }
 
 // =============================================================================

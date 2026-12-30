@@ -36,7 +36,7 @@ import { packPipe } from '../pipelines/packBundle';
 import { createDocumentsVfs, createProjectVfs, defaultPipelineDir, pipelineDocUri, pipelineViewPath } from '../workspace/projectVfs';
 import { discardPipelineDocuments, openWorkspaceFile, renameWithTabs } from '../workspace/vfs/openWorkspaceFile';
 import { createWorkspace } from '../workspace/vfs/workspace';
-import { deleteInWorkspace, deleteScope, folderStepOfRename, foldersUnder, isPipelineBundle, pipeOfNonBundle, placeNewEntry, startPipelineFeed } from './pipelineFeed';
+import { deleteInWorkspace, deleteScope, folderStepOfRename, foldersUnder, isPipelineBundle, keptRows, pipeOfNonBundle, placeNewEntry, rowsKeyOf, startPipelineFeed } from './pipelineFeed';
 import type { IBoundWorkspace, IListedEntry, IPipeRenameRecord } from './pipelineFeed';
 
 /** A pipeline file's text: an id, a name, and one source component. */
@@ -488,4 +488,18 @@ test("the pane's actions on an app's pipe act where it is: the run reads it, its
 	} finally {
 		destroyDocs();
 	}
+});
+
+test('rows kept across a mode switch never show under another team, organization or person', () => {
+	const kept = keptRows<string[]>();
+	const account = { userId: 'u1', organization: { id: 'o1' } };
+	kept.keep(rowsKeyOf(account, 'team-a'), ['a.pipe']);
+	assert.deepEqual(kept.read(rowsKeyOf({ ...account }, 'team-a')), ['a.pipe']);
+	assert.equal(kept.read(rowsKeyOf(account, 'team-b')), null);
+	assert.equal(kept.read(rowsKeyOf({ ...account, organization: { id: 'o2' } }, 'team-a')), null);
+	assert.equal(kept.read(rowsKeyOf({ ...account, userId: 'u2' }, 'team-a')), null);
+	// step: with no account nothing is kept or answered
+	assert.equal(rowsKeyOf(undefined, 'team-a'), null);
+	kept.keep(null, ['x.pipe']);
+	assert.equal(kept.read(null), null);
 });

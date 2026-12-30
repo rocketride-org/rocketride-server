@@ -34,13 +34,13 @@ import type { CheckStatus } from '../toolkits/appCheck';
 import { workspacePath } from '../toolkits/common';
 import { AgentTool, UserTime } from '../tools';
 import { UsageMeter } from '../usage';
-import { runLoop, type FinishRule, type LoopOptions, type RanCall } from './loop';
+import { runLoop, splitThinking, type FinishRule, type LoopOptions, type RanCall } from './loop';
 import { peek } from './memory';
 import type { PromptPrefix } from './plan';
 import { cut, done, notesIn, plan, raw, resultsIn, said, scriptedModel, type ScriptedModel, type Step } from './scripted';
 import { MODEL_CALL_LIMIT_MS, openSession } from './session';
 import { summarize } from './summary';
-import { stepLabel } from './stepLabel';
+import { plainStepLabel, stepLabel } from './stepLabel';
 
 // =============================================================================
 // FIXTURES
@@ -151,6 +151,7 @@ both('done after a change is refused until a check passes in a later wave', asyn
 	const result = await loop(model, [stub('edit_file'), checkTool(checks)], { finish: checks, meter });
 	assert.deepEqual({ answer: result.answer, stopReason: result.stopReason }, { answer: 'checked', stopReason: 'done' });
 	assert.match(notesIn(model.asked[2]).join('\n'), /^Not finished: call check_app on a-ui/m, "the refusal went back as the user's text");
+	assert.match(notesIn(model.asked[2]).join('\n'), /did not see the answer/, 'the next answer has to be whole');
 	const used = meter.snapshot();
 	const counted = used.tokens.input + used.tokens.output + used.tokens.cacheRead + used.tokens.cacheWrite;
 	if (native) assert.ok(used.uncounted === 0 && counted > 0, "a native turn counts the provider's tokens");
@@ -199,6 +200,52 @@ test('a done block after the plan does not finish the run (text: only a JSON rep
 	const both = raw(fence({ thought: 'working', tool_calls: [{ tool: 'list_components', args: {} }] }) + '\n' + fence({ thought: 'finishing', done: true, answer: 'waiting' }));
 	const result = await loop(scripted([both, done('built')], false), [list]);
 	assert.deepEqual({ ran: list.seen.length, answer: result.answer }, { ran: 1, answer: 'built' });
+});
+
+test('a text reply that is only an answer finishes the run, and a wrapped conclusion is read as its answer', async () => {
+	const bare = await loop(scripted([raw(JSON.stringify({ answer: 'which game?' }))], false));
+	assert.equal(bare.answer, 'which game?');
+	// two unusable replies end the planning, so the conclusion is asked; the model wraps it as it did its plans
+	const wrapped = await loop(scripted([raw('{}'), raw('{}'), raw(JSON.stringify({ answer: 'nothing was built' }))], false));
+	assert.ok(wrapped.answer.includes('nothing was built') && !wrapped.answer.includes('"answer"'), wrapped.answer);
+	// a reply that is one bare call runs it, and a plan given as the conclusion is never shown as the answer
+	const list = stub('list_components');
+	const call = raw(JSON.stringify({ tool: 'list_components', args: {} }));
+	const ran = await loop(scripted([call, done('listed')], false), [list]);
+	assert.deepEqual({ ran: list.seen.length, answer: ran.answer }, { ran: 1, answer: 'listed' });
+	const planned = await loop(scripted([raw('{}'), raw('{}'), call], false), [list]);
+	assert.ok(!planned.answer.includes('"tool"'), planned.answer);
+	// a call written inside prose, beside another object that is no reply, still runs
+	const prose = raw('I looked at {"note": "the app"} first. Next step: {"tool": "list_components", "args": {}} and then I will go on.');
+	const before = list.seen.length;
+	const found = await loop(scripted([prose, done('listed')], false), [list]);
+	assert.deepEqual({ ran: list.seen.length - before, answer: found.answer }, { ran: 1, answer: 'listed' });
+});
+
+test('a text conclusion wrapped in JSON under any key shows its text, and a tool call in any form is never shown', async () => {
+	const conclude = async (reply: string) => (await loop(scripted([raw('{}'), raw('{}'), raw(reply)], false))).answer;
+	for (const reply of [JSON.stringify({ status: 'partial', summary: 'The game is built.' }), '```json\n{"response": "The game is built."}\n```']) {
+		const answer = await conclude(reply);
+		assert.ok(answer.includes('The game is built.') && !answer.includes('{'), answer);
+	}
+	for (const call of [JSON.stringify({ thought: 'one more file', tool_calls: [{ tool: 'write_file', args: { content: 'SOURCE' } }] }), JSON.stringify({ name: 'write_file', input: { content: 'SOURCE' } }), markup('write_file', 'SOURCE')]) {
+		const answer = await conclude(call);
+		assert.ok(answer.includes('the model returned no text') && !answer.includes('SOURCE'), answer);
+	}
+});
+
+/** One call in provider tool-call markup, with a text value and a JSON one. */
+const markup = (tool: string, content: string) => `<||X|| calls>\n<||X|| invoke name="${tool}">\n<||X|| parameter name="content" string="true">${content}</||X|| parameter>\n<||X|| parameter name="limit" string="false">20</||X|| parameter>\n</||X|| invoke>\n</||X|| calls>`;
+
+test('a text reply in provider tool-call markup runs its calls with their values as written, and one cut short or naming no real tool runs nothing', async () => {
+	const list = stub('list_components');
+	const content = 'const a = <b>{"x"}</b>;\n// </invoke>\n';
+	const whole = markup('list_components', content);
+	const result = await loop(scripted([raw(`Looking first.\n${whole}`), done('listed')], false), [list]);
+	assert.deepEqual({ seen: list.seen, answer: result.answer }, { seen: [{ content, limit: 20 }], answer: 'listed' });
+	await loop(scripted([raw(whole.slice(0, whole.lastIndexOf('</'))), done('ok')], false), [list]);
+	await loop(scripted([raw(markup('no_such_tool', content)), done('ok')], false), [list]);
+	assert.equal(list.seen.length, 1);
 });
 
 // =============================================================================
@@ -566,6 +613,11 @@ both('a call on a file a timed-out call still changes is not run, and done waits
 	assert.equal(result.answer, 'ok', 'a done before the model read how the edit ended was accepted');
 	const late = entriesIn(notesIn(model.asked[3])).find((entry) => entry.key === 'wave-2.late0');
 	assert.equal(late?.summary, 'edited, shown for n=0', 'the model read how the edit ended, in the view its tool gives of the call it ran');
+
+	const stuck = scripted([plan(['try_sample', { file: 'candle.jpg' }]), done('too soon'), done('ok')], native);
+	const ended = await loop(stuck, [stub('try_sample', () => new Promise<string>(() => undefined))], { finish: satisfied(), timeoutMs: () => 10 });
+	assert.equal(ended.answer, 'ok', 'a call that never ends holds the finish back once');
+	assert.match(notesIn(stuck.asked[2]).join(), /still running and may still change the work: try_sample/);
 });
 
 /** Fakes setTimeout and performance.now together, so only the test moves the clock; the returned function moves it on once the loop is idle. */
@@ -870,4 +922,62 @@ test('stepLabel names the first call that touched the work as going on, and neve
 	assert.equal(stepLabel([{ tool: 'ask_user', args: { question: 'Which key, sk-abcdefghijkl?' } }], hide), 'Asking you');
 	assert.equal(stepLabel([{ tool: 'read_file', args: { path: 'keys/sk-abcdefghijklmnop.txt' } }], hide), 'Reading a file', 'a target the redaction changes is left out');
 	assert.equal(stepLabel([{ tool: 'deploy_app', args: { task_token: 'tk_secret_run' } }]), 'Deploying an app', 'a token is never named');
+
+	const write = (path: string) => ({ tool: 'write_file', args: { path } });
+	const client = (method: string) => ({ tool: 'rocketride_client', args: { method, params: [] } });
+	const check = { tool: 'check_app', args: { app: 'apps/x-ui' } };
+	assert.equal(plainStepLabel([{ tool: 'read_file', args: { path: '.rocketride/docs/browser/RECIPE_UI.md' } }, { tool: 'read_file', args: { path: 'b.ts' } }]), 'Reading the guides');
+	assert.equal(plainStepLabel([write('apps/x-ui/src/App.tsx')]), 'Building the main screen');
+	assert.equal(plainStepLabel([write('apps/x-ui/src/HighScores.tsx')]), 'Building the high scores part');
+	assert.equal(plainStepLabel([write('src/App.tsx'), write('src/app.css'), check]), 'Writing 2 files, then checking the app runs', 'the long call is named beside the quick ones');
+	assert.equal(plainStepLabel([write('pipelines/x.pipe')]), 'Setting up the AI steps');
+	assert.equal(plainStepLabel([client('validate')]), 'Checking the AI steps');
+	assert.equal(plainStepLabel([client('toString')]), 'Working on it');
+	assert.equal(plainStepLabel([{ tool: 'toString', args: {} }]), 'Working on it');
+	assert.equal(plainStepLabel([write('src/sk-abcdefghijklmnop.tsx')], hide), 'Writing a file', 'a path the redaction changes is not read for a name');
+});
+
+test('a plain reader gets the thought and a plain step before the calls run, and the call lines apart after them', async () => {
+	const emitted: string[] = [];
+	const read = stub('read_file', () => {
+		emitted.push('(runs)');
+		throw new Error('No file.\nLook again.');
+	});
+	await loop(scripted([plan(['read_file', { path: 'a.ts' }]), done('ok')], false), [read], { plain: () => true, emit: (type, text) => emitted.push(`${type}: ${text}`) });
+	const lines = '- read_file a.ts — error: No file.\nLook again.';
+	assert.deepEqual(emitted, ['thinking: working', 'step: Looking through your files', '(runs)', `thinking: ${lines}`]);
+	assert.deepEqual(splitThinking(`Looking first.\n${lines}`), { thought: 'Looking first.', lines }, "an error's own line breaks go with it");
+	assert.deepEqual(splitThinking('- one\n- two'), { thought: '- one\n- two', lines: '' }, "the model's own list stays");
+});
+
+both('a model that only reads is told to act after 6 steps for a plain reader, a write starts the count over, and 18 steps end the turn', async (native) => {
+	const read = (i: number): Step => plan(['read_file', { path: `${i}.ts` }]);
+	const reads = (n: number): Step[] => Array.from({ length: n }, (_, i) => read(i));
+	const tools = [stub('read_file', ({ path }) => `text of ${path}`), stub('write_file')];
+	const told = (model: ScriptedModel): number[] => model.asked.flatMap((r, i) => (notesIn(r).some((n) => n.includes('You have only read for')) ? [i] : []));
+	const run = (script: Step[], plain: boolean) => {
+		const model = scripted(script, native);
+		return loop(model, tools, { finish: satisfied(), plain: () => plain }).then((result) => ({ result, model }));
+	};
+
+	const acts = await run([...reads(6), plan(['write_file', { path: 'a.md' }]), ...reads(5), done('ok')], true);
+	assert.equal(acts.result.stopReason, 'done');
+	const stuck = await run(reads(30), true);
+	assert.deepEqual([stuck.result.stopReason, stuck.result.waves], ['only_reading', 18]);
+	assert.match(stuck.result.answer, /without making progress[^]*Keep going/);
+	const developer = await run([...reads(19), done('found it')], false);
+	assert.equal(developer.result.stopReason, 'done');
+	if (native) assert.deepEqual([told(acts.model), told(developer.model)], [[6], []]);
+});
+
+both('a look repeated with the same result is answered in a line, and with its text once the file changed', async (native) => {
+	let text = 'first text';
+	const read = stub('read_file', () => text);
+	const again = plan(['read_file', { path: 'a.ts' }]);
+	const model = scripted([again, again, again, done('ok')], native, (step) => {
+		if (step === 2) text = 'second text';
+	});
+	await loop(model, [read], { finish: satisfied() });
+	const summaries = resultsIn(model.asked[3]).map((entry) => String(entry.summary));
+	assert.deepEqual(summaries.slice(-3), ['first text', 'Already read this turn, and it has not changed: see wave-0.r0 above.', 'second text']);
 });

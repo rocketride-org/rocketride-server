@@ -75,6 +75,8 @@ export interface FoldEntry {
 	readonly id: number;
 	readonly kind: 'step' | 'note';
 	readonly text: string;
+	/** How many steps the line stands for (ChatMessage.times). */
+	readonly times: number;
 }
 
 /**
@@ -85,8 +87,8 @@ export interface FoldEntry {
  * @returns The lines in order and the step count.
  */
 export function foldEntries(rows: readonly ChatMessage[]): { entries: FoldEntry[]; steps: number } {
-	const entries = rows.map((m): FoldEntry => ({ id: m.id, kind: m.sseType === STEP_ROW_TYPE ? 'step' : 'note', text: m.text }));
-	const steps = entries.filter((e) => e.kind === 'step').length;
+	const entries = rows.map((m): FoldEntry => ({ id: m.id, kind: m.sseType === STEP_ROW_TYPE ? 'step' : 'note', text: m.text, times: m.times ?? 1 }));
+	const steps = entries.reduce((n, e) => (e.kind === 'step' ? n + e.times : n), 0);
 	return { entries, steps: steps || entries.length };
 }
 

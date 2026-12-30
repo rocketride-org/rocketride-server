@@ -37,7 +37,8 @@
  *
  * Three parts: `PlanTokensCardView` is props in, callbacks out (what the
  * tests draw), `usePlanState` reads the signed-in user and wires the shell's
- * events, and `PlanBox` draws the one with the other.
+ * events, and `PlanBox` draws the one with the other. The Builder sidebar's
+ * plan card (sidebar-footer/PlanFoot.tsx) draws the same state smaller.
  * `PlanTokensCard` is the box a host places with no fold.
  */
 
@@ -74,7 +75,7 @@ export const NO_PLAN_SENTENCE = 'A paid plan adds tokens every month and unlocks
 export const BILLING_SECTION_ID = 'account:billing';
 
 /** The word and the badge's tone for a held plan that is not plainly active. */
-const STATUS_WORDS: Record<string, { word: string; tone: string }> = {
+export const STATUS_WORDS: Record<string, { word: string; tone: string }> = {
 	trialing: { word: 'Trial', tone: PB.info },
 	past_due: { word: alertWords('due'), tone: PB.warning },
 };

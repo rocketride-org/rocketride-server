@@ -24,6 +24,9 @@ import { configureSessions, deleteAgentGroup, deleteAgentGroupIfEmpty, deleteSes
 /** The store's files, by path, each with its version: what the stand-in client reads and writes. */
 const files = new Map<string, { text: string; version: number }>();
 
+/** Every path the stand-in client wrote, in order. */
+const writes: string[] = [];
+
 /** Runs once before the next versioned write lands, as another tab's write in between would. */
 let meanwhile: (() => void) | null = null;
 
@@ -56,13 +59,17 @@ async function read(path: string): Promise<{ value: unknown; version: string }> 
 	},
 	fsReadJson: async (path: string) => (await read(path)).value,
 	fsReadJsonVersioned: read,
-	fsWriteJson: async (path: string, value: unknown) => put(path, value),
+	fsWriteJson: async (path: string, value: unknown) => {
+		writes.push(path);
+		put(path, value);
+	},
 	fsWriteJsonVersioned: async (path: string, value: unknown, options?: { ifVersion?: string | null }) => {
 		const other = meanwhile;
 		meanwhile = null;
 		other?.();
 		const now = files.has(path) ? String(files.get(path)!.version) : null;
 		if (options?.ifVersion !== undefined && options.ifVersion !== now) throw Object.assign(new Error('changed'), { code: 'STORE_VERSION_MISMATCH' });
+		writes.push(path);
 		put(path, value);
 	},
 	fsDelete: async (path: string) => {
@@ -116,6 +123,35 @@ describe('deleteAgentGroupIfEmpty', () => {
 
 		await deleteAgentGroupIfEmpty('acme.desk');
 		assert.deepEqual((await getAgentGroups()).map((g) => g.id), ['acme.other']);
+	});
+});
+
+describe('getAgentSessions', () => {
+	beforeEach(() => files.clear());
+
+	it("lists only the asking workspace's chats, taking an older row's workspace from its file once", async () => {
+		const dir = '.agents/rocketride.playground';
+		const [a, b, old, bad] = ['a', 'b', 'c', 'd'].map((digit) => `${digit.repeat(8)}-1111-4111-8111-111111111111`);
+		// Rows written before the catalog recorded workspaces; `bad` is a file that cannot be read
+		put(`${dir}/${a}.json`, { sessionId: a, scopeKey: 'team-a' });
+		put(`${dir}/${b}.json`, { sessionId: b, scopeKey: 'team-b' });
+		put(`${dir}/${old}.json`, { sessionId: old });
+		put(`${dir}/${bad}.json`, 'not json');
+		put(`${dir}/catalog.json`, { version: 1, sessions: [a, b, old, bad].map((sessionId, at) => ({ sessionId, date: 4 - at, title: sessionId })) });
+		writes.length = 0;
+		const ids = async (offset: number, count: number, scopeKey?: string) => (await getAgentSessions(offset, count, undefined, scopeKey)).map((row) => row.sessionId);
+
+		// A host with one workspace lists every row and writes nothing
+		assert.deepEqual(await ids(0, 10), [a, b, old, bad]);
+		assert.deepEqual(writes, []);
+		// A workspace pages through its own; the unstamped chat goes to the first that lists it
+		assert.deepEqual(await ids(0, 1, 'team-a'), [a]);
+		assert.deepEqual(await ids(1, 1, 'team-a'), [old]);
+		assert.deepEqual(await ids(0, 10, 'team-b'), [b]);
+		assert.deepEqual(await ids(0, 10, ''), []);
+		// The marks are written once, and the unreadable chat keeps its row
+		assert.deepEqual(writes, [`${dir}/catalog.json`]);
+		assert.deepEqual(await ids(0, 10), [a, b, old, bad]);
 	});
 });
 

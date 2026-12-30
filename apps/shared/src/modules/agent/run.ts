@@ -40,7 +40,7 @@ import type { ConsentQuestion, MediaItem } from 'rocketride';
 
 import { findAgentHost, type AgentHost, type UserView } from './host';
 import type { ChatModel, KeyTrouble, MediaKind, MediaSettings } from './model';
-import { CORE_PROMPT } from './prompts';
+import { BUILDER_MODE_PROMPT, CORE_PROMPT } from './prompts';
 import { APP_CHECK_TOOL, AppCheckToolkit, monacoMarkerSource, reportPassed, typesNote } from './toolkits/appCheck';
 import type { CheckReport, MarkerSource } from './toolkits/appCheck';
 import { Approvals, DECLINED } from './toolkits/approval';
@@ -61,7 +61,7 @@ import { screenNotes } from './toolkits/screenNotes';
 import { SHOW_VIEW_TOOL, ShowViewToolkit } from './toolkits/showView';
 import { UNDO_ROW, type UndoRecord } from './toolkits/undo';
 import { composeToolkits, UserTime, type ToolAct } from './tools';
-import { CHECKED, keyRequest, outcomeOf, TurnError, type NeedsInputRequest, type RunRecord, type TurnCheck, type TurnReport, type TurnResult, type TurnUsage } from './turn';
+import { CHECKED, keyRequest, NOT_CHECKED, outcomeOf, TurnError, type NeedsInputRequest, type RunRecord, type TurnCheck, type TurnReport, type TurnResult, type TurnUsage } from './turn';
 import { UsageMeter } from './usage';
 import { runLoop, TOOL_TIMEOUT_MS, type FinishRule, type LoopResult, type RanCall } from './wave/loop';
 import { buildPrefix } from './wave/plan';
@@ -83,10 +83,11 @@ const NO_RESULT = 'it returned no result';
 /** An error a cut reply still shows: the reply, or a text or answer of it, opens with a set "error". */
 const CUT_ERROR = /(?:^\{|[[,]\s*\{)\s*"error"\s*:(?!\s*(?:null|false|""))|[[,]\s*"\{\s*\\"error\\"\s*:(?!\s*(?:null|false|\\"\\"))/;
 
-const NOT_CHECKED = 'Not checked: the run stopped before a check passed after the last change.';
-
 /** Why an App Builder show_view opened builds nothing new once the turn that opened it has ended: no chat to ask its boot approval in. */
-const SHOWN_BUILDER_ENDED = "The turn that opened this App Builder has ended, so it runs no newer code of the app. Use Approve and run (or Run changes) in this builder to run the current files of its folder.";
+const SHOWN_BUILDER_ENDED = "The turn that opened this App Builder has ended, so it runs no newer code of the app. Use the button over the preview in this builder that runs changes (Approve and run, or Run changes) to run the current files of its folder.";
+
+/** Why an app opened early builds nothing by itself. */
+const OPENED_EARLY = 'The app is still being made. It runs here once it is checked.';
 
 /** A path inside an app: the app's folder under `apps/`, then at least one more segment. */
 const APP_PATH = /^apps\/([^/]+)\/./;
@@ -267,7 +268,7 @@ interface Trial {
 
 /** How a pipeline's test run went, in a few words. */
 function trialSummary(trial: Trial | undefined): string {
-	// a run that ended with nothing to read proves no more than that it ran, as a pipeline that only stores does
+	// a run that should have replied and ended with nothing to read proves no more than that it ran
 	if (trial?.error === NO_RESULT) return 'test run returned nothing';
 	return trial?.answered ? 'test run OK' : trial?.error ? 'test run failed' : 'not test run';
 }
@@ -395,6 +396,8 @@ export class CheckRecord implements FinishRule {
 		}
 		// step: the trace account after a send or chat is no part of the reply
 		trial.error = error ?? runError(result.split(TRACE_MARK, 1)[0]);
+		// step: a pipeline with no response node has nothing to reply, so an empty reply with no error is its pass
+		if (trial.error === NO_RESULT && this.runs.some((run) => run.path === path && run.silent)) trial.error = undefined;
 		// step: a use or restart that failed takes nothing from an earlier answer
 		if (!starts) trial.answered = trial.error === undefined || trial.error === NO_RESULT;
 	}
@@ -837,27 +840,37 @@ export async function runAgent(request: string, callback: (type: string, content
 	// step: use_app's pages live for this turn: each closes when runEnded aborts (finish, Stop, or the
 	// chat closing: its last tab, or a team switch), so the finally below closes them all
 	// step: a page asks the folder's boot approval again right before it builds, so a change that landed after the approval asks again
-	const appUse = new AppUseToolkit(host, { ended: runEnded.signal, conversationId: options.conversationId ?? '', hide, confirmBuild: (appId, folder) => approvals.confirmBoot(USE_APP_TOOL, appId, folder) });
+	const appUse = new AppUseToolkit(host, { ended: runEnded.signal, conversationId: options.conversationId ?? '', hide, confirmBuild: (appId, folder) => approvals.confirmBoot(USE_APP_TOOL, appId, folder), changed: (folder) => files.tracker.changes().some(({ path }) => path === folder || path.startsWith(`${folder}/`)) });
 	const askUser = new AskUserToolkit(approvals.client);
 	// step: show_view only where the host has an editor area, each view beside this turn's chat. A builder it
 	// opens builds only once the folder's boot approval is asked again (confirmBuild), the first build
 	// included; once this turn has ended there is no chat to ask in, so the builder builds nothing new
 	const showView = host.showView?.bind(host);
-	const showFor = (show: NonNullable<AgentHost['showView']>) => (view: UserView): Promise<void> =>
+	const showFor = (show: NonNullable<AgentHost['showView']>) => (view: UserView, early?: boolean): Promise<void> =>
 		show(view, {
+			early,
 			conversationId: options.conversationId ?? '',
 			confirmBuild: () => {
+				// step: an early open names no act, so it carries no approval either: it can build nothing
+				if (early) return Promise.reject(new Error(OPENED_EARLY));
 				if (runEnded.signal.aborted || view.kind !== 'app') return Promise.reject(new Error(SHOWN_BUILDER_ENDED));
 				return approvals.confirmBoot(SHOW_VIEW_TOOL, view.app.id, `apps/${view.app.folder}`);
 			},
 		});
+	// step: in Builder mode a new app opens by itself at its scaffold (openEarly), the first moment its folder exists.
+	// `created` below is the one place that asks for it
+	const views = showView ? new ShowViewToolkit(vfs, showFor(showView), host.startScreen?.shown() ?? false) : undefined;
+	const created = (path: string): void => {
+		files.tracker.created(path);
+		views?.openEarly(path);
+	};
 	const composed = composeToolkits([
 		files,
 		new InventoryToolkit(vfs, (id) => host.devSession(id) !== null),
 		// a refused run's consent question holds the tool clocks while the user answers it
 		new RocketRideClientToolkit(approvals.client, vfs, hide, ledger, askConsent, (method, params) => approvals.renew(method, params)),
 		// a scaffold writes files the Undo record does not hold, so a turn that creates an app cannot be undone
-		new AppToolkit(approvals.client, host, { signal: options.signal, hide, created: (path) => files.tracker.created(path), page: (path) => files.page(path), onScaffold: () => files.undo.unavailable('this turn created an app') }),
+		new AppToolkit(approvals.client, host, { signal: options.signal, hide, created, page: (path) => files.page(path), onScaffold: () => files.undo.unavailable('this turn created an app'), builder: host.startScreen?.shown() ?? false }),
 		// a check borrows this turn's use_app page of the app when the user has no preview open, and asks the
 		// folder's boot approval again right before it builds
 		new AppCheckToolkit(host, markers, (folder, report) => checks.appChecked(folder, report), { signal: options.signal, hide, lease: appUse.leaseForCheck, confirmBuild: (appId, folder) => approvals.confirmBoot(APP_CHECK_TOOL, appId, folder) }),
@@ -868,7 +881,7 @@ export async function runAgent(request: string, callback: (type: string, content
 		// Its status lines and the items it shows hold text the loop never saw, so they pass through shown too. A kind
 		// the person has not set up ends the turn with its request held as ask_user holds one, so the chat asks for a model
 		new MediaToolkit(client, { signal: options.signal, settings: options.media ?? {}, leftOff: options.mediaLeftOff ?? [], ask: (request) => askUser.hold(request), progress: (text) => callback('thinking', shown(text)), shown: (item, text) => options.showMedia?.(item, shown(text)) }),
-		...(showView ? [new ShowViewToolkit(vfs, showFor(showView))] : []),
+		...(views ? [views] : []),
 		// step: only where the host can open the upload page
 		...(host.openUpload ? [new SampleToolkit(approvals.client, client, options.conversationId ?? '', (request) => askUser.hold(request), (token) => !!ledger.owned(byToken(token)), hide)] : []),
 		askUser,
@@ -921,7 +934,7 @@ export async function runAgent(request: string, callback: (type: string, content
 	// step: the turn's conversation with its model, under the meter; a key the user must fix is heard here
 	const session = openSession({
 		model: options.chatModel,
-		prefix: buildPrefix(CORE_PROMPT, options.prompts, composed),
+		prefix: buildPrefix(host.startScreen?.shown() ? BUILDER_MODE_PROMPT : CORE_PROMPT, options.prompts, composed),
 		history: toHistory(options.history),
 		// execute holds back only a sure key shape, so a bearer token or a secret field still reaches here
 		request: redactText(request),
@@ -940,9 +953,15 @@ export async function runAgent(request: string, callback: (type: string, content
 			tools: composed.tools,
 			finish: checks,
 			emit: (type, text) => callback(type, text),
+			// only a host with a start screen that is on (the browser app's Builder mode); no other host has one
+			plain: () => host.startScreen?.shown() ?? false,
 			timeoutMs: (tool) => (tool === 'deploy_app' ? DEPLOY_APP_TIMEOUT_MS : tool === GENERATE_MEDIA_TOOL ? GENERATE_MEDIA_TIMEOUT_MS : TOOL_TIMEOUT_MS),
 			signal: options.signal,
-			takeQueued: options.takeQueued,
+			takeQueued: () => {
+				const messages = options.takeQueued();
+				if (messages.length) appUse.userWrote();
+				return messages;
+			},
 			approve: (act, run) =>
 				approvals.approve(act, run).catch((error: unknown) => {
 					if (error instanceof Error && error.message.startsWith(DECLINED)) checks.declined(act);

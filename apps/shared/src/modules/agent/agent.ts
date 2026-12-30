@@ -41,12 +41,13 @@ import { getClient, TurnController } from 'shell';
 import type { ChatCard, ChatCardAction, ChatMessage, ChatTurn, TextResult } from 'shell';
 import type { ConsentQuestion, MediaItem } from 'rocketride';
 import { provenAbsent } from '../vfs/staging';
+import { builderStart } from './connectModel';
 import { findAgentHost, getAgentHost } from './host';
 import { modelAmong, parseModelChoice, type MediaKind, type ModelChoice, type Provider, type ProviderId, type ProviderOffer } from './model';
 import { openChatModel, turnModel } from './modelEngine';
 import { BUILDER_PROMPTS } from './prompts';
 import { runAgent, type CarriedWork } from './run';
-import { configureSessions, deleteAgentGroup, deleteAgentGroupIfEmpty, deleteSession as deleteStoredSession, getAgentGroups, getAgentSessions, getContext, saveAgentGroup, saveSession, saveSessionMeta, updateSession } from './sessions';
+import { configureSessions, deleteAgentGroup, deleteAgentGroupIfEmpty, deleteSession as deleteStoredSession, getAgentGroups, getAgentSessions, getContext, getScopedSessions, saveAgentGroup, saveSession, saveSessionMeta, updateSession } from './sessions';
 import type { AgentSessionFile, AgentSessionGroup, AgentSessionMeta } from './sessions';
 import { messageOf, pastedKey, redactDeep, redactText, type PastedKey } from './toolkits/common';
 import { MEDIA_ROW } from './toolkits/media';
@@ -77,6 +78,9 @@ function routeChunks(onStatus?: AgentCallback): { callback: AgentCallback; resul
 	};
 	return { callback, results };
 }
+
+/** A provider as the mode on now starts it: Builder's own model for it (builderStart), else its node's default. */
+const startOf = <P extends Provider>(provider: P): P => (findAgentHost()?.startScreen?.shown() ? builderStart(provider) : provider);
 
 /** A turn of a conversation that has no model yet, when the engine's models could not be read to give it one. */
 export const NO_MODEL_MESSAGE = "The agent could not read the engine's models to choose this chat's model. Try again, or pick a model.";
@@ -137,11 +141,8 @@ function removedKeyNote(kind: string): string {
 	return `I removed a key (${kind}) from your message, so it was not sent. ${KEY_HOME}`;
 }
 
-function scopeName(scopeKey: string, name?: string): string {
-	if (scopeKey === '') return 'your personal workspace';
-	if (!scopeKey.startsWith('team-')) return scopeKey;
-	return `team ${name || scopeKey.slice('team-'.length)}`;
-}
+/** The refusal of a chat that belongs to another workspace than the one open. */
+const OTHER_WORKSPACE = 'This chat belongs to another workspace. Switch back to that workspace to continue it.';
 
 /** What the model reads under a reply to a needs-you request, so a late or second answer can be told apart. */
 function answeringNote(id: string): string {
@@ -210,7 +211,7 @@ export class AgentSession {
 	contextRefs: string[];
 	/** The persisted conversation, hydrated for useChatMessages initialMessages. */
 	messages: ChatMessage[];
-	/** The workspace scope the conversation runs in; set by its first request, unset in sessions saved before scopes. */
+	/** The workspace the conversation belongs to: the one it was made or first opened in; unset on a host with one workspace. */
 	scopeKey?: string;
 	/** Every turn that ended, linked to the row that closes it, oldest first. */
 	readonly turns: TurnRecord[];
@@ -274,7 +275,7 @@ export class AgentSession {
 	 * @param date - Epoch-ms creation stamp.
 	 * @param contextRefs - Workspace-relative context paths.
 	 * @param messages - The stored conversation.
-	 * @param scopeKey - The workspace scope the conversation runs in; unset until its first request.
+	 * @param scopeKey - The workspace the conversation belongs to; unset on a host with one workspace.
 	 * @param turns - The turns that ended, oldest first.
 	 * @param runsStarted - The pipeline runs the conversation started.
 	 * @param model - The stored model; anything unreadable, or none, takes the last pick, once, so another conversation's pick never moves this one. One whose provider no longer offers it falls back at each turn (modelAmong).
@@ -318,7 +319,23 @@ export class AgentSession {
 	 * @returns The catalog page for the sidebar session list.
 	 */
 	static getSessions(offset = 0, count = 100, group?: string): Promise<AgentSessionMeta[]> {
-		return getAgentSessions(offset, count, group);
+		return getAgentSessions(offset, count, group, findAgentHost()?.scopeKey);
+	}
+
+	/**
+	 * Which of some chats belong to another workspace than the one open, so a host can drop their saved tabs.
+	 *
+	 * @param ids - The session GUIDs to check.
+	 * @returns Those that belong elsewhere; none on a host with one workspace.
+	 */
+	static async foreignSessions(ids: readonly string[]): Promise<string[]> {
+		const current = findAgentHost()?.scopeKey;
+		if (current === undefined || ids.length === 0) return [];
+		const rows = await getScopedSessions(current, ids);
+		return ids.filter((id) => {
+			const scopeKey = rows.find((row) => row.sessionId === id)?.scopeKey;
+			return scopeKey !== undefined && scopeKey !== current;
+		});
 	}
 
 	/**
@@ -422,6 +439,8 @@ export class AgentSession {
 
 	/** Reads a conversation from its file, once its running Undo has added its note and a closed instance's last saves have landed. */
 	private static async load(sessionId: string): Promise<AgentSession> {
+		// step: the workspace open when the chat was asked for, read before anything waits
+		const current = findAgentHost()?.scopeKey;
 		await undoing.get(sessionId)?.catch(() => undefined);
 		await closing.get(sessionId);
 		let raw: string;
@@ -429,11 +448,17 @@ export class AgentSession {
 			raw = await getContext(sessionId);
 		} catch (err) {
 			// step: nothing stored yet — a brand-new session
-			if (provenAbsent(err)) return new AgentSession(sessionId, UNTITLED, Date.now(), [], []);
+			if (provenAbsent(err)) return new AgentSession(sessionId, UNTITLED, Date.now(), [], [], current);
 			throw err;
 		}
 		const stored = JSON.parse(raw) as AgentSessionFile;
-		const session = new AgentSession(sessionId, stored.title ?? UNTITLED, stored.date ?? Date.now(), stored.contextRefs ?? [], stored.messages ?? [], stored.scopeKey, stored.turns ?? [], stored.runsStarted ?? [], stored.model, stored.group);
+		// step: a chat opens only in its own workspace; one saved before workspaces takes its catalog row's, as the list does
+		let scopeKey = stored.scopeKey;
+		if (current !== undefined) {
+			if (scopeKey === undefined) scopeKey = (await getScopedSessions(current, [sessionId])).find((row) => row.sessionId === sessionId)?.scopeKey ?? current;
+			if (scopeKey !== current) throw new Error(OTHER_WORKSPACE);
+		}
+		const session = new AgentSession(sessionId, stored.title ?? UNTITLED, stored.date ?? Date.now(), stored.contextRefs ?? [], stored.messages ?? [], scopeKey, stored.turns ?? [], stored.runsStarted ?? [], stored.model, stored.group);
 		session.stored = true;
 		return session;
 	}
@@ -446,7 +471,7 @@ export class AgentSession {
 	 * @returns The new in-memory session.
 	 */
 	static newSession(group?: string): AgentSession {
-		return new AgentSession(crypto.randomUUID(), UNTITLED, Date.now(), [], [], undefined, [], [], undefined, group);
+		return new AgentSession(crypto.randomUUID(), UNTITLED, Date.now(), [], [], findAgentHost()?.scopeKey, [], [], undefined, group);
 	}
 
 	/**
@@ -559,7 +584,7 @@ export class AgentSession {
 	modelAmong(providers: readonly Provider[], ready: readonly Provider[], unread: readonly ProviderId[] = []): ModelChoice | undefined {
 		const [own] = this.wanted;
 		if (own && unread.includes(own.provider)) return own;
-		return modelAmong(providers, this.wanted, ready) ?? this.chosen;
+		return modelAmong(providers, this.wanted, ready.map((provider) => startOf(provider))) ?? this.chosen;
 	}
 
 	/** Whether a turn's needs-you request is still open: no reply has answered it, and no card press is sending one. */
@@ -631,7 +656,7 @@ export class AgentSession {
 		// counted from here, so a chat closed while the turn reads its model waits for the turn
 		this.running++;
 		// the turn holds its model, so a pick during it changes neither what it asks nor what it reports
-		const { choice, listed, offers } = await turnModel(getClient, this.wanted);
+		const { choice, listed, offers } = await turnModel(getClient, this.wanted, startOf);
 		const report = turnReport(findAgentHost()?.report, { turnId, conversationId: this.sessionId, model: choice?.model ?? '', modelListed: listed });
 		const opening = turn.history.length;
 		let result: TurnResult | undefined;
@@ -703,14 +728,11 @@ export class AgentSession {
 	 * `offers` are the providers as the turn read them (null when unread): a pasted key is offered as its provider's connection, and with no connection that can serve the turn asks for a key.
 	 */
 	private async run(text: string, onStatus: AgentCallback | undefined, turn: ChatTurn, turnId: string, choice: ModelChoice | undefined, offers: readonly ProviderOffer[] | null, report: TurnReport, starting: () => void, undo: (record: UndoRecord) => void): Promise<{ results: TextResult[]; turn: TurnResult }> {
-		// step: a conversation runs in the scope it started in; the chat shows the refusal as an error
+		// step: a conversation runs only in its own workspace. Opening one elsewhere is refused at load; this catches a workspace changed under an open chat
 		const host = getAgentHost();
 		const scopeKey = host.scopeKey;
-		const stamped = scopeKey !== undefined && this.scopeKey === undefined;
 		if (scopeKey !== undefined) {
-			if (this.scopeKey !== undefined && this.scopeKey !== scopeKey) {
-				throw new Error(`This conversation belongs to ${scopeName(this.scopeKey, host.scopeName?.(this.scopeKey))}; switch back to continue it.`);
-			}
+			if (this.scopeKey !== undefined && this.scopeKey !== scopeKey) throw new Error(OTHER_WORKSPACE);
 			this.scopeKey = scopeKey;
 		}
 		// step: the first request names the session for the catalog row; a key is
@@ -718,13 +740,6 @@ export class AgentSession {
 		if (this.title === UNTITLED) {
 			const title = redactText(text);
 			this.title = title.length > TITLE_MAX ? `${title.slice(0, TITLE_MAX - 1)}…` : title;
-		}
-		// step: a stored conversation saved before scopes records its scope before the model is called. A turn
-		// that ends by unmount (a team switch) misses the idle save, and the catalog is shared by every team.
-		if (stamped && this.stored) {
-			await this.save(this.messages).catch((err) => {
-				console.log("[AgentSession] could not record the conversation's scope", err);
-			});
 		}
 		// step: a request that looks like it holds a key, or that screen() sent without one, never reaches the model;
 		// the turn takes the key off the withheld list, and a model provider's key it offers to save
@@ -1131,7 +1146,7 @@ export class AgentSession {
 	 * @returns The row.
 	 */
 	meta(): AgentSessionMeta {
-		return { sessionId: this.sessionId, date: this.date, title: redactText(this.title), ...(this.group !== undefined ? { group: this.group } : {}) };
+		return { sessionId: this.sessionId, date: this.date, title: redactText(this.title), ...(this.group !== undefined ? { group: this.group } : {}), ...(this.scopeKey !== undefined ? { scopeKey: this.scopeKey } : {}) };
 	}
 
 	/**

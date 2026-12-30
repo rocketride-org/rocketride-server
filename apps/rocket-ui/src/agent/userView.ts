@@ -47,6 +47,7 @@ import type { Documents, DocumentsState, LayoutNode } from 'shell';
 import type { UserView } from 'shared/modules/agent/host';
 import { showsTarget, isStageOn, keepBeside, stageChat } from '../surfaces/mode/stagePlace';
 import { builderDocKey } from '../surfaces/preview/session/appStore';
+import { pipelineDocUri } from '../surfaces/workspace/projectVfs';
 
 // =============================================================================
 // TYPES
@@ -140,14 +141,14 @@ function keepComposerFocus(): () => void {
 /**
  * The view's document and its open verb. An app's builder opens by its FOLDER, `tool:apps/<slug>/<folder>`
  * (static, labelled with the app's name), since two folders may share a manifest id, unless the caller
- * names the user's own builder of that folder (`appUri`); a canvas is its path under pipelines/.
+ * names the user's own builder of that folder (`appUri`); a canvas has the one uri the Files explorer opens it by.
  */
 function viewDoc(docs: PlacingDocs, view: UserView, appUri?: string): ViewDoc {
 	if (view.kind === 'app') {
 		const uri = appUri ?? builderUri(view.app.id, view.app.folder);
 		return { uri, open: async (groupId) => docs.openStaticDocument(uri, view.app.name, undefined, groupId) };
 	}
-	const uri = view.path.slice('pipelines/'.length);
+	const uri = pipelineDocUri(view.path);
 	return { uri, open: (groupId) => docs.openDocument(uri, groupId) };
 }
 

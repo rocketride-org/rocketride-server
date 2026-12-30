@@ -915,6 +915,8 @@ export const DesignView: React.FC<IDesignViewProps> = ({ host, previewPane, prev
 		transform: previewFrame ? `scale(${effectiveZoom})` : `translate(${pan.x}px, ${pan.y}px) scale(${effectiveZoom})`,
 		// scaled down, a 'fill' frame is laid out larger by the same factor, so it still covers the area
 		...(filled ? { width: `${100 / fillScale}%`, height: `${100 / fillScale}%`, transform: fillScale < 1 ? `scale(${fillScale})` : 'none' } : {}),
+		// a host-chosen phone gets an edge, so its dark bezel shows on a dark ground
+		...(previewFrame === 'phone' ? { boxShadow: `${styles.deviceShell.boxShadow}, 0 0 0 1px var(--rr-border-hover)` } : {}),
 	};
 	const glassStyle: React.CSSProperties = {
 		...(drawnLayout === 'desktop' ? styles.desktopFrame : styles.deviceFrame),
@@ -1187,8 +1189,9 @@ export const DesignView: React.FC<IDesignViewProps> = ({ host, previewPane, prev
 							    whole preview area: it is always a 1200x800 desktop.
 							    A trailing sibling for the same reason as the Hand
 							    overlay. It takes the clicks, so the user's own preview
-							    under it is never driven. */}
-							{host.agentWatch && <AgentWatchSlot place={host.agentWatch} variant="cover" />}
+							    under it is never driven. A host that chose the frame
+							    draws it itself, over its own cover too. */}
+							{host.agentWatch && !previewFrame && <AgentWatchSlot place={host.agentWatch} variant="cover" />}
 						</div>
 					</div>
 					{/* The console, DOCKED under the preview (named-pipes mockup 1.1,

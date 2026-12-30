@@ -34,7 +34,8 @@ import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { test, type TestContext } from 'node:test';
 
-import type { Question, RocketRideClient } from 'rocketride';
+import { strFromU8, unzipSync } from 'fflate';
+import { pipeReadmeStub, type Question, type RocketRideClient } from 'rocketride';
 import { CachedVfs } from 'shell';
 import type { ChatAskAnswer, ChatAskCard, ChatAsking, ChatMessage } from 'shell';
 import type { ConsoleRow, WatchStatus } from '../../../tools/appdev/types';
@@ -703,6 +704,32 @@ test('redactText hides a nested secret field whose colon has a line break or a t
 test('redactSecrets keeps a number under a token name, a count, and hides one under any other secret name', () => {
 	const params = { max_token: 4096, password: 1234, auth_token: 'tk-1', client_secret: { max_token: 7 }, token: [1, { password: 2 }] };
 	assert.deepEqual(redactSecrets(params), { max_token: 4096, password: '[redacted]', auth_token: '[redacted]', client_secret: { max_token: '[redacted]' }, token: [1, { password: '[redacted]' }] });
+});
+
+test('deploy.add with a filepath sends the pipeline zipped with its README and goes live in the one call; with no real README nothing is sent', async () => {
+	const pipe = { name: 'Triage', project_id: 'triage', components: [], store: { readme: 'README.md' } };
+	const readme = '# Triage\n\nSorts a customer email into a topic. Send the email as text/plain.\n';
+	const deploy = async (files: Record<string, string>) => {
+		const { client, calls } = scriptedClient({ 'deploy.add': { artifact: { version: 1 } } });
+		const tool = clientTool(client, undefined, undefined, new MemoryWorkspace({ 'pipelines/triage/triage.pipe': JSON.stringify(pipe), ...files }));
+		const error = await tool.execute({ method: 'deploy.add', params: [{ filepath: 'pipelines/triage/triage.pipe', deployTo: '@me' }] }).then(() => '', String);
+		return { error, sent: calls.filter(([method]) => method === 'deploy.add').map(([, [options]]) => options as { pipeline: unknown; data: Uint8Array; deployTo: string }) };
+	};
+
+	const { error, sent } = await deploy({ 'pipelines/triage/README.md': readme });
+	assert.equal(error, '');
+	assert.equal(sent.length, 1);
+	assert.equal(sent[0].deployTo, '@me');
+	const zip = unzipSync(sent[0].data);
+	assert.deepEqual(Object.keys(zip).sort(), ['README.md', 'triage.pipe']);
+	assert.equal(strFromU8(zip['README.md']), readme);
+	assert.deepEqual(JSON.parse(strFromU8(zip['triage.pipe'])), sent[0].pipeline, 'the server refuses a zip whose pipe differs from the one sent');
+
+	for (const files of [{}, { 'pipelines/triage/README.md': ' \n' }, { 'pipelines/triage/README.md': pipeReadmeStub('Triage') }]) {
+		const refused = await deploy(files);
+		assert.match(refused.error, /Nothing was stored: .*pipelines\/triage\/README\.md.*write_file/);
+		assert.equal(refused.sent.length, 0);
+	}
 });
 
 test('rocketride_client returns a large result whole, as JSON, and cuts only a runaway one past 1,000,000 characters', async () => {
@@ -1860,6 +1887,9 @@ test('the finish rule asks once for a test run of a saved pipeline, and takes on
 	await send({ name: 'x', objectId: '1', result_types: { out: 'text' }, out: [''] });
 	assert.match(rule.checksLine(), /test run returned nothing/, 'a reply with nothing in it is not called OK');
 	assert.deepEqual(rule.results().find((c) => c.step === 'test run')?.status, 'not_run', 'the card shows the same verdict');
+	await ledger.afterCall('use', [{ filepath: path, pipeline: JSON.parse(pipe(1, 'c')) }], { token: MINE, converged: 'started' });
+	await send({ name: 'x', objectId: '1' });
+	assert.deepEqual(rule.results().find((c) => c.step === 'test run')?.status, 'pass', 'a pipeline with no response node has nothing to reply');
 	await rule.endWave([{ tool: 'try_sample', args: { token: MINE, file: 'a.jpg' }, result: '{"text":["{\\"error\\": \\"Traceback… (cut)' }]);
 	assert.match(rule.checksLine(), /test run failed/, 'a reply cut inside its error is not called OK');
 	await send({ text: ['{"error": "404 from the API"}'] }, `${TRACE_MARK}, in the order steps received data:`);
@@ -2936,15 +2966,27 @@ test("a use that passes `token` is matched by that token as its project, as the 
 		// step: the file is of project p1; the server runs it as project p-users, the token's, and restarts the user's run in place
 		vfs: new MemoryWorkspace(P1_PIPE),
 		script: {
-			use: (o: { token?: string }) => (o.token === 'p-users' ? { token: USERS, resolved: '@me', reused: true, converged: 'none' } : { token: MINE, converged: 'started' }),
+			use: (o: { token?: string }) => {
+				if (o.token === 'p-users') return { token: USERS, resolved: '@me', reused: true, converged: 'none' };
+				live.set(MINE, { ...MINE_RUN, project_id: o.token ?? 'p1' });
+				return { token: MINE, converged: 'started' };
+			},
 			getTasks: tasksOf(live),
+			send: () => ({ answers: ['yes'] }),
+			terminate: (token: string) => live.delete(token),
 		},
 	});
 	const use = { method: 'use', params: [{ filepath: 'pipelines/chat.pipe', token: 'p-users' }] };
-	await assert.rejects(toolIn('auto').execute(use), /did not start the pipeline run Support bot .*whether to restart it/, 'Auto refuses it');
+	await assert.rejects(toolIn('auto').execute(use), /did not start the pipeline run Support bot .*start your own copy: use with its filepath and "token": "<project_id>-test".*whether to restart it/, 'Auto refuses it, and says how to test');
 	await assert.rejects(toolIn('ask').execute(use), /The user declined: Restart the pipeline run Support bot/, 'Ask shows the restart card');
 	assert.equal(asked.cards.length, 1);
 	assert.equal(calls.filter(([method]) => method === 'use').length, 0, 'nothing reached the run it did not start');
+	// step: the copy the refusal names is a run of the conversation's own, beside the user's
+	await toolIn('auto').execute({ method: 'use', params: [{ filepath: 'pipelines/chat.pipe', token: 'p-users-test' }] });
+	await toolIn('auto').execute({ method: 'send', params: [MINE, 'hi'] });
+	await toolIn('auto').execute({ method: 'terminate', params: [MINE] });
+	assert.deepEqual([...live.keys()], [USERS], "the user's run goes on");
+	assert.equal(asked.cards.length, 1, 'with no card');
 });
 
 test("a use or submit that lands on a live run the conversation didn't start says on its card what the pipeline it sends may make, not what the run ran before", async () => {
@@ -3285,7 +3327,49 @@ test('use_app enforces its limits with the fix in each refusal: at most 20 actio
 	await use.execute({ app: 'daybook-ui', actions: [wait(999), wait(), wait(0), ...Array.from({ length: 17 }, () => wait())] });
 	const waits = page.uses[0].actions.map((action) => (action.kind === 'wait_for' ? action.timeoutMs : null));
 	assert.equal(waits.length, 20, '20 actions are taken');
-	assert.deepEqual(waits.slice(0, 3), [30_000, 10_000, 1_000], 'wait_for is held to 30 s at most, 10 s by default and 1 s at least');
+	assert.deepEqual(waits.slice(0, 3), [30_000, 5_000, 1_000], 'wait_for is held to 30 s at most, 5 s by default and 1 s at least');
+});
+
+test('an app the agent changed this turn gets one use_app try per change: a repeat is answered without a card or the page, what the try opened and a try after a fix still run, and an app it did not change has no limit', async () => {
+	const button = (ref: 'e1' | 'e2'): OutlineLine => ({ depth: 0, role: 'button', name: ref, ref, states: [] });
+	let clicks = 0;
+	const page = fakePage(async (actions) => {
+		if (actions.length) clicks += 1;
+		return { outcomes: actions.map(() => ({ status: 'done', changed: true, notes: [] })), outline: clicks ? [button('e1'), button('e2')] : [button('e1')], problems: [] };
+	});
+	const ws = new MemoryWorkspace(DAYBOOK);
+	const asked = fakeAsk(Array.from({ length: 9 }, () => 'approve' as const));
+	const approvals = new Approvals({ client: () => null, vfs: ws, ask: asked.ask, signal: new AbortController().signal });
+	let changed = true;
+	const toolkit = new AppUseToolkit(hostFor(ws, { openAppPage: opener(page).open }), { ended: new AbortController().signal, conversationId: 'conv-1', hide: (text) => text, changed: () => changed });
+	const use = toolOf(toolkit, USE_APP_TOOL, approvals);
+	const play = (ref: string) => use.execute({ app: 'daybook-ui', actions: [{ action: 'click', ref }, { action: 'wait_for', text: 'Score' }] });
+
+	await use.execute({ app: 'daybook-ui' });
+	await play('e1');
+	const cards = asked.cards.length;
+	assert.match(await play('e1'), /already tried daybook-ui/);
+	assert.match(await use.execute({ app: 'daybook-ui', actions: [{ action: 'wait_for', text: 'Game over' }] }), /already tried/);
+	assert.equal(page.uses.length, 2, 'the read and the one try reached the page');
+	assert.equal(asked.cards.length, cards, 'a repeat asks nothing');
+
+	await play('e2');
+	assert.equal(page.uses.length, 3, 'a button the try opened can still be used');
+	assert.match(await play('e2'), /already tried/);
+
+	await ws.write('apps/daybook-ui/src/App.tsx', 'export default () => "fixed";', AGENT_ORIGIN);
+	await play('e1');
+	assert.equal(page.uses.length, 4, 'a fix gets its own try');
+	assert.match(await play('e1'), /already tried/);
+
+	toolkit.userWrote();
+	await play('e1');
+	assert.equal(page.uses.length, 5, 'a message from the user allows another try');
+
+	changed = false;
+	await play('e1');
+	await play('e1');
+	assert.equal(page.uses.length, 7, 'with no change of its own this turn, the agent plays as much as asked');
 });
 
 test('use_app asks before it acts on the page: past the boot card a read or a wait runs free, a click asks with the use_app card, a declined card never reaches the page, after a failed action the rest are not run, Always allow turns on the appUse grant, and Auto asks nothing', async () => {
@@ -3410,6 +3494,24 @@ test("a turn sends use_app's whole schema as a native tool, and a native call's 
 	]);
 });
 
+test('only Builder mode is told to open the app before finishing and what to build; Coder mode reads the instructions it had', async () => {
+	const read = async (builder: boolean): Promise<string> => {
+		const model = scriptedModel([done('Hi.')]);
+		const host = hostFor(new MemoryWorkspace({}), { startScreen: { shown: () => builder, subscribe: () => () => undefined, View: () => null } });
+		await runAgent('Hello.', () => undefined, { history: [], prompts: BUILDER_PROMPTS, chatModel: model, signal: new AbortController().signal, takeQueued: () => [] }, { host, client: () => null, markers: async () => null });
+		return JSON.stringify(model.requests[0]);
+	};
+	const only = /Before you finish an app|builds but was not opened|# Building an app|press Publish above it|opens beside this chat by itself|outside address, go in this order|create_app a cover|"cover"|game:snake/;
+	const builder = await read(true);
+	assert.match(builder, /Give create_app a cover/);
+	assert.match(builder, /One of game, chat, files, .*game:snake/, "create_app's own schema lists the kinds");
+	assert.match(builder, /Before you finish an app you made or changed, open it with use_app/);
+	assert.match(builder, /outside address, go in this order/);
+	const coder = await read(false);
+	assert.doesNotMatch(coder, only);
+	assert.match(coder, /you can try it with use_app to check that it works/);
+});
+
 test('after the page leaves the app, the next use_app call opens a fresh copy, and calls racing to it share one', async () => {
 	let left = false;
 	const first = fakePage(async () => {
@@ -3478,7 +3580,7 @@ test("check_app borrows this turn's use_app page when the user has no preview op
 // =============================================================================
 
 test('show_view hands the host the app or pipeline a path names, says what the user now sees, and refuses every other spelling with its fix', async () => {
-	const ws = new MemoryWorkspace({ ...DAYBOOK, 'apps/blank-ui/package.json': JSON.stringify({ name: 'blank' }), 'pipelines/support.pipe': '{}' });
+	const ws = new MemoryWorkspace({ ...DAYBOOK, 'apps/blank-ui/package.json': JSON.stringify({ name: 'blank' }), 'pipelines/support.pipe': '{}', 'apps/daybook-ui/pipelines/ask.pipe': '{}' });
 	const seen: UserView[] = [];
 	const show = toolOf(new ShowViewToolkit(ws, async (view) => void seen.push(view)), 'show_view');
 	const daybook: UserView = { kind: 'app', app: { id: 'daybook', folder: 'daybook-ui', name: 'Daybook' } };
@@ -3491,6 +3593,10 @@ test('show_view hands the host the app or pipeline a path names, says what the u
 	// step: spelled as the file tools spell it, so the loop's ordering key and the view agree
 	assert.match(await show.execute({ path: 'apps//daybook-ui/' }), /\(apps\/daybook-ui\)/);
 	assert.deepEqual(seen, [daybook, { kind: 'pipeline', path: 'pipelines/support.pipe' }, daybook]);
+	// step: an app's own pipeline is a canvas, with no act, not the app
+	assert.equal((await show.tool.prepare({ path: 'apps/daybook-ui/pipelines/ask.pipe' })).act, undefined);
+	await show.execute({ path: 'apps/daybook-ui/pipelines/ask.pipe' });
+	assert.deepEqual(seen.pop(), { kind: 'pipeline', path: 'apps/daybook-ui/pipelines/ask.pipe' });
 	// step: every other spelling is refused with its fix, and none reaches the host
 	const refusals: Array<[Record<string, unknown>, RegExp]> = [
 		[{ path: 'apps/home' }, /No app 'home'\. Apps: .*daybook-ui \(daybook\).*Pass the app as apps\/<folder>/],
@@ -3890,7 +3996,41 @@ test("a builder show_view opens asks the folder's boot approval before a build f
 	assert.deepEqual(builds, ['first', 'after the edit']);
 	assert.deepEqual(cards, [DAYBOOK_BOOT.title], 'only the build after the edit asked');
 	assert.ok(kept.confirm, 'the host got the approval to keep');
-	await assert.rejects(kept.confirm(), /^Error: The turn that opened this App Builder has ended, .* Use Approve and run \(or Run changes\) in this builder to run the current files of its folder\.$/, "the way back is the builder's own Approve and run, which keeps its folder, not an id-only reopen from the Apps list");
+	await assert.rejects(kept.confirm(), /^Error: The turn that opened this App Builder has ended, .* Use the button over the preview in this builder that runs changes \(Approve and run, or Run changes\) to run the current files of its folder\.$/, "the way back is the builder's own Approve and run, which keeps its folder, not an id-only reopen from the Apps list");
+});
+
+test('in Builder mode the first app a turn creates opens beside the chat by itself with no approval to build, also when the model then calls show_view; a second one, an app that was there, a failed open and Coder mode go the usual way', async () => {
+	const turn = async (builder: boolean, steps: ReturnType<typeof plan>[], fails = false): Promise<{ opens: string[]; cards: string[] }> => {
+		const opens: string[] = [];
+		const cards: string[] = [];
+		const ask = (card: ChatAskCard): ChatAsking => (cards.push(card.title), { answer: Promise.resolve('approve'), approve: () => undefined });
+		const ws = new MemoryWorkspace(DAYBOOK);
+		const host = hostFor(ws, {
+			startScreen: { shown: () => builder, subscribe: () => () => undefined, View: () => null },
+			scaffoldApp: async ({ appName }) => {
+				await ws.write(`apps/${appName}-ui/package.json`, JSON.stringify({ name: appName, appManifest: { id: appName, name: appName } }), 'scaffold');
+				return { appId: appName, folder: `${appName}-ui` };
+			},
+			showView: async (view, { early, confirmBuild }) => {
+				if (early && fails) throw new Error('there is no room beside the chat');
+				const built = await confirmBuild().then(() => 'builds', () => 'held');
+				opens.push(`${view.kind === 'app' ? view.app.folder : view.path} ${built}`);
+			},
+		});
+		const model = scriptedModel([...steps, done('Saved.')]);
+		const stop = new AbortController();
+		await runAgent('Build it.', () => undefined, { history: [], prompts: BUILDER_PROMPTS, chatModel: model, signal: stop.signal, takeQueued: () => [], ask }, { host, client: () => null, markers: async () => null });
+		return { opens, cards };
+	};
+	const create = (appName: string) => plan(['create_app', { appName, displayName: appName }]);
+	const show = plan(['show_view', { path: 'apps/one-ui' }]);
+	const save = plan(['write_file', { path: 'apps/daybook-ui/src/a.ts', content: 'export const a = 1;\n' }]);
+	const boot = "Run one (one)'s code in a preview signed in as you";
+	assert.deepEqual(await turn(true, [create('one'), create('two')]), { opens: ['one-ui held'], cards: [] });
+	assert.deepEqual(await turn(true, [create('one'), show]), { opens: ['one-ui held', 'one-ui held'], cards: [] });
+	assert.deepEqual(await turn(true, [save]), { opens: [], cards: [] });
+	assert.deepEqual(await turn(true, [create('one'), show], true), { opens: ['one-ui builds'], cards: [boot] });
+	assert.deepEqual(await turn(false, [create('one'), show]), { opens: ['one-ui builds'], cards: [boot] });
 });
 
 test("a ':' is refused in every path the agent passes, so '.env::$DATA' never reaches the store or the client; the .env refusals keep their own wording", async () => {
@@ -4059,6 +4199,25 @@ test('create_app refuses a name whose folder differs from an existing app folder
 	await assert.rejects(create.tool.prepare({ appName: 'daybook', displayName: 'Daybook' }), { message: 'apps/daybook-ui already exists. Pick another appName, or edit that app instead.' });
 	assert.deepEqual(scaffolds, [], 'nothing was scaffolded');
 	assert.equal(await create.execute({ appName: 'notes', displayName: 'Notes' }), 'Created notes in apps/notes-ui.', 'a new name still goes through');
+});
+
+test('create_app records a cover in the new app only in Builder mode, and one it does not know is left out without failing the create', async () => {
+	const manifestFor = async (builder: boolean, cover?: string): Promise<{ manifest: unknown; result: string }> => {
+		const ws = new MemoryWorkspace(DAYBOOK);
+		const host = hostFor(ws, {
+			scaffoldApp: async ({ appName }) => {
+				await ws.write(`apps/${appName}-ui/package.json`, JSON.stringify({ version: '1.0.0', appManifest: { id: appName } }), 'scaffold');
+				return { appId: appName, folder: `${appName}-ui` };
+			},
+		});
+		const result = await toolOf(new AppToolkit(() => null, host, { builder }), 'create_app').execute({ appName: 'worm', displayName: 'Worm', cover });
+		return { manifest: JSON.parse(ws.files.get('apps/worm-ui/package.json')!), result };
+	};
+	const plain = { version: '1.0.0', appManifest: { id: 'worm' } };
+	const created = 'Created worm in apps/worm-ui.';
+	assert.deepEqual(await manifestFor(true, 'game:snake'), { manifest: { version: '1.0.0', appManifest: { id: 'worm', cover: 'game:snake' } }, result: created });
+	assert.deepEqual(await manifestFor(true, 'spaceship'), { manifest: plain, result: `${created}\nNo cover was recorded: it wasn't one of the kinds. The app itself is fine.` });
+	assert.deepEqual(await manifestFor(false, 'game:snake'), { manifest: plain, result: created });
 });
 
 test("create_app's app is the agent's: with the appUse grant an app it never touched runs with no card, but the app create_app made asks its boot card, with no Always allow", async () => {
@@ -5105,4 +5264,7 @@ test('every browser guide the router names ships with the app', () => {
 	const named = [...BUILDER_PROMPTS.router.matchAll(/\.rocketride\/docs\/browser\/([\w.]+\.md)/g)].map((m) => m[1]);
 	assert.ok(named.length > 0, 'the router names the browser guides');
 	assert.deepEqual(named.filter((name) => !(name in BROWSER_GUIDES)), []);
+	assert.match(BUILDER_PROMPTS.router, /what is stored in .*RAG_HELP\.md/, 'a question about what a store holds has its guide');
+	assert.match(BROWSER_GUIDES['RECIPE_RAG.md'], /Nothing stored matches this question/);
+	assert.doesNotMatch(BROWSER_GUIDES['RECIPE_RAG.md'], /llm_openai|gpt-/, "the recipe takes the user's own model");
 });

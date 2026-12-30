@@ -43,17 +43,20 @@ import type { IconComponent } from '../BoxIcon';
 // ANNOUNCEMENT MARKDOWN
 // =============================================================================
 
-/** Custom component overrides for announcement markdown — compact sizing.
+/** Draws an announcement's image at `size` px.
     SVG images inline through ThemedSvgImage so they follow the sidebar's
     foreground color (authored colors inside the SVG still win); raster
     images keep the plain <img>. */
+export const AnnouncementImage: React.FC<{ src?: string; alt?: string; size?: number }> = ({ src, alt, size = 12 }) =>
+	typeof src === 'string' && /\.svg(\?|#|$)/i.test(src) ? (
+		<ThemedSvgImage src={src} alt={alt} size={size} style={{ verticalAlign: 'middle' }} />
+	) : (
+		<img src={src} alt={alt ?? ''} style={{ maxWidth: size, maxHeight: size, display: 'inline-block', verticalAlign: 'middle' }} />
+	);
+
+/** Custom component overrides for announcement markdown — compact sizing. */
 const annMarkdownComponents = {
-	img: ({ src, alt }: React.ImgHTMLAttributes<HTMLImageElement>) =>
-		typeof src === 'string' && /\.svg(\?|#|$)/i.test(src) ? (
-			<ThemedSvgImage src={src} alt={alt} size={12} style={{ verticalAlign: 'middle' }} />
-		) : (
-			<img src={src} alt={alt ?? ''} style={{ maxWidth: 12, maxHeight: 12, display: 'inline-block', verticalAlign: 'middle' }} />
-		),
+	img: ({ src, alt }: React.ImgHTMLAttributes<HTMLImageElement>) => <AnnouncementImage src={src} alt={alt} />,
 	p: (props: React.HTMLAttributes<HTMLParagraphElement>) => (
 		<span {...props} style={{ display: 'block', margin: 0, fontSize: 10 }} />
 	),
@@ -175,6 +178,26 @@ const S = {
 		background: hovered || menuOpen ? 'var(--rr-bg-surface-alt)' : 'transparent',
 		transition: 'background 100ms ease',
 	}),
+
+	// ── The trigger and the gear side by side ───────────────────────────────
+	accountRow: {
+		display: 'flex',
+	} as CSSProperties,
+
+	// As tall as the row; its width keeps the gear where the row draws its own
+	gearBtn: {
+		display: 'flex',
+		alignItems: 'center',
+		justifyContent: 'center',
+		width: 36,
+		flexShrink: 0,
+		padding: 0,
+		border: 'none',
+		borderRadius: 8,
+		cursor: 'pointer',
+		color: 'var(--rr-text-secondary)',
+		transition: 'background 100ms ease',
+	} as CSSProperties,
 
 	avatarCircle: {
 		width: 32,
@@ -368,7 +391,14 @@ export const SidebarFooterExtras: React.FC<{
 // COMPONENT
 // =============================================================================
 
-export const SidebarFooter: React.FC<SidebarFooterProps> = ({ collapsed, userName, userEmail, onOpenDocs, menuItems, extras }) => {
+/**
+ * The footer with the shell's own extra: `onOpenSettings` makes the account
+ * row's gear a button of its own, and `keepExtras` keeps the extras drawn while
+ * the sidebar is collapsed, for extras with a collapsed form of their own.
+ * Shell-internal: Sidebar.tsx renders it, and the exported
+ * {@link SidebarFooter} is this without either.
+ */
+export const AccountFooter: React.FC<SidebarFooterProps & { onOpenSettings?: () => void; keepExtras?: boolean }> = ({ collapsed, userName, userEmail, onOpenDocs, menuItems, extras, onOpenSettings, keepExtras }) => {
 	// ── Avatar initials ─────────────────────────────────────────────────────
 	const initials = useMemo(() => {
 		if (!userName) return '';
@@ -384,6 +414,7 @@ export const SidebarFooter: React.FC<SidebarFooterProps> = ({ collapsed, userNam
 	// ── Popup state ─────────────────────────────────────────────────────────
 	const [menuOpen, setMenuOpen] = useState(false);
 	const [hovered, setHovered] = useState(false);
+	const [gearHovered, setGearHovered] = useState(false);
 	const [docsHovered, setDocsHovered] = useState(false);
 	const triggerRef = useRef<HTMLDivElement>(null);
 	const popupRef = useRef<HTMLDivElement>(null);
@@ -479,13 +510,55 @@ export const SidebarFooter: React.FC<SidebarFooterProps> = ({ collapsed, userNam
 	const waiting = counted.reduce((total, item) => total + (item.count ?? 0), 0);
 	const waitingTitle = counted.map((item) => item.statusText ?? item.label).join('\n');
 
+	// ── The gear, when it opens Settings by itself ──────────────────────────
+	// It sits beside the trigger, not in it (a button cannot hold a button), and
+	// the pair takes the row's place for the menu's size and the row's anchor. The
+	// trigger keeps the avatar's width (32 and its padding), so while the sidebar
+	// opens the gear comes in at its edge, not over the avatar.
+	const rowProps = { ref: triggerRef, 'data-rr-tour': 'account' };
+	const gear = !collapsed && onOpenSettings && (
+		<button type="button" title="Settings" aria-label="Settings" style={{ ...S.gearBtn, background: gearHovered ? 'var(--rr-bg-surface-alt)' : 'none' }} onMouseEnter={() => setGearHovered(true)} onMouseLeave={() => setGearHovered(false)} onClick={() => { handleClose(); onOpenSettings(); }}>
+			<BxCog size={16} />
+		</button>
+	);
+	const trigger = (
+		<div {...(gear ? {} : rowProps)} role="button" tabIndex={0} aria-haspopup="menu" aria-expanded={menuOpen} style={gear ? { ...S.avatarRow(hovered, menuOpen, collapsed), flex: 1, minWidth: 52 } : S.avatarRow(hovered, menuOpen, collapsed)} onClick={() => { if (menuOpen) handleClose(); else setMenuOpen(true); }} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (menuOpen) handleClose(); else setMenuOpen(true); } }} onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)}>
+			{userName ? (
+				<>
+					<div style={S.avatarCircle}>{initials}</div>
+					{!collapsed && (
+						<div style={{ ...S.nameBlock, flex: 1 }}>
+							<div style={S.nameText}>{userName}</div>
+							{userEmail && <div style={S.emailText}>{userEmail}</div>}
+						</div>
+					)}
+				</>
+			) : (
+				<>
+					<div style={S.rocketCircle}><RocketRideMark size={18} /></div>
+					{!collapsed && (
+						<div style={{ ...S.nameBlock, flex: 1 }}>
+							<div style={S.nameText}>RocketRide</div>
+						</div>
+					)}
+				</>
+			)}
+			{waiting > 0 && (
+				<span style={S.countBadge} title={waitingTitle} aria-label={waitingTitle}>
+					{waiting}
+				</span>
+			)}
+			{!collapsed && !gear && <BxCog size={16} color="var(--rr-text-secondary)" />}
+		</div>
+	);
+
 	// ── Render ──────────────────────────────────────────────────────────────
 
 	return (
 		<div style={S.wrapper}>
 			{/* ── Host extras slot (expanded form) — the platform hosts put the
 			    ticker + Documentation row here; nothing renders by default. */}
-			{!collapsed && extras}
+			{(!collapsed || keepExtras) && extras}
 
 			{/* ── Documentation button (collapsed: icon-only, above the avatar) */}
 			{collapsed && onOpenDocs && (
@@ -495,34 +568,14 @@ export const SidebarFooter: React.FC<SidebarFooterProps> = ({ collapsed, userNam
 			)}
 
 			{/* ── Trigger row — avatar (signed in) or rocket branding (anonymous) */}
-			<div ref={triggerRef} data-rr-tour="account" role="button" tabIndex={0} aria-haspopup="menu" aria-expanded={menuOpen} style={S.avatarRow(hovered, menuOpen, collapsed)} onClick={() => { if (menuOpen) handleClose(); else setMenuOpen(true); }} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (menuOpen) handleClose(); else setMenuOpen(true); } }} onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)}>
-				{userName ? (
-					<>
-						<div style={S.avatarCircle}>{initials}</div>
-						{!collapsed && (
-							<div style={{ ...S.nameBlock, flex: 1 }}>
-								<div style={S.nameText}>{userName}</div>
-								{userEmail && <div style={S.emailText}>{userEmail}</div>}
-							</div>
-						)}
-					</>
-				) : (
-					<>
-						<div style={S.rocketCircle}><RocketRideMark size={18} /></div>
-						{!collapsed && (
-							<div style={{ ...S.nameBlock, flex: 1 }}>
-								<div style={S.nameText}>RocketRide</div>
-							</div>
-						)}
-					</>
-				)}
-				{waiting > 0 && (
-					<span style={S.countBadge} title={waitingTitle} aria-label={waitingTitle}>
-						{waiting}
-					</span>
-				)}
-				{!collapsed && <BxCog size={16} color="var(--rr-text-secondary)" />}
-			</div>
+			{gear ? (
+				<div {...rowProps} style={S.accountRow}>
+					{trigger}
+					{gear}
+				</div>
+			) : (
+				trigger
+			)}
 
 			{/* ── Popup menu (portalled to document.body to escape overflow:hidden) */}
 			{menuOpen &&
@@ -698,3 +751,6 @@ export const SidebarFooter: React.FC<SidebarFooterProps> = ({ collapsed, userNam
 		</div>
 	);
 };
+
+/** The footer every frame and host renders: {@link AccountFooter} with the gear as part of the row. */
+export const SidebarFooter: React.FC<SidebarFooterProps> = (props) => <AccountFooter {...props} />;

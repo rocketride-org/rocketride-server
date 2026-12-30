@@ -44,6 +44,7 @@
 
 import { sleep } from 'shared/modules/agent/toolkits/common';
 import type { AgentWatching, AgentWatchPlace } from 'shared/tools/appdev/types';
+import { isStageOn } from '../surfaces/mode/stagePlace';
 import { OFFSCREEN_STYLE, PREVIEW_SIZE } from './hiddenPreview';
 
 // =============================================================================
@@ -55,6 +56,12 @@ const FRAME_Z_INDEX = 900;
 
 /** How long each target is outlined before its action, in milliseconds, while the copy is on screen. */
 const HIGHLIGHT_MS = 300;
+
+/**
+ * How long Builder's stage waits between two measurements while nothing changes, in milliseconds. The
+ * agent's copy runs beside the user's own preview there, and measuring on every frame costs both.
+ */
+const STAGE_MEASURE_MS = 200;
 
 // =============================================================================
 // TYPES
@@ -116,9 +123,11 @@ class WatchStore {
 	private inDesign: ReadonlySet<Copy> = NO_COPIES;
 	private uses = 0;
 	private frameRequest: number | null = null;
+	/** The wait before the next measurement on Builder's stage; start() ends it early. */
+	private pause: ReturnType<typeof setTimeout> | null = null;
 
 	publish(published: WatchCopy): WatchHandle {
-		const copy: Copy = { ...published, usedAt: ++this.uses, dismissed: new Set(), watching: { appName: published.appName }, css: OFFSCREEN_STYLE };
+		const copy: Copy = { ...published, usedAt: ++this.uses, dismissed: new Set(), watching: { appName: published.appName, aspect: PREVIEW_SIZE.width / PREVIEW_SIZE.height }, css: OFFSCREEN_STYLE };
 		this.copies.add(copy);
 		this.changed();
 		return {
@@ -189,10 +198,13 @@ class WatchStore {
 	/**
 	 * One frame of placement: derive, then draw. It runs from requestAnimationFrame while a copy and a place
 	 * exist, so it follows a sidebar collapse, a split drag or a banner appearing, which no resize event
-	 * reports, and stops otherwise.
+	 * reports, and stops otherwise. On Builder's stage the frames with no change of the store are
+	 * STAGE_MEASURE_MS apart; a change (start) and a highlight still measure at once.
 	 */
 	private tick(): void {
+		if (this.frameRequest !== null) cancelAnimationFrame(this.frameRequest);
 		this.frameRequest = null;
+		this.unpause();
 		const next = new Map<Copy, Placement>();
 		const inDesign = new Set<Copy>();
 		const designFirst = [...this.places].sort(([, a], [, b]) => Number(a.kind === 'chat') - Number(b.kind === 'chat'));
@@ -211,10 +223,14 @@ class WatchStore {
 		const moved = inDesign.size !== this.inDesign.size || [...inDesign].some((copy) => !this.inDesign.has(copy));
 		this.inDesign = inDesign;
 		if (moved) this.notify();
-		if (this.copies.size && this.places.size) this.start();
+		if (!this.copies.size || !this.places.size) return;
+		if (!isStageOn()) this.start();
+		else this.pause = setTimeout(() => this.tick(), STAGE_MEASURE_MS);
 	}
 
 	private async highlight(copy: Copy, el: Element): Promise<void> {
+		// step: between two measurements on Builder's stage, the outline is placed from a fresh one
+		if (this.pause !== null) this.tick();
 		const at = this.shown.get(copy);
 		if (!at) return;
 		// step: the element's box in the frame's own viewport, cut to the part the frame shows
@@ -245,7 +261,13 @@ class WatchStore {
 	}
 
 	private start(): void {
+		this.unpause();
 		this.frameRequest ??= requestAnimationFrame(() => this.tick());
+	}
+
+	private unpause(): void {
+		if (this.pause !== null) clearTimeout(this.pause);
+		this.pause = null;
 	}
 }
 

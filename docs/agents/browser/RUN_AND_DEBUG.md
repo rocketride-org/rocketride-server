@@ -12,7 +12,7 @@
 - `question` is plain text. If you pass an object, its `type` is lowercase: `"question"`.
 - The result's keys are the `laneName` of the response nodes. A pipeline that ends in a store returns no answer, and that is correct.
 - After an edit, terminate your run and start it again to test the new version.
-- Stop only runs you started. If use says the pipeline is already running for someone, ask the user first.
+- Stop only runs you started. When the user's app or screen is already running the pipeline, leave that run alone and test your own copy beside it: add `"token":"<project_id>-test"` to use, and terminate the copy after.
 
 ## Read the log
 

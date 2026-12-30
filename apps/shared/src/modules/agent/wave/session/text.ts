@@ -46,7 +46,7 @@ const NEXT_QUESTION = 'Plan the next set of tool calls, or set done=true if the 
 /** The role of the conclusion: a plain answer, not a plan. */
 const CONCLUDE_ROLE = 'You are a helpful assistant.';
 
-const CONCLUDE_QUESTION = 'Based on the above, provide a complete and accurate final answer. The work stopped before it was finished: if something the goal needs is still unknown, say what is missing rather than guessing.';
+const CONCLUDE_QUESTION = 'Based on the above, provide a complete and accurate final answer. The work stopped before it was finished: if something the goal needs is still unknown, say what is missing rather than guessing. Do not put source code or file contents in the answer, and do not ask the user to create, edit or paste files: only you change files. Say briefly what was done, what was not, and what you would do next.';
 
 /** Opens the text conversation. */
 export function textConversation(o: Opening): Conversation {
@@ -84,7 +84,7 @@ class TextConversation implements Conversation {
 	}
 
 	retry(problems: readonly string[]): void {
-		this.answer({ results: [], notes: [`Your previous reply was not usable: ${problems.join('; ')}. Reply with exactly one of the two shapes in Response Format.`] });
+		this.answer({ results: [], notes: [`Your previous reply was not usable: ${problems.join('; ')}. Reply with exactly one of the two shapes in Response Format, and nothing around it. The tools are: ${this.o.prefix.tools.map((tool) => tool.name).join(', ')}.`] });
 	}
 
 	resume(): void {
@@ -112,7 +112,7 @@ class TextConversation implements Conversation {
 
 	take(response: ModelResponse): Reading {
 		if (response.kind !== 'text') throw new Error(`A text conversation got a ${response.kind} answer.`);
-		if (this.concluding) return { kind: 'answer', thought: '', answer: response.text, cut: false };
+		if (this.concluding) return { kind: 'answer', thought: '', answer: plainConclusion(response.text), cut: false };
 		const reply = parseReply(response.text);
 		// step: done=true beside calls is not a finish, since a done reply has no calls; the calls run
 		const [first, ...rest] = reply.toolCalls.map((call): PlannedCall => ({ ...call, id: `t${++this.minted}` as CallId }));
@@ -195,6 +195,37 @@ function extractJson(text: string): Parsed {
 	for (const source of sources) {
 		const parsed = tryParse(source);
 		if (parsed.ok) return parsed;
+	}
+	return embeddedReply(text);
+}
+
+/** The keys that make a JSON object a reply: a call, a plan of calls, or a finish. */
+const REPLY_KEYS = ['tool', 'tool_calls', 'answer', 'done'];
+
+/**
+ * The first reply-shaped JSON object written inside prose, for a model that explains itself around
+ * its call or writes several objects in one reply. Each `{` is tried to its matching `}` (quotes
+ * and escapes respected); an object with none of the reply's keys is passed over.
+ */
+function embeddedReply(text: string): Parsed {
+	for (let open = text.indexOf('{'); open !== -1; open = text.indexOf('{', open + 1)) {
+		let depth = 0;
+		let quoted = false;
+		for (let at = open; at < text.length; at++) {
+			const ch = text[at];
+			if (quoted) {
+				if (ch === '\\') at++;
+				else if (ch === '"') quoted = false;
+				continue;
+			}
+			if (ch === '"') quoted = true;
+			else if (ch === '{') depth++;
+			else if (ch === '}' && --depth === 0) {
+				const parsed = tryParse(text.slice(open, at + 1));
+				if (parsed.ok && isJsonObject(parsed.value) && REPLY_KEYS.some((key) => key in (parsed.value as Record<string, unknown>))) return parsed;
+				break;
+			}
+		}
 	}
 	return { ok: false };
 }
@@ -306,9 +337,91 @@ function readCalls(raw: unknown, problems: string[]): { calls: ToolCall[]; dropp
 	return { calls, dropped: calls.length < entries.length };
 }
 
+/**
+ * A reply that is itself one call, `{tool, args}` with no `tool_calls` around it, as some models write a
+ * single step: that call, without the reply's own keys. Undefined for any other reply.
+ */
+function bareCall(reply: Record<string, unknown>): Record<string, unknown> | undefined {
+	if (typeof reply.tool !== 'string' || !reply.tool) return undefined;
+	const { thought: _thought, done: _done, answer: _answer, ...call } = reply;
+	return call;
+}
+
+/**
+ * The conclusion as the person reads it. It is asked for as plain text, but a model that has answered in
+ * JSON all turn may wrap it the same way, under `answer` or a key of its own: then the text inside is the
+ * conclusion. A tool call, where words were asked for, is none, so it reads as blank and the loop reports instead.
+ */
+function plainConclusion(text: string): string {
+	const markup = MARKUP_OPEN.exec(text);
+	if (markup) return text.slice(0, markup.index).trim();
+	const parsed = tryParse((WHOLE_FENCE.exec(text)?.[1] ?? text).trim());
+	if (!parsed.ok || typeof parsed.value !== 'object' || parsed.value === null) return text;
+	const answer = isJsonObject(parsed.value) ? asText(parsed.value.answer) : '';
+	return answer.trim() ? answer : longestText(parsed.value);
+}
+
+/** A text that is one fenced block, untagged or tagged json, with nothing around it. */
+const WHOLE_FENCE = /^\s*```(?:json)?[ \t]*\r?\n([\s\S]*?)```\s*$/i;
+
+/** The longest text in a JSON value, passing over tool calls and the model's own `thought`; blank when there is none. */
+function longestText(value: unknown): string {
+	if (typeof value === 'string') return value.trim() ? value : '';
+	if (typeof value !== 'object' || value === null) return '';
+	if ('tool' in value || 'tool_calls' in value || 'function' in value) return '';
+	if ('name' in value && ['args', 'arguments', 'input', 'parameters'].some((key) => key in value)) return '';
+	return Object.entries(value)
+		.filter(([key]) => key !== 'thought')
+		.map(([, inner]) => longestText(inner))
+		.reduce((longest, inner) => (inner.length > longest.length ? inner : longest), '');
+}
+
 /** A reply that asked for nothing, with the reason it could not be used. */
 function unusable(problem: string): TextReply {
 	return { thought: '', toolCalls: [], done: false, answer: '', problems: [problem] };
+}
+
+// =============================================================================
+// MARKUP — tool calls written as provider tool-call markup
+// =============================================================================
+
+/**
+ * Provider tool-call markup: some models write their calls as the tags their provider uses internally,
+ * `<P calls><P invoke name="tool"><P parameter name="key" string="true">value</P parameter></P invoke></P calls>`,
+ * where P is a marker the provider puts on every tag, or nothing. Every closing tag must carry the marker of its
+ * opening tag, so tags inside a value (source code, say) are not taken for the markup's own.
+ */
+const MARKUP_OPEN = /<([^\s<>/"'=]{0,24})\s*\w*calls\s*>(?=\s*<\1\s*invoke\s)/;
+const MARKUP_BLOCK = /<([^\s<>/"'=]{0,24})\s*(\w*calls)\s*>(\s*<\1\s*invoke\s[\s\S]*?)<\/\1\s*\2\s*>/g;
+const MARKUP_INVOKE = /<([^\s<>/"'=]{0,24})\s*invoke\s+name="([^"]+)"\s*>([\s\S]*?)<\/\1\s*invoke\s*>/g;
+const MARKUP_PARAMETER = /<([^\s<>/"'=]{0,24})\s*parameter\s+name="([^"]+)"\s+string="(true|false)"\s*>([\s\S]*?)<\/\1\s*parameter\s*>/g;
+
+/**
+ * Reads the calls of a reply written as provider tool-call markup, the text before them as the thought.
+ * `string="true"` marks a value that is text as it stands; any other is JSON. Undefined unless all of the
+ * markup reads: a reply cut short could otherwise run half a call, such as a file write missing its end.
+ */
+function markupReply(text: string): TextReply | undefined {
+	const toolCalls: ToolCall[] = [];
+	let whole = true;
+	const outside = text.replace(MARKUP_BLOCK, (_block, _marker, _tag, calls: string) => {
+		const besideCalls = calls.replace(MARKUP_INVOKE, (_call, _mark, tool: string, body: string) => {
+			const args: [string, unknown][] = [];
+			const besideArgs = body.replace(MARKUP_PARAMETER, (_parameter, _own, key: string, isText: string, value: string) => {
+				const parsed: Parsed = isText === 'true' ? { ok: true, value } : tryParse(value);
+				if (parsed.ok) args.push([key, parsed.value]);
+				else whole = false;
+				return '';
+			});
+			if (besideArgs.trim()) whole = false;
+			toolCalls.push({ tool, args: Object.fromEntries(args) });
+			return '';
+		});
+		if (besideCalls.trim()) whole = false;
+		return '';
+	});
+	if (!whole || toolCalls.length === 0 || MARKUP_OPEN.test(outside)) return undefined;
+	return { thought: text.slice(0, MARKUP_OPEN.exec(text)?.index).trim(), toolCalls, done: false, answer: '', problems: [] };
 }
 
 // =============================================================================
@@ -318,19 +431,28 @@ function unusable(problem: string): TextReply {
 /**
  * Turns the model's text reply into a TextReply, repairing what is safe and naming each dropped
  * thing in words the model can act on. `done` holds only when the reply asked to finish with a non-
- * blank answer and no call was dropped. @param text - Bare JSON, or JSON in a fence or among prose.
+ * blank answer and no call was dropped. Provider tool-call markup is read only when the JSON gave
+ * nothing to act on. @param text - Bare JSON, JSON in a fence or among prose, or tool-call markup.
  */
 function parseReply(text: string): TextReply {
+	const reply = parseJsonReply(text);
+	return reply.done || reply.toolCalls.length > 0 ? reply : (markupReply(text) ?? reply);
+}
+
+/** Reads a reply written as JSON, the format the model was asked for. */
+function parseJsonReply(text: string): TextReply {
 	const parsed = extractJson(text);
 	if (!parsed.ok) return unusable('the reply was not valid JSON');
 	const reply = parsed.value;
 	if (!isJsonObject(reply)) return unusable(`the reply was a JSON ${jsonType(reply)}, not an object`);
 
 	const problems: string[] = [];
-	const { calls, dropped } = readCalls(reply.tool_calls, problems);
+	const { calls, dropped } = readCalls(reply.tool_calls ?? bareCall(reply), problems);
 	const answer = asText(reply.answer);
 
 	let done = readDone(reply.done);
+	// an answer with nothing else is a finish: some models leave `done` out once they have nothing to call
+	if (reply.done === undefined && reply.tool_calls === undefined && answer.trim()) done = true;
 	if (done && !answer.trim()) {
 		problems.push('it set done=true without an answer');
 		done = false;

@@ -302,9 +302,12 @@ function verbOf(name: string): string {
 	return (Object.hasOwn(RUN_VERBS, name) && RUN_VERBS[name]) || 'act on';
 }
 
-/** Auto met a call on a run this conversation did not start. */
+/**
+ * Auto met a call on a run this conversation did not start: often the one an open app started for itself. A test
+ * needs no OK, since a copy under another token is a run of its own (task_server use: the token is its project).
+ */
 function notOwned(name: string, run: string): string {
-	return `Not done: this conversation did not start the pipeline run ${run}, and in Auto mode the agent only acts on its own runs. Call ask_user to ask the user whether to ${verbOf(name)} it: they can do it themselves, or switch to Ask first and approve it.`;
+	return `Not done: this conversation did not start the pipeline run ${run}, and in Auto mode the agent only acts on its own runs. The user's open app may be using it, so never ask the user to stop it for a test. To test the pipeline, start your own copy: use with its filepath and "token": "<project_id>-test" (another ending when that one is running too), send your test to the token it returns, and terminate that copy after. Only when the user asked for this very run: Call ask_user to ask the user whether to ${verbOf(name)} it: they can do it themselves, or switch to Ask first and approve it.`;
 }
 
 /** The recheck before an unasked call on a run found the run is no longer the one this conversation started. */
@@ -788,9 +791,9 @@ function agentTouched(vfs: IWorkspaceFileSystem, folder: string): boolean {
  * A folder's fingerprint when its code was let run: each listed path's version, and each path a build wrote
  * under it (buildWritesUnder) listed or not, so a build-written file deleted since is still seen to move.
  */
-type FolderStamp = ReadonlyMap<string, number>;
+export type FolderStamp = ReadonlyMap<string, number>;
 
-function folderStamp(vfs: IWorkspaceFileSystem, folder: string): FolderStamp {
+export function folderStamp(vfs: IWorkspaceFileSystem, folder: string): FolderStamp {
 	return new Map([...pathsUnder(vfs, folder), ...buildWritesUnder(vfs, folder)].map((path) => [path, vfs.version(path)]));
 }
 
@@ -804,7 +807,7 @@ function folderStamp(vfs: IWorkspaceFileSystem, folder: string): FolderStamp {
  * build wrote counts even once it is gone from the listing (buildWritesUnder): deleting a lock file the build
  * made after the approval moves its version, and asks again.
  */
-function changedSince(vfs: IWorkspaceFileSystem, folder: string, stamp: FolderStamp): boolean {
+export function changedSince(vfs: IWorkspaceFileSystem, folder: string, stamp: FolderStamp): boolean {
 	const paths = new Set([...stamp.keys(), ...pathsUnder(vfs, folder), ...buildWritesUnder(vfs, folder)]);
 	for (const path of paths) {
 		const now = vfs.version(path);

@@ -56,7 +56,7 @@ export type TurnOutcome = 'done' | 'needs_input' | 'stopped' | 'failed' | 'incom
 
 /**
  * Why, in one word: the loop's stop reason ('done', 'needs_input',
- * 'empty_plan', 'error', 'stopped'), 'unmounted' for a turn the Agent tab
+ * 'only_reading', 'empty_plan', 'error', 'stopped'), 'unmounted' for a turn the Agent tab
  * closed on, or 'refused' for a message the session would not run.
  */
 export type TurnReason = LoopStop | 'unmounted' | 'refused';
@@ -207,6 +207,8 @@ export interface RunRecord {
 	 * its own), since the record keeps no pipeline of its own; left out for a run that makes none.
 	 */
 	media?: boolean;
+	/** True when the pipeline the run was sent has no response node: an empty reply is then what a working run gives. */
+	silent?: boolean;
 }
 
 /** How one turn ended. */
@@ -457,7 +459,7 @@ export function turnEvent(turn: TurnResult, at: { ms: number; mode: ApprovalMode
 /**
  * The outcome a loop stop reason stands for.
  *
- * @returns done when the finish rule accepted the answer; needs_input when ask_user ended the turn; stopped for Stop; failed when the model could not be reached; incomplete when its replies stayed unusable.
+ * @returns done when the finish rule accepted the answer; needs_input when ask_user ended the turn; stopped for Stop; failed when the model could not be reached; incomplete when its replies stayed unusable or it only kept reading.
  */
 export function outcomeOf(reason: LoopStop): TurnOutcome {
 	switch (reason) {
@@ -469,6 +471,7 @@ export function outcomeOf(reason: LoopStop): TurnOutcome {
 			return 'stopped';
 		case 'error':
 			return 'failed';
+		case 'only_reading':
 		case 'empty_plan':
 			return 'incomplete';
 	}
@@ -613,6 +616,12 @@ export function choiceAction(index: number): string {
 
 /** Opens the paragraph the code adds to a turn's answer from the real check results (run.ts). */
 export const CHECKED = 'Checked: ';
+
+/** The paragraph the code adds to an answer when the run changed work and stopped before a check passed (run.ts). */
+export const NOT_CHECKED = 'Not checked: the run stopped before a check passed after the last change.';
+
+/** Opens the answer the code writes for a run that ended with no answer of the model's (partialReport in wave/loop.ts). */
+export const COULD_NOT_FINISH = 'I could not finish: ';
 
 /** A check as a line. */
 export function checkLine(c: TurnCheck): string {

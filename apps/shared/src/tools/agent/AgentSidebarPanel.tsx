@@ -31,12 +31,16 @@
 // interface over it.
 // =============================================================================
 
-import React, { useState } from 'react';
+import React, { useState, useSyncExternalStore } from 'react';
 import type { CSSProperties } from 'react';
 import { BxNote, BxPlus, BxTrash } from 'shell';
 import { SidebarMenu } from 'shell';
 import type { ViewMenu } from 'shell';
+import { useAgentSessionState } from '../../modules/agent/agentStatus';
+import type { AgentMascotState } from '../../modules/agent/agentStatus';
+import { findAgentHost } from '../../modules/agent/host';
 import { PANEL_HOVER_BG, panelStyles } from '../core/chrome/panelStyles';
+import { NO_START_SCREEN } from './AgentConversation';
 import type { AgentSidebar } from './types';
 import type { IntroMode } from '../introCatalog';
 
@@ -55,6 +59,21 @@ function formatSessionDate(date: number): string {
 	return new Date(date).toLocaleDateString([], { month: 'short', day: 'numeric' });
 }
 
+/** What a row says in place of its age while its conversation is in one of these states. */
+const STATE_TEXT: Partial<Record<AgentMascotState, string>> = {
+	thinking: 'Working',
+	'needs-you': 'Waiting for you',
+	stuck: 'Stopped with a problem',
+};
+
+const metaStyle: CSSProperties = { fontSize: 11, lineHeight: '14px', color: 'var(--rr-text-secondary)' };
+
+/** A row's second line where the host's start screen is on (Builder mode): what its conversation is doing, else its age. */
+const SessionStateLine: React.FC<{ sessionId: string; date: number }> = ({ sessionId, date }) => {
+	const state = useAgentSessionState(sessionId);
+	return <div style={state === 'needs-you' ? { ...metaStyle, color: 'var(--rr-text-primary)' } : metaStyle}>{STATE_TEXT[state] ?? formatSessionDate(date)}</div>;
+};
+
 /** Props for {@link AgentSidebarPanel}. */
 export interface IAgentSidebarPanelProps {
 	/** The MY SESSIONS list + its actions (the tool controller's state). */
@@ -68,11 +87,15 @@ export interface IAgentSidebarPanelProps {
  */
 export const AgentSidebarPanel: React.FC<IAgentSidebarPanelProps> = ({ agent, onShowIntro }) => {
 	const [hoveredRow, setHoveredRow] = useState<string | null>(null);
+	const startSource = findAgentHost()?.startScreen ?? NO_START_SCREEN;
+	const showsState = useSyncExternalStore(startSource.subscribe, startSource.shown);
+	// Builder mode calls a session a chat, as its menu does
+	const [noun, plural] = showsState ? ['chat', 'chats'] : ['session', 'sessions'];
 	const hoverBg = (id: string): CSSProperties => (hoveredRow === id ? { background: PANEL_HOVER_BG } : {});
 
 	// "+ New session" with the embedded Introduction row above it.
 	const navMenu: ViewMenu = {
-		entries: [...(onShowIntro ? [{ id: 'intro', label: 'Introduction to Agents', icon: <BxNote size={16} /> }] : []), { id: 'newSession', label: 'New session', icon: <BxPlus size={16} /> }],
+		entries: [...(onShowIntro ? [{ id: 'intro', label: 'Introduction to Agents', icon: <BxNote size={16} /> }] : []), { id: 'newSession', label: `New ${noun}`, icon: <BxPlus size={16} /> }],
 	};
 
 	return (
@@ -87,10 +110,10 @@ export const AgentSidebarPanel: React.FC<IAgentSidebarPanelProps> = ({ agent, on
 					}}
 				/>
 			</div>
-			<div style={panelStyles.sectionLabel}>My Sessions</div>
+			<div style={panelStyles.sectionLabel}>{showsState ? 'My Chats' : 'My Sessions'}</div>
 			<div style={panelStyles.sectionList}>
 				{agent.sessions.length === 0 && (
-					<div style={panelStyles.emptyLine}>No sessions yet — start one with New session.</div>
+					<div style={panelStyles.emptyLine}>{`No ${plural} yet — start one with New ${noun}.`}</div>
 				)}
 				{agent.sessions.map((session) => {
 					const rowKey = `sess:${session.sessionId}`;
@@ -119,17 +142,17 @@ export const AgentSidebarPanel: React.FC<IAgentSidebarPanelProps> = ({ agent, on
 							onClick={() => agent.onOpenSession(session.sessionId)}
 							title={session.title}
 						>
-							{/* Two-line row: title over the relative date; the 14px
+							{/* Two-line row: title over the relative date (or state); the 14px
 							    chevron slot keeps alignment with the other modes. */}
 							<span style={{ width: 14, flexShrink: 0 }} />
 							<div style={{ flex: 1, minWidth: 0, padding: '2px 0' }}>
 								<div style={panelStyles.rowName}>{session.title}</div>
-								<div style={{ fontSize: 11, lineHeight: '14px', color: 'var(--rr-text-secondary)' }}>{formatSessionDate(session.date)}</div>
+								{showsState ? <SessionStateLine sessionId={session.sessionId} date={session.date} /> : <div style={metaStyle}>{formatSessionDate(session.date)}</div>}
 							</div>
 							{hoveredRow === rowKey && (
 								<button
 									style={panelStyles.actionBtn('var(--rr-text-secondary)')}
-									title="Delete session"
+									title={`Delete ${noun}`}
 									onClick={(e) => {
 										e.stopPropagation();
 										agent.onDeleteSession(session.sessionId);

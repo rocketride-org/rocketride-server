@@ -382,18 +382,19 @@ async function readReach(c: RocketRideClient): Promise<Reach | null> {
  * finds out.
  *
  * @param wanted - The conversation's own model, then the user's last pick; either may be unset.
+ * @param startOf - A provider as the host's mode starts it (Builder's builderStart); absent: on its node's default.
  * @returns The model, undefined only when nothing gave one (no model of its own, no last pick, and no
  *   provider read), whether its provider lists it (telemetry names only those), and every provider as the
  *   model menu shows it, null when they could not be read. Never rejects.
  */
-export async function turnModel(client: ClientGetter, wanted: readonly [ModelChoice | undefined, ModelChoice | undefined]): Promise<{ choice: ModelChoice | undefined; listed: boolean; offers: readonly ProviderOffer[] | null }> {
+export async function turnModel(client: ClientGetter, wanted: readonly [ModelChoice | undefined, ModelChoice | undefined], startOf: (provider: ProviderOffer) => ProviderOffer = (provider) => provider): Promise<{ choice: ModelChoice | undefined; listed: boolean; offers: readonly ProviderOffer[] | null }> {
 	const c = client();
 	const reach = c ? await readReach(c) : null;
 	const [own, last] = wanted;
 	// A conversation's provider that is missing only because its node could not be read keeps the
 	// conversation's model: the send reads again, and fails as retryable if the node is still unreadable
 	const unread = reach !== null && own !== undefined && reach.unread.includes(own.provider);
-	const choice = (!unread && reach && modelAmong(reach.offers, wanted, reach.reachable)) || own || last;
+	const choice = (!unread && reach && modelAmong(reach.offers, wanted, reach.reachable.map((provider) => startOf(provider)))) || own || last;
 	const provider = choice ? reach?.all.find((p) => p.id === choice.provider) : undefined;
 	return { choice, listed: choice !== undefined && provider !== undefined && listsModel(provider, choice.model), offers: reach?.offers ?? null };
 }

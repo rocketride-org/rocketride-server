@@ -38,11 +38,11 @@ import { folderArg } from '../toolkits/nodeTools';
 import { PIPELINE_METHODS, runRole } from '../toolkits/rocketrideClient';
 import type { SecretMarkers } from '../toolkits/secretMarkers';
 import { RefusedError, type AgentTool, type ToolAct, type ToolStep, type UserTime } from '../tools';
-import { ownName, type AgentEvents, type TurnReport } from '../turn';
+import { COULD_NOT_FINISH, ownName, type AgentEvents, type TurnReport } from '../turn';
 import { MEMORY_PEEK_TOOL, peek, resolveAnswerRefs, resolveArgRefs, resultKey, type RunMemory } from './memory';
 import type { ResultEntry, StopReason, ToolCall } from './plan';
 import { NO_ROUND, type CallResult, type ModelSession, type PlannedCall, type Round } from './session';
-import { STEP_CHUNK, stepLabel } from './stepLabel';
+import { onlyLooks, plainStepLabel, STEP_CHUNK, stepLabel } from './stepLabel';
 import { previewArgs, summarize, withCommas } from './summary';
 
 // =============================================================================
@@ -95,6 +95,11 @@ export interface LoopOptions {
 	finish: FinishRule;
 	/** Sends one chunk of progress text to the user: a wave's thinking (the model's thought and a line per call), or a step's label before its calls run (STEP_CHUNK). */
 	emit: (type: 'thinking' | typeof STEP_CHUNK, text: string) => void;
+	/**
+	 * Whether the person reads plain words now (Builder mode), read at each wave: the step's label names what is
+	 * being made, and the model's thought is sent before its calls run instead of after. Absent: neither.
+	 */
+	plain?: () => boolean;
 	/** The time limit for a tool's calls, in milliseconds; anything but a positive number means TOOL_TIMEOUT_MS. */
 	timeoutMs?: (tool: string) => number;
 	/** Aborted when the user stops the run; the loop then starts nothing new and ends. */
@@ -155,6 +160,14 @@ export const TOOL_TIMEOUT_MS = 300_000;
 /** The longest a wave waits for a timed-out call that may still write a package.json, when the options set none: 30 seconds. */
 export const LATE_MANIFEST_WAIT_MS = 30_000;
 
+/**
+ * How many steps in a row may only read (onlyLooks) before the model is told to act, and before the turn ends.
+ * Measured on DeepSeek, which could read for hundreds of steps: told at 6, it wrote files in its next reply.
+ * Without a word, the longest reading that still led to a write was 19 steps. So a developer's own
+ * investigation is told only past that, and ends at twice it; a step may hold many reads.
+ */
+const READING_LIMITS = { plain: { tell: 6, end: 18 }, code: { tell: 20, end: 40 } } as const;
+
 // =============================================================================
 // TEXTS — Wave's words, which its prompt teaches the model to read
 // =============================================================================
@@ -174,7 +187,23 @@ const STILL_RUNNING = 'Still running when you stopped (these may still finish an
 
 const READ_THE_USER = 'Not finished: the user wrote to you while you worked. Read "Messages from the user during this run" before you finish.';
 
+const ANSWER_UNSEEN = 'The user did not see the answer you just gave, nor this note. When you finish, write the whole answer again, not a reply to this note.';
+
 const ASKED_UNSEEN = 'Not asked: the user wrote to you before they saw your question. Read "Messages from the user during this run", then call ask_user again if you still need to.';
+
+/**
+ * Tells a model that has only read for `steps` steps to act. A question may need more reading, so it is the
+ * one exception, until the `last` reply before the turn ends (READING_LIMITS).
+ */
+function actNowNote(steps: number, last: boolean): string {
+	const act = `Automatic note, not from the user. You have only read for ${steps} steps in a row. You have enough. Do not read or search again: in this reply make the change the task needs, ask the user one question with ask_user, or, if they only asked something, write the answer.`;
+	return `${act} ${last ? 'Reading again ends the turn with nothing done.' : 'Only when the user asked for no change, and the answer still lacks a file you have not read, may you read that file first.'}`;
+}
+
+/** The answer of a turn ended because the model only kept reading. */
+function onlyReadAnswer(steps: number): string {
+	return `I kept reading without making progress: my last ${steps} steps only looked things up, so I stopped. Say "Keep going" and I'll pick it up from here, or tell me which part to start with.`;
+}
 
 const FALLBACK_PREVIEW_CHARS = 2000;
 
@@ -270,6 +299,8 @@ interface LateCall {
 	paths: string[];
 	/** How it ended; unset while it runs. */
 	ended?: { result: string } | { error: string };
+	/** Whether a finish was already held back for it while it ran. */
+	told?: boolean;
 }
 
 /** A canonical text of a value, keys sorted, so two equal calls give the same text. */
@@ -309,6 +340,19 @@ function thinkingLine(call: ToolCall, entry: Entry): string {
 	return `- ${callName(call)} — ${outcome}`;
 }
 
+/** The first of {@link thinkingLine}'s lines in a thinking chunk; the rest of the chunk is all such lines, an error's own line breaks included. */
+const THINKING_LINES = /^- [\w.]+(?: .*)? — (?:ok$|error: )[^]*/m;
+
+/**
+ * Splits a thinking chunk for a reader who wants no tool log.
+ *
+ * @returns The model's own words ('' when it wrote none), and the call lines after them ('' when there are none).
+ */
+export function splitThinking(text: string): { thought: string; lines: string } {
+	const lines = THINKING_LINES.exec(text)?.[0] ?? '';
+	return { thought: text.slice(0, text.length - lines.length).trim(), lines };
+}
+
 // =============================================================================
 // BEST EFFORT — the answer when the run ends unfinished
 // =============================================================================
@@ -338,7 +382,7 @@ function gatheredLine(entry: Entry): string {
 
 /** The answer when even the final answer fails: the cause, then the facts as they stand (Wave's `_partial_report`). */
 function partialReport(cause: string, lines: string[]): string {
-	const parts = [`I could not finish: ${cause}.`];
+	const parts = [`${COULD_NOT_FINISH}${cause}.`];
 	if (lines.length) parts.push('', 'What I gathered:', ...lines);
 	return parts.join('\n');
 }
@@ -442,7 +486,7 @@ function writePaths(call: ToolCall): string[] {
 				// a folder the tool refuses holds nothing
 				return [];
 			}
-		// show_view refuses any path but apps/<folder> or a pipelines/ .pipe file, spelled as here, so the key is the view's own
+		// show_view refuses any path but apps/<folder> or a .pipe file under pipelines/ or an app's pipelines/, spelled as here, so the key is the view's own
 		case 'show_view':
 			return cleanPath(args.path);
 		default:
@@ -513,7 +557,9 @@ function readPaths(call: ToolCall): string[] {
 			const first: unknown = Array.isArray(args.params) ? args.params[0] : undefined;
 			if (!PIPELINE_METHODS.has(String(args.method)) || !isJsonObject(first) || typeof first.filepath !== 'string') return [];
 			try {
-				return [workspacePath(first.filepath.trim())];
+				const pipe = workspacePath(first.filepath.trim());
+				// deploy.add packs the README beside the pipe too, so an edit of anything in its folder planned before it is in the version
+				return [args.method === 'deploy.add' && pipe.includes('/') ? pipe.slice(0, pipe.lastIndexOf('/')) : pipe];
 			} catch {
 				// a path the tool refuses reads nothing
 				return [];
@@ -917,7 +963,7 @@ class WaveRun {
 			// a refused or unstarted call changed nothing, so a denied delete_file needs no check_app
 			if (outcome.ok) ran.push({ tool: p.call.tool, args: p.args, result: outcome.result });
 			else if (!outcome.unstarted) ran.push({ tool: p.call.tool, args: p.args, error: outcome.error });
-			return this.withCall(outcome.ok ? this.store(p.call.tool, key, outcome.result, p.args) : { tool: p.call.tool, key, error: outcome.error }, p.call);
+			return this.withCall(outcome.ok ? this.store(p.call, key, outcome.result, p.args) : { tool: p.call.tool, key, error: outcome.error }, p.call);
 		});
 		this.entries.push(...entries);
 		return {
@@ -942,7 +988,7 @@ class WaveRun {
 
 	private prepare(call: ToolCall): Promise<ToolStep> {
 		const tool = this.tools.get(call.tool);
-		if (!tool) throw new Error(`Unknown tool '${call.tool}'. Use only the tools in Available Tools.`);
+		if (!tool) throw new Error(`Unknown tool '${call.tool}'. The tools are: ${[...this.tools.keys()].join(', ')}.`);
 		return tool.prepare(call.args);
 	}
 
@@ -965,17 +1011,25 @@ class WaveRun {
 	 * Stores a result and builds its entry. A result identical to one already
 	 * stored says so: it never blocks, as repeating a call is often legitimate,
 	 * but it tells the model the call brought nothing new. A check that passes
-	 * again is news, not a repeat.
+	 * again is news, not a repeat. A repeated look whose result is the same is
+	 * answered with that alone, not with the text again: the call did run, which
+	 * is how the loop knows that nothing changed.
 	 *
+	 * @param call - The call as the model wrote it.
 	 * @param args - The arguments the call ran with, for the tool's own view of its result.
 	 */
-	private store(tool: string, key: string, result: string, args: Record<string, unknown>): Entry {
+	private store(call: ToolCall, key: string, result: string, args: Record<string, unknown>): Entry {
+		const { tool } = call;
 		this.memory.set(key, result);
 		const entry: Entry = { tool, key, summary: this.summaryOf(tool, result, args) };
 		if (tool === this.o.finish.checkTool) return entry;
 		const prior = setDefault(this.seenResults, result, key);
 		if (prior === key) return entry;
 		entry.deduplicated = true;
+		if (onlyLooks(call) && this.seenCalls.has(canonical({ tool, args: call.args }))) {
+			entry.summary = `Already read this turn, and it has not changed: see ${prior} above.`;
+			return entry;
+		}
 		entry.note = `This result is identical to ${prior}, which is already in memory, so this call produced no new information. Read ${prior} with memory.peek, or change approach: repeating a call that returns the same data will not advance the task.`;
 		return entry;
 	}
@@ -1047,13 +1101,17 @@ class WaveRun {
 
 	/**
 	 * Why the run may not finish yet, or null if it may. A timed-out call still
-	 * running may still change the work, so no check covers it. A call that
-	 * ended after the wave's lateReturns(), while endWave ran, counts too: the
-	 * model has not read how it ended. Otherwise the finish rule decides.
+	 * running may still change the work, so it holds the finish back, but once:
+	 * one that never ends would hold it for good. A call that ended after the
+	 * wave's lateReturns(), while endWave ran, always does: the model has not
+	 * read how it ended. Otherwise the finish rule decides.
 	 */
 	unfinished(): string | null {
-		if (this.late.size) {
-			return `Not finished: ${this.late.size} call(s) that timed out are still running and may still change the work. A check cannot cover them yet; call ${this.o.finish.checkTool} again after they end.`;
+		const holding = [...this.late.values()].filter((late) => late.ended || !late.told);
+		if (holding.length) {
+			for (const late of holding) late.told = true;
+			const named = hideSecrets(holding.map(({ call }) => callName(call)).join(', '), this.o.secrets);
+			return `Not finished: ${holding.length} call(s) that timed out are still running and may still change the work: ${named}. Do what is left that does not need them, then finish and tell the user what was still running and so is not tested.`;
 		}
 		return this.o.finish.unchecked();
 	}
@@ -1068,8 +1126,8 @@ class WaveRun {
 	}
 
 	/** Sends the step a wave's calls make, as one label, before they run; its target passes the run's redaction first. */
-	step(calls: readonly ToolCall[]): void {
-		const label = stepLabel(calls, (text) => hideSecrets(text, this.o.secrets));
+	step(calls: readonly ToolCall[], plain: boolean): void {
+		const label = (plain ? plainStepLabel : stepLabel)(calls, (text) => hideSecrets(text, this.o.secrets));
 		if (label) this.o.emit(STEP_CHUNK, label);
 	}
 
@@ -1117,8 +1175,8 @@ class WaveRun {
 
 /**
  * Runs waves until the answer is accepted, a call asks the user (`needs_input`), a reply stays
- * unusable after the session's one retry (`empty_plan`), the model cannot be reached (`error`), or the
- * run is stopped (`stopped`); `empty_plan` and `error` end with a final answer asked of the
+ * unusable after the session's one retry (`empty_plan`), the model cannot be reached (`error`), the model
+ * only reads for too many steps in a row (`only_reading`, READING_LIMITS), or the run is stopped (`stopped`); `empty_plan` and `error` end with a final answer asked of the
  * conversation. An answer is sent back while a timed-out call runs or ended unread, while the
  * finish rule finds something unchecked, or while a mid-run user message is unread.
  * @throws The model's error when it fails before anything was gathered.
@@ -1127,6 +1185,8 @@ export async function runLoop(o: LoopOptions): Promise<LoopResult> {
 	const run = new WaveRun(o);
 	// the one round the session has not been given yet
 	let round = run.opening();
+	// the steps in a row that only read; any other call, an answer or a word from the user starts it over
+	let reading = 0;
 	for (let wave = 0; ; wave++) {
 		if (o.signal.aborted) return run.stopped(wave);
 		o.finish.beginWave(wave);
@@ -1152,14 +1212,19 @@ export async function runLoop(o: LoopOptions): Promise<LoopResult> {
 				const heard = run.hear();
 				const refused = late.length ? READ_THE_LATE : (run.unfinished() ?? (heard.length ? READ_THE_USER : null));
 				if (!refused) return run.finish('done', resolveAnswerRefs(reply.answer, run.memory), wave + 1);
+				reading = 0;
 				run.think(reply.thought, []);
-				round = { results: [], notes: [refused, ...run.lateNotes(wave, late), ...heardNotes(heard), ...(o.notes?.() ?? [])] };
+				round = { results: [], notes: [refused, ANSWER_UNSEEN, ...run.lateNotes(wave, late), ...heardNotes(heard), ...(o.notes?.() ?? [])] };
 				break;
 			}
 
 			case 'calls': {
 				run.toolCalls += reply.calls.length;
-				run.step(reply.calls);
+				const plain = o.plain?.() ?? false;
+				// step: a plain reader gets the reason before the work, so the chunk after it holds only the call lines
+				if (plain) run.think(reply.thought, []);
+				const thought = plain ? '' : reply.thought;
+				run.step(reply.calls, plain);
 				const { results, ran, lines } = await run.act(wave, reply.calls);
 				// step: tell the finish rule what ran, failed calls included (a write may land before its error),
 				// then timed-out calls that ended since; a skipped call never touched the work
@@ -1167,19 +1232,23 @@ export async function runLoop(o: LoopOptions): Promise<LoopResult> {
 				await o.finish.endWave([...ran, ...late]);
 				const notes = run.lateNotes(wave, late);
 				if (o.signal.aborted) {
-					run.think(reply.thought, lines);
+					run.think(thought, lines);
 					return run.stopped(wave + 1);
 				}
 				// step: a call asked the user, so the turn ends here with the question as its answer. A message
 				// sent during this wave was written before the question showed, so it can't answer it.
 				const asked = o.endTurn?.() ?? null;
 				const heard = run.hear();
-				run.think(reply.thought, lines);
+				run.think(thought, lines);
 				if (asked !== null && !heard.length) return run.finish('needs_input', asked, wave + 1);
 				if (asked !== null) {
 					o.withdrawAsk?.();
 					notes.push(ASKED_UNSEEN);
 				}
+				reading = reply.calls.every(onlyLooks) && !heard.length ? reading + 1 : 0;
+				const limit = READING_LIMITS[plain ? 'plain' : 'code'];
+				if (reading >= limit.end) return run.finish('only_reading', onlyReadAnswer(reading), wave + 1);
+				if (reading >= limit.tell) notes.push(actNowNote(reading, reading === limit.end - 1));
 				round = { results, notes: [...notes, ...heardNotes(heard), ...(o.notes?.() ?? [])] };
 				break;
 			}

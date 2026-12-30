@@ -38,6 +38,8 @@ import { APPROVAL_SETTING_KEYS } from 'shared/tools/toolSettings';
 import { registerUntitledSave, saveUntitledCanvas } from '../surfaces/pipelines/canvasDocument';
 import { builderDocKey, parseBuilderDocKey, pickStoredApp, type StoredApp } from '../surfaces/preview/session/appStore';
 import type { AtaEngine } from '../surfaces/preview/session/ata';
+import { createDocs, destroyDocs } from '../docs';
+import { setStage, stageOf } from '../surfaces/mode/stagePlace';
 import { appModelUri, builderSession, findAgentOpenedSession, findDevSession, HELD_MESSAGE, holdAgentOpenedBuilder, WebDevSession } from '../surfaces/preview/session/devSession';
 import { documentApprovalSlot, type ApprovalSlot, type SavedApproval } from '../surfaces/preview/session/savedApproval';
 import { createWorkspace, storePathToVirtual, toScopedStorePath, type Workspace } from '../surfaces/workspace/vfs/workspace';
@@ -105,6 +107,16 @@ test("a view goes beside the chat: the chat alone is split to the right; a build
 		{ tabs: [CHAT], shows: CHAT, active: true },
 		{ tabs: ['file:README.md', CANVAS], shows: CANVAS, active: false },
 	]);
+
+	// step: an app's own pipeline takes the canvas the Files explorer opens, on Builder's stage too
+	const staged = chatAlone();
+	setStage(true, staged.docs.getState().groups[staged.chatGroup]!.editorIds[0]);
+	try {
+		await showBeside(staged.docs, { kind: 'pipeline', path: 'apps/daybook-ui/pipelines/ask.pipe' }, 'c1');
+		assert.equal(stageOf(staged.docs.getState()).beside?.uri, '../apps/daybook-ui/pipelines/ask.pipe');
+	} finally {
+		setStage(false, undefined);
+	}
 
 	// step: three groups, the chat in the middle: the view goes to the chat's own neighbour, not the first group
 	const three = chatAlone();
@@ -1132,6 +1144,37 @@ test("A: a re-scan's new session of the agent's builder whose files are exactly 
 	b.release();
 });
 
+test('an idle preview is unloaded only while nothing needs it; a change made meanwhile waits, and the next preview gets the approved build with nothing asked', async (t) => {
+	const b = await agentsBuilder(t, 'unload', 'ask');
+	const { session, inner } = b.mount();
+	const { win } = fakePreview();
+	await session.attachPreview(win);
+	// step: the app is up: node links no app, so the end of its build is stood in
+	const up = session as unknown as { loadedDocument: unknown; watchStatus: WatchStatus };
+	assert.equal(session.unloadPreview(win), false, 'no build of it is shown');
+	up.loadedDocument = win.document;
+	up.watchStatus = { state: 'building' };
+	assert.equal(session.unloadPreview(win), false, 'a build runs');
+	up.watchStatus = { state: 'ok' };
+	const release = session.borrowPreview();
+	assert.equal(session.unloadPreview(win), false, 'a check has it');
+	release();
+	assert.equal(session.unloadPreview(fakePreview().win), false, 'the debug tab has the app');
+	assert.equal(session.unloadPreview(win), true);
+	assert.equal(session.previewAttached, false, 'a check boots its own');
+
+	await writeAnnounced(b.ws, { session, inner, last: () => session.watch }, 'src/App.tsx', 'export default 2;\n', AGENT_ORIGIN);
+	assert.equal(session.hasUnbuiltChanges, true);
+	const again = fakePreview().win;
+	await session.attachPreview(again);
+	assert.deepEqual([b.asked.length, b.reads(), session.hasUnbuiltChanges], [1, 1, true]);
+	up.loadedDocument = again.document;
+	up.watchStatus = { state: 'ok' };
+	assert.equal(session.unloadPreview(again), false, 'changes wait for an approval');
+	session.dispose();
+	b.release();
+});
+
 /** The agent's builder in Auto: the first build is approved by the turn, then the agent writes src/App.tsx again while the turn is live. */
 async function autoLateWrite(t: TestContext, teamId: string): Promise<{ b: Awaited<ReturnType<typeof agentsBuilder>>; s: MountedBuilder }> {
 	const b = await agentsBuilder(t, teamId, 'auto');
@@ -1228,6 +1271,48 @@ test('B: once the builder document the agent opened has closed, the late write i
 	assert.deepEqual(s.last(), { state: 'held', reason: HELD_MESSAGE });
 	s.session.dispose();
 });
+
+for (const mode of ['ask', 'auto'] as const) {
+	test(`${mode}: an early open is refused off the stage; on it the app opens held with nothing asked, a check that starts before its preview is up waits for that preview, and only its approval builds the app`, async (t) => {
+		const client = storeClient();
+		t.mock.method(ConnectionManager.getInstance(), 'getClient', () => client);
+		const ws = await createWorkspace({ hostAppId: 'test.app', autoCommit: true, scope: { kind: 'team', teamId: `early-${mode}` } });
+		await ws.view.stat('apps');
+		await ws.view.write('apps/daybook-ui/src/App.tsx', 'export default 1;\n', AGENT_ORIGIN);
+		const host = createRocketAgentHost(client, ws, () => {});
+		setAgentHost(host);
+		setApprovalMode(mode);
+		const docs = createDocs(null as never);
+		t.after(() => (setApprovalMode('ask'), setStage(false, undefined), destroyDocs()));
+		docs.openStaticDocument(CHAT, 'Chat');
+		const asked = new Set<string>();
+		const answer = (who: string) => async (): Promise<BootApproval> => (asked.add(who), bootAnswer());
+		const early = { conversationId: 'c1', early: true, confirmBuild: answer('open') };
+		await assert.rejects(host.showView!(DAYBOOK, early), /no room beside the chat/);
+		assert.equal(docs.getState().documents[BUILDER], undefined);
+
+		setStage(true, docs.getState().groups[docs.getState().activeGroupId]!.editorIds[0]);
+		const opened = host.showView!(DAYBOOK, early);
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		const leasing = host.leasePreview(DAYBOOK.app);
+		const session = builderSession(client, 'daybook', 'daybook-ui', 'Daybook', { byFolder: true });
+		const inner = session as unknown as ChangeInner;
+		inner.monaco = {};
+		let reads = 0;
+		inner.readSources = async () => ((reads += 1), new Map());
+		await session.attachPreview(fakePreview().win);
+		await opened;
+		assert.deepEqual([[...asked], reads, session.watch.state], [[], 0, 'held']);
+
+		const lease = await leasing;
+		assert.ok(lease.ok, 'the check got the preview the user watches');
+		await lease.session.rebuild(answer('check'));
+		await session.settled({ limitMs: 2_000 });
+		assert.deepEqual([[...asked], reads], [['check'], 1]);
+		lease.release();
+		session.dispose();
+	});
+}
 
 test("C: a builder waiting for the person's Reload preview reports the watch state 'held', not an error; a refused approval and a failed build still report 'error'", async (t) => {
 	const b = await agentsBuilder(t, 'held-state', 'ask');

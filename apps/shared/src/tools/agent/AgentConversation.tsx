@@ -71,7 +71,7 @@
 // stops a running turn; reopening then re-reads disk.
 // =============================================================================
 
-import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { CSSProperties } from 'react';
 import { Check, ChevronDown } from 'lucide-react';
 import { addKeyConnection, AnchoredPopup, Button, ChatView, ConnectionPane, ConsentDialog, MarkdownRenderer, PopupRow, findConnection, getClient, useChatMessages, useConnections, useShellConnection, useWorkspace, commonStyles } from 'shell';
@@ -82,6 +82,7 @@ import { openAgentSession, reportAgentSession, useAgentSessionState } from '../.
 import type { AgentMascotState } from '../../modules/agent/agentStatus';
 import { findAgentHost, type AgentStartModel, type AgentStartViewProps, type ApprovalControls, type ApprovalMode } from '../../modules/agent/host';
 import type { ProviderOffer } from '../../modules/agent/model';
+import { builderStart } from '../../modules/agent/connectModel';
 import { readMediaOffers, readModelOffers } from '../../modules/agent/modelEngine';
 import { KEY_ADDED, KEY_NEEDED, LEAVE_MEDIA_OFF, MEDIA_CHOSEN, MODEL_KEY_BODY } from '../../modules/agent/turn';
 import { APPROVAL_MODE_TEXT } from '../toolSettings';
@@ -90,7 +91,8 @@ import { AgentMascot } from './AgentMascot';
 import { keyProviders } from './modelKey';
 import { ADD_KEY_TITLE, ModelKeyCard } from './ModelKeyCard';
 import { useModelPicker, type ModelPickerAsk } from './ModelPicker';
-import { drawsChecks, proseWithoutChecks, turnOutcome } from './TurnOutcome';
+import { plainThread, useWaitLine } from './plainThread';
+import { drawsChecks, plainProse, proseWithoutChecks, QUIET_CONTROL, turnOutcome } from './TurnOutcome';
 
 // =============================================================================
 // STARTING POINTS
@@ -127,7 +129,19 @@ export function fillPromptBox(box: HTMLTextAreaElement, text: string): void {
 const LISTEN_RELEASE_MS = 600;
 
 /** The start screen of a host that has none: never shown. */
-const NO_START_SCREEN = { shown: (): boolean => false, subscribe: (): (() => void) => () => {} };
+export const NO_START_SCREEN = { shown: (): boolean => false, subscribe: (): (() => void) => () => {} };
+
+/** How tall the person's own message may be before it folds: eight lines of the thread's text. */
+const OWN_TEXT_MAX = 192;
+
+/** How long the thread takes to fade in after the first message is sent from a start screen. */
+const THREAD_FADE_MS = 160;
+/** How long the prompt box takes to travel from the start screen to its place under the thread. */
+const BOX_MOVE_MS = 240;
+/** The shell's EASE (packages/shell/src/themes/styles.ts). */
+const BOX_MOVE_EASE = 'cubic-bezier(.2,.8,.2,1)';
+/** Under a host's start screen, how long a session loads before the pane says so. */
+const LOADING_WAIT_MS = 150;
 
 // =============================================================================
 // STYLES
@@ -210,7 +224,96 @@ const styles: Record<string, CSSProperties> = {
 		alignItems: 'flex-start',
 		gap: 8,
 	},
+	// The person's own message in plain words, as the shell draws it; and folded, when it is a long one.
+	ownText: { margin: 0, whiteSpace: 'pre-wrap' },
+	ownTextFolded: { margin: 0, whiteSpace: 'pre-wrap', maxHeight: OWN_TEXT_MAX, overflow: 'hidden' },
 };
+
+/**
+ * The composer's Send button: the last item in the bar that closes the composer's box (Stop, while a turn runs, is
+ * ahead of it). The bar is the box's last child and not the one after the text, since the model tray opens between them.
+ */
+const SEND_BUTTON = '[data-rr-plain] textarea[rows="1"] ~ div:last-child > div:last-child > span:last-child > button';
+
+/**
+ * An answer's text as the shell draws it in the transcript look: the one block it lets a long word wrap in. The
+ * shell draws every answer, a generated image, sound or video included, so the plain look is set on its block.
+ */
+const ANSWER = '[data-rr-plain] div[style*="break-word"]';
+
+/**
+ * An answer in plain words, drawn again only when its text changes: the shell's renderer parses and highlights on
+ * every render, and a conversation render reaches every answer. Its colours are CSS variables, so a theme still applies.
+ */
+const Prose = React.memo(MarkdownRenderer);
+
+/** Marks the composer's Stop button while a turn runs in plain words (set from an effect: the shell draws the button). */
+export const STOP_MARK = 'data-rr-stop';
+/** Marks the notice that the tab must stay open; the box's tray slot holds it, and PLAIN_CSS moves that slot to the box's top edge. */
+const KEEP_OPEN = 'data-rr-keep-open';
+/** The composer's box and its tray slot while they hold the notice. */
+const KEEP_OPEN_BOX = `[data-rr-plain] div:has(> textarea[rows="1"]):has(> div > [${KEEP_OPEN}])`;
+/** Where the person's choice to hide the notice is kept, for this browser. */
+const KEEP_OPEN_HIDDEN = 'rr.agent.keepOpenHidden';
+
+/** An up arrow, used as a mask so it takes the button's own text colour. */
+const ARROW_UP = `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m5 12 7-7 7 7M12 19V5'/%3E%3C/svg%3E")`;
+
+/**
+ * How an answer reads in plain words: headings, lists and code sized for the chat's prose (on the shell's own
+ * answer block, ANSWER, so nothing here stands in for what the shell draws), and the composer's
+ * text the size of the thread's. !important only where the shell sets the property inline. The composer is the
+ * one box with a single row, so a text field on the connection pane keeps its size. Send is an up arrow: its
+ * word is drawn at no size, so it is still the button's name. The quiet controls under a turn (Copy, Details) are
+ * one look: muted, and lit under the pointer.
+ */
+const PLAIN_CSS = `
+${ANSWER} h1, ${ANSWER} h2 { font-size: 17px; font-weight: 600; margin: 18px 0 6px; }
+${ANSWER} h3, ${ANSWER} h4 { font-size: 15px; font-weight: 600; margin: 14px 0 4px; }
+${ANSWER} h1:first-child, ${ANSWER} h2:first-child, ${ANSWER} h3:first-child, ${ANSWER} h4:first-child { margin-top: 0; }
+${ANSWER} li + li { margin-top: 4px; }
+${ANSWER} p + p { margin-top: 10px !important; }
+${ANSWER} pre { background: var(--rr-bg-widget); border: 1px solid var(--rr-border); border-radius: 8px; padding: 12px; font-size: 13px; overflow-x: auto; margin: 10px 0; }
+[data-rr-plain] textarea[rows="1"] { font-size: 15px !important; }
+.${QUIET_CONTROL} { display: inline-flex; align-items: center; gap: 2px; height: 26px; padding: 0 6px; border: none; border-radius: 6px; background: none; font: inherit; font-size: 13px; line-height: 1; color: var(--rr-text-secondary); white-space: nowrap; cursor: pointer; }
+.${QUIET_CONTROL}:hover { background: var(--rr-bg-toolbar-hover); color: var(--rr-text-primary); }
+${SEND_BUTTON} { width: 26px; padding: 0 !important; gap: 0 !important; font-size: 0 !important; }
+[data-rr-plain] button[${STOP_MARK}] { width: 26px; padding: 0 !important; gap: 0 !important; font-size: 0 !important; border-color: transparent !important; background: var(--rr-bg-button) !important; color: var(--rr-fg-button) !important; }
+[data-rr-plain] button[${STOP_MARK}]::before { content: ''; flex: none; width: 9px; height: 9px; border-radius: 2px; background: currentColor; forced-color-adjust: none; }
+[data-rr-plain] span:has(> button[${STOP_MARK}]) + span:has(> button:disabled) { display: none !important; }
+${KEEP_OPEN_BOX} { display: flex; flex-direction: column; overflow: hidden; }
+${KEEP_OPEN_BOX} > div:has(> [${KEEP_OPEN}]) { order: -1; margin: 0 !important; padding: 7px 8px 7px 11px !important; border-top: 0 !important; border-bottom: 1px solid var(--rr-border); background: var(--rr-bg-paper); animation: rr-keep-open .22s cubic-bezier(.2,.8,.2,1); }
+@keyframes rr-keep-open { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { ${KEEP_OPEN_BOX} > div:has(> [${KEEP_OPEN}]) { animation: none; } }
+${SEND_BUTTON}::before { content: ''; flex: none; width: 15px; height: 15px; background: currentColor; -webkit-mask: ${ARROW_UP} center / contain no-repeat; mask: ${ARROW_UP} center / contain no-repeat; forced-color-adjust: none; }
+`;
+
+// =============================================================================
+// KEEP-OPEN NOTICE
+// =============================================================================
+
+/** Whether the person hid the notice in this browser. */
+function keepOpenHidden(): boolean {
+	try {
+		return localStorage.getItem(KEEP_OPEN_HIDDEN) === '1';
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * The strip on the composer's top edge while a turn runs in plain words: the agent works in this tab, so closing
+ * it stops the work. Hide puts it away for this browser.
+ */
+const KeepOpenNotice: React.FC<{ onHide: () => void }> = ({ onHide }) => (
+	<div {...{ [KEEP_OPEN]: '' }} role="note" style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5, color: 'var(--rr-text-primary)' }}>
+		<AgentMascot size={16} zoom={1.35} still />
+		<span style={{ flex: 1, minWidth: 0 }}>Building in this tab. Keep it open until the agent finishes.</span>
+		<button type="button" className={QUIET_CONTROL} onClick={onHide}>
+			Hide
+		</button>
+	</div>
+);
 
 // =============================================================================
 // APPROVAL MODE SWITCH
@@ -253,6 +356,38 @@ const ApprovalModeSwitch: React.FC<{ controls: ApprovalControls }> = ({ controls
 				))}
 			</AnchoredPopup>
 		</div>
+	);
+};
+
+/**
+ * The person's own message in plain words: a long one is folded, with Show more. Its height decides, measured
+ * again when the column's width changes, since a narrower one wraps the text onto more lines.
+ */
+const OwnText: React.FC<{ text: string }> = ({ text }) => {
+	const [long, setLong] = useState(false);
+	const [open, setOpen] = useState(false);
+	const textRef = useRef<HTMLParagraphElement>(null);
+	useLayoutEffect(() => {
+		const el = textRef.current;
+		if (!el) return;
+		const measure = (): void => setLong(el.scrollHeight > OWN_TEXT_MAX);
+		measure();
+		if (typeof ResizeObserver === 'undefined') return;
+		const observer = new ResizeObserver(measure);
+		observer.observe(el);
+		return () => observer.disconnect();
+	}, [text]);
+	return (
+		<>
+			<p ref={textRef} style={long && !open ? styles.ownTextFolded : styles.ownText}>
+				{text}
+			</p>
+			{long && (
+				<Button variant="ghost" small ariaExpanded={open} onClick={() => setOpen(!open)}>
+					{open ? 'Show less' : 'Show more'}
+				</Button>
+			)}
+		</>
 	);
 };
 
@@ -389,6 +524,16 @@ const StatusReport: React.FC<{
 	return null;
 };
 
+/** The loading line under a host's start screen (Builder): a load that ends soon says nothing. */
+const LateLoading: React.FC = () => {
+	const [late, setLate] = useState(false);
+	useEffect(() => {
+		const timer = setTimeout(() => setLate(true), LOADING_WAIT_MS);
+		return () => clearTimeout(timer);
+	}, []);
+	return <div style={styles.root}>{late && <div style={styles.loading}>Loading session…</div>}</div>;
+};
+
 // =============================================================================
 // COMPONENT
 // =============================================================================
@@ -450,6 +595,7 @@ export const AgentConversationTool: React.FC<DevToolProps> = ({ docKey }) => {
 	// hides real faults (and would silently overwrite history if sends were
 	// allowed against an empty session).
 	if (loadError) return <div style={styles.root}><div style={styles.loading}>Could not load this session: {loadError}</div></div>;
+	if (findAgentHost()?.startScreen?.shown()) return <LateLoading />;
 	return <div style={styles.root}><div style={styles.loading}>Loading session…</div></div>;
 };
 
@@ -474,10 +620,16 @@ const AgentConversation: React.FC<{ session: AgentSession; isConnected: boolean 
 	const last = messages.length > 0 ? messages[messages.length - 1] : undefined;
 	const lastIsError = last !== undefined && last.isError === true && last.id !== session.restoredError;
 	// step: each turn's bot row with the card of how it ended; a turn that ends or a card press changes the session, not the rows, so `ends` redraws
+	// step: a host whose start screen is on (Builder mode) has a person who does not write code: the same rows, in plain words
+	const startScreen = findAgentHost()?.startScreen;
+	const startSource = startScreen ?? NO_START_SCREEN;
+	const plain = useSyncExternalStore(startSource.subscribe, startSource.shown);
+	const wait = useWaitLine(messages, plain && isTyping && controls.phase !== 'stopping' && !controls.asks?.length);
 	const shown = useMemo(() => {
 		void ends;
-		return session.decorate(messages);
-	}, [session, messages, ends]);
+		const rows = session.decorate(messages);
+		return plain ? plainThread(rows, session, wait) : rows;
+	}, [session, messages, ends, plain, wait]);
 	// step: a turn's end, Undo becoming ready or running, and the chat's adoption change the cards, not the rows
 	useEffect(() => session.subscribe(() => setEnds((n) => n + 1)), [session]);
 
@@ -524,12 +676,13 @@ const AgentConversation: React.FC<{ session: AgentSession; isConnected: boolean 
 	const ready = offers?.some((offer) => offer.connection?.ready) ?? false;
 	const rootRef = useRef<HTMLDivElement>(null);
 
-	/** A key was added for a provider: a provider that lists its models starts this chat on its default, so the person can ask at once. */
+	/** A key was added for a provider: a provider that lists its models starts this chat on its default (Builder's own, in Builder mode), so the person can ask at once. */
 	const choose = useCallback(
 		(provider: ProviderOffer) => {
-			if (provider.models.kind === 'listed') session.setModel({ provider: provider.id, model: provider.models.default });
+			const { models } = plain ? builderStart(provider) : provider;
+			if (models.kind === 'listed') session.setModel({ provider: provider.id, model: models.default });
 		},
-		[session]
+		[session, plain]
 	);
 	// The consent question a run of this conversation waits on; the session's change redraws every tab
 	const asked = session.consentAsked;
@@ -640,13 +793,26 @@ const AgentConversation: React.FC<{ session: AgentSession; isConnected: boolean 
 	/**
 	 * The bubble of a turn that asked for a model key: the key card while it is open, then its sentence. When a
 	 * key was added some other way (the model menu) it offers Ask again, which sends the kept message. A finished
-	 * turn whose checks its outcome draws as lines shows its answer without the code's "Checked: …" paragraph.
+	 * turn whose checks its outcome draws as lines shows its answer without the code's "Checked: …" paragraph. In
+	 * plain words no answer shows the code's own paragraphs (plainProse), the shell's answer block reads under PLAIN_CSS,
+	 * and a long message of the person's own is folded. A row that holds items is left to the shell, which draws its media.
 	 */
 	const renderBody = useCallback(
 		(message: ChatMessage) => {
 			if (message.body?.kind !== MODEL_KEY_BODY) {
-				const prose = message.sender === 'bot' && drawsChecks(message, session.turnFor(message.id)) ? proseWithoutChecks(message.text) : null;
-				return prose === null ? null : <MarkdownRenderer content={prose} untrusted inheritText />;
+				if (plain && message.sender === 'user') return <OwnText text={message.text} />;
+				if (message.sender !== 'bot') return null;
+				// step: a row that holds items (a generated image, sound or video) is the shell's to draw, or they would not show
+				if (message.items) return null;
+				const turn = session.turnFor(message.id);
+				const prose = plain ? plainProse(message, turn) : drawsChecks(message, turn) ? proseWithoutChecks(message.text) : null;
+				if (prose === '') return <></>;
+				// step: outside plain words a row whose words stay as they are is the shell's to draw
+				if (!plain) return prose === null ? null : <MarkdownRenderer content={prose} untrusted inheritText />;
+				// step: an error row keeps the shell's error line
+				if (prose === null && message.isError) return null;
+				// step: in plain words every answer is drawn here, as the shell would, so one whose text is unchanged is not parsed and highlighted again
+				return <Prose content={prose ?? message.text} untrusted inheritText />;
 			}
 			const data = (message.body.data ?? {}) as { open?: boolean; service?: string };
 			if (!data.open) return null;
@@ -662,7 +828,7 @@ const AgentConversation: React.FC<{ session: AgentSession; isConnected: boolean 
 			}
 			return <ModelKeyCard title={KEY_NEEDED} offers={offers} service={data.service} disabled={!isConnected} focusKey onAdded={(provider) => keyAdded(message.id, provider)} onOpenConnection={(provider) => openFrom(message.id, provider.credentialType, provider.connectionName, provider.service, provider)} />;
 		},
-		[offers, ready, isConnected, keyAdded, openFrom, session]
+		[offers, ready, isConnected, keyAdded, openFrom, session, plain]
 	);
 
 	// step: the agent segments (the rows after a user row) whose turn failed, by their first row: an older
@@ -686,7 +852,12 @@ const AgentConversation: React.FC<{ session: AgentSession; isConnected: boolean 
 	const renderAvatar = useCallback((message: ChatMessage, at: { isLatest: boolean }) => segmentAvatar(session.sessionId, at.isLatest, failedSegments.has(message.id)), [session, failedSegments]);
 
 	/** A row's outcome drawn from its kept turn; null keeps the stock card (old rows, pasted keys). */
-	const renderCard = useCallback((message: ChatMessage) => turnOutcome({ message, turn: session.turnFor(message.id), undo: session.undoFor(message.id), onAction: handleCardAction }), [session, handleCardAction]);
+	// step: in plain words the last answer of an idle chat may also offer to go on; an older one is behind the person
+	const lastAnswer = plain && !isTyping ? messages.filter((m) => m.sender === 'user' || m.sender === 'bot').pop()?.id : undefined;
+	const renderCard = useCallback(
+		(message: ChatMessage) => turnOutcome({ message, turn: session.turnFor(message.id), undo: session.undoFor(message.id), onAction: handleCardAction, plain: plain ? { say: message.id === lastAnswer ? handleSend : undefined, disabled: !isConnected } : undefined }),
+		[session, handleCardAction, plain, lastAnswer, handleSend, isConnected]
+	);
 
 	// step: a starting point fills the composer's box (the last one in the conversation: the composer comes
 	// after the thread) and puts the cursor at its end; the person finishes the sentence and sends it
@@ -727,19 +898,27 @@ const AgentConversation: React.FC<{ session: AgentSession; isConnected: boolean 
 	// step: the host's start screen, when it wants one now, is drawn in place of the chat while the thread is
 	// empty. A turn that runs before its first row lands brings the chat back, so the start screen gives way to
 	// the welcome then: only one prompt box is ever on screen
-	const startScreen = findAgentHost()?.startScreen;
-	const startSource = startScreen ?? NO_START_SCREEN;
-	const startShown = useSyncExternalStore(startSource.subscribe, startSource.shown);
 	const StartView = startScreen?.View;
-	const startOn = startShown && messages.length === 0 && !isTyping;
+	const startOn = plain && messages.length === 0 && !isTyping;
 	// A send from the start screen: the composer drawn next takes the focus (below)
 	const startSent = useRef(false);
+	// Where the start screen's box was as it sent, so the composer travels from there (below)
+	const startTop = useRef<number | undefined>(undefined);
+	// The host's own way for its start screen to give way, when it has one (AgentStartScreen.leave)
+	const startLeave = useRef<(() => boolean) | undefined>(undefined);
 	const sendFromStart = useCallback(
 		(...args: Parameters<typeof handleSend>) => {
 			startSent.current = true;
+			startTop.current = rootRef.current?.querySelector('textarea')?.getBoundingClientRect?.().top;
+			try {
+				startLeave.current = rootRef.current ? startScreen?.leave?.(rootRef.current) : undefined;
+			} catch (err) {
+				console.log('[AgentConversation] start screen transition skipped', err);
+				startLeave.current = undefined;
+			}
 			return handleSend(...args);
 		},
-		[handleSend]
+		[handleSend, startScreen]
 	);
 	// step: the conversation's model button, on the composer's bar, and the tray it opens in the composer's box;
 	// the connection also redraws them, since nothing can be read before it
@@ -773,10 +952,55 @@ const AgentConversation: React.FC<{ session: AgentSession; isConnected: boolean 
 	);
 	const startProps: AgentStartViewProps = { sessionId: session.sessionId, disabled: !isConnected, draft: startDraft, onSend: sendFromStart, model: startModel };
 
+	// step: in plain words Stop is drawn as a filled square (PLAIN_CSS): while a turn runs it is the bar's item ahead of Send.
+	// Before paint, and ahead of the effect below, which measures the bar as it will look
+	const turnOn = controls.phase !== 'idle';
+	useLayoutEffect(() => {
+		if (!plain || startOn || !turnOn) return;
+		const stop = rootRef.current?.querySelector<HTMLButtonElement>(SEND_BUTTON)?.parentElement?.previousElementSibling?.querySelector('button');
+		if (!stop) return;
+		stop.setAttribute(STOP_MARK, '');
+		stop.title = 'Stop';
+		return () => {
+			stop.removeAttribute(STOP_MARK);
+			stop.removeAttribute('title');
+		};
+	}, [plain, startOn, turnOn]);
+
 	// step: the start screen's box sent the first message and went away with the focus in it: hand the
 	// focus to the composer drawn now. Only after a send from the start screen (a mode switch draws the
 	// composer too, and Safari leaves a clicked button unfocused), and only when the focus fell to nothing
 	const wasStart = useRef(startOn);
+	// step: after such a send the thread fades in. Before paint, so it never shows whole first; the effect below
+	// runs later, so both refs still say what was drawn before
+	useLayoutEffect(() => {
+		if (!wasStart.current || startOn || !startSent.current) return;
+		const leave = startLeave.current;
+		startLeave.current = undefined;
+		try {
+			if (leave?.()) return;
+		} catch (err) {
+			console.log('[AgentConversation] start screen transition skipped', err);
+		}
+		const root = rootRef.current;
+		const boxes = root?.querySelectorAll<HTMLTextAreaElement>('textarea');
+		// The chat is the conversation's child that holds the composer, and the thread is the first thing in it
+		const box = boxes?.[boxes.length - 1];
+		let view: Element | null | undefined = box;
+		let composer: Element | null | undefined;
+		while (view && view.parentElement !== root) {
+			composer = view;
+			view = view.parentElement;
+		}
+		const thread = view?.firstElementChild;
+		if (typeof thread?.animate !== 'function' || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+		thread.animate([{ opacity: 0 }, { opacity: 1 }], { duration: THREAD_FADE_MS, easing: 'ease-out' });
+		// step: the composer, the view's child that holds the box, comes down from where the start screen's box was
+		if (!plain || !box || !composer || startTop.current === undefined) return;
+		const rise = startTop.current - box.getBoundingClientRect().top;
+		if (rise) composer.animate([{ transform: `translateY(${rise}px)` }, { transform: 'none' }], { duration: BOX_MOVE_MS, easing: BOX_MOVE_EASE });
+		// eslint-disable-next-line react-hooks/exhaustive-deps -- once, as the start screen gives way
+	}, [startOn]);
 	useEffect(() => {
 		const showsNow = wasStart.current && !startOn;
 		wasStart.current = startOn;
@@ -791,25 +1015,49 @@ const AgentConversation: React.FC<{ session: AgentSession; isConnected: boolean 
 		boxes?.[boxes.length - 1]?.focus();
 	}, [startOn]);
 
+	// step: in plain words Send is drawn as an arrow (PLAIN_CSS), so it gets a tooltip; the shell draws the button and sets none
+	useEffect(() => {
+		if (!plain || startOn) return;
+		const send = rootRef.current?.querySelector<HTMLButtonElement>(SEND_BUTTON);
+		if (!send) return;
+		send.title = 'Send';
+		return () => send.removeAttribute('title');
+	}, [plain, startOn]);
+
+	// The agent works in this tab: while a turn runs in plain words the box says to keep it open, until the person hides that
+	const [noticeHidden, setNoticeHidden] = useState(keepOpenHidden);
+	const hideNotice = useCallback(() => {
+		setNoticeHidden(true);
+		try {
+			localStorage.setItem(KEEP_OPEN_HIDDEN, '1');
+		} catch {
+			// a browser that keeps nothing hides it for this visit
+		}
+	}, []);
+	const notice = plain && turnOn && !noticeHidden ? <KeepOpenNotice onHide={hideNotice} /> : undefined;
+
 	// Along the composer box's bottom edge: the approval switch at the left, the model button at the right; its tray in the box above them
 	const composerControls = useMemo(
 		() => ({
 			start: approvals && <ApprovalModeSwitch controls={approvals} />,
 			end: picker.button,
-			tray: picker.tray,
+			// the model tray when it is open; else the notice, which PLAIN_CSS draws on the box's top edge
+			tray: picker.tray ?? notice,
 		}),
-		[approvals, picker.button, picker.tray]
+		[approvals, picker.button, picker.tray, notice]
 	);
 
 	return (
-		<div ref={rootRef} style={styles.root} onInput={handleInput}>
-			{watch && <AgentWatchSlot place={watch} variant="strip" />}
+		<div ref={rootRef} style={styles.root} data-rr-plain={plain ? '' : undefined} onInput={handleInput}>
+			{plain && <style>{PLAIN_CSS}</style>}
+			{/* In plain words the app beside the chat shows it (AppBuilderProvider), and the step's line says so here */}
+			{watch && !plain && <AgentWatchSlot place={watch} variant="strip" />}
 			{startOn && StartView ? (
 				<div style={styles.start}>
 					<StartView {...startProps} />
 				</div>
 			) : (
-				<ChatView messages={shown} isTyping={isTyping} isConnected={isConnected} onSend={handleSend} placeholder="Reply to the agent..." emptySlot={welcome} controlsRow={composerControls} turn={controls} onCardAction={handleCardAction} renderBody={renderBody} variant="transcript" renderAvatar={renderAvatar} renderCard={renderCard} />
+				<ChatView messages={shown} isTyping={isTyping} isConnected={isConnected} onSend={handleSend} placeholder={plain && controls.asks?.length ? 'Use the buttons above to answer' : 'Reply to the agent...'} emptySlot={welcome} controlsRow={composerControls} turn={controls} onCardAction={handleCardAction} renderBody={renderBody} variant="transcript" renderAvatar={renderAvatar} renderCard={renderCard} />
 			)}
 			{/* After the chat: its effects run after the box's, which has stored the draft by then */}
 			<StatusReport session={session} isTyping={isTyping} asks={controls.asks?.length ?? 0} lastIsError={lastIsError} draft={controls.draft} phase={controls.phase} returned={controls.returned} pulse={pulse} />

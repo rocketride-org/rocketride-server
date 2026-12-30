@@ -96,6 +96,11 @@ export interface AppLayoutProps {
 	    node, which reads `useSidebarActiveView()` to present the selected
 	    view (one data owner behind N rail icons). Ignored by 'rocketride'. */
 	sidebarViews?: SidebarViewContainer[];
+	/** What the classic sidebar shows at its foot, above the account row.
+	    'plan' is the signed-in org's plan and tokens with the platform's
+	    announcements behind it; where the server sells no plans the foot
+	    stays as it is without this. The rail chromes ignore it. */
+	sidebarFoot?: 'plan';
 	/** Show the status bar (stock connection identity). Defaults to false. */
 	showStatus?: boolean;
 	/** App content for the status bar's app slot, after the connection
@@ -120,7 +125,7 @@ export interface AppLayoutProps {
  *
  * @param props - See {@link AppLayoutProps}.
  */
-export const AppLayout: React.FC<AppLayoutProps> = ({ sidebar, sidebarMode, sidebarViews, showStatus, status, statusCenter, children }) => {
+export const AppLayout: React.FC<AppLayoutProps> = ({ sidebar, sidebarMode, sidebarViews, sidebarFoot, showStatus, status, statusCenter, children }) => {
 	// The shell chrome renders these nodes OUTSIDE the app's subtree, so they
 	// carry the app's scope and its reporter with them: the client a sidebar or
 	// status-bar component gets stamps the app's id on its runs, and useReport()
@@ -136,10 +141,10 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ sidebar, sidebarMode, side
 
 	// Bridge the declared chrome nodes into the shell slots. A non-null
 	// status registration is what summons the bar, so a bare `showStatus`
-	// registers an empty fragment (stock identity only). The view-container
-	// and mode declarations ride the same sidebar registration; the frame
+	// registers an empty fragment (stock identity only). The view-container,
+	// mode and foot declarations ride the same sidebar registration; the frame
 	// clamps the mode to what the declared data supports.
-	useSidebarContent(scopedSidebar, { views: scopedViews, mode: sidebarMode ?? null });
+	useSidebarContent(scopedSidebar, { views: scopedViews, mode: sidebarMode ?? null, foot: sidebarFoot ?? null });
 	useStatusBarContent(scopedStatus, { center: scopedStatusCenter });
 	return <div style={styles.screen}>{children}</div>;
 };

@@ -30,7 +30,8 @@
  * - Each call is prepared first and named as its act, so the approval list (`approval.ts`) rates it
  *   before the client is touched. Methods that need a callback, bytes or a live object are refused.
  * - `{ "filepath": ... }` for `use`, `submit`, `restart`, `validate` and `deploy.add` is read from the run's workspace
- *   view, unsaved edits included, and passed as `pipeline`.
+ *   view, unsaved edits included, and passed as `pipeline`. `deploy.add` also sends the pipeline and its
+ *   README as the zip the server needs to make it live (pipePackage.ts).
  * - Results go through `toolText`, except `getService(s)` (static schemas, not redacted) and the run
  *   token of a `use`, `submit` or `deploy.run` result, which stays readable. A media item an answer
  *   holds inline keeps everything but its bytes (withoutMediaBytes).
@@ -47,9 +48,10 @@ import { DEVELOPER_REQUIRED_GUIDANCE, isDeveloperRequiredRefusal } from '../../.
 import { MEDIA_KINDS } from '../model';
 import { AgentTool, AgentToolkit, RefusedError, type ToolStep } from '../tools';
 import type { RunRecord } from '../turn';
-import { clip, isJsonObject, isWalkable, messageOf, pipelineArg, redactSecrets, requireClient, textArg, toolText, workspacePath, type ClientGetter, type JsonObject } from './common';
+import { clip, isJsonObject, isWalkable, messageOf, pipelineArg, redactSecrets, requireClient, textArg, toolText, unwrap, workspacePath, type ClientGetter, type JsonObject } from './common';
 import { envRefusal } from './filesystem';
 import { readPipelineMedia } from './media';
+import { packWorkspacePipe } from './pipePackage';
 import { AGENT_TRACE_LEVEL, requestTrace, tracedWires } from './runTrace';
 
 // =============================================================================
@@ -122,6 +124,7 @@ const INSTRUCTIONS = `## RocketRide client
 - A node with a credentials block names its connection in its config as "connection": "<name>" and takes no key in the pipeline. When validate or a refused run says a node's connection is missing or cannot serve it, ask the user with ask_user kind "connection", passing node (its component id, such as llm_openai_1), type (its connection type) and name (the name the node gives).
 - credentials.create, credentials.update and credentials.delete always stop for the user's OK.
 - A send or chat to a run you started can end with "Trace of this request": what each step received and which wired inputs received nothing. Read it before you change anything, and when the answer is empty or wrong, fix the first step that received nothing. For the content itself, start the run with "pipelineTraceLevel": "full".
+- An open app may be running its own pipelines. To test one of those, start your own copy: use with its filepath and "token": "<project_id>-test", then terminate that copy. The app's run goes on beside it, so never stop it, or ask the user to, for a test.
 - Make file changes with the file tools, because they keep the editor in step and validate every .pipe save.`;
 
 /** What the model reads about `rocketride_client`: what to pass, what is refused, one example. */
@@ -131,7 +134,7 @@ const DESCRIPTION = `Call one RocketRide client method and return its result as 
 - params: its arguments in order; leave it out when there are none.
 - For use, submit, restart, validate and deploy.add, pass a workspace pipeline as {"filepath": "pipelines/<id>/<id>.pipe"}.
 - To give a run its input: for a chat source, {"method": "chat", "params": [{"token": "<run token>", "question": "<text>"}]}; for a webhook or dropper source, {"method": "send", "params": ["<run token>", "<text>"]}.
-- Deploy a pipeline with deploy.add; deploy.addPipe and deploy.createPipe need a local disk and fail here.
+- Deploy a pipeline in one call: {"method": "deploy.add", "params": [{"filepath": "pipelines/<id>/<id>.pipe", "deployTo": "@me"}]} stores a version and makes it live. To go live it needs a real README named in its store block, so write pipelines/<id>/README.md first. deploy.addPipe and deploy.createPipe need a local disk and fail here.
 - For use and submit, a deployed app's own pipe runs by reference as {"app": {"appId": "<developerId>.<slug>", "pipe": "pipelines/<name>.pipe", "version": <n>}}.
 - Methods that hand out credentials, the raw call and request, and the fs* store methods are refused; the error says what to use instead.
 - Secret values in results show as [redacted], and long results are cut.
@@ -202,10 +205,11 @@ function paramsOf(raw: unknown): unknown[] {
  * so the user's unsaved edits are what runs. A `use`, `submit` or `restart`
  * given an inline pipeline is refused; `use` and `submit` may name a deployed app's own pipe by
  * reference (`{ app: { appId, pipe, version } }`), which the server loads from that version. For
- * `deploy.add`, a pipe without a name or project id is refused here, before the registry sees it.
+ * `deploy.add`, a pipe that is inline, or has no name, project id or real README, is refused here, before
+ * the registry sees it: its version could never go live. One that passes is sent with its README, zipped.
  *
  * @returns The arguments as the client takes them, and the workspace path of the file read, when one was.
- * @throws RefusedError for a `.env` file (never read); when the file cannot be read, a run is given an inline pipeline or an incomplete app reference, or `deploy.add`'s pipeline has no name or project id; the message says how to fix it.
+ * @throws RefusedError for a `.env` file (never read); when the file cannot be read, a run is given an inline pipeline or an incomplete app reference, or `deploy.add` is given a pipeline it refuses; the message says how to fix it.
  */
 async function withPipelineFile(method: string, params: unknown[], vfs: IWorkspaceFileSystem): Promise<{ params: unknown[]; path?: string }> {
 	if (!PIPELINE_METHODS.has(method) || !isJsonObject(params[0])) return { params };
@@ -227,12 +231,14 @@ async function withPipelineFile(method: string, params: unknown[], vfs: IWorkspa
 		path = read.path;
 	}
 
-	if (method === 'deploy.add' && isJsonObject(options.pipeline) && (options.kind === undefined || options.kind === 'pipe')) {
+	if (method === 'deploy.add' && isJsonObject(options.pipeline) && (options.kind ?? 'pipe') === 'pipe') {
+		if (path === undefined) throw new Error('deploy.add takes a pipeline saved in the workspace, because its README is uploaded with it. Write both to pipelines/<id>/, then pass {"filepath": "pipelines/<id>/<id>.pipe"} in place of "pipeline".');
 		const { pipeline } = options;
 		const name = typeof pipeline.name === 'string' ? pipeline.name.trim() : '';
 		const projectId = typeof pipeline.project_id === 'string' ? pipeline.project_id.trim() : '';
 		if (!name) throw new Error('The pipeline needs a name: the registry shows it on every deploy surface. Add "name" to the pipeline, then call deploy.add again.');
 		if (!projectId) throw new Error('The pipeline needs a project_id: it names the project the version belongs to. Add "project_id" to the pipeline, then call deploy.add again.');
+		options = { ...options, ...(await packWorkspacePipe(vfs, path, pipeline)) };
 	}
 	return { params: options === params[0] ? params : [options, ...params.slice(1)], path };
 }
@@ -483,13 +489,15 @@ export class RocketRideClientToolkit extends AgentToolkit {
  *
  * @param method - The method.
  * @param err - What the call threw.
- * @returns `<method> failed: <reason>.`, with what the user must do when their organization has no developer id.
+ * @returns `<method> failed: <reason>.`, with what the user must do when their organization has no developer id, and what the model must do when a version has no real README.
  */
 function callFailure(method: string, err: unknown): Error {
 	const reason = messageOf(err);
 	// An organization with no developer id runs nothing: the model is
 	// told what the user must do, as Play's own offer tells the user
 	if (isDeveloperRequiredRefusal(err)) return new Error(`${method} failed: ${reason}. ${DEVELOPER_REQUIRED_GUIDANCE}`);
+	// step: the server's README refusal (pipe_bundle.py readme_refusal) names doors this agent and its user may not have, so say what works here
+	if (reason.includes("can't go live without a README")) return new Error(`${method} failed: ${reason}. From here, do it yourself: write a real README.md beside the .pipe, name it in the store block, then call deploy.add with its filepath and deployTo. A stored version never gains a README, so that makes a new one.`);
 	return new Error(`${method} failed: ${reason}.`);
 }
 
@@ -529,6 +537,12 @@ function callFailure(method: string, err: unknown): Error {
 // =============================================================================
 // TYPES
 // =============================================================================
+
+/** Whether a pipeline has no response node, so a run of it that worked replies with nothing: one that only stores, or sends on. */
+function repliesNothing(pipeline: JsonObject): boolean {
+	const { components } = unwrap(pipeline);
+	return Array.isArray(components) && components.length > 0 && !components.some((c) => isJsonObject(c) && /(^|\.)response(_|$)/.test(String(c.provider)));
+}
 
 /** The run a call names: its token, or for restart, its project and source (and a team for a team's deployed run), or a pipe address. */
 export interface RunTarget {
@@ -734,7 +748,7 @@ export class RunLedger implements RunOwnership {
 			console.log(`[agent] run ${token} answered, but its status could not be read, so no new record of it is written${earlier ? '; its record takes the media mark of what it runs now' : ''}: ${status.message}`);
 			return;
 		}
-		const record: RunRecord = { token, projectId: status.project_id, source: status.source, startTime: status.startTime, scopeKey: this.o.scopeKey, conversationId: this.o.conversationId, path: unsaved() ? path : undefined, wires, logSeq: earlier?.logSeq, ...(media ? { media } : {}) };
+		const record: RunRecord = { token, projectId: status.project_id, source: status.source, startTime: status.startTime, scopeKey: this.o.scopeKey, conversationId: this.o.conversationId, path: unsaved() ? path : undefined, wires, logSeq: earlier?.logSeq, ...(media ? { media } : {}), ...(sent && repliesNothing(sent) ? { silent: true } : {}) };
 		// step: the token's earlier record, from this turn or an earlier one, gives way to the new one
 		const replace = (records: RunRecord[]): void => {
 			const at = records.findIndex((r) => r.token === token);
@@ -753,6 +767,7 @@ export class RunLedger implements RunOwnership {
 	private async refresh(record: RunRecord, options: unknown): Promise<void> {
 		if (isJsonObject(options) && isJsonObject(options.pipeline)) {
 			record.path = fileOf(options);
+			record.silent = repliesNothing(options.pipeline) || undefined;
 			if (record.wires) record.wires = tracedWires({ pipelineTraceLevel: AGENT_TRACE_LEVEL, ...options });
 			if (await this.makesMedia(record.token, options.pipeline)) record.media = true;
 			else delete record.media;

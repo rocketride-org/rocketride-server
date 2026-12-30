@@ -171,6 +171,19 @@ export function tokensLeft(tokens: number, allowance: number | null): string {
 }
 
 /**
+ * The tokens left in at most four characters, for the collapsed sidebar's
+ * card. Always rounded down, so it never promises tokens that are not there.
+ *
+ * @param tokens - The org's token balance.
+ * @returns E.g. "978", "3.5K", "26K", "1.2M".
+ */
+export function compactCount(tokens: number): string {
+	const n = Math.max(0, Math.floor(tokens));
+	const [size, unit] = n >= 1e9 ? [1e9, 'B'] : n >= 1e6 ? [1e6, 'M'] : n >= 1e3 ? [1e3, 'K'] : [1, ''];
+	return `${n < size * 10 ? Math.floor((n * 10) / size) / 10 : Math.floor(n / size)}${unit}`;
+}
+
+/**
  * The minimised ring's summary: the plan, the tokens left and the alert.
  *
  * @param name - The plan's name.

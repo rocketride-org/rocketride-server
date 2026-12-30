@@ -7,7 +7,9 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type React from 'react';
 import { Documents, type LayoutNode } from 'shell';
-import { isBareStarter, openFromStart, opensBehind, sendsOnEnter, STARTERS } from './BuilderStart';
+import { openFromStart, opensBehind, sendsOnEnter } from './BuilderStart';
+import { IDEAS, ideaIn, missingMedia } from './StartShelf';
+import { coverFacts, poseOf, withRecorded } from './AppCover';
 import { showsTarget } from '../mode/stagePlace';
 
 const START = 'tool:agent/s1';
@@ -90,8 +92,40 @@ test('sendsOnEnter: Enter sends; Shift+Enter and the Enter that commits an IME c
 	assert.equal(sendsOnEnter(key(false, 229)), false, "Safari's committing Enter");
 });
 
-test("a starting point's own words cannot be sent", () => {
-	for (const s of STARTERS) assert.equal(isBareStarter(s.fill), true);
-	assert.equal(isBareStarter('Build an app that'), true, 'the trailing space deleted');
-	assert.equal(isBareStarter('Build an app that tracks invoices'), false);
+test('the box holds an idea while a sentence of its prompt stands, so what is said of it does not go as the person changes it', () => {
+	for (const idea of IDEAS) assert.equal(ideaIn(`${idea.prompt.replace('Build', 'Make')} In euros.`), idea);
+	for (const text of ['', 'Build a poster']) assert.equal(ideaIn(text), undefined);
+});
+
+test('an idea that needs a media model says so until one is on that can run, and never before the models are read', () => {
+	const poster = IDEAS.find((idea) => idea.needs === 'image');
+	const node = { service: 'n', kind: 'image', title: 'N', models: { kind: 'listed', offers: [{ model: 'm', title: 'M' }], retired: [], default: 'm' }, connection: null, connectionText: '' } as const;
+	const on = { image: { service: 'n', model: 'm' } };
+	assert.equal(missingMedia(poster, undefined, {}), undefined);
+	assert.equal(missingMedia(poster, [node], {}), 'image');
+	assert.equal(missingMedia(poster, [node], on), undefined);
+	assert.equal(missingMedia(poster, [{ ...node, credentialType: 'openai' }], on), 'image', 'its connection cannot serve');
+	assert.equal(missingMedia(IDEAS[0], [node], {}), undefined);
+});
+
+test("an app with no picture gets a cover from its own files: what it holds, and its accent but never a grey", () => {
+	assert.deepEqual(coverFacts('const H = 145, H2 = 50; <canvas /> requestAnimationFrame(tick); e.key === "ArrowLeft"'), { kind: 'game', accent: 'oklch(0.63 0.14 145)' });
+	assert.deepEqual(coverFacts(`<input type="file" /> <Chat /> '--rr-brand': '#777777', '--accent': '#0f766e'`), { kind: 'files', accent: 'hsl(175, 60%, 52%)' });
+	assert.deepEqual(coverFacts('<div />'), { kind: 'screen', accent: undefined });
+	assert.equal(coverFacts('<canvas /> requestAnimationFrame(draw) <table>').kind, 'figures', 'a canvas that only moves is no game');
+});
+
+test('the recorded cover wins over the files, which never read a kind from a name; without a pose the name picks one', () => {
+	const files = coverFacts('const H = 145; <table> Shop calendar, map, tasks and search');
+	assert.equal(files.kind, 'figures');
+	assert.deepEqual(withRecorded(files, 'game:snake'), { kind: 'game', pose: 'snake', accent: files.accent });
+	for (const none of [undefined, 'spaceship']) assert.equal(withRecorded(files, none), files);
+	assert.equal(coverFacts('Shop calendar, map, tasks and search').kind, 'screen');
+	assert.equal(coverFacts('{"provider": "webhook"}', false).kind, 'endpoint');
+	const kindOf = (...nodes: string[]) => coverFacts(nodes.map((name) => `{"provider": "${name}"}`).join()).kind;
+	assert.deepEqual(['rocketride.image_generate_openai', 'image_generate_openai', 'rocketride.tts_openai', 'rocketride.video_composer', 'rocketride.parse'].map((name) => kindOf(name)), ['image', 'image', 'audio', 'video', 'files']);
+	assert.equal(kindOf('rocketride.embedding_openai', 'rocketride.image_vision_openai'), 'pipeline');
+	assert.equal(coverFacts('<Chat /> {"provider": "rocketride.parse"}').kind, 'chat');
+	assert.equal(poseOf('game', 'snake', 'Any'), 'snake');
+	assert.equal(poseOf('game', 'chess', 'Any'), poseOf('game', undefined, 'Any'));
 });

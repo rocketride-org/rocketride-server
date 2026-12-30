@@ -65,9 +65,9 @@ import DevToolMount from '../devtools/DevToolMount';
 import { pipelineExtension } from '../workspace/projectStore';
 import { createProjectVfs, defaultPipelineDir, pipelineDocUri, pipelineViewPath } from '../workspace/projectVfs';
 import { ensurePipeReadme } from '../pipelines/scaffoldPipe';
-import { getWorkspaceVfs, storePathToVirtual } from '../workspace/vfs/workspace';
+import { getWorkspace, getWorkspaceVfs, storePathToVirtual } from '../workspace/vfs/workspace';
 import { openWorkspaceFile, renameWithTabs } from '../workspace/vfs/openWorkspaceFile';
-import { deleteInWorkspace, deleteScope, folderStepOfRename, foldersUnder, pipeOfNonBundle, placeNewEntry, requireSameWorkspace, startPipelineFeed } from './pipelineFeed';
+import { deleteInWorkspace, deleteScope, folderStepOfRename, foldersUnder, pipeOfNonBundle, keptRows, placeNewEntry, requireSameWorkspace, rowsKeyOf, startPipelineFeed } from './pipelineFeed';
 import type { IBoundWorkspace, IPipeRenameRecord } from './pipelineFeed';
 import { collapseBundles } from 'shared/tools/pipelines/sidebar/bundles';
 import { downloadJson } from '../../utils/downloadFile';
@@ -77,8 +77,9 @@ import type { IntroMode } from 'shared/tools/introCatalog';
 import { holdConfirm } from './confirmSlot';
 import type { ConfirmResolver } from './confirmSlot';
 import { useBuilderLayout, useRocketMode } from '../mode/rocketMode';
-import { isAppDocument, stageChat, stageOf } from '../mode/stagePlace';
-import { openTarget } from '../../agent/userView';
+import { STAGE_IN } from '../mode/stageMotion';
+import { closeDeletedChat, isAppDocument, isStageOn, sessionBeside, showsTarget, stageChat, stageOf } from '../mode/stagePlace';
+import { findEditor, openTarget } from '../../agent/userView';
 import { BUILTIN_TOOL_IDS } from 'shared/tools/builtinIds';
 import { BUILDER_MODULES } from '../devtools/moduleRail';
 
@@ -88,6 +89,17 @@ const BUILDER_MODE_PINS: readonly string[] = BUILDER_MODULES;
 const BUILDER_MODE_TAB_ORDER: string[] = [BUILTIN_TOOL_IDS.agent, BUILTIN_TOOL_IDS.pipelines];
 /** The stage layout's sidebar is one column, with no rail: these three, switched by the menu at its top. */
 const STAGE_PINS: readonly string[] = [...BUILDER_MODULES, `builtin.${BUILTIN_TOOL_IDS.apps}`];
+/** The lists the stage layout's sidebar last showed, for when a mode switch draws it anew. Only that layout reads or writes them. */
+const keptPipelines = keptRows<ProjectEntry[]>();
+const keptApps = keptRows<AppListItem[]>();
+/** Whose lists are read now (rowsKeyOf); null while a team switch has no workspace built yet. */
+function rowsKey(): string | null {
+	try {
+		return rowsKeyOf(ConnectionManager.getInstance().getClient()?.getAccountInfo(), getWorkspace().scopeKey);
+	} catch {
+		return null;
+	}
+}
 /** Builder mode never writes the module list. */
 const keepModuleList = (): void => undefined;
 
@@ -124,12 +136,14 @@ registerBuiltinTools();
  * invisible sidebar is still a loaded sidebar. The confirm/error dialogs
  * mount OUTSIDE this gate so they stay up (and their promises resolve)
  * across a collapse.
+ *
+ * @param props.fades - Builder's stage layout: the content fades in as the sidebar opens.
  */
-const SidebarCollapsedGate: React.FC<{ children: ReactNode }> = ({ children }) => {
+const SidebarCollapsedGate: React.FC<{ fades: boolean; children: ReactNode }> = ({ fades, children }) => {
 	// Collapsed flag provided by the shell around the sidebar slot.
 	const collapsed = useSidebarCollapsed();
 	return (
-		<div style={{ display: collapsed ? 'none' : 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
+		<div className={fades ? STAGE_IN : undefined} style={{ display: collapsed ? 'none' : 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
 			{children}
 		</div>
 	);
@@ -159,8 +173,12 @@ const SidebarProvider: React.FC = () => {
 
 	// --- Entries: every .pipe in the workspace (the shared discovery) ---------
 
+	const stageLayout = useBuilderLayout();
+	const stageLayoutRef = useRef(stageLayout);
+	stageLayoutRef.current = stageLayout;
 	// Null until the first listing answers: the pane then says it is loading, never that there are none
-	const [entries, setEntries] = useState<ProjectEntry[] | null>(null);
+	// (the stage layout starts from the rows it showed before a mode switch, and the listing replaces them)
+	const [entries, setEntries] = useState<ProjectEntry[] | null>(() => (stageLayout ? keptPipelines.read(rowsKey()) : null));
 	const feedRef = useRef<IPipelineDiscovery | null>(null);
 
 	// Confirmation dialog — resolve ref avoids state-update cascades
@@ -213,13 +231,18 @@ const SidebarProvider: React.FC = () => {
 			return;
 		}
 		const cm = ConnectionManager.getInstance();
+		const key = stageLayoutRef.current ? rowsKey() : null;
 		const feed = startPipelineFeed(
 			createWorkspaceFs(cm),
 			{
 				getServices: () => cm.getCachedServices()?.services as Record<string, ServiceClassInfo> | undefined,
 				folders: () => foldersUnder(getWorkspaceVfs().listEntries(), newPipelineDir),
 			},
-			setEntries,
+			(next) => {
+				setEntries(next);
+				// step: kept only while the workspace the feed was started in is still the active one
+				if (stageLayoutRef.current && key === rowsKey()) keptPipelines.keep(key, next);
+			},
 		);
 		feedRef.current = feed;
 		const offServices = cm.on('shell:servicesUpdated', () => feed.refresh({ reparse: false }));
@@ -245,7 +268,7 @@ const SidebarProvider: React.FC = () => {
 	// Task state, folding, and per-source status live in the PIPELINES TOOL
 	// now (shared tools/pipelines) — this host only feeds it the discovered
 	// entry list through the pipelineEntries service below.
-	const entriesCurRef = useRef<ProjectEntry[] | null>(null);
+	const entriesCurRef = useRef<ProjectEntry[] | null>(entries);
 	const entrySubsRef = useRef(new Set<(e: ProjectEntry[] | null) => void>());
 	useEffect(() => {
 		entriesCurRef.current = entries;
@@ -262,7 +285,6 @@ const SidebarProvider: React.FC = () => {
 	// Pipelines pane's entries are workspace paths), any other document by its URI
 	const [activeDocKey, setActiveDocKey] = useState('');
 	// Builder's stage shows two documents, so each section marks its own: Sessions the conversation, the others what is beside it
-	const stageLayout = useBuilderLayout();
 	const { prefs, updatePrefs } = useWorkspace();
 	const [stageSection, setStageSection] = useState<StageSection>(() => (prefs?.builderSection as StageSection | undefined) ?? 'agent');
 	const [stageKeys, setStageKeys] = useState({ chat: '', beside: '' });
@@ -567,6 +589,9 @@ const SidebarProvider: React.FC = () => {
 	const appdevApps = useMemo<NonNullable<BuiltinToolServices['appdevApps']>>(() => ({
 		subscribe: (cb: (apps: AppListItem[]) => void) => {
 			let seq = 0;
+			const key = stageLayoutRef.current ? rowsKey() : null;
+			const kept = keptApps.read(key);
+			if (kept) cb(kept);
 			const rescan = (): void => {
 				const req = ++seq;
 				const cm = ConnectionManager.getInstance();
@@ -575,7 +600,12 @@ const SidebarProvider: React.FC = () => {
 					return;
 				}
 				scanApps()
-					.then((scanned) => { if (req === seq) cb(scanned.map((a): AppListItem => ({ id: a.id, name: a.name }))); })
+					.then((scanned) => {
+						if (req !== seq) return;
+						const rows = scanned.map((a): AppListItem => ({ id: a.id, name: a.name }));
+						cb(rows);
+						if (stageLayoutRef.current && key === rowsKey()) keptApps.keep(key, rows);
+					})
 					.catch(() => { if (req === seq) cb([]); });
 			};
 			rescan();
@@ -706,9 +736,23 @@ const SidebarProvider: React.FC = () => {
 	const documentsFor = useCallback((toolId: string) => ({
 		open: (key: string, title: string) => {
 			const docs = getDocs();
-			if (docs) openTarget(docs, toolDocUri(toolId, key), title);
+			if (!docs) return;
+			const uri = toolDocUri(toolId, key);
+			// step: on Builder's stage an app another session keeps comes with that session, not beside this one
+			if (toolId === BUILTIN_TOOL_IDS.apps && isStageOn() && isAppDocument(uri)) {
+				const state = docs.getState();
+				const session = sessionBeside(state, key);
+				const chat = session ? findEditor(state, (u, id) => u === toolDocUri(BUILTIN_TOOL_IDS.agent, session) && !!findEditor(state, (kept) => kept === state.editors[id]?.viewState?.beside && showsTarget(uri, kept))) : null;
+				if (chat) return docs.setActiveEditor(chat.groupId, chat.index);
+			}
+			openTarget(docs, uri, title);
 		},
-		close: (key: string) => getDocs()?.discardDocument(toolDocUri(toolId, key)),
+		close: (key: string) => {
+			const docs = getDocs();
+			// step: the Agent tool closes a conversation only once its chat is deleted (AgentTool onDeleteSession)
+			if (docs && toolId === BUILTIN_TOOL_IDS.agent) void closeDeletedChat(docs, toolDocUri(toolId, key));
+			else docs?.discardDocument(toolDocUri(toolId, key));
+		},
 	}), []);
 	const channelFor = useCallback((toolId: string) => getToolChannel(toolId, 'sidebar'), []);
 	// Builder mode's sidebar is the Agent and Pipelines modules, in every
@@ -799,8 +843,17 @@ const SidebarProvider: React.FC = () => {
 		updatePrefs({ builderSection: id });
 	};
 	const startSession = (): void => {
+		const docs = getDocs();
+		// step: on Builder's stage an open session with nothing said yet is the new one. A restored tab never drawn is not loaded, so it does not count as empty
+		if (docs && isStageOn()) {
+			const empty = findEditor(docs.getState(), (uri) => {
+				const open = uri.startsWith('tool:agent/') ? AgentSession.loaded(uri.slice('tool:agent/'.length)) : null;
+				return !!open && !open.group && open.chat?.snapshot().messages.length === 0;
+			});
+			if (empty) return docs.setActiveEditor(empty.groupId, empty.index);
+		}
 		const session = AgentSession.newSession();
-		getDocs()?.openStaticDocument(`tool:agent/${session.sessionId}`, session.title);
+		docs?.openStaticDocument(`tool:agent/${session.sessionId}`, session.title);
 	};
 	// Builder mode: the rail's Pipelines when it is selected, else the Agent
 	// (the compact drawer has no rail, so the in-panel strip is hidden below too)
@@ -855,7 +908,7 @@ const SidebarProvider: React.FC = () => {
 		<>
 			{/* Outside the gate: Builder's menu stays as icons while the sidebar is closed */}
 			{stageLayout && <StageNav section={stageSection} onSelect={selectStageSection} onNewSession={startSession} />}
-			<SidebarCollapsedGate>
+			<SidebarCollapsedGate fades={stageLayout}>
 				<ToolHostProvider value={toolServices}>
 					{/* The module's body takes the sidebar's height */}
 					<div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>

@@ -26,15 +26,15 @@ test('a radiogroup whose aria-checked and roving tab stop follow the mode', () =
 	for (const m of ['coder', 'builder'] as const) {
 		const radios = (tree(m).props.children as El[]).map((r) => [r.props['data-mode'], r.props.role, r.props['aria-checked'], r.props.tabIndex]);
 		assert.deepEqual(radios, [
-			['coder', 'radio', m === 'coder', m === 'coder' ? 0 : -1],
 			['builder', 'radio', m === 'builder', m === 'builder' ? 0 : -1],
+			['coder', 'radio', m === 'coder', m === 'coder' ? 0 : -1],
 		]);
 	}
 });
 
 test('click picks a mode; arrows flip it and move focus; a held arrow flips it once; other keys and modified arrows pass through', () => {
 	const t = tree('coder');
-	(t.props.children as El[])[1].props.onClick();
+	(t.props.children as El[])[0].props.onClick();
 	let prevented = 0;
 	let focused = '';
 	const key = (k: string, mods = {}) => t.props.onKeyDown({ key: k, ...mods, preventDefault: () => prevented++, currentTarget: { querySelector: (s: string) => ({ focus: () => (focused = s) }) } });

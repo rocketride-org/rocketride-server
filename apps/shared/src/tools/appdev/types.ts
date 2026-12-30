@@ -292,6 +292,8 @@ export interface WatchStatus {
 export interface AgentWatching {
 	/** The app's display name. */
 	readonly appName: string;
+	/** The copy's own shape, width over height, for a place that fits its stage to it. */
+	readonly aspect: number;
 }
 
 /**

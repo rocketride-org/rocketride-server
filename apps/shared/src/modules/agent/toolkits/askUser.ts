@@ -50,6 +50,12 @@ const NODE_ID = /^[A-Za-z0-9_.-]{1,64}$/;
 /** The most choices a question offers. */
 const MAX_CHOICES = 4;
 
+/**
+ * A choice that answers nothing ("Something else", "Other", "I'll describe it"): pressing it would send those
+ * words as the reply. It is left off the card, and the user types their own answer in the reply box.
+ */
+const NO_ANSWER = /^(something else|other|others|none of (these|the above)|not listed|i['’]?ll (describe|type|explain)|let me (describe|type|explain))\b/i;
+
 /** The longest one choice may be, in characters. */
 const MAX_CHOICE_CHARS = 80;
 
@@ -61,7 +67,7 @@ const INSTRUCTIONS = `## Asking the user
 
 - When you need something only the user can give, such as a decision or a connection for a node, call ask_user, because the turn then ends with your question and their reply comes as the next message.
 - When validate or a refused run says a node's connection cannot serve it, use kind "connection" with the node's id, its title, its connection type and the name it gives, because the chat then offers to add or open that connection. Never ask for a key, password or token itself.
-- Give choices when the answer is one of a few, because each becomes a button.`;
+- Give choices when the answer is one of a few, because each becomes a button. Every choice is a real answer: never offer one such as "Something else" or "Other", because the user can always type their own reply.`;
 
 /** What the model reads about the tool. */
 const DESCRIPTION = `Ask the user a question and end the turn. Their reply comes as the next message.
@@ -150,7 +156,7 @@ export class AskUserToolkit extends AgentToolkit {
 			return ASKED;
 		}
 
-		const choices = Array.isArray(args.choices) ? args.choices.filter((c): c is string => typeof c === 'string' && c.trim().length > 0).map((c) => c.trim()) : [];
+		const choices = Array.isArray(args.choices) ? args.choices.filter((c): c is string => typeof c === 'string' && c.trim().length > 0).map((c) => c.trim()).filter((c) => !NO_ANSWER.test(c)) : [];
 		if (choices.length > MAX_CHOICES || choices.some((c) => c.length > MAX_CHOICE_CHARS)) throw new Error(`Offer at most ${MAX_CHOICES} choices of up to ${MAX_CHOICE_CHARS} characters each.`);
 		this.request = { id, kind, question, ...(choices.length ? { choices } : {}) };
 		return ASKED;

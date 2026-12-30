@@ -66,6 +66,8 @@ export interface AgentSessionMeta {
 	title: string;
 	/** The group (a host-defined folder, e.g. one per agent) the session belongs to. */
 	group?: string;
+	/** The workspace the conversation belongs to ('' = the user's own files); unset in rows written before workspaces were recorded here, and on hosts with one workspace. */
+	scopeKey?: string;
 }
 
 /**
@@ -366,15 +368,58 @@ function queueSessionWrite(sessionId: string, write: () => Promise<void>): Promi
 // SESSION VERBS
 // =============================================================================
 
+/** How many session files one pass of {@link getScopedSessions} reads at a time. */
+const SCOPE_READS = 16;
+
+/**
+ * Every catalog row, each with its workspace where one can be told. A row written before the
+ * catalog recorded workspaces takes its session file's; a file that has none (or is gone)
+ * belongs to the workspace asking, from then on. A file that cannot be read leaves its row
+ * unmarked, to be tried again. The marks are written back once, so each old row is read once.
+ *
+ * @param scopeKey - The workspace asking.
+ * @param only - Mark only these sessions' rows; omitted = every unmarked row.
+ * @returns The rows (unsorted), marked where possible.
+ */
+export async function getScopedSessions(scopeKey: string, only?: readonly string[]): Promise<AgentSessionMeta[]> {
+	const rows = await readCatalog(`${await agentsDir()}/catalog.json`);
+	const unmarked = rows.filter((row) => row.scopeKey === undefined && (only === undefined || only.includes(row.sessionId)));
+	if (unmarked.length === 0) return rows;
+	// step: read the files outside the catalog queue, a few at a time
+	const marks = new Map<string, string>();
+	for (let at = 0; at < unmarked.length; at += SCOPE_READS) {
+		await Promise.all(
+			unmarked.slice(at, at + SCOPE_READS).map(async (row) => {
+				try {
+					const file = await requireClient().fsReadJson<AgentSessionFile>(await sessionPath(row.sessionId));
+					marks.set(row.sessionId, file?.scopeKey ?? scopeKey);
+				} catch (err) {
+					if (provenAbsent(err)) marks.set(row.sessionId, scopeKey);
+				}
+			})
+		);
+	}
+	// step: nothing learned, so nothing written: a write tells every list to read again
+	if (marks.size === 0) return rows;
+	const mark = (list: AgentSessionMeta[]): AgentSessionMeta[] => list.map((row) => (row.scopeKey === undefined && marks.has(row.sessionId) ? { ...row, scopeKey: marks.get(row.sessionId) } : row));
+	let resolved = mark(rows);
+	await updateCatalog((fresh) => (resolved = mark(fresh))).catch((err) => {
+		console.log('[AgentSession] could not record which workspace older chats belong to', err);
+	});
+	return resolved;
+}
+
 /**
  * Lists the available sessions, newest first.
  *
  * @param offset - Rows to skip.
  * @param count - Maximum rows to return.
+ * @param group - Only this group's sessions; omitted = every group.
+ * @param scopeKey - Only this workspace's sessions; omitted (a host with one workspace) = every row.
  * @returns The requested catalog page.
  */
-export async function getAgentSessions(offset: number, count: number, group?: string): Promise<AgentSessionMeta[]> {
-	const rows = await readCatalog(`${await agentsDir()}/catalog.json`);
+export async function getAgentSessions(offset: number, count: number, group?: string, scopeKey?: string): Promise<AgentSessionMeta[]> {
+	const rows = scopeKey === undefined ? await readCatalog(`${await agentsDir()}/catalog.json`) : (await getScopedSessions(scopeKey)).filter((r) => r.scopeKey === scopeKey);
 	// step: a group narrows the list to that group's sessions; none = every row
 	const kept = group === undefined ? rows : rows.filter((r) => r.group === group);
 	return kept.sort((a, b) => b.date - a.date).slice(offset, offset + count);
@@ -438,7 +483,7 @@ export async function saveSession(session: AgentSessionFile, options?: { catalog
 		emitFsChange(path, 'agent');
 	});
 	if (options?.catalog === false) return;
-	await saveSessionMeta({ sessionId: session.sessionId, date: session.date, title: session.title, ...(session.group !== undefined ? { group: session.group } : {}) });
+	await saveSessionMeta({ sessionId: session.sessionId, date: session.date, title: session.title, ...(session.group !== undefined ? { group: session.group } : {}), ...(session.scopeKey !== undefined ? { scopeKey: session.scopeKey } : {}) });
 }
 
 /**

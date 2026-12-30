@@ -320,6 +320,31 @@ test('a chat model chosen in the model menu is picked, closes the popup and hand
 	});
 });
 
+test("in Builder mode the tray offers the Builder's providers and the one in use, under the providers' names; any other host's offers every one", async () => {
+	const { setAgentHost } = load('../../modules/agent/host') as typeof import('../../modules/agent/host');
+	const offers = async (): Promise<ProviderOffer[]> => [MISTRAL, OPENAI, ANTHROPIC, TYPED];
+	const listed = async (root: FakeElement): Promise<Array<string | null>> => {
+		await press(modelButton(root));
+		const menu = elementsUnder(root).find((e) => e.getAttribute('data-select-menu') !== null);
+		assert.ok(menu);
+		return elementsUnder(menu).filter((e) => e.getAttribute('role') === 'option').map((e) => e.getAttribute('data-id'));
+	};
+	const speech = testMediaSettings({ audio: { service: SPEECH.service, model: 'speech-1' } });
+	const host = (shown: boolean): void => setAgentHost({ startScreen: { shown: () => shown, subscribe: () => () => undefined, View: () => null } } as unknown as Parameters<typeof setAgentHost>[0]);
+	try {
+		host(true);
+		await withButton({ session: testSession({ provider: 'openai', model: 'gpt-a' }).session, offers, mediaStore: speech }, async ({ root }) => {
+			assert.deepEqual(await listed(root), ['anthropic', 'openai']);
+			assert.equal(modelButton(root).getAttribute('title'), `Gemini: ${SPEECH.connectionText}`);
+		});
+		await withButton({ session: testSession({ provider: 'mistral', model: 'gpt-a' }).session, offers }, async ({ root }) => assert.deepEqual(await listed(root), ['anthropic', 'openai', 'mistral']));
+		host(false);
+		await withButton({ session: testSession({ provider: 'openai', model: 'gpt-a' }).session, offers }, async ({ root }) => assert.deepEqual(await listed(root), ['anthropic', 'openai', 'mistral', 'openai_compatible']));
+	} finally {
+		host(false);
+	}
+});
+
 test('Use on a typed model name picks it, closes the popup and hands the focus back to the conversation', async () => {
 	const { session, picks } = testSession();
 	await withButton({ session, offers: async () => [TYPED] }, async ({ root, picked }) => {

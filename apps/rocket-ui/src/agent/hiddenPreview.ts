@@ -36,6 +36,8 @@ import type { BootConfirm, PreviewApp } from 'shared/modules/agent/host';
 import type { WatchStatus } from 'shared/tools/appdev';
 import { createDevPreviewPage } from '../surfaces/preview/session/devPreviewPage';
 import { WebDevSession } from '../surfaces/preview/session/devSession';
+import { keepPictures } from '../surfaces/preview/appPicture';
+import { isStageOn } from '../surfaces/mode/stagePlace';
 import { keepKeyboard } from '../surfaces/preview/releaseFocus';
 import { answerPreviewMessage } from '../surfaces/preview/session/previewHandshake';
 import { answerDialogs } from './pageDom';
@@ -98,12 +100,15 @@ export function bootHiddenPreview(client: RocketRideClient, app: PreviewApp, opt
 	let onMessage: ((e: MessageEvent) => void) | undefined;
 	let disposed = false;
 	// step: nobody can be at an offscreen app, so it never holds the keyboard
+	// step: on Builder's stage the app's card on the start screen gets its picture from this copy too
+	const pictures = isStageOn() ? keepPictures(session) : null;
 	const { stop: stopKeeping, held: focused, takes: focuses } = keepKeyboard(window, () => frame);
 
 	const dispose = (): void => {
 		if (disposed) return;
 		disposed = true;
 		stopKeeping();
+		pictures?.stop();
 		if (onMessage) window.removeEventListener('message', onMessage);
 		frame.remove();
 		revokePage?.();

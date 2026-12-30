@@ -29,6 +29,8 @@ export interface ChatMessage {
 	resultKey?: string;
 	/** SSE event type — used to identify thinking-group status messages. */
 	sseType?: string;
+	/** On a step row: how many steps in a row it stands for, when the host draws repeats as one line. Counted in the group's header. */
+	times?: number;
 	/** Optional metadata line (e.g. "2,340 tokens · 1.8s") shown under the bubble content. */
 	meta?: string;
 	/** When true, the message renders as an in-thread error Banner instead of a bubble. */

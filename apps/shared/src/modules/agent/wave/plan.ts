@@ -56,8 +56,8 @@ export interface ResultEntry {
 	deduplicated?: boolean;
 }
 
-/** Why the loop stopped. 'needs_input': a tool ended the turn to wait for the user (ask_user). */
-export type StopReason = 'done' | 'needs_input' | 'empty_plan' | 'error' | 'stopped';
+/** Why the loop stopped. 'needs_input': a tool ended the turn to wait for the user (ask_user). 'only_reading': the model kept reading and did nothing else. */
+export type StopReason = 'done' | 'needs_input' | 'only_reading' | 'empty_plan' | 'error' | 'stopped';
 
 // =============================================================================
 // QUESTIONS — what the text adapter asks

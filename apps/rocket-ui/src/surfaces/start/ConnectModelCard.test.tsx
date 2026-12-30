@@ -5,10 +5,10 @@
 
 // The model chip and tray on named connections: the chip says what the tray opens on (a provider that can
 // answer, a connection its name finds that cannot), or names the model once one can answer; the tray draws the
-// shared model panel (its pills, the provider menu, what a provider needs) and, mounted on the shared test
+// shared model panel in two panes (the kinds, their providers, what a provider needs) and, mounted on the shared test
 // document over the real shell, a pick
 // there goes through the conversation (its chat model, a media pick, a connection opened), and Escape closes it
-// only from inside it and never from the provider menu. The panel's key field, its save and its focus rules are
+// only from inside it. The panel's key field, its save and its focus rules are
 // the shared ModelPanel suite's: a key field needs connection types, which the shell's store reads from a server.
 
 import assert from 'node:assert/strict';
@@ -24,11 +24,12 @@ import type { MediaOffer, OfferConnection, ProviderOffer } from 'shared/modules/
 import type { ModelSetup } from 'shared/modules/agent/modelEngine';
 
 const load = createRequire(__filename);
-const { CONNECT_TITLE, ConnectChip, ConnectTray, chipText } = load('./ConnectModelCard') as typeof import('./ConnectModelCard');
+const { CONNECT_TITLE, ConnectChip, ConnectTray, chipText, keyOwner } = load('./ConnectModelCard') as typeof import('./ConnectModelCard');
 // step: the test document goes in after the federation runtime has loaded, and before react-dom/client
 const page = installFakeDom();
 const doc = page.document;
 const { createRoot } = load('react-dom/client') as typeof import('react-dom/client');
+const { BuilderStart } = load('./BuilderStart') as typeof import('./BuilderStart');
 
 // =============================================================================
 // FIXTURES
@@ -51,7 +52,7 @@ const OPENAI_OFF = offer('openai', 'OpenAI', { id: 'c-openai', name: 'OpenAI', w
 const GEMINI = offer('gemini', 'Gemini', { id: 'c-gemini', name: 'Gemini', whose: 'yours', ready: true });
 
 /** An image node that takes no connection. */
-const LOCAL_IMAGES: MediaOffer = { service: 'rocketride.image_generate_local', kind: 'image', title: 'RocketRide Images', models: { kind: 'listed', offers: [{ model: 'sdxl', title: 'SDXL' }, { model: 'sdxl-turbo', title: 'SDXL Turbo' }], retired: [], default: 'sdxl' }, connection: null, connectionText: 'No connection needed: the engine runs the model' };
+const LOCAL_IMAGES: MediaOffer = { service: 'rocketride.image_generate_local', kind: 'image', title: 'Built-in Images', models: { kind: 'listed', offers: [{ model: 'sdxl', title: 'SDXL' }, { model: 'sdxl-turbo', title: 'SDXL Turbo' }], retired: [], default: 'sdxl' }, connection: null, connectionText: 'No connection needed: the engine runs the model' };
 
 /** What the tray asked of the conversation, in order. */
 const calls: unknown[][] = [];
@@ -101,12 +102,12 @@ test('the chip is one shell button in both states: brand-outlined while it is th
 // THE TRAY'S FIRST MARKUP
 // =============================================================================
 
-test('the tray draws the model panel: the four pills, the labelled provider menu and the link to Settings, and nowhere says a connection must be chosen for the agent or asks for an admin', () => {
+test('the tray draws the model panel: the four kinds as tabs, the providers as rows and the link to Settings, and nowhere says a connection must be chosen for the agent or asks for an admin', () => {
 	asked = 'openai';
 	const tray = html({ providers: [ANTHROPIC, OPENAI_OFF], ready: [], unread: [], media: [] });
-	for (const pill of ['Coding', 'Image', 'Audio', 'Video']) assert.ok(tray.includes(`>${pill}<`), pill);
-	assert.match(tray, /<button[^>]*aria-haspopup="listbox"[^>]*aria-label="Provider"/, 'the provider menu is labelled');
-	assert.ok(tray.includes('Manage connections in Settings'));
+	for (const kind of ['Coding', 'Image', 'Audio', 'Video']) assert.match(tray, new RegExp(`<button[^>]*role="tab"[^>]*>.*?${kind}<`), kind);
+	assert.match(tray, /<button[^>]*aria-expanded="true"[^>]*>(?:(?!<\/button>).)*>OpenAI</, "the asked model's provider is open");
+	assert.ok(tray.includes('Manage connections'));
 	assert.doesNotMatch(tray, /chosen|admin|Use your|Use workspace|does not use yet/i);
 	assert.ok(tray.includes('OpenAI · your team’s (disabled)'), "the found connection's line, with why it cannot serve");
 });
@@ -143,36 +144,28 @@ const press = async (el: FakeElement): Promise<void> => {
 	await act(() => new Promise((resolve) => setImmediate(resolve)));
 };
 
-/** A menu's trigger (the shell's SelectMenu), found by its accessible name; the test fails when it is not drawn. */
-const menu = (node: FakeNode, name: string): FakeElement => {
-	const found = elementsUnder(node).find((e) => e.tagName === 'BUTTON' && e.getAttribute('aria-haspopup') === 'listbox' && e.getAttribute('aria-label') === name);
-	assert.ok(found, `the ${name} menu is drawn`);
+/** The elements that show with `role`, in order: none in a part that is folding away. */
+const roled = (node: FakeNode, role: string): FakeElement[] => elementsUnder(node).filter((e) => e.getAttribute('role') === role && !e.closest('[inert]'));
+/** A provider's row, found by its title; the test fails when it is not listed. */
+const provider = (node: FakeNode, title: string): FakeElement => {
+	const found = elementsUnder(node).find((e) => e.tagName === 'BUTTON' && e.getAttribute('aria-expanded') !== null && e.textContent.startsWith(title));
+	assert.ok(found, `${title} is listed`);
 	return found;
 };
-/** What a menu's trigger shows: the chosen row's label, or its placeholder. */
-const shownBy = (node: FakeNode, name: string): string => menu(node, name).textContent;
-/** The list a menu's trigger has open; it is drawn at the end of the page, outside the tray. The test fails when it is not open. */
-const listOf = (trigger: FakeElement): FakeElement => {
-	const id = trigger.getAttribute('aria-controls');
-	assert.ok(id && trigger.getAttribute('aria-expanded') === 'true', 'the menu is open');
-	const list = doc.getElementById(id);
-	assert.ok(list && list.getAttribute('role') === 'listbox', 'its list is drawn');
-	return list;
+/** The open provider's models, and the one checked. */
+const models = (node: FakeNode): string[] => roled(node, 'radio').map((e) => e.textContent);
+const checked = (node: FakeNode): string | undefined => roled(node, 'radio').find((e) => e.getAttribute('aria-checked') === 'true')?.textContent;
+/** Presses the model that reads `label`; the test fails when it is not listed. */
+const chooseModel = async (node: FakeNode, label: string): Promise<void> => {
+	const row = roled(node, 'radio').find((e) => e.textContent === label);
+	assert.ok(row, `a model "${label}"`);
+	await press(row);
 };
-/** Opens a menu as a press on its trigger does, and lets its list take the focus (a frame after it opens). */
-const openMenu = async (node: FakeNode, name: string): Promise<FakeElement> => {
-	const trigger = menu(node, name);
-	await press(trigger);
-	await act(page.frame);
-	return listOf(trigger);
-};
-/** Opens a menu and presses the row that reads `label`; the test fails when there is no such row. */
-const chooseIn = async (node: FakeNode, name: string, label: string): Promise<void> => {
-	const row = elementsUnder(await openMenu(node, name)).find((e) => e.getAttribute('role') === 'option' && e.textContent === label);
-	assert.ok(row, `the ${name} menu has a row "${label}"`);
-	const body = elementsUnder(row).find((e) => e.getAttribute('role') === 'button');
-	assert.ok(body, `the row "${label}" can be chosen`);
-	await press(body);
+/** The tab of a kind. */
+const tab = (node: FakeNode, label: string): FakeElement => {
+	const found = roled(node, 'tab').find((e) => e.textContent.startsWith(label));
+	assert.ok(found, `the ${label} kind`);
+	return found;
 };
 
 /** Mounts the tray for `setup`, runs the test, and tears down; it records what the tray told the start screen. */
@@ -199,9 +192,10 @@ async function withTray(setup: ModelSetup, run: (t: { root: FakeElement; connect
 test("a model of a provider that can answer is picked through the conversation, and the start screen hears which provider is connected", async () => {
 	asked = undefined;
 	await withTray({ providers: [ANTHROPIC, GEMINI], ready: [GEMINI], unread: [], media: [] }, async ({ root, connected }) => {
-		assert.equal(shownBy(root, 'Gemini model'), 'Choose a model', 'the model menu asks for a model: nothing is picked by itself');
+		assert.ok(tab(root, 'Coding').textContent.endsWith('Choose a model'), 'the kind asks for a model');
+		assert.deepEqual([models(root), checked(root)], [['M'], undefined], "the first provider that can answer is open: nothing is picked by itself");
 		assert.deepEqual(calls, []);
-		await chooseIn(root, 'Gemini model', 'M');
+		await chooseModel(root, 'M');
 		assert.deepEqual(calls, [['set', { provider: 'gemini', model: 'm' }]]);
 		assert.deepEqual(connected, ['Gemini']);
 	});
@@ -209,15 +203,21 @@ test("a model of a provider that can answer is picked through the conversation, 
 
 test("a media pick in the tray is written as the person's setting, not the conversation's, and the start screen reads again", async () => {
 	await withTray({ providers: [ANTHROPIC], ready: [], unread: [], media: [LOCAL_IMAGES] }, async ({ root, connected, mediaPicked, store }) => {
-		await press(find(root, 'BUTTON', 'Image'));
-		assert.equal(shownBy(root, 'Image node'), 'Disabled', 'with nothing set, Disabled: nothing is picked for the person');
-		await chooseIn(root, 'Image node', LOCAL_IMAGES.title);
-		assert.equal(shownBy(root, `${LOCAL_IMAGES.title} model`), 'Choose a model', 'the node asks for a model');
-		await chooseIn(root, `${LOCAL_IMAGES.title} model`, 'SDXL Turbo');
-		assert.deepEqual(store.writes, [['image', { service: LOCAL_IMAGES.service, model: 'sdxl-turbo' }]]);
-		assert.deepEqual(calls, [], 'nothing is set on the conversation');
+		await press(tab(root, 'Image'));
+		assert.equal(find(root, 'BUTTON', 'No images').getAttribute('aria-pressed'), 'true', 'with nothing set, off: nothing is picked for the person');
+		await press(provider(root, LOCAL_IMAGES.title));
+		assert.equal(checked(root), 'SDXL', 'choosing the node keeps it at once, on its default model');
+		assert.deepEqual(store.writes, [['image', { service: LOCAL_IMAGES.service, model: 'sdxl' }]]);
 		assert.equal(mediaPicked(), 1);
+		await chooseModel(root, 'SDXL Turbo');
+		assert.deepEqual(store.writes[1], ['image', { service: LOCAL_IMAGES.service, model: 'sdxl-turbo' }]);
+		assert.deepEqual(calls, [], 'nothing is set on the conversation');
+		assert.equal(mediaPicked(), 2);
 		assert.deepEqual(connected, [], 'the chat model is still to connect');
+		assert.ok(tab(root, 'Image').getAttribute('data-saved') !== null && tab(root, 'Coding').getAttribute('data-saved') === null, 'the kind, and only it, says its choice was saved');
+		assert.equal(roled(root, 'status')[0].textContent, 'Saved. Image: SDXL Turbo.');
+		await press(find(root, 'BUTTON', 'No images'));
+		assert.deepEqual(store.writes[2], ['image', undefined], 'the first row turns the kind off');
 	});
 });
 
@@ -229,31 +229,85 @@ test("the found connection opens on the connection screen, on the provider's cha
 	});
 });
 
-test('Escape closes the tray from inside it, never from the provider menu, nor from an element outside it', async () => {
+test('the tray offers the four Builder providers in their order, under the provider names in every kind; another provider only while it is the one in use', async () => {
+	const all = ['mistral:Mistral', 'deepseek:Deepseek', 'gemini:Gemini', 'openai:OpenAI', 'anthropic:Anthropic'].map((pair) => offer(pair.split(':')[0], pair.split(':')[1], GEMINI.connection));
+	const node = (kind: MediaOffer['kind'], service: string, title: string): MediaOffer => ({ ...LOCAL_IMAGES, kind, service: `rocketride.${service}`, title });
+	const media = [LOCAL_IMAGES, node('image', 'image_generate_gemini', 'Gemini Images'), node('image', 'image_generate_openai', 'OpenAI Images'), node('audio', 'audio_generate_gemini', 'Gemini Speech'), node('video', 'video_generate_gemini', 'Gemini Video')];
+	const listed = (root: FakeNode): string[] => elementsUnder(root).filter((e) => e.getAttribute('class') === 'rr-panes-title rr-panes-cut' && e.parentNode?.getAttribute?.('aria-expanded') !== null && !e.closest('[inert]')).map((e) => e.textContent);
+	const four = ['Anthropic', 'OpenAI', 'Gemini', 'DeepSeek'];
+	asked = 'gemini';
+	await withTray({ providers: all, ready: all, unread: [], media }, async ({ root }) => {
+		assert.deepEqual(listed(root), four);
+		await press(tab(root, 'Image'));
+		assert.deepEqual(listed(root), ['Built-in Images', 'Gemini', 'OpenAI']);
+		await press(tab(root, 'Audio'));
+		assert.deepEqual(listed(root), ['Gemini']);
+		await press(tab(root, 'Video'));
+		assert.deepEqual(listed(root), ['Gemini']);
+	});
+	asked = 'mistral';
+	await withTray({ providers: all, ready: all, unread: [], media }, async ({ root }) => {
+		assert.deepEqual(listed(root), [...four, 'Mistral']);
+		assert.equal(checked(root), 'M', 'its model stays the one in use');
+	});
+});
+
+test('the ideas under the prompt box stay while the person types', async () => {
+	const container = doc.body.appendChild(doc.createElement('div'));
+	const root = createRoot(container as unknown as HTMLElement);
+	try {
+		await act(() => root.render(<BuilderStart sessionId="s" disabled={false} onSend={() => undefined} model={MODEL} />));
+		await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+		const hidden = (): number => elementsUnder(container).filter((e) => e.tagName === 'LI' && e.getAttribute('data-hidden') !== null).length;
+		assert.equal(hidden(), 0, 'the apps are read');
+		await act(() => propsOf(find(container, 'TEXTAREA')).onChange?.({ target: { value: 'My own app' } }));
+		assert.equal(hidden(), 0);
+	} finally {
+		await act(() => root.unmount());
+		container.parentNode?.removeChild(container);
+	}
+});
+
+test('Escape closes the tray from inside it, never from an element outside it', async () => {
 	asked = 'openai';
 	await withTray({ providers: [OPENAI_OFF], ready: [], unread: [], media: [] }, async ({ root, closed }) => {
 		const tray = find(root, 'SECTION');
-		/**
-		 * Escape on `target` as the page delivers it: React's handlers first (they reach the tray through a portal
-		 * too), then, unless one stopped it, the document's, where an open menu's list listens.
-		 */
-		const escape = async (target: FakeElement): Promise<void> => {
-			let stopped = false;
-			await act(() => propsOf(tray).onKeyDown?.({ key: 'Escape', target, currentTarget: tray, defaultPrevented: false, preventDefault() {}, stopPropagation: () => void (stopped = true) }));
-			const event = { type: 'keydown', key: 'Escape', target, stopPropagation: () => void (stopped = true) };
-			if (!stopped) await act(() => doc.dispatchEvent(event));
-		};
-		const provider = menu(root, 'Provider');
-		const list = await openMenu(root, 'Provider');
-		assert.ok(doc.activeElement === list, "the key goes to the menu's list");
-		await escape(doc.activeElement);
-		assert.equal(provider.getAttribute('aria-expanded'), 'false', 'Escape on the provider menu dismisses its own list');
-		assert.equal(doc.getElementById(list.id), null, 'the list is gone');
-		assert.ok(doc.activeElement === provider, 'the focus is back on the menu');
-		assert.equal(closed(), 0, 'and the tray stays open');
+		/** Escape on `target` as React hands it to the tray (from a portal too). */
+		const escape = (target: FakeElement): Promise<void> => act(() => propsOf(tray).onKeyDown?.({ key: 'Escape', target, currentTarget: tray, defaultPrevented: false, preventDefault() {}, stopPropagation() {} }));
 		await escape(doc.body);
 		assert.equal(closed(), 0, 'a key from a popup drawn elsewhere');
 		await escape(find(root, 'BUTTON', 'Open connection…'));
 		assert.equal(closed(), 1);
 	});
+});
+
+test('pressing another provider that can answer shows its models and picks nothing; pressing it again closes it', async () => {
+	asked = 'gemini';
+	const other = offer('openai', 'OpenAI', { id: 'c-openai', name: 'OpenAI', whose: 'yours', ready: true });
+	await withTray({ providers: [GEMINI, other], ready: [GEMINI, other], unread: [], media: [] }, async ({ root }) => {
+		assert.equal(checked(root), 'M');
+		await press(provider(root, 'OpenAI'));
+		assert.equal(provider(root, 'Gemini').getAttribute('aria-expanded'), 'false', 'one is open at a time');
+		assert.deepEqual([models(root), checked(root), calls], [['M'], undefined, []]);
+		await press(provider(root, 'OpenAI'));
+		assert.equal(provider(root, 'OpenAI').getAttribute('aria-expanded'), 'false');
+	});
+});
+
+// =============================================================================
+// WHOSE KEY WAS PASTED
+// =============================================================================
+
+test("a pasted key of one provider's own shape is that provider's for sure; a plain sk- key is a guess, and only where the picked provider's keys look different", () => {
+	const openai = offer('openai', 'OpenAI');
+	const deepseek = offer('deepseek', 'DeepSeek');
+	const gemini: ProviderOffer = { ...offer('gemini', 'Gemini'), credentialType: 'google', credentialModes: ['apiKey'] };
+	const providers = [ANTHROPIC, openai, deepseek, gemini];
+	const plain = `sk-${'a'.repeat(32)}`;
+	const own = `sk-ant-${'a'.repeat(32)}`;
+	assert.equal(keyOwner(providers, deepseek, plain), undefined, 'other providers copy the plain shape: it says nothing here');
+	assert.deepEqual(keyOwner(providers, deepseek, own), { provider: ANTHROPIC, sure: true });
+	assert.deepEqual(keyOwner(providers, ANTHROPIC, plain), { provider: openai, sure: false });
+	assert.equal(keyOwner(providers, ANTHROPIC, own), undefined, "the picked provider's own key");
+	assert.deepEqual(keyOwner(providers, ANTHROPIC, `AIza${'a'.repeat(35)}`), { provider: gemini, sure: true }, 'a Google API key, by its connection type');
 });
