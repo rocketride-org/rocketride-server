@@ -2,3 +2,5 @@
 - **rocket-ui (the agent in Builder mode)**: a model that only keeps reading is told to act, and the turn ends if it still does not. A slow model gets five minutes for one reply, and after a timeout it is asked for a smaller one.
 - **rocket-ui (chats and workspaces)**: a chat is listed and opened in one workspace only.
 - **rocket-ui (the agent's questions)**: a choice that answers nothing, such as "Something else", is left off the buttons, since you can always type your own reply.
+- **rocket-ui (the agent)**: publishing a pipeline to a team, the organization or everyone always asks first, in Auto mode too. Publishing to yourself does not.
+- **rocket-ui (deploying a pipeline)**: a `.env` file beside the pipeline is refused before anything is uploaded, from the Deploy card and from the agent, which now pack the same way.

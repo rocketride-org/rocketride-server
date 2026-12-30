@@ -34,8 +34,7 @@ import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { test, type TestContext } from 'node:test';
 
-import { strFromU8, unzipSync } from 'fflate';
-import { pipeReadmeStub, type Question, type RocketRideClient } from 'rocketride';
+import type { Question, RocketRideClient } from 'rocketride';
 import { CachedVfs } from 'shell';
 import type { ChatAskAnswer, ChatAskCard, ChatAsking, ChatMessage } from 'shell';
 import type { ConsoleRow, WatchStatus } from '../../../tools/appdev/types';
@@ -706,28 +705,27 @@ test('redactSecrets keeps a number under a token name, a count, and hides one un
 	assert.deepEqual(redactSecrets(params), { max_token: 4096, password: '[redacted]', auth_token: '[redacted]', client_secret: { max_token: '[redacted]' }, token: [1, { password: '[redacted]' }] });
 });
 
-test('deploy.add with a filepath sends the pipeline zipped with its README and goes live in the one call; with no real README nothing is sent', async () => {
-	const pipe = { name: 'Triage', project_id: 'triage', components: [], store: { readme: 'README.md' } };
-	const readme = '# Triage\n\nSorts a customer email into a topic. Send the email as text/plain.\n';
-	const deploy = async (files: Record<string, string>) => {
+test('deploy.add with a filepath and deployTo sends the saved pipeline as the host packs it, in the one call; inline, unsaved or with no packer nothing is sent', async () => {
+	const pipe = { name: 'Triage', project_id: 'triage', components: [] };
+	const packed = { pipeline: { ...pipe, store: { readme: 'README.md' } }, data: new Uint8Array([1, 2]) };
+	const filepath = 'pipelines/triage/triage.pipe';
+	const deploy = async (options: Record<string, unknown>, dirty: string[] = [], pack: ((path: string) => Promise<typeof packed>) | null = async (path) => (assert.equal(path, filepath), packed)) => {
 		const { client, calls } = scriptedClient({ 'deploy.add': { artifact: { version: 1 } } });
-		const tool = clientTool(client, undefined, undefined, new MemoryWorkspace({ 'pipelines/triage/triage.pipe': JSON.stringify(pipe), ...files }));
-		const error = await tool.execute({ method: 'deploy.add', params: [{ filepath: 'pipelines/triage/triage.pipe', deployTo: '@me' }] }).then(() => '', String);
-		return { error, sent: calls.filter(([method]) => method === 'deploy.add').map(([, [options]]) => options as { pipeline: unknown; data: Uint8Array; deployTo: string }) };
+		const approvals = approvalsFor(client, () => ({ answer: Promise.resolve('approve'), approve: () => undefined }));
+		const ws = new MemoryWorkspace({ [filepath]: JSON.stringify(pipe) }, dirty);
+		const tool = toolOf(new RocketRideClientToolkit(approvals.client, ws, undefined, undefined, undefined, undefined, pack ?? undefined), 'rocketride_client', approvals);
+		const error = await tool.execute({ method: 'deploy.add', params: [{ deployTo: '@me', ...options }] }).then(() => '', String);
+		return { error, sent: calls.filter(([method]) => method === 'deploy.add').map(([, [sent]]) => sent) };
 	};
 
-	const { error, sent } = await deploy({ 'pipelines/triage/README.md': readme });
-	assert.equal(error, '');
-	assert.equal(sent.length, 1);
-	assert.equal(sent[0].deployTo, '@me');
-	const zip = unzipSync(sent[0].data);
-	assert.deepEqual(Object.keys(zip).sort(), ['README.md', 'triage.pipe']);
-	assert.equal(strFromU8(zip['README.md']), readme);
-	assert.deepEqual(JSON.parse(strFromU8(zip['triage.pipe'])), sent[0].pipeline, 'the server refuses a zip whose pipe differs from the one sent');
+	assert.deepEqual(await deploy({ filepath }), { error: '', sent: [{ deployTo: '@me', ...packed }] });
 
-	for (const files of [{}, { 'pipelines/triage/README.md': ' \n' }, { 'pipelines/triage/README.md': pipeReadmeStub('Triage') }]) {
-		const refused = await deploy(files);
-		assert.match(refused.error, /Nothing was stored: .*pipelines\/triage\/README\.md.*write_file/);
+	for (const [refused, why] of [
+		[await deploy({ pipeline: pipe }), /takes a pipeline saved in the workspace/],
+		[await deploy({ filepath }, [filepath]), /Nothing was stored: .*unsaved changes/],
+		[await deploy({ filepath }, [], null), /Nothing was stored: .*cannot pack/],
+	] as const) {
+		assert.match(refused.error, why);
 		assert.equal(refused.sent.length, 0);
 	}
 });
@@ -5010,6 +5008,7 @@ test('in Auto a node is uploaded only by publish_node, and publishing or sharing
 	const kinds: Record<string, string | undefined> = {
 		'acme.dict': 'node',
 		'acme.daybook': 'app',
+		'acme.triage': 'pipe',
 		'acme.bare': undefined,
 	};
 	const versions = (id: string) => {
@@ -5087,13 +5086,16 @@ test('in Auto a node is uploaded only by publish_node, and publishing or sharing
 		}
 	);
 	for (const path of [...ws.files.keys()]) ws.files.delete(path);
-	for (const id of ['acme.dict', 'acme.offline', 'acme.unknown', 'acme.bare']) await assert.rejects(raw('deploy.deploy', [id, 1, '@design']), /The user declined: Publish v1/, id);
+	for (const id of ['acme.dict', 'acme.offline', 'acme.unknown', 'acme.bare', 'acme.triage']) await assert.rejects(raw('deploy.deploy', [id, 1, '@design']), /The user declined: Publish v1/, id);
 	await assert.rejects(raw('deploy.enable', ['acme.dict', '@design']), /The user declined: Turn on/);
 	await assert.rejects(raw('submitApp', ['acme.dict', 1]), /The user declined: Submit/);
-	assert.equal(asked.cards.length, 9);
+	// a pipeline deployed to anyone but the user asks too
+	await assert.rejects(approvals.approve({ name: 'deploy.add', params: [{ pipeline: { name: 'Triage' }, deployTo: '@design' }] }, async () => ''), /The user declined: Deploy/);
+	assert.equal(asked.cards.length, 11);
+	await approvals.approve({ name: 'deploy.add', params: [{ pipeline: { name: 'Triage' }, deployTo: '@me' }] }, async () => '');
 	await raw('deploy.deploy', ['acme.dict', 1, '@me']);
 	await raw('deploy.deploy', ['acme.daybook', 1, '@design']);
-	assert.equal(asked.cards.length, 9, 'the user alone, and an app, ask nothing in Auto');
+	assert.equal(asked.cards.length, 11, 'the user alone, and an app, ask nothing in Auto');
 	await assert.rejects(stopped(), /the run was stopped/);
 	assert.equal(uploads(), 1);
 });

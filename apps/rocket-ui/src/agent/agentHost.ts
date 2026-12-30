@@ -44,6 +44,7 @@ import { appPrefsStore } from '../surfaces/devtools/devToolPins';
 import { scaffoldApp } from '../surfaces/preview/session/appStore';
 import { isStageOn } from '../surfaces/mode/stagePlace';
 import { findAgentOpenedSession, findDevSession, holdAgentOpenedBuilder, isAgentOpenedBuilder, renewAgentOpenedBuilder, type WebDevSession } from '../surfaces/preview/session/devSession';
+import { packPipe } from '../surfaces/pipelines/packBundle';
 import { packAppSource } from '../surfaces/preview/session/pack';
 import { openWorkspaceFile } from '../surfaces/workspace/vfs/openWorkspaceFile';
 import { getWorkspace, listStoredDir, type Workspace } from '../surfaces/workspace/vfs/workspace';
@@ -291,6 +292,14 @@ export function createRocketAgentHost(client: RocketRideClient, ws: Workspace, r
 		// step: the store's own listing, inside the build trees the view does not walk, for the file tools' .env check
 		listStored: (dir) => listStoredDir(ws, dir),
 		packApp: (folder) => packAppSource(client, folder, ws),
+		// step: the Deploy card's packer, which reads the active workspace's store: in this host's team only, before the pack and after it
+		packPipe: async (path) => {
+			const moved = new Error('the team changed while the pipeline was being packed');
+			if (!current()) throw moved;
+			const { pipeline, data } = await packPipe(client, path);
+			if (!current()) throw moved;
+			return { pipeline, data };
+		},
 		devSession: (appId) => {
 			if (!current()) return null;
 			const session = findDevSession(appId, ws.view);

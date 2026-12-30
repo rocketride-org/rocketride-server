@@ -50,6 +50,7 @@ export const DK = {
 	left: 'rr-sd-left',
 	action: 'rr-sd-action',
 	count: 'rr-sd-count',
+	due: 'rr-sd-due',
 	hit: 'rr-sd-hit',
 	tip: 'rr-sd-tip',
 } as const;
@@ -128,6 +129,7 @@ const CSS = [
 	`${RAIL} .${DK.planTop}{opacity:0;visibility:hidden;transition:opacity .05s .035s,visibility 0s .085s}`,
 	`${RAIL} .${DK.meter}{top:11px;left:50%;width:40px;height:6px;margin:8px 0 6px;transform:rotate(-90deg);transition:transform .26s ${TURN},top .2s ease,left .26s ${TURN},width .15s ease,height .15s ease,margin .15s ease}`,
 	`${RAIL} .${DK.count}{opacity:1;transform:none;transition:opacity .11s .1s,transform .16s .1s}`,
+	`.${DK.due}{position:absolute;top:2px;right:2px;width:12px;height:12px;border-radius:999px;background:var(--rr-text-primary);color:var(--rr-bg-default);font-size:9px;line-height:12px;font-weight:800;text-align:center}`,
 	`.${DK.hit}{position:absolute;z-index:4;left:0;right:0;bottom:0;top:calc(0px - var(--rr-sd-peek,0px));margin:0;padding:0;border:0;border-radius:10px;background:none;cursor:pointer}`,
 	`.${DK.hit}:hover~.${DK.plan}{border-color:var(--rr-text-secondary)}`,
 	`.${DK.tip}{display:flex;flex-direction:column;padding:8px 12px;border-radius:10px;background:var(--rr-text-primary);color:var(--rr-bg-default);font-size:12px;line-height:1.45;white-space:nowrap}`,

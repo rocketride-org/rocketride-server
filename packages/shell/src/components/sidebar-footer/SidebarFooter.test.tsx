@@ -58,13 +58,14 @@ test("the shell's footer adds a Settings button and keeps its extras collapsed; 
 });
 
 test('the collapsed plan card is a named button with a short count', () => {
-	const card = (tokens: number, collapsed: boolean): string => {
-		const state = { plan: { appId: 'p', status: '', plan: null, allowance: { tokens: 10000, periodStart: null, periodDays: 30 } }, tokens, isAdmin: true, added: null } as unknown as PlanFootCardProps['state'];
+	const card = (tokens: number, collapsed: boolean, status = ''): string => {
+		const state = { plan: { appId: 'p', status, plan: null, allowance: { tokens: 10000, periodStart: null, periodDays: 30 } }, tokens, isAdmin: true, added: null } as unknown as PlanFootCardProps['state'];
 		return renderToStaticMarkup(<PlanFootCard state={state} collapsed={collapsed} announcements={0} onExpand={() => {}} />);
 	};
 	assert.match(card(3599, true), /<button[^>]*aria-label="Free plan, 3,599 tokens left of 10,000\. Open the sidebar"/);
 	assert.match(card(3599, true), />3\.5K</);
 	assert.doesNotMatch(card(3599, false), /Open the sidebar/);
+	assert.match(card(3599, true, 'past_due'), /tokens left of 10,000\. Payment past due\. Open the sidebar"[\s\S]*>!</);
 });
 
 test('the deck shows the newest announcements not dismissed, newest first, a shared date in feed order', () => {

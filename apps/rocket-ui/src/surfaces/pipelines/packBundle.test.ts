@@ -47,6 +47,7 @@ async function pack(readme: Uint8Array, declared: boolean, others: string[] = []
 	} as unknown as RocketRideClient;
 	const packed = await packPipe(client, 'pipelines/docs/p.pipe');
 	assert.deepEqual(unzipSync(packed.data)['README.md'], readme, 'the README is packed as it is stored');
+	for (const name of others) if (packed.files.includes(name)) assert.deepEqual(unzipSync(packed.data)[name], new Uint8Array([0xff, 0]), 'a binary file is packed intact');
 	return packed.files;
 }
 
@@ -71,4 +72,7 @@ test('the web editor packs what a README names, whatever its first bytes, and re
 			await assert.rejects(pack(new Uint8Array(bytes), declared), new Error('README.md is not UTF-8 text: save it as UTF-8 and deploy again'));
 		}
 	}
+	// a .env file the README names is never read, and neither is a file outside the pipe's folder
+	await assert.rejects(pack(utf8('[keys](.env)'), true, ['.env']), /^Error: \.env is a \.env file/);
+	await assert.rejects(pack(utf8('![a](../a.png)'), true, ['../a.png']), /outside the pipeline's directory/);
 });
