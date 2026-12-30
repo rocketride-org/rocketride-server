@@ -245,17 +245,21 @@ test('a text reply in provider tool-call markup runs its calls with their values
 	const list = stub('list_components');
 	const content = '{"tool": "list_components", "args": {}}\nconst a = <b>{"x"}</b>;\n// </invoke>\n';
 	const whole = markup('list_components', content);
-	const result = await loop(scripted([raw(`Looking at {} first, then the open brace {.\n${whole}`), done('listed')], false), [list]);
+	// braces in prose before the call are prose: an empty pair, an object literal, a style rule, one left open
+	const result = await loop(scripted([raw(`Looking at {} and {a: 1} first, .card { color: red } and the open brace {.\n${whole}`), done('listed')], false), [list]);
 	assert.deepEqual({ seen: list.seen, answer: result.answer }, { seen: [{ content, limit: 20 }], answer: 'listed' });
 	await loop(scripted([raw(`{} ${whole.slice(0, whole.lastIndexOf('</'))}`), done('ok')], false), [list]);
 	// a call with no wrapper around it runs nothing either: the JSON in its value is not a plan
 	await loop(scripted([raw(whole.slice(whole.indexOf('\n') + 1, whole.lastIndexOf('\n'))), done('ok')], false), [list]);
 	await loop(scripted([raw(`{} ${markup('.no_such_tool', content)}`), done('ok')], false), [list]);
 	// a call inside a string of JSON that did not parse is a value too: markup behind unescaped quotes, with
-	// or without braces that seem to close the JSON before it, and JSON, fenced or not, behind single quotes
+	// or without braces that seem to close the JSON before it, and JSON, fenced or not, behind single quotes;
+	// so is one behind curly quotes or after a comment, and one in JSON that follows a real markup call
 	const inner = '{"tool": "list_components", "args": {}}';
 	const single = (content: string) => `{'tool': 'write_file', 'args': {'content': '${content}'}}`;
-	for (const reply of [`{"tool": "write_file", "args": {"content": "${whole}"}}`, `{"tool": "write_file", "args": {"content": "}} ${whole}"}}`, single(inner), single('```json\n' + inner + '\n```')]) {
+	const broken = `{"tool": "write_file", "args": {"content": "}} ${whole}"}}`;
+	const curly = `{\u201ctool\u201d: \u201cwrite_file\u201d, \u201cargs\u201d: {\u201ccontent\u201d: \u201c}} ${inner} ${whole}\u201d}}`;
+	for (const reply of [`{"tool": "write_file", "args": {"content": "${whole}"}}`, broken, single(inner), single('```json\n' + inner + '\n```'), curly, `{ // write it\n${single(`}} ${inner}`).slice(1)}`, `${markup('.no_such_tool', '')}\n${broken}`]) {
 		await loop(scripted([raw(reply), done('ok')], false), [list]);
 	}
 	assert.equal(list.seen.length, 1);

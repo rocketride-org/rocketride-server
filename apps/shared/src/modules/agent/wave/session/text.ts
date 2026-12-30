@@ -171,9 +171,14 @@ interface TextReply {
 
 /**
  * Where a JSON value can open in a reply: an object, by its first key (quoted either way, or bare) or
- * by its close, with any arrays opened around it. Any other `{` is a brace in prose, matched alone.
+ * by its close, with any arrays opened around it. The quote may be curly, a backtick or escaped, a
+ * comment may stand before it, and zero-width characters count as space. Any other `{` is a brace in
+ * prose, matched alone.
  */
-const JSON_OPEN = /(?:\[\s*)*\{\s*(?:["'}]|[\w$]+\s*:)|\{/g;
+const JSON_OPEN = /(?:\[\s*)*\{[\s\u200b-\u200d\u2060]*(?:["'`\\/}\u2018-\u201f]|[\w$]+\s*:)|\{/g;
+
+/** What a string can open with, straight or curly: text with none of these holds no string. */
+const QUOTE = /["'`\u2018-\u201f]/;
 
 /** The keys that make a JSON object a reply: a call, a plan of calls, or a finish. */
 const REPLY_KEYS = ['tool', 'tool_calls', 'answer', 'done'];
@@ -184,8 +189,10 @@ const REPLY_KEYS = ['tool', 'tool_calls', 'answer', 'done'];
  * each value runs from its opening to the bracket that closes it, with strings and their escapes
  * passed over, so a fence, a call or markup inside a string is that string's text. The walk ends at
  * the first value that does not parse, closed or cut short: where it ends is unknown, so nothing
- * after its opening is top level. It ends at markup too: JSON after that is a parameter's value.
- * Braces in prose that close are passed over whole, unless markup opens inside them.
+ * after its opening is top level. One with no quote in it holds no string, so it ends where it
+ * closes and is prose: an object literal or a style rule. The walk ends at markup too: JSON after
+ * that is a parameter's value. Braces in prose that close are passed over whole; markup that opens
+ * inside them, or after one left open, is read only when no quote stands between the two.
  */
 function scanReply(text: string): { values: unknown[]; markup: boolean } {
 	const whole = tryParse(text);
@@ -208,9 +215,11 @@ function scanReply(text: string): { values: unknown[]; markup: boolean } {
 			else if ((ch === '}' || ch === ']') && --depth === 0) break;
 		}
 		const parsed = tryParse(text.slice(open, at + 1));
+		const json = brace?.[0] !== '{';
 		if (parsed.ok) values.push(parsed.value);
-		else if (brace?.[0] !== '{') return { values, markup: false };
-		from = parsed.ok || (at < text.length && call > at) ? at + 1 : open + 1;
+		else if (at >= text.length || call < at) return { values, markup: !json && call < text.length && !QUOTE.test(text.slice(open, call)) };
+		else if (json && QUOTE.test(text.slice(open, at))) return { values, markup: false };
+		from = at + 1;
 	}
 }
 
@@ -393,7 +402,11 @@ const MARKUP_PARAMETER = /<([^\s<>/"'=]{0,24})\s*parameter\s+name="([^"]+)"\s+st
 function markupReply(text: string): TextReply | undefined {
 	const toolCalls: ToolCall[] = [];
 	let whole = true;
-	const outside = text.replace(MARKUP_BLOCK, (_block, _marker, _tag, calls: string) => {
+	let end = -1;
+	const outside = text.replace(MARKUP_BLOCK, (block: string, _marker, _tag, calls: string, at: number) => {
+		// a brace between two blocks may open JSON that holds the later one in a string
+		if (end >= 0 && text.slice(end, at).includes('{')) whole = false;
+		end = at + block.length;
 		const besideCalls = calls.replace(MARKUP_INVOKE, (_call, _mark, tool: string, body: string) => {
 			const args: [string, unknown][] = [];
 			const besideArgs = body.replace(MARKUP_PARAMETER, (_parameter, _own, key: string, isText: string, value: string) => {
