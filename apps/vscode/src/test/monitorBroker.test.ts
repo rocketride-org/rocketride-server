@@ -178,6 +178,27 @@ test('subscribes and unsubscribes of one key run in the order they were asked fo
 	assert.equal(client.refs.size, 0);
 });
 
+test('a type named twice in one call is one reference, given back by one unsubscribe', async () => {
+	const client = fakeClient();
+	const broker = new MonitorBroker(() => client, () => undefined);
+
+	await broker.add({ key: DASHBOARD, types: ['dashboard', 'dashboard'] });
+	assert.equal(client.refs.get('dashboard'), 1);
+	// A second realm, naming it twice as well, while the first holds it
+	await broker.add({ key: DASHBOARD, types: ['dashboard', 'dashboard'] });
+	assert.equal(client.refs.get('dashboard'), 1);
+
+	await broker.remove({ key: DASHBOARD, types: ['dashboard', 'dashboard'] });
+	assert.equal(client.refs.get('dashboard'), 1);
+	await broker.remove({ key: DASHBOARD, types: ['dashboard'] });
+
+	// Nobody holds the subscription, and neither registry keeps a reference
+	assert.equal(client.refs.size, 0);
+	client.calls.length = 0;
+	await broker.add({ key: DASHBOARD, types: ['dashboard'] });
+	assert.deepEqual(client.calls, ['add dashboard']);
+});
+
 test('a reconnect replays each key once with its merged types', async () => {
 	const client = fakeClient();
 	const errors: string[] = [];

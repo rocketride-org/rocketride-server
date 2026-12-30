@@ -47,6 +47,20 @@ export function monitorKeyString(key: MonitorKey): string {
 	return 'token' in key ? `t:${key.token}` : `p:${key.teamId ?? ''}:${key.projectId}:${key.source}:${key.pipeId ?? ''}:${key.runKind ?? ''}`;
 }
 
+/**
+ * A call's types, each once.
+ *
+ * One call is one reference per type, however often the caller names it: a
+ * type named twice was counted twice here and taken twice by the client, but
+ * given back once, which left the client holding a reference nobody owned.
+ *
+ * @param types - The types as the caller named them.
+ * @returns Each type once, in the order first named.
+ */
+function distinct(types: string[]): string[] {
+	return [...new Set(types)];
+}
+
 /** Cross-realm monitor references on one engine connection. */
 export class MonitorBroker {
 	/** References held: keyString -> type -> count. */
@@ -102,7 +116,7 @@ export class MonitorBroker {
 	 */
 	add({ key, types }: { key: MonitorKey; types: string[] }): Promise<void> {
 		const ks = monitorKeyString(key);
-		return this.inTurn(ks, () => this.addNow(ks, key, types));
+		return this.inTurn(ks, () => this.addNow(ks, key, distinct(types)));
 	}
 
 	private async addNow(ks: string, key: MonitorKey, types: string[]): Promise<void> {
@@ -152,7 +166,7 @@ export class MonitorBroker {
 	 */
 	remove({ key, types }: { key: MonitorKey; types: string[] }): Promise<void> {
 		const ks = monitorKeyString(key);
-		return this.inTurn(ks, () => this.removeNow(ks, key, types));
+		return this.inTurn(ks, () => this.removeNow(ks, key, distinct(types)));
 	}
 
 	private async removeNow(ks: string, key: MonitorKey, types: string[]): Promise<void> {
