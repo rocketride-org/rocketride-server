@@ -14,7 +14,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ITaskStatus } from 'shell';
 
-import { controlIdOf, foldPublishedRuns, isLive, servingLabel, servingStatuses, type PublishedBySource } from './servingRun';
+import { controlIdOf, foldPublishedRuns, foldSentRunEnds, isLive, NO_SENT_RUN_ENDS, servingLabel, servingStatuses, type ISentRunEnds, type PublishedBySource } from './servingRun';
 
 const PROJECT = 'docBrain';
 const PLAY = '=control/play';
@@ -28,6 +28,18 @@ function status(fields: Record<string, unknown>): ITaskStatus {
 /** The status update of the person's published `@me` run. */
 function publishedUpdate(extra: Record<string, unknown> = {}): unknown {
 	return { event: 'apaevt_status_update', body: status({ runKind: 'deploy', rung: 'me', version: 1, controlId: PUBLISHED, ...extra }) };
+}
+
+/** A task lifecycle body of a sent run of the project, as the server sends it. */
+function lifecycle(action: string, controlId: string, extra: Record<string, unknown> = {}): Record<string, unknown> {
+	return { action, projectId: PROJECT, project_id: PROJECT, source: 'chat_1', controlId, runKind: 'dev', ...extra };
+}
+
+/** The ended sent runs after a sequence of task bodies. */
+function endsAfter(...bodies: unknown[]): ISentRunEnds {
+	let ends = NO_SENT_RUN_ENDS;
+	for (const body of bodies) ends = foldSentRunEnds(ends, body, PROJECT) ?? ends;
+	return ends;
 }
 
 /** Fold a sequence of events from an empty state. */
@@ -91,12 +103,40 @@ test('a Play run the task channel says ended does not hide the published run, th
 	const published = foldAll(publishedUpdate());
 	const stalePlay = status({ runKind: 'dev', controlId: PLAY });
 
-	// The channel told the source, and the Play control is not among its running ones
-	assert.equal(controlIdOf(servingStatuses({ chat_1: stalePlay }, published, new Map([['chat_1', []]])).chat_1), PUBLISHED);
+	// The channel said the Play control ended
+	const ended = endsAfter(lifecycle('begin', PLAY), lifecycle('end', PLAY));
+	assert.equal(controlIdOf(servingStatuses({ chat_1: stalePlay }, published, ended).chat_1), PUBLISHED);
 	// Still running by the channel: the Play run is the one drawn
-	assert.equal(controlIdOf(servingStatuses({ chat_1: stalePlay }, published, new Map([['chat_1', [PLAY]]])).chat_1), PLAY);
-	// A source the channel has told nothing of is as live as its status says
-	assert.equal(controlIdOf(servingStatuses({ chat_1: stalePlay }, published, new Map()).chat_1), PLAY);
+	assert.equal(controlIdOf(servingStatuses({ chat_1: stalePlay }, published, endsAfter(lifecycle('begin', PLAY))).chat_1), PLAY);
+	// A channel that has told nothing leaves it as live as its status says
+	assert.equal(controlIdOf(servingStatuses({ chat_1: stalePlay }, published, NO_SENT_RUN_ENDS).chat_1), PLAY);
+	// A snapshot that no longer lists a control it knew running says it ended, too
+	const dropped = endsAfter(lifecycle('begin', PLAY), { action: 'running', tasks: [] });
+	assert.equal(controlIdOf(servingStatuses({ chat_1: stalePlay }, published, dropped).chat_1), PUBLISHED);
+});
+
+test('a new Play run serves its source from its first status, before the task channel says it began', () => {
+	// An earlier Play run ended; the published version is live; the person presses Run again. The new
+	// control's STARTING status reaches the canvas before its begin does
+	const NEXT = '=control/play-2';
+	const published = foldAll(publishedUpdate());
+	const afterTheFirst = endsAfter(lifecycle('begin', PLAY), lifecycle('end', PLAY));
+	const starting = status({ runKind: 'dev', controlId: NEXT, state: 1 });
+
+	// The node draws the new Play run, so its Stop names that run and never the published one
+	assert.equal(controlIdOf(servingStatuses({ chat_1: starting }, published, afterTheFirst).chat_1), NEXT);
+	// And goes on drawing it once the begin arrives, and after a snapshot that lists it
+	assert.equal(controlIdOf(servingStatuses({ chat_1: starting }, published, endsAfter(lifecycle('begin', PLAY), lifecycle('end', PLAY), lifecycle('begin', NEXT))).chat_1), NEXT);
+	const listed = endsAfter(lifecycle('begin', PLAY), lifecycle('end', PLAY), { action: 'running', tasks: [{ projectId: PROJECT, runKind: 'dev', source: 'chat_1', controlId: NEXT }] });
+	assert.equal(controlIdOf(servingStatuses({ chat_1: starting }, published, listed).chat_1), NEXT);
+});
+
+test("the ended sent runs are this project's sent runs only, and a control that begins again is not ended", () => {
+	assert.equal(foldSentRunEnds(NO_SENT_RUN_ENDS, lifecycle('end', PUBLISHED, { runKind: 'deploy' }), PROJECT), null);
+	assert.equal(foldSentRunEnds(NO_SENT_RUN_ENDS, lifecycle('end', PLAY, { projectId: 'other', project_id: 'other' }), PROJECT), null);
+	assert.equal(foldSentRunEnds(NO_SENT_RUN_ENDS, { action: 'end', projectId: PROJECT, runKind: 'dev' }, PROJECT), null);
+	// A restart in place goes on under its control id
+	assert.deepEqual([...endsAfter(lifecycle('begin', PLAY), lifecycle('end', PLAY), lifecycle('restart', PLAY)).ended], []);
 });
 
 test('the node names what is running', () => {

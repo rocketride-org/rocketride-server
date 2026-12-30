@@ -41,8 +41,8 @@ import { changesDeploymentRecord, parseServerEvent, isDevLiveEvent, isTeamLiveEv
 import { foldRunningControls } from './runningControls';
 import type { RunningBySource } from './runningControls';
 import { heldMonitors } from './heldMonitors';
-import { foldPublishedRuns } from './servingRun';
-import type { PublishedBySource } from './servingRun';
+import { foldPublishedRuns, foldSentRunEnds, NO_SENT_RUN_ENDS } from './servingRun';
+import type { ISentRunEnds, PublishedBySource } from './servingRun';
 import { registerServiceIcons } from './panels/design/canvas';
 import { foldProjectDeployRuns } from './sidebar/taskFold';
 import type { TaskLifecycleEvent } from './sidebar/taskFold';
@@ -272,12 +272,17 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 	// the source (servingRun.ts). Never the dev status map's: that one is the
 	// sent run's alone
 	const [publishedRuns, setPublishedRuns] = useState<PublishedBySource>(() => new Map());
+	// The sent runs the task channel said ended: one that shares its engine
+	// ends with no last status, and its stale live status must not hide the
+	// published run on the canvas
+	const [sentRunEnds, setSentRunEnds] = useState<ISentRunEnds>(NO_SENT_RUN_ENDS);
 
 	const projectIdRef = useRef(projectId);
 	useEffect(() => {
 		projectIdRef.current = projectId;
 		// Another project's runs say nothing of this one's sources
 		setRunningBySource(new Map());
+		setSentRunEnds(NO_SENT_RUN_ENDS);
 		setPublishedRuns(new Map());
 	}, [projectId]);
 
@@ -296,7 +301,10 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 				// Only a NEW connection starts the running state over: a status
 				// notice on the same connection (a credential refresh, an auth
 				// phase) keeps the last answer the server gave on it
-				if (!wasConnected) setRunningBySource(new Map());
+				if (!wasConnected) {
+					setRunningBySource(new Map());
+					setSentRunEnds(NO_SENT_RUN_ENDS);
+				}
 			}
 			wasConnected = connected;
 			setIsConnected(connected);
@@ -469,6 +477,7 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 			// project, the server's unstamped ones included (R222)
 			if (raw?.event === 'apaevt_task' && raw.body) {
 				setRunningBySource((prev) => foldRunningControls(prev, raw.body, pid) ?? prev);
+				setSentRunEnds((prev) => foldSentRunEnds(prev, raw.body, pid) ?? prev);
 			}
 
 			// Where-live running badges: fold every deploy-run lifecycle event
@@ -843,6 +852,7 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 				liveLogEvents={liveLogEvents}
 				runningBySource={runningBySource}
 				publishedRuns={publishedRuns}
+				sentRunEnds={sentRunEnds}
 				onStopRun={handleStopRun}
 				onContentChanged={host.onContentChanged}
 				onValidate={handleValidate}

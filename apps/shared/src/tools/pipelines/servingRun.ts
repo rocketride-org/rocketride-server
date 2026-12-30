@@ -116,23 +116,84 @@ export function foldPublishedRuns(published: PublishedBySource, event: unknown, 
 }
 
 /**
+ * The sent runs of the project the task channel said ended, by control id.
+ *
+ * A sent run that shares its engine ends with a task `end` and no last
+ * status, so its status goes on saying live: the task channel is what knows
+ * it is over. Only a control the channel said ended is over. One it has not
+ * yet said began is not: a new run's STARTING status reaches the canvas
+ * before its `begin` does, and that run serves its source from then on.
+ */
+export interface ISentRunEnds {
+	/** The controls the channel said run, and has not said ended. */
+	readonly running: ReadonlySet<string>;
+	/** The controls the channel said ended, by an `end` or by a snapshot that no longer lists one it knew running. */
+	readonly ended: ReadonlySet<string>;
+}
+
+/** Nothing told yet. */
+export const NO_SENT_RUN_ENDS: ISentRunEnds = { running: new Set(), ended: new Set() };
+
+/**
+ * Fold one `apaevt_task` body into the project's ended sent runs.
+ *
+ * - `begin` / `restart`: the control runs (a restart in place goes on).
+ * - `end`: the control ended.
+ * - `running` (a snapshot): the listed controls run; one known running that
+ *   it no longer lists ended.
+ *
+ * A publication's run, another project's run and a body that names no
+ * control change nothing.
+ *
+ * @param ends - The current state.
+ * @param body - The `apaevt_task` body.
+ * @param projectId - The project the host shows.
+ * @returns The next state, or null when the body changes nothing.
+ */
+export function foldSentRunEnds(ends: ISentRunEnds, body: unknown, projectId: string): ISentRunEnds | null {
+	const fields = (body ?? {}) as IRunFields & { projectId?: unknown };
+	const ofProject = (row: IRunFields & { projectId?: unknown }): string | null => (row.runKind !== 'deploy' && (row.projectId ?? row.project_id) === projectId ? controlIdOf(row) : null);
+
+	// Step 1: the snapshot is the whole answer
+	if (fields.action === 'running') {
+		const listed = new Set<string>();
+		for (const row of Array.isArray(fields.tasks) ? fields.tasks : []) {
+			const controlId = ofProject(row as IRunFields);
+			if (controlId) listed.add(controlId);
+		}
+		const ended = new Set([...ends.ended].filter((controlId) => !listed.has(controlId)));
+		for (const controlId of ends.running) if (!listed.has(controlId)) ended.add(controlId);
+		return { running: listed, ended };
+	}
+
+	// Step 2: one control began or ended
+	if (fields.action !== 'begin' && fields.action !== 'restart' && fields.action !== 'end') return null;
+	const controlId = ofProject(fields);
+	if (!controlId) return null;
+	const running = new Set(ends.running);
+	const ended = new Set(ends.ended);
+	if (fields.action === 'end') {
+		running.delete(controlId);
+		ended.add(controlId);
+	} else {
+		running.add(controlId);
+		ended.delete(controlId);
+	}
+	return { running, ended };
+}
+
+/**
  * Whether a source's sent run is live: its status says so, and the task
  * channel has not said its control ended.
  *
- * A sent run that shares its engine ends with a task `end` and no last
- * status, so its status goes on saying live. The lifecycle channel is what
- * knows: once it has told the source anything, a status whose control is not
- * among the source's running ones is an ended run's.
- *
  * @param status - The sent run's status.
- * @param runningControls - The source's running dev controls as the task
- *   channel last told them; undefined before it told the source anything.
+ * @param ended - The sent runs the task channel said ended.
  * @returns True while the sent run serves the source.
  */
-function isSentRunLive(status: ITaskStatus | undefined, runningControls: readonly string[] | undefined): boolean {
+function isSentRunLive(status: ITaskStatus | undefined, ended: ReadonlySet<string>): boolean {
 	if (!isLive(status)) return false;
 	const controlId = controlIdOf(status);
-	return runningControls === undefined || controlId === null || runningControls.includes(controlId);
+	return controlId === null || !ended.has(controlId);
 }
 
 /**
@@ -141,14 +202,14 @@ function isSentRunLive(status: ITaskStatus | undefined, runningControls: readonl
  *
  * @param dev - The sent runs' statuses, by source.
  * @param published - The published `@me` runs, by source.
- * @param running - Each source's running dev controls, from the task channel
- *   (runningControls.ts); absent, a sent run is as live as its status says.
+ * @param ends - The sent runs the task channel said ended
+ *   ({@link foldSentRunEnds}); absent, a sent run is as live as its status says.
  * @returns The statuses to draw, by source.
  */
-export function servingStatuses(dev: Readonly<Record<string, ITaskStatus>>, published: PublishedBySource, running?: ReadonlyMap<string, readonly string[]>): Record<string, ITaskStatus> {
+export function servingStatuses(dev: Readonly<Record<string, ITaskStatus>>, published: PublishedBySource, ends: ISentRunEnds = NO_SENT_RUN_ENDS): Record<string, ITaskStatus> {
 	const serving = new Map(Object.entries(dev));
 	for (const [source, status] of published) {
-		if (isLive(status) && !isSentRunLive(serving.get(source), running?.get(source))) serving.set(source, status);
+		if (isLive(status) && !isSentRunLive(serving.get(source), ends.ended)) serving.set(source, status);
 	}
 	return Object.fromEntries(serving);
 }

@@ -50,7 +50,7 @@ import type { TaskEventMessage, TaskEventSession, TaskTimeline } from './panels/
 import { isSourceRunning } from './runningControls';
 import type { RunningBySource } from './runningControls';
 import { servingStatuses } from './servingRun';
-import type { PublishedBySource } from './servingRun';
+import type { ISentRunEnds, PublishedBySource } from './servingRun';
 import { createLiveEventStore, type LiveEventStore } from './panels/development/hooks/liveEventSession';
 import type { ProjectViewMode, ViewState, TaskStatus } from './types';
 import { DeployTab } from './panels/deploy';
@@ -186,6 +186,8 @@ export interface IProjectViewProps {
 	 * canvas draws it while it serves the source and no Play run is live.
 	 */
 	publishedRuns?: PublishedBySource;
+	/** The sent runs the task channel said ended (servingRun.ts): a stale live status of one does not hide the published run. */
+	sentRunEnds?: ISentRunEnds;
 	/**
 	 * Stops one run by its control id, the run a canvas node draws; rejects
 	 * when the server refuses. Absent, a node's Stop is the host's
@@ -314,7 +316,7 @@ function migrateViewMode(mode: string | undefined): ProjectViewMode {
 /** The prefs key behind the Cloud prompt's "Don't show again". */
 const CLOUD_CANVAS_PROMPT_DISMISSED_KEY = 'cloudCanvasPromptDismissed';
 
-const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, servicesJson, canvasGate = null, isConnected, cloudConnectionConfigured, statusMap, serverHost = '', onCreateEndpointKey, onOpenTool, assetsHost, isDirty = false, isNew = false, initialViewState, prefs, onContentChanged, onValidate, getNodeSchema, developerId, onPipelineAction, onViewStateChange, onOpenLink, onOpenCloudSetup, oauth2RootUrl = OAUTH_ROOT_URL, oauthReturnUrl, onOpenExternal, pendingOAuthTokens, clearPendingOAuthTokens, onSave, onRevert, onExport, isReadonly = false, liveLogEvents = [], runningBySource, publishedRuns, onStopRun, openEventStream, fetchTimeline, deploy, review }) => {
+const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, servicesJson, canvasGate = null, isConnected, cloudConnectionConfigured, statusMap, serverHost = '', onCreateEndpointKey, onOpenTool, assetsHost, isDirty = false, isNew = false, initialViewState, prefs, onContentChanged, onValidate, getNodeSchema, developerId, onPipelineAction, onViewStateChange, onOpenLink, onOpenCloudSetup, oauth2RootUrl = OAUTH_ROOT_URL, oauthReturnUrl, onOpenExternal, pendingOAuthTokens, clearPendingOAuthTokens, onSave, onRevert, onExport, isReadonly = false, liveLogEvents = [], runningBySource, publishedRuns, sentRunEnds, onStopRun, openEventStream, fetchTimeline, deploy, review }) => {
 	// --- Local view state (initialized from props, managed locally) -----------
 
 	const [viewState, setViewState] = useState<ViewState>(() => ({
@@ -534,7 +536,7 @@ const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, serv
 
 	// What each canvas node draws: its Play run, or the person's published
 	// @me run while that one serves the source
-	const canvasStatuses = useMemo(() => (publishedRuns ? servingStatuses(statusMap, publishedRuns, runningBySource) : statusMap), [statusMap, publishedRuns, runningBySource]);
+	const canvasStatuses = useMemo(() => (publishedRuns ? servingStatuses(statusMap, publishedRuns, sentRunEnds) : statusMap), [statusMap, publishedRuns, sentRunEnds]);
 
 	// --- Save ----------------------------------------------------------------
 
