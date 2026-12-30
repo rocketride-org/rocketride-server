@@ -25,17 +25,19 @@ When nothing matches, ``arguments`` becomes ``{}`` and
 ``structured_tool.py`` validates that empty dict, reporting every required field
 as missing with ``input_value={}``.
 
-Our contribution was typing every field as ``Any``. CrewAI renders the generated
+Our contribution was typing every field as ``Any``. CrewAI rendered the generated
 schema into the ReAct prompt as the ``Tool Arguments:`` block, and an ``Any``
 field carries no ``"type"`` at all — so the model was shown argument names with
 no types, while a second, differently-shaped copy of the schema was appended to
-the description. These tests pin the generated schema: real types, no duplicated
-schema text, and the exact empty-dict regression.
+the description. These tests pin the generated schema (real types and the exact
+empty-dict regression) and the ``Tool Arguments:`` block, which now holds the
+tool's own schema once.
 """
 
 from __future__ import annotations
 
 import importlib
+import json
 import sys
 import types
 from collections.abc import Iterator
@@ -49,7 +51,17 @@ _NODES_DIR = Path(__file__).resolve().parents[2] / 'src' / 'nodes'
 if str(_NODES_DIR) not in sys.path:
     sys.path.insert(0, str(_NODES_DIR))
 
-_STUB_MODULE_NAMES = ('rocketlib', 'crewai', 'crewai.tools', 'ai', 'ai.common', 'ai.common.agent', 'ai.common.utils')
+_STUB_MODULE_NAMES = (
+    'rocketlib',
+    'crewai',
+    'crewai.tools',
+    'crewai.tools.structured_tool',
+    'crewai.utilities.string_utils',
+    'ai',
+    'ai.common',
+    'ai.common.agent',
+    'ai.common.utils',
+)
 
 
 def _build_stubs() -> dict:
@@ -77,6 +89,10 @@ def _build_stubs() -> dict:
 
     mod_crewai_tools.BaseTool = BaseTool
     mod_crewai.tools = mod_crewai_tools
+    mod_structured_tool = types.ModuleType('crewai.tools.structured_tool')
+    mod_structured_tool.CrewStructuredTool = type('CrewStructuredTool', (PydanticBaseModel,), {})
+    mod_string_utils = types.ModuleType('crewai.utilities.string_utils')
+    mod_string_utils.sanitize_tool_name = lambda name: name.replace('.', '_')
 
     mod_ai = types.ModuleType('ai')
     mod_ai_common = types.ModuleType('ai.common')
@@ -98,6 +114,8 @@ def _build_stubs() -> dict:
         'rocketlib': mod_rocketlib,
         'crewai': mod_crewai,
         'crewai.tools': mod_crewai_tools,
+        'crewai.tools.structured_tool': mod_structured_tool,
+        'crewai.utilities.string_utils': mod_string_utils,
         'ai': mod_ai,
         'ai.common': mod_ai_common,
         'ai.common.agent': mod_agent,
@@ -337,6 +355,27 @@ class TestDescription:
         )[0]
         assert 'Tool input schema (JSON)' not in tool.description
         assert tool.description == 'Get a single deal by id.'
+
+    def test_the_prompt_block_holds_the_tools_own_schema(self):
+        schema = {
+            'type': 'object',
+            'required': ['guest'],
+            'properties': {'guest': {'$ref': '#/$defs/Guest'}, 'floor': {'type': 'integer'}},
+            '$defs': {'Guest': {'type': 'object', 'properties': {'room': {'enum': ['STD', 'DLX']}}}},
+        }
+        tool = _tools({'name': 'book.create', 'description': 'Book a room.', 'inputSchema': schema})[0]
+        name, arguments, description = tool.formatted_description.split('\n')
+        assert (name, description) == ('Tool Name: book_create', 'Tool Description: Book a room.')
+        assert json.loads(arguments.removeprefix('Tool Arguments: ')) == schema
+
+    @pytest.mark.parametrize('input_schema', [None, 'not a schema', {}])
+    def test_the_prompt_block_of_a_tool_without_a_schema(self, input_schema):
+        tool = _tools({'name': 'ping', 'description': 'Ping.', 'inputSchema': input_schema})[0]
+        assert tool.formatted_description == 'Tool Name: ping\nTool Arguments: {}\nTool Description: Ping.'
+
+    def test_a_schema_that_json_cannot_hold_does_not_fail_the_prompt(self):
+        tool = _tools({'name': 'ping', 'inputSchema': {'properties': {'a': {}}, 'required': {'a'}}})[0]
+        assert '"properties": {"a": {}}' in tool.formatted_description
 
     def test_missing_description_gets_a_fallback(self):
         tool = _tools({'name': 'thing', 'inputSchema': {}})[0]
