@@ -29,8 +29,11 @@
  */
 const { test } = require('node:test');
 const assert = require('node:assert');
+const fs = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
 
-const { pythonPortDrift, opensslPortDrift } = require('./tasks');
+const { pythonPortDrift, opensslPortDrift, checkOverlayPorts } = require('./tasks');
 
 test('the same version and port-version is no drift', () => {
 	const same = { version: '3.12.13', 'port-version': 1 };
@@ -81,3 +84,26 @@ test('a vcpkg checkout without the openssl port stops the build', () => {
 test('an engine with no openssl port of its own builds with any OpenSSL vcpkg has', () => {
 	assert.strictEqual(opensslPortDrift(null, { version: '3.5.11' }), null);
 });
+
+for (const [port, ours, stock] of [
+	['python3', '3.12.13', '3.12.14'],
+	['openssl', '3.5.10', '3.5.11'],
+]) {
+	test(`the build stops when the engine's ${port} port no longer fits the vcpkg checkout`, async (t) => {
+		const root = await fs.mkdtemp(path.join(os.tmpdir(), 'overlay-ports-'));
+		t.after(() => fs.rm(root, { recursive: true, force: true }));
+		const portsDir = async (name, version) => {
+			const dir = path.join(root, name);
+			await fs.mkdir(path.join(dir, port), { recursive: true });
+			await fs.writeFile(path.join(dir, port, 'vcpkg.json'), JSON.stringify({ version }));
+			return dir;
+		};
+		const stockDir = await portsDir('stock', stock);
+		await assert.rejects(checkOverlayPorts(await portsDir('engine', ours), stockDir), (error) => {
+			assert.ok(error.message.includes(`cmake/ports/${port}) is ${ours}`), error.message);
+			return true;
+		});
+		// An engine without that port has nothing to stop for
+		await checkOverlayPorts(path.join(root, 'none'), stockDir);
+	});
+}
