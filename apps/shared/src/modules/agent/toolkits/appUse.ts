@@ -380,9 +380,9 @@ export class AppUseToolkit extends AgentToolkit {
 		this.tries.set(app.folder, {
 			stamps,
 			calls: (going?.calls ?? 0) + 1,
-			trouble: use.problems.length > 0 || use.outcomes.some((outcome) => outcome.status === 'failed'),
+			// step: a read or a wait opens and fixes nothing, so what the action before it opened, and its failure, still count
+			trouble: use.problems.length > 0 || use.outcomes.some((outcome) => outcome.status === 'failed') || (!actsOnPage(actions) && going?.trouble === true),
 			waited: actions.at(-1)?.kind === 'wait_for',
-			// step: a read or a wait opens nothing, so what the action before it opened stays usable
 			before: going && !actsOnPage(actions) ? going.before : before,
 		});
 	}

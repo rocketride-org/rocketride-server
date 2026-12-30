@@ -74,7 +74,14 @@ export const StartModelMenu = forwardRef<HTMLButtonElement, StartModelMenuProps>
 	const rows = shortModels(setup, asked, modelAllowed);
 
 	return (
-		<span ref={slotRef} style={styles.slot}>
+		<span
+			ref={slotRef}
+			style={styles.slot}
+			// the rows go with the menu, so Escape gives the focus back to the chip; the menu's keys reach here through its portal
+			onKeyDown={(e) => {
+				if (e.key === 'Escape' && open) slotRef.current?.querySelector('button')?.focus();
+			}}
+		>
 			<ConnectChip
 				ref={ref}
 				text={text}

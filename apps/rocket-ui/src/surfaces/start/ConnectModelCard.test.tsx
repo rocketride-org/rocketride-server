@@ -258,10 +258,11 @@ test('the ideas under the prompt box stay while the person types', async () => {
 	try {
 		await act(() => root.render(<BuilderStart sessionId="s" disabled={false} onSend={() => undefined} model={MODEL} />));
 		await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
-		const hidden = (): number => elementsUnder(container).filter((e) => e.tagName === 'LI' && e.getAttribute('data-hidden') !== null).length;
-		assert.equal(hidden(), 0, 'the apps are read');
+		const shown = (): number => elementsUnder(container).filter((e) => e.tagName === 'LI' && e.getAttribute('data-hidden') === null).length;
+		const before = shown();
+		assert.ok(before > 0, 'the apps are read');
 		await act(() => propsOf(find(container, 'TEXTAREA')).onChange?.({ target: { value: 'My own app' } }));
-		assert.equal(hidden(), 0);
+		assert.equal(shown(), before);
 	} finally {
 		await act(() => root.unmount());
 		container.parentNode?.removeChild(container);

@@ -3333,12 +3333,13 @@ test('use_app enforces its limits with the fix in each refusal: at most 20 actio
 test('an app the agent changed this turn gets one use_app try per change: a repeat is answered without a card or the page, what the try opened and a try after a fix still run, and an app it did not change has no limit', async () => {
 	const button = (ref: 'e1' | 'e2' | 'e3'): OutlineLine => ({ depth: 0, role: 'button', name: ref, ref, states: [] });
 	let clicks = 0;
+	let failing = false;
 	const page = fakePage(async (actions) => {
 		if (actions.length) clicks += 1;
-		return { outcomes: actions.map(() => ({ status: 'done', changed: true, notes: [] })), outline: [button('e1'), ...(clicks ? [button('e2')] : []), ...(clicks > 6 ? [button('e3')] : [])], problems: [] };
+		return { outcomes: actions.map(() => (failing ? { status: 'failed', why: 'covered' } : { status: 'done', changed: true, notes: [] })), outline: [button('e1'), ...(clicks ? [button('e2')] : []), ...(clicks > 6 ? [button('e3')] : [])], problems: [] };
 	});
 	const ws = new MemoryWorkspace(DAYBOOK);
-	const asked = fakeAsk(Array.from({ length: 11 }, () => 'approve' as const));
+	const asked = fakeAsk(Array.from({ length: 13 }, () => 'approve' as const));
 	const approvals = new Approvals({ client: () => null, vfs: ws, ask: asked.ask, signal: new AbortController().signal });
 	let changed = true;
 	const toolkit = new AppUseToolkit(hostFor(ws, { openAppPage: opener(page).open }), { ended: new AbortController().signal, conversationId: 'conv-1', hide: (text) => text, changed: () => changed });
@@ -3377,6 +3378,14 @@ test('an app the agent changed this turn gets one use_app try per change: a repe
 	await use.execute({ app: 'daybook-ui' });
 	await play('e3');
 	assert.equal(page.uses.length, 10, 'a read in between keeps what the try opened usable');
+
+	toolkit.userWrote();
+	failing = true;
+	await play('e1');
+	failing = false;
+	await use.execute({ app: 'daybook-ui' });
+	await play('e1');
+	assert.equal(page.uses.length, 13, 'a read after a failed action keeps its retry');
 });
 
 test('use_app asks before it acts on the page: past the boot card a read or a wait runs free, a click asks with the use_app card, a declined card never reaches the page, after a failed action the rest are not run, Always allow turns on the appUse grant, and Auto asks nothing', async () => {
