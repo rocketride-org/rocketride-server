@@ -385,7 +385,7 @@ jobs:
 
       # The engine just compiled, packed as its bundle (the engine, the C++ node
       # libraries and the runtime the engine starts with), then tested with
-      # every suite of what the bundle holds: aptest, engtest and nodetest (C++),
+      # every suite of what the bundle holds: core_tests, infra_tests and engine_tests (C++),
       # the engine's jars and the parse node's jar (Java). A build that
       # downloads this engine runs none of them again. The three C++ test
       # programs compile here, in one build. A bundle that passes is uploaded for the engine-cache

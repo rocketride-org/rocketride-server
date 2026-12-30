@@ -187,7 +187,7 @@ function makeRunPytestAction(options = {}, suiteName = 'quick') {
 
 			// The suite runs from dist/server, the engine's own environment. What this task
 			// builds is there, so a test missing it fails instead of skipping (RR_TEST_STRICT,
-			// tests/ai/credentials/prerequisite.py; R357). The nodetest is not built here (an
+			// tests/ai/credentials/prerequisite.py; R357). The engine_tests is not built here (an
 			// engine that was downloaded cannot build it): a test needing it skips when none
 			// is staged, and fails only when the one staged predates its case
 			const execOpts = { task, cwd: SERVER_DIR, env: { ...process.env, RR_TEST_STRICT: '1' } };

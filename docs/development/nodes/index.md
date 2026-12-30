@@ -186,7 +186,7 @@ standalone catalog nodes.
    - **`<path>.IInstance` is required.** `IPythonInstanceBase` imports
      `nodes.my_node.IInstance` and reads the `IInstance` class from it; a package
      without `IInstance.py` fails to load
-     (`packages/server/engine-lib/engLib/store/python/python-instance.cpp`).
+     (`packages/server/infra/src/store/python/python-instance.cpp`).
    - **`<path>.IGlobal` is optional.** When the pipeline runs, `IPythonGlobalBase`
      imports `nodes.my_node.IGlobal` if the file exists; an `IGlobal.py` that
      does not define `IGlobal` is an error. Without the file the engine uses

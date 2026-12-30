@@ -160,8 +160,8 @@ whether the engine was compiled or downloaded.
 `engine:build` decides by one **signature**, a hash over what the C++ build is
 made from and nothing else:
 
-- `packages/server/engine`, `engine-core`, `engine-lib`, `engine-mod` and
-  `cmake`, their `test` trees included (a cached engine is taken as tested, so
+- `packages/server/engine`, `core`, `infra`, `3rdparty` and
+  `cmake`, their `tests` trees included (a cached engine is taken as tested, so
   an edit to a test alone has to be another signature); `CMakeLists.txt` and
   `vcpkg.json`
 - the vcpkg version, `packages/java`, and the Java release the root
@@ -187,10 +187,10 @@ engines only).
 
 `engine:test` packs the bundle first, from the list of files the compile steps
 registered, so nothing a build adds to `dist/server` afterwards is in it. It
-then stages what the test binaries need around the engine (`engtest` and
-`nodetest` build pipelines, which import rocketlib, the ai modules and the nodes:
+then stages what the test binaries need around the engine (`infra_tests` and
+`engine_tests` build pipelines, which import rocketlib, the ai modules and the nodes:
 the `server:build` steps), compiles the three in one build and runs the engine's
-five suites: `aptest`, `engtest` and `nodetest` (C++), then the Java tests of the
+five suites: `core_tests`, `infra_tests` and `engine_tests` (C++), then the Java tests of the
 engine's jars (`engine:run-javatest`) and of the parse node's jar
 (`engine:run-parsetest`). `server:test` runs them through `engine:test` and runs
 none of them itself. A bundle that passes is
@@ -256,7 +256,7 @@ of `ci.yml` publishes them. `engine:publish` does the same from a machine with
 ### C++ build type: `--cmake-config`
 
 `--cmake-config=<type>` sets the CMake build type (`CMAKE_BUILD_TYPE`) of the
-engine, its test programs (`aptest`, `engtest`, `nodetest`) and the C++ nodes.
+engine, its test programs (`core_tests`, `infra_tests`, `engine_tests`) and the C++ nodes.
 
 | Value | What it builds |
 | ----- | -------------- |

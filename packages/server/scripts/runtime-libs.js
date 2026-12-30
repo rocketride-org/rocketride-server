@@ -165,7 +165,7 @@ function embeddedPythonProblems(dynamicOut, relocOut) {
 		const names = [...slots].sort();
 		problems.push(
 			`${names.length} PLT slot(s) for Python functions, such as ${names.slice(0, 3).join(', ')}: ` +
-				'libengine.so was linked without -Bsymbolic-functions (the link options of its target, engineMod)'
+				'libengine.so was linked without -Bsymbolic-functions (the link options of its target, engine_abi)'
 		);
 	}
 	return problems;

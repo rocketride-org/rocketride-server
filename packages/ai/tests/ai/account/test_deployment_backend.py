@@ -526,7 +526,7 @@ class TestPublish:
         assert await backend.versions('org-1', 'acme.proj-1') == []
 
 
-#: The engine's limit on nested lane calls: CONST_MAX_BIND_DEPTH in engine-lib/engLib/store/filters/pipe/pipe.hpp
+#: The engine's limit on nested lane calls: CONST_MAX_BIND_DEPTH in infra/src/store/filters/pipe/pipe.hpp
 MAX_BIND_DEPTH = 64
 
 

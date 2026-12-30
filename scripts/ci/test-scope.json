@@ -94,7 +94,7 @@
 		{
 			"name": "engine-tests",
 			"suites": ["server:test"],
-			"paths": ["packages/server/engine-core/test/**", "packages/server/engine-lib/test/**", "packages/server/engine-mod/test/**"]
+			"paths": ["packages/server/core/tests/**", "packages/server/infra/tests/**", "packages/server/engine/tests/**"]
 		},
 		{
 			"name": "engine",

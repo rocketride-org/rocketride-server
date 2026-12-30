@@ -24,16 +24,16 @@
 //-----------------------------------------------------------------------------
 //
 //	Compiled into every C++ node module by rocketride_add_node, never
-//	into the engine: it lives here, outside the trees engLib and apLib glob
+//	into the engine: it lives here, outside the trees infra and core glob
 //	their sources from. It exports the layout stamp of the engine headers the
 //	module was built against, which the loader compares with its own
 //	(Factory::loadNode) before the module's initializeNode runs.
 //
 //-----------------------------------------------------------------------------
-#include <node_api.h>
+#include <rocketride/node_api.h>
 
-#include <engLib/eng.h>
-#include <engLib/store/headers/abi.hpp>
+#include <infra.h>
+#include <store/headers/abi.hpp>
 
 //-------------------------------------------------------------------------
 /// @details

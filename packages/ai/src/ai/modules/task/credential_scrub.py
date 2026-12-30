@@ -319,8 +319,8 @@ def _lower_case_hex(encode: Callable[[str], str]) -> Callable[[str], str]:
 
 
 #: The characters the engine replaces in the text of a warning, an error and every other line its monitor writes:
-#: ``string::isVerticalSpace`` over 8-bit text (packages/server/engine-core/apLib/string/api.h), which
-#: ``stripVerticalWhitespace`` (packages/server/engine-lib/engLib/monitor/App.hpp) turns into one space each
+#: ``string::isVerticalSpace`` over 8-bit text (packages/server/core/src/string/api.h), which
+#: ``stripVerticalWhitespace`` (packages/server/infra/src/monitor/App.hpp) turns into one space each
 _ENGINE_LINE_BREAKS = '\f\n\r\v'
 _ENGINE_SPACED = str.maketrans(dict.fromkeys(_ENGINE_LINE_BREAKS, ' '))
 
@@ -1325,7 +1325,7 @@ MIN_TAIL = 4
 
 #: How many bytes of UTF-8 the engine keeps of a text or table lane's payload in a trace at the FULL level. It cuts
 #: there and flags nothing: this mirrors the literal ``2000`` of ``substr(0, 2000)`` in ``Binder::writeText`` and
-#: ``Binder::writeTable`` (packages/server/engine-lib/engLib/store/core/binder.cpp), a count of bytes of 8-bit text
+#: ``Binder::writeTable`` (packages/server/infra/src/store/core/binder.cpp), a count of bytes of 8-bit text
 ENGINE_TRACE_TEXT_BYTES = 2000
 
 #: The members of a trace's ``data`` the engine cuts at :data:`ENGINE_TRACE_TEXT_BYTES`: the lane's own name

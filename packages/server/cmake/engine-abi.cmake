@@ -23,9 +23,9 @@
 
 #
 # The content hash of the engine headers a C++ node module compiles against.
-# The engine (engLib) and every node module (rocketride_add_node) call
+# The engine (infra) and every node module (rocketride_add_node) call
 # rocketride_engine_abi on their target, so both hash the same header set from
-# the same tree: every *.h, *.hpp and *.ipp of engLib and apLib, and apLib's
+# the same tree: every *.h, *.hpp and *.ipp of infra and core, and core's
 # public include directory, in sorted order, line endings normalised (a CRLF
 # checkout and an LF one hash alike). The hash lands in a generated header,
 # rocketride_engine_abi.h, which engine::store::abiStamp() folds in: any header
@@ -51,18 +51,18 @@ function(rocketride_engine_abi targetName)
     # Step 1: the header set, the same on both sides
     file(GLOB_RECURSE headers CONFIGURE_DEPENDS
         RELATIVE "${ROCKETRIDE_ENGINE_ABI_ROOT}"
-        "${ROCKETRIDE_ENGINE_ABI_ROOT}/engine-lib/engLib/*.h"
-        "${ROCKETRIDE_ENGINE_ABI_ROOT}/engine-lib/engLib/*.hpp"
-        "${ROCKETRIDE_ENGINE_ABI_ROOT}/engine-lib/engLib/*.ipp"
-        "${ROCKETRIDE_ENGINE_ABI_ROOT}/engine-core/apLib/*.h"
-        "${ROCKETRIDE_ENGINE_ABI_ROOT}/engine-core/apLib/*.hpp"
-        "${ROCKETRIDE_ENGINE_ABI_ROOT}/engine-core/apLib/*.ipp"
-        "${ROCKETRIDE_ENGINE_ABI_ROOT}/engine-core/include/*.h")
+        "${ROCKETRIDE_ENGINE_ABI_ROOT}/infra/src/*.h"
+        "${ROCKETRIDE_ENGINE_ABI_ROOT}/infra/src/*.hpp"
+        "${ROCKETRIDE_ENGINE_ABI_ROOT}/infra/src/*.ipp"
+        "${ROCKETRIDE_ENGINE_ABI_ROOT}/core/src/*.h"
+        "${ROCKETRIDE_ENGINE_ABI_ROOT}/core/src/*.hpp"
+        "${ROCKETRIDE_ENGINE_ABI_ROOT}/core/src/*.ipp"
+        "${ROCKETRIDE_ENGINE_ABI_ROOT}/core/include/*.h")
     # Not the generated, gitignored version.h: build metadata (the build's
     # stamp and commit), no layout, and present only where the engine was
     # configured. Hashed, it made every engine build's stamp its own and a
     # node built beside a downloaded engine hash a header set without it
-    list(REMOVE_ITEM headers "engine-core/apLib/application/version.h")
+    list(REMOVE_ITEM headers "core/src/application/version.h")
     list(SORT headers)
 
     # Step 2: each file's hash, under its path, then the hash of them all
@@ -92,7 +92,7 @@ function(rocketride_engine_abi targetName)
         file(WRITE "${outFile}" "${text}")
     endif()
 
-    # PUBLIC on engLib (ARGV1), so engineMod, which reuses its precompiled
+    # PUBLIC on infra (ARGV1), so engine_abi, which reuses its precompiled
     # header, sees the same include path
     set(scope PRIVATE)
     if(ARGC GREATER 1)

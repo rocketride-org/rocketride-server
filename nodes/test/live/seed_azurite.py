@@ -25,7 +25,7 @@
 """
 Put the live azure cases' store in a known state, with the standard library alone.
 
-The C++ cases drive the NODE and nothing else: nodetest links the engine and
+The C++ cases drive the NODE and nothing else: engine_tests links the engine and
 the node modules, not the Azure SDK, so the store cannot be seeded from
 inside the test binary - and should not be, because a test that sets up
 through the same SDK it is testing proves less.

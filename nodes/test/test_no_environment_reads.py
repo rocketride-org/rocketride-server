@@ -64,7 +64,7 @@ EXEMPT: Dict[Tuple[str, str], str] = {
     # A test instrument, not a node a pipe uses: it lists the NAMES (never the values) of the engine
     # process's environment, so the rung tests can check what the server leaves there
     ('test_doors/IInstance.py', 'os.environ'): 'the doors probe lists the environment variable names a task can see',
-    # The RR_TEST_MS_* stand-in for the engine-mod tests; T4 (named-pipes/298) moves the node to the
+    # The RR_TEST_MS_* stand-in for the engine_tests; T4 (named-pipes/298) moves the node to the
     # egress proxy and removes the seam with it
     ('msservices/src/msConnector/MsConnector.hpp', 'std::getenv(variable)'): 'the Graph stand-in seam, removed by T4',
 }

@@ -1,6 +1,6 @@
 # Live store runs
 
-The `azure-live` cases in `packages/server/engine-mod/test/tests/azure.cpp`'s
+The `azure-live` cases in `packages/server/engine/tests/tests/azure.cpp`'s
 companion `azure_live.cpp` drive the azure node against a **real** Azure Blob
 endpoint over TLS, with its credential answered over the engine's own door.
 They are opt-in: with `RR_LIVE_AZURITE` unset every case passes doing nothing,
@@ -49,7 +49,7 @@ cd dist/server
 RR_LIVE_AZURITE=https://127.0.0.1:11000/devstoreaccount1 \
 RR_LIVE_AZURITE_CA=<certs>/cert.pem \
 RR_LIVE_AZURITE_KEY="$KEY" \
-  ./nodetest.exe "azure-live*"
+  ./engine_tests.exe "azure-live*"
 ```
 
 The run leaves the store as it found it: the object the node writes is the
@@ -65,7 +65,7 @@ docker run -d --name rr_moto -p 127.0.0.1:11001:5000 motoserver/moto:5.1.4
 
 cd dist/server
 ./engine.exe -I ../../nodes/test/live/seed_moto.py http://127.0.0.1:11001
-RR_LIVE_OBJSTORE=http://127.0.0.1:11001 ./nodetest.exe "objstore-live*"
+RR_LIVE_OBJSTORE=http://127.0.0.1:11001 ./engine_tests.exe "objstore-live*"
 ```
 
 Two things a local store cannot show, said rather than faked:
@@ -78,7 +78,7 @@ Two things a local store cannot show, said rather than faked:
   node never applies a connection's CA. A TLS case here would assert
   the Windows certificate store rather than anything the node does. The trust
   bundle is proved by `azure-live`, which can be handed one, and by the
-  engine's own roots cases in `engtest`.
+  engine's own roots cases in `infra_tests`.
 
 The store's access log is worth reading after a run: it is where "nothing left
 for the bucket the node does not list" is observed rather than assumed

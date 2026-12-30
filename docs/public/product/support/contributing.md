@@ -87,7 +87,7 @@ step through are Python:
 
 | Part | Language | Where it lives |
 | --- | --- | --- |
-| Pipe execution, lanes, trace frames | C++ | `packages/server/engine-lib`, `packages/server/engine-core` |
+| Pipe execution, lanes, trace frames | C++ | `packages/server/infra`, `packages/server/core` |
 | The server: WebSocket and HTTP API, task supervision, run log, MCP | Python | `packages/ai/src/ai` (started as `./engine ./ai/eaas.py`) |
 | Nodes | Python, except a few | `nodes/src/nodes/<name>/` |
 | SDKs and CLI | Python, TypeScript | `packages/client-python`, `packages/client-typescript` |
@@ -118,7 +118,7 @@ version they are `azure`, `hash`, `indexer`, `msservices`, `objstore` and
 - **For the whole engine.** Start it with `--trace=<levels>`, a comma-separated
   list of level names, for example `--trace=debugOut`. The level names are the
   `Lvl` values in
-  [`Lvl.hpp`](https://github.com/rocketride-org/rocketride-server/blob/develop/packages/server/engine-core/apLib/log/Lvl.hpp).
+  [`Lvl.hpp`](https://github.com/rocketride-org/rocketride-server/blob/develop/packages/server/core/src/log/Lvl.hpp).
 - **For a node's own messages.** A Python node writes with `debug()` from
   `rocketlib`, and that output is at the `debugOut` level, so `--trace=debugOut`
   shows it.

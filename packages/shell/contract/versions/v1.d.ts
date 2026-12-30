@@ -21413,7 +21413,7 @@ export declare const NodeConfigForm: import("react").ForwardRefExoticComponent<I
 /**
  * The `.pipe` schema version stamped into validate payloads built from a
  * single configured component. Must match the server's IServices::VERSION
- * (engine-lib).
+ * (infra).
  */
 export declare const PIPELINE_SCHEMA_VERSION = 1;
 /**
