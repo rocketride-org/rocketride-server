@@ -22,8 +22,6 @@
 // SOFTWARE.
 // =============================================================================
 
-#pragma once
-
 namespace ap::application {
 
 // When using the mainstub, you declare your main entry as follows,

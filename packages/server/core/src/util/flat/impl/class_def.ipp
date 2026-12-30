@@ -7,7 +7,7 @@ using D = FLATNAME;
 using Key = FLATKEY;
 
 public:
-#include "container_traits.hpp"
+#include "container_traits.ipp"
 
 FLATNAME() = default;
 explicit FLATNAME(Compare const &comp) : comp(comp), container() {}
