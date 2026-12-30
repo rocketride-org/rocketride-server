@@ -629,6 +629,7 @@ def test_the_args_of_an_unclosed_tool_call_are_not_run_as_a_call(llm_answering):
     assert len(prompts) == 2
 
 
+@pytest.mark.full
 def test_unmatched_braces_before_the_sentinel_are_read_in_linear_time(dp):
     """Each `{` that opens no object is passed over at once, not walked to the end of the text."""
     raw = '{ ' * 10_000 + '\nFINAL>>> Bob'
