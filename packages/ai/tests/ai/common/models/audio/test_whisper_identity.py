@@ -164,6 +164,12 @@ def test_inference_auto_language_lets_whisper_detect_it():
     assert _run_inference(bundle_language='en', language='auto').captured['language'] is None
 
 
+@pytest.mark.parametrize('language', ['', '   '])
+def test_inference_empty_language_lets_whisper_detect_it(language):
+    """Empty text reaches the loader as written, and it detects the language like 'auto' does."""
+    assert _run_inference(bundle_language='en', language=language).captured['language'] is None
+
+
 def test_inference_language_ignores_case_and_spaces():
     """The field is free text: faster-whisper refuses 'Auto' and 'EN' as language codes."""
     assert _run_inference(language='Auto').captured['language'] is None
