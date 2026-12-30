@@ -37,11 +37,13 @@ What each part of this node has behind it today:
 
 | Connection | Required | Description |
 | --- | --- | --- |
-| `llm` | yes | LLM used for planning and final-answer synthesis. Connect more than one to add backups: the first is the primary, and a later one answers only when the one before it fails with a rate limit (429), a server error (5xx), a timeout or a lost connection. A bad key, a bad request, or tools or media the model does not take fail at once, with no backup tried. |
+| `llm` | yes | LLM used for planning and final-answer synthesis. Connect more than one to add backups: one is the primary (see below for which), and a later one answers only when the one before it fails with a rate limit (429), a server error (5xx), a timeout or a lost connection. A bad key, a bad request, or tools or media the model does not take fail at once, with no backup tried. |
 | `tool` | no | Tools the agent may call through the control plane. |
 | `memory` | yes | Keyed memory service used to store, retrieve, and clear tool results. |
 
 The node needs both an LLM and a memory connection to run. A `tool` connection is optional, but without one the agent has no connected external tools to call.
+
+With more than one `llm` connection, the order is not the order you made the connections in, or the order the nodes are listed in the `.pipe` file. The engine orders the model nodes by node type (the `provider` in the file, so `llm_anthropic` comes before `llm_openai`), and two of one type by component id, compared as text (`llm_openai_10` comes before `llm_openai_2`). The first in that order is the primary. This holds for model nodes connected to this agent alone: one that another part of the pipeline also uses, such as a second agent, can take a different place.
 
 ## Lanes
 

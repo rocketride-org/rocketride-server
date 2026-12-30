@@ -192,6 +192,33 @@ def test_other_error_text_does_not_fail_over(text):
     assert is_failover_error(ValueError(text)) is False
 
 
+@pytest.mark.parametrize(
+    'text',
+    [
+        "Error code: 400 - {'error': {'message': \"'timeout' is not a valid field\"}}",
+        'Error code: 401 - Incorrect API key provided. This is not a rate limit.',
+        'status_code=403: connection refused by the account policy',
+        'HTTP 422: the timeout field is out of range',
+        '401 Client Error: Unauthorized for url: rate limit headers missing',
+    ],
+)
+def test_a_permanent_status_written_in_the_message_beats_the_wording(text):
+    assert is_failover_error(ValueError(text)) is False
+
+
+@pytest.mark.parametrize(
+    'text',
+    [
+        'Error code: 408 - the request took too long',
+        "Error code: 429 - {'error': {'code': 400, 'message': 'slow down'}}",
+        'Error code: 503 - the upstream answered with a bad request',
+        '503 Server Error: no healthy upstream',
+    ],
+)
+def test_a_transient_status_written_in_the_message_fails_over(text):
+    assert is_failover_error(ValueError(text)) is True
+
+
 def test_a_wrapped_provider_error_is_found_through_its_cause():
     try:
         try:
@@ -319,6 +346,22 @@ def test_a_failure_every_model_would_get_is_not_sent_to_the_backup(failure, as_a
     else:
         with pytest.raises(Exception, match='at \\(llm_base.py:1\\)'):
             llm.invoke(_ask(as_answer))
+    assert engine.calls == ['llm_a']
+
+
+@pytest.mark.parametrize(
+    'text',
+    [
+        "Error code: 400 - 'timeout' is not a valid field",
+        'Error code: 401 - rate limit details are hidden until the key is valid',
+    ],
+    ids=['400 mentions timeout', '401 mentions rate limit'],
+)
+def test_a_text_only_permanent_status_is_not_sent_to_the_backup(text):
+    llm, engine = _llm({'llm_a': ValueError(text), 'llm_b': 'from b'})
+
+    with pytest.raises(Exception, match='Error code: 40'):
+        llm.invoke(_ask())
     assert engine.calls == ['llm_a']
 
 

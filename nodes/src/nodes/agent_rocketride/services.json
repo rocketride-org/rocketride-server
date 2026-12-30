@@ -14,7 +14,7 @@
 	"documentation": "https://docs.rocketride.ai/nodes/agent_rocketride",
 	"invoke": {
 		"llm": {
-			"description": "LLM used by the agent for planning and synthesis. Connect more than one to add backups: the first is the primary, and a later one answers only when the one before it fails with a rate limit, a server error, a timeout or a lost connection",
+			"description": "LLM used by the agent for planning and synthesis. Connect more than one to add backups, ordered by node type name and then component id, not by the order you connect them: the first is the primary, and a later one answers only when the one before it fails with a rate limit, a server error, a timeout or a lost connection",
 			"min": 1
 		},
 		"tool": {

@@ -20,10 +20,15 @@ from typing import Iterator, Optional
 #: The field of an ``IInvokeLLM.Ask`` that carries the question and its answer between host and node
 FAILOVER = 'failover'
 
+# An HTTP error status written in a message. It counts only next to words that say it is a
+# status ("error code: 401", "HTTP 503", "401 Client Error", "400 Bad Request"), so "500 tokens"
+# is not read as a 500.
+_STATUS_TEXT = re.compile(
+    r'(?:status(?:[_ ]code)?|http|error code|code)\W{0,3}([45]\d\d)(?!\d)'
+    r'|(?<![\d.])([45]\d\d) (?:client error|server error|bad request|unauthorized|forbidden|not found|unprocessable)'
+)
 # Text a provider error carries when the provider itself is the problem (it is down, busy or
-# unreachable) and a different provider could still answer. An HTTP status counts only next to
-# a word that says it is a status, so "500 tokens" in a message is not read as a 500.
-_STATUS_TEXT = re.compile(r'(?:status(?:[_ ]code)?|http|error code|code)\W{0,3}(429|5\d\d)(?!\d)')
+# unreachable) and a different provider could still answer.
 _PHRASES = (
     'rate limit',
     'rate_limit',
@@ -78,6 +83,11 @@ def _http_status(error: BaseException) -> Optional[int]:
     return None
 
 
+def _status_fails_over(status: int) -> bool:
+    """Say whether an HTTP error status is one another model could get around."""
+    return status in (408, 429) or status >= 500
+
+
 def is_failover_error(error: BaseException) -> bool:
     """Say whether a model call failed in a way another model could get around.
 
@@ -87,7 +97,8 @@ def is_failover_error(error: BaseException) -> bool:
     error that cannot be classified is not a failover error, which is stricter than the same-model
     retry (``ChatBase.is_retryable_error``).
 
-    A status or an exception type anywhere in the chain decides before any wording does.
+    A status or an exception type anywhere in the chain decides before any wording does, and a
+    status written in a message (a 401, say) decides before the other words in it.
 
     Args:
         error: What the model call raised.
@@ -100,15 +111,16 @@ def is_failover_error(error: BaseException) -> bool:
     for current in chain:
         status = _http_status(current)
         if status is not None:
-            return status in (408, 429) or status >= 500
+            return _status_fails_over(status)
         if isinstance(current, (TimeoutError, ConnectionError)):
             return True
         type_name = type(current).__name__.lower()
         if any(name in type_name for name in _TYPE_NAMES):
             return True
 
-    for current in chain:
-        text = str(current).lower()
-        if _STATUS_TEXT.search(text) or any(phrase in text for phrase in _PHRASES):
-            return True
-    return False
+    texts = [str(current).lower() for current in chain]
+    for text in texts:
+        written = _STATUS_TEXT.search(text)
+        if written:
+            return _status_fails_over(int(written.group(1) or written.group(2)))
+    return any(phrase in text for text in texts for phrase in _PHRASES)
