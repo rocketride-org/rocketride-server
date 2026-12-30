@@ -47,6 +47,9 @@ _PHRASES = (
     'remote end closed',
 )
 _TYPE_NAMES = ('timeout', 'connecterror', 'connectionerror', 'apiconnectionerror', 'remotedisconnected')
+# httpx and httpcore errors for a connection that broke mid-call. Matched as whole names: as parts,
+# they would also take in errors that are not about a connection (IncompleteReadError)
+_EXACT_TYPE_NAMES = frozenset({'RemoteProtocolError', 'ReadError', 'WriteError'})
 
 
 def _chain(error: BaseException) -> Iterator[BaseException]:
@@ -115,7 +118,7 @@ def is_failover_error(error: BaseException) -> bool:
         if isinstance(current, (TimeoutError, ConnectionError)):
             return True
         type_name = type(current).__name__.lower()
-        if any(name in type_name for name in _TYPE_NAMES):
+        if type(current).__name__ in _EXACT_TYPE_NAMES or any(name in type_name for name in _TYPE_NAMES):
             return True
 
     texts = [str(current).lower() for current in chain]

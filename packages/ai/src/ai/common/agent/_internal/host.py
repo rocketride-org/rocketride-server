@@ -85,7 +85,8 @@ class AgentHostServices:
 
             With backups connected, a call the model node marks as one another model could
             answer goes to the next node, whether the node raised it or answered it as the
-            Answer's ``error``. The run log names a backup that answered.
+            Answer's ``error``. Each move to a backup is a warning in the run log; which backup
+            answered is a debug line only.
 
             Args:
                 param: An IInvokeLLM operation (e.g. IInvokeLLM.Ask(question=q)).

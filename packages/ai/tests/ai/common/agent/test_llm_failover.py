@@ -15,6 +15,7 @@ a plain ``Exception`` with the message alone.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Tuple
@@ -219,6 +220,44 @@ def test_a_transient_status_written_in_the_message_fails_over(text):
     assert is_failover_error(ValueError(text)) is True
 
 
+# What httpx raises when a connection breaks in the middle of a call
+_BROKEN_MID_CALL = [httpx.RemoteProtocolError, httpx.ReadError, httpx.WriteError]
+
+
+@pytest.mark.parametrize('kind', _BROKEN_MID_CALL)
+def test_a_connection_broken_mid_call_fails_over(kind):
+    assert is_failover_error(kind('boom')) is True
+    try:
+        try:
+            raise kind('boom')
+        except kind:
+            raise ValueError('An error occurred with the API')
+    except ValueError as wrapped:
+        assert is_failover_error(wrapped) is True
+
+
+class OverWriteError(Exception):
+    """Not a connection error, though its name holds one that is."""
+
+
+@pytest.mark.parametrize('kind', [asyncio.IncompleteReadError, OverWriteError, httpx.LocalProtocolError])
+def test_a_name_that_only_resembles_a_broken_connection_does_not_fail_over(kind):
+    error = kind(b'', 1) if kind is asyncio.IncompleteReadError else kind('boom')
+
+    assert is_failover_error(error) is False
+
+
+@pytest.mark.parametrize('status', [400, 401])
+def test_a_refusal_raised_while_handling_a_broken_read_does_not_fail_over(status):
+    try:
+        try:
+            raise httpx.ReadError('boom')
+        except httpx.ReadError:
+            raise _StatusError(status)
+    except _StatusError as refusal:
+        assert is_failover_error(refusal) is False
+
+
 def test_a_wrapped_provider_error_is_found_through_its_cause():
     try:
         try:
@@ -375,6 +414,14 @@ def test_media_the_model_does_not_take_is_not_sent_to_the_backup():
 
     assert result.error.code == 'invalid_request'
     assert engine.calls == ['llm_a']
+
+
+@pytest.mark.parametrize('kind', _BROKEN_MID_CALL)
+def test_a_primary_whose_connection_breaks_is_answered_by_the_backup(kind):
+    llm, engine = _llm({'llm_a': kind('boom'), 'llm_b': 'from b'})
+
+    assert llm.invoke(_ask()).getText() == 'from b'
+    assert engine.calls == ['llm_a', 'llm_b']
 
 
 def test_backups_are_tried_in_order():
