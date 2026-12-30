@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::async {
+namespace rocketride::async {
 //-------------------------------------------------------------
 /// @details
 ///		The class provides functionality of Event object of
@@ -141,4 +141,4 @@ private:
 
     ::HANDLE m_handle = nullptr;
 };
-}  // namespace ap::async
+}  // namespace rocketride::async

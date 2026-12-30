@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::async {
+namespace rocketride::async {
 
 // A queue is a waitable stack where items may be pushed, while
 // waiters may be waiting on a pop
@@ -328,4 +328,4 @@ private:
     size_t m_max = {};
 };
 
-}  // namespace ap::async
+}  // namespace rocketride::async

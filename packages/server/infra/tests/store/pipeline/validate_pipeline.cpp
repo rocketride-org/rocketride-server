@@ -23,9 +23,11 @@
 
 #include "test.h"
 
-using namespace engine::store::pipeline;
+namespace rocketride::store {
 
-namespace validate_pipeline_test {
+using namespace rocketride::store::pipeline;
+
+namespace {
 
 // The errors validate reports, each as "<id>: <message>"
 std::vector<Text> reported(json::Value root);
@@ -33,9 +35,7 @@ std::vector<Text> reported(json::Value root);
 // A node of the caller's own, of class text, with the lanes given
 json::Value fixture(const char *name, json::Value lanes);
 
-}  // namespace validate_pipeline_test
-
-using namespace validate_pipeline_test;
+}  // namespace
 
 // The pipeline-wide checks against the services: a provider is a service, a
 // control entry sits on the node being called, and a wire's lane is one its
@@ -244,7 +244,7 @@ TEST_CASE("store::validatePipeline") {
     }
 }
 
-namespace validate_pipeline_test {
+namespace {
 
 std::vector<Text> reported(json::Value root) {
     auto result = validatePipelineOrComponent(_mv(root));
@@ -273,7 +273,7 @@ json::Value fixture(const char *name, json::Value lanes) {
     return def;
 }
 
-}  // namespace validate_pipeline_test
+}  // namespace
 
 //-----------------------------------------------------------------------------
 // A WRONG-TYPED FIELD IS A REFUSAL, NEVER A CRASH.
@@ -836,3 +836,5 @@ TEST_CASE("store::validatePipeline::invokesIValidator") {
         REQUIRE_FALSE((*bad)["errors"].empty());
     }
 }
+
+}  // namespace rocketride::store

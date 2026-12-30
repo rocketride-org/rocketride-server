@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::store::pythonBase {
+namespace rocketride::store::python_base {
 //-------------------------------------------------------------------------
 /// @details
 ///		Constructor - creates underlying python objects and binds them
@@ -140,7 +140,7 @@ IPythonInstanceBase::IPythonInstanceBase(const FactoryArgs &args) noexcept
 //-------------------------------------------------------------------------
 IPythonInstanceBase::~IPythonInstanceBase() {
     _block() {
-        engine::python::LockPython lock;
+        python::LockPython lock;
 
         m_pyInstance = {};
         m_pyInstanceClass = {};
@@ -270,7 +270,7 @@ Error IPythonInstanceBase::beginBinding() noexcept {
     // stays recorded (putPipe ends it), the node is simply not there, and
     // the control's global is not held
     if (ccode) {
-        engine::python::LockPython lock;
+        rocketride::python::LockPython lock;
 
         m_pyInstance = {};
         m_global.releaseSlot(m_slot);
@@ -329,7 +329,7 @@ Error IPythonInstanceBase::endBinding() noexcept {
     // The hold on the control's global ends with the binding, whatever
     // endInstance did: it touches the slot, so the idle clock starts now
     _block() {
-        engine::python::LockPython lock;
+        rocketride::python::LockPython lock;
 
         m_global.releaseSlot(m_slot);
     }
@@ -367,4 +367,4 @@ Error IPythonInstanceBase::endFilterInstance() noexcept {
 
     return checkCallParent(ccode) ? Parent::endFilterInstance() : ccode;
 }
-}  // namespace engine::store::pythonBase
+}  // namespace rocketride::store::python_base

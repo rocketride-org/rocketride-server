@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::async {
+namespace rocketride::async {
 //-------------------------------------------------------------
 /// @details
 ///		The class provides functionality similar to
@@ -167,4 +167,4 @@ private:
     bool m_set = false;
     bool m_manualReset;
 };
-}  // namespace ap::async
+}  // namespace rocketride::async

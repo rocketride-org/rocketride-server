@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::monitor {
+namespace rocketride::monitor {
 bool setShowExitCode(bool showCode) noexcept;
 bool getShowExitCode() noexcept;
 bool isStopCancel(const Error &ccode) noexcept;
@@ -284,4 +284,4 @@ private:
     //-------------------------------------------------------------
     time::PreciseStamp m_lastUpdate = time::now();
 };
-};  // namespace engine::monitor
+};  // namespace rocketride::monitor

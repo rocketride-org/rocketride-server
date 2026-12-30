@@ -28,7 +28,7 @@
 //-----------------------------------------------------------------------------
 #include "base.hpp"
 
-namespace engine::store::filter::baseObjectStore {
+namespace rocketride::store::filter::objstore::base {
 //---------------------------------------------------------------------
 /// @details
 ///		Determines existence of the entry
@@ -151,4 +151,4 @@ ErrorOr<bool> IBaseInstance::stat(Entry &entry) noexcept {
     // not make it a deletion (and a deletion drops the object downstream)
     return errorFromS3Error(m_streamClient, _location, getError, bucket);
 }
-}  // namespace engine::store::filter::baseObjectStore
+}  // namespace rocketride::store::filter::objstore::base

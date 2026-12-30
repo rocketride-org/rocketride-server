@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::index::search {
+namespace rocketride::index::search {
 
 // Check if any words exist in the document, words are looked up case
 // insensitive
@@ -290,7 +290,7 @@ inline bool existsNear(QueryCtx &ctx,
     return matches;
 }
 
-inline bool matchesGlob(QueryCtx &ctx, const globber::Glob &glob) noexcept {
+inline bool matchesGlob(QueryCtx &ctx, const glob::Glob &glob) noexcept {
     if (ctx.docWordIdList().empty()) return false;
 
     bool matches = false;
@@ -365,4 +365,4 @@ inline Opt<WordIdList> lookupSequence(const WordDbRead &db,
     return sequence;
 }
 
-}  // namespace engine::index::search
+}  // namespace rocketride::index::search

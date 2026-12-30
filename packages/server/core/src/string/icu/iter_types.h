@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::string {
+namespace rocketride::string {
 
 // Alias some concrete types in the main string namespace
 template <typename RuleSet, size_t MaxWordSize = 256,
@@ -50,4 +50,4 @@ using iUtf16BoundaryIter =
     icu::BoundaryIterator<RuleSet, Utf16Chr, string::NoCase<Utf16Chr>,
                           MaxWordSize, Allocator>;
 
-}  // namespace ap::string
+}  // namespace rocketride::string

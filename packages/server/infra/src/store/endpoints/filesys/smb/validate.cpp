@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::store::filter::filesys::smb {
+namespace rocketride::store::filter::filesys::smb {
 //-----------------------------------------------------------------
 /// @details
 ///     This function does nothing because the format
@@ -36,4 +36,4 @@ namespace engine::store::filter::filesys::smb {
 Error IFilterEndpoint::validateConfig(bool syntaxOnly) noexcept {
     return Parent::validateConfig(syntaxOnly);
 }
-}  // namespace engine::store::filter::filesys::smb
+}  // namespace rocketride::store::filter::filesys::smb

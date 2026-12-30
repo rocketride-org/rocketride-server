@@ -23,27 +23,29 @@
 
 #include "test.h"
 
+namespace rocketride::file {
+
 // The test case is optional due to unstable failures
 // when running on GitHub agents
 TEST_CASE("file::FileStream", "[.]") {
     SECTION("Basic i/o") {
-        auto root = testPath();
-        file::FileStream stream;
-        REQUIRE(!stream.open(root / "file.txt", file::Mode::WRITE));
+        auto root = test::testPath();
+        FileStream stream;
+        REQUIRE(!stream.open(root / "file.txt", Mode::WRITE));
         REQUIRE(stream.offset() == 0);
         REQUIRE(!stream.write("Hi there!"));
         REQUIRE(stream.offset() == 10);
         stream.close();
-        REQUIRE(!stream.open(root / "file.txt", file::Mode::READ));
+        REQUIRE(!stream.open(root / "file.txt", Mode::READ));
         REQUIRE(stream.offset() == 0);
         REQUIRE(*stream.read(9) == "Hi there!"_tv);
         REQUIRE(stream.offset() == 9);
     }
 
     SECTION("Mapped i/o") {
-        auto root = testPath();
+        auto root = test::testPath();
         auto filePath = root / "mapped_file.dat";
-        file::FileStream stream(filePath, file::Mode::WRITE);
+        FileStream stream(filePath, Mode::WRITE);
 
         // Initialize the file to one big 10MB memory map
         *stream.mapInit(10_mb);
@@ -75,7 +77,7 @@ TEST_CASE("file::FileStream", "[.]") {
 
         LOG(Test, "Re-opening file", filePath);
 
-        *stream.open(filePath, file::Mode::READ);
+        *stream.open(filePath, Mode::READ);
 
         // Map the entire file this time
         auto data = *stream.mmap();
@@ -87,7 +89,7 @@ TEST_CASE("file::FileStream", "[.]") {
     }
 
     SECTION("Adapter traits") {
-        file::FileStream stream;
+        FileStream stream;
         auto in = memory::adapter::makeInput(stream);
         static_assert(memory::adapter::concepts::IsInputV<decltype(in)>);
 
@@ -95,3 +97,5 @@ TEST_CASE("file::FileStream", "[.]") {
         static_assert(memory::adapter::concepts::IsOutputV<decltype(out)>);
     }
 }
+
+}  // namespace rocketride::file

@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::file {
+namespace rocketride::file {
 // Deletes a file
 inline Error remove(const Path &path) noexcept {
     const auto osPath = path.plat();
@@ -353,4 +353,4 @@ inline ErrorOr<uint64_t> getSizeOnDisk(const Path &path, uint64_t size,
 
 inline Path realpath(const Path &path) noexcept { return path; }
 
-}  // namespace ap::file
+}  // namespace rocketride::file

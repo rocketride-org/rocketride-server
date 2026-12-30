@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::store {
+namespace rocketride::store {
 //-------------------------------------------------------------------------
 //
 //	A node's stored config is path-addressed: a leaf inside a selector
@@ -64,4 +64,4 @@ inline const json::Value *findNested(const json::Value &root,
 }
 
 
-}  // namespace engine::store
+}  // namespace rocketride::store

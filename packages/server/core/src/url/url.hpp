@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::url {
+namespace rocketride::url {
 class Url;
 
 //-------------------------------------------------------------------------
@@ -238,7 +238,7 @@ public:
     ///		The number of components to return
     //-------------------------------------------------------------
     auto subpath(size_t startingIndex,
-                 ap::Opt<size_t> size = {}) const noexcept {
+                 Opt<size_t> size = {}) const noexcept {
         auto &fullPath = buildFullPath();
         return fullPath.subpth(startingIndex, size);
     }
@@ -290,7 +290,7 @@ public:
     ///	@param[in]	path
     ///		Path for the file
     //-------------------------------------------------------------
-    Url sub(size_t compIndexStart, ap::Opt<size_t> size = {}) const noexcept {
+    Url sub(size_t compIndexStart, Opt<size_t> size = {}) const noexcept {
         return Url{m_protocol, subpath(compIndexStart, size), m_queryString};
     }
 
@@ -845,9 +845,9 @@ private:
     //-------------------------------------------------------------
     json::Value m_queryParams;
 };
-}  // namespace ap::url
+}  // namespace rocketride::url
 
 // Import url::Url into the root namespace
-namespace ap {
+namespace rocketride {
 using Url = url::Url;
 }

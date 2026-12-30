@@ -25,7 +25,9 @@
 
 #include <limits>
 
-using namespace engine::store::pipeline;
+namespace rocketride::store {
+
+using namespace rocketride::store::pipeline;
 
 
 TEST_CASE("PipelineConfig") {
@@ -656,3 +658,5 @@ TEST_CASE("PipelineConfig::a sealed block is ignored, whatever shape it is in") 
         REQUIRE(stored["secureParameters"]["token"].asString() == "t");
     }
 }
+
+}  // namespace rocketride::store

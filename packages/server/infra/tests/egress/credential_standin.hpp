@@ -64,7 +64,7 @@
 #include <string>
 #include <vector>
 
-namespace engine::test {
+namespace rocketride::test {
 
 namespace py = pybind11;
 
@@ -186,7 +186,7 @@ public:
 
     explicit CredentialStandIn(std::map<std::string, json::Value> served)
         : m_served(_mv(served)) {
-        engine::python::LockPython lock;
+        rocketride::python::LockPython lock;
         py::object doors = py::module_::import("rocketlib").attr("doors");
         m_doors = doors;
         doors.attr("setNodeChannel")(py::cpp_function(
@@ -199,7 +199,7 @@ public:
     ~CredentialStandIn() {
         if (!m_doors) return;
         try {
-            engine::python::LockPython lock;
+            rocketride::python::LockPython lock;
             m_doors.attr("setNodeChannel")(py::none());
             m_doors = {};
         } catch (...) {
@@ -289,7 +289,7 @@ private:
                 break;
         }
 
-        body["fields"] = engine::python::pyjson::jsonToDict(found->second);
+        body["fields"] = rocketride::python::pyjson::jsonToDict(found->second);
         return py::make_tuple(_mv(body), py::none());
     }
 
@@ -300,4 +300,4 @@ private:
     py::object m_doors;
 };
 
-}  // namespace engine::test
+}  // namespace rocketride::test

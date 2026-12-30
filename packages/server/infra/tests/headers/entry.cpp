@@ -23,6 +23,8 @@
 
 #include "test.h"
 
+namespace rocketride {
+
 TEST_CASE("entry::a field of the wrong type is an error") {
     // makeEntry and __fromJson are noexcept, but the json getters throw on a
     // field of the wrong type. That must come back as an error
@@ -129,3 +131,5 @@ TEST_CASE("entry::an unknown sync scan type is refused, not fatal") {
     REQUIRE(full.hasValue());
     REQUIRE(*full == Entry::SyncScanType::FULL);
 }
+
+}  // namespace rocketride

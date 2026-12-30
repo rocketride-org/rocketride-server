@@ -23,18 +23,18 @@
 
 #pragma once
 
-namespace engine::task {
+namespace rocketride::task {
 class IPipeTaskBase;
 }
 
-namespace engine::store {
+namespace rocketride::store {
 //-------------------------------------------------------------------------
 /// Declare our types
 //-------------------------------------------------------------------------
 namespace py = pybind11;
 using ScanPaths = std::function<Error(std::vector<Path> &)>;
 using ScanAddObject = std::function<Error(Entry &)>;
-using IDict = engine::python::IDict;
+using IDict = python::IDict;
 
 struct ENDPOINT_PARAM {
     Opt<Ref<const json::Value>> jobConfig;
@@ -700,4 +700,4 @@ protected:
     //-----------------------------------------------------------------
     std::atomic<int> m_pipeOps{0};
 };
-}  // namespace engine::store
+}  // namespace rocketride::store

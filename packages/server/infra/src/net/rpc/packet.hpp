@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::net::rpc {
+namespace rocketride::net::rpc {
 
 // Fixed byte count for headers
 _const Size PacketHdrSize = 36;
@@ -219,4 +219,4 @@ using RplPacket = Packet<Type::RPL, typename T::Reply>;
 template <typename T>
 using RquPacket = Packet<Type::RQU, typename T::Request>;
 
-}  // namespace engine::net::rpc
+}  // namespace rocketride::net::rpc

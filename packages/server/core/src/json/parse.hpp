@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::json {
+namespace rocketride::json {
 
 // Parse a json ext without constructing it first and optionally
 // convert it to another type, it also bootstraps the vars subsystem
@@ -72,4 +72,4 @@ inline ErrorOr<T> parseData(TextView jsonString, Args &&...args) noexcept {
         return _fjc<T>(j, std::forward<Args>(args)...);
 }
 
-}  // namespace ap::json
+}  // namespace rocketride::json

@@ -23,12 +23,12 @@
 
 #pragma once
 
-namespace engine::store::filter::filesys::base {
+namespace rocketride::store::filter::filesys::base {
 template <log::Lvl LvlT>
 class IBaseEndpoint;
 }
 
-namespace engine::permission {
+namespace rocketride::perms {
 
 //-------------------------------------------------------------------------
 /// @details
@@ -148,4 +148,4 @@ private:
     Text m_systemName;
 };
 
-}  // namespace engine::permission
+}  // namespace rocketride::perms

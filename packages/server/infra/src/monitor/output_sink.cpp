@@ -46,7 +46,7 @@
 #include <unistd.h>
 #endif
 
-namespace engine::monitor {
+namespace rocketride::monitor {
 
 //-----------------------------------------------------------------------------
 // THE SPLITTER
@@ -380,7 +380,7 @@ void writeAll(int fd, const std::string &data,
 /// global cancel (the server's stop) is under way
 std::atomic<bool> g_exitBegun{false};
 bool exiting() noexcept {
-    return g_exitBegun.load() || ap::async::cancelled(true);
+    return g_exitBegun.load() || rocketride::async::cancelled(true);
 }
 
 //-----------------------------------------------------------------------------
@@ -555,7 +555,7 @@ void forward(Stream &stream, std::string &out) noexcept {
     // the exit frame, whatever paused this thread between the two checks
     if (!g_stopped.load()) {
         if (stream.underLock) {
-            auto guard = ap::log::consoleLock();
+            auto guard = rocketride::log::consoleLock();
             if (!g_stopped.load()) writeAll(stream.realFd, out);
         } else {
             // stderr: through its writer, which gives up only once the exit
@@ -573,7 +573,7 @@ void forward(Stream &stream, std::string &out) noexcept {
                 stream.dropped.fetch_add(size);
             if (wrote != Forwarder::Wrote::Out &&
                 !stream.stallWarned.exchange(true)) {
-                auto guard = ap::log::consoleLock();
+                auto guard = rocketride::log::consoleLock();
                 if (!g_stopped.load())
                     LOG(Always, "Warning: the real stderr took nothing for",
                         StallMs,
@@ -744,13 +744,13 @@ Error install() noexcept {
     // is half written while its stream moves
     int failed = 0;
     {
-        auto guard = ap::log::consoleLock();
+        auto guard = rocketride::log::consoleLock();
         for (int i = 0; i < 2 && !failed; i++) {
             if (!moveOnto(writes[i], targets[i])) failed = targets[i];
             closeFd(writes[i]);
         }
-        if (ap::log::options().logFile == stdout)
-            ap::log::options().logFile = protocolOut;
+        if (rocketride::log::options().logFile == stdout)
+            rocketride::log::options().logFile = protocolOut;
         g_protocolOut.store(protocolOut, std::memory_order_release);
     }
     if (failed) {
@@ -805,7 +805,7 @@ void close() noexcept {
     // Under the console lock, which the stdout reader holds for each write
     // and checks the stop under: once this returns, no node output reaches
     // stdout, and the exit frame written next is the last line
-    auto guard = ap::log::consoleLock();
+    auto guard = rocketride::log::consoleLock();
     g_stopped = true;
 }
 
@@ -847,7 +847,7 @@ void settle(uint32_t boundMs) noexcept {
             auto logged = std::make_shared<std::atomic<bool>>(false);
             try {
                 std::thread([dropped, logged] {
-                    auto guard = ap::log::consoleLock();
+                    auto guard = rocketride::log::consoleLock();
                     if (!g_stopped.load())
                         LOG(Always, "Warning: the output sink dropped", dropped,
                             "bytes written to stderr after the real stderr "
@@ -920,4 +920,4 @@ int startReader(int realFd) noexcept {
 }  // namespace testing
 
 }  // namespace sink
-}  // namespace engine::monitor
+}  // namespace rocketride::monitor

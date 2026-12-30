@@ -26,7 +26,7 @@
 
 #include <cctype>
 
-namespace engine::store {
+namespace rocketride::store {
 
 //------------------------------------------------------------------
 /// @details
@@ -215,7 +215,7 @@ TextView IServiceEndpoint::traceLevelName(PIPELINE_TRACE_LEVEL level) noexcept {
 ///		Error
 //-------------------------------------------------------------------------
 Error IServiceEndpoint::getConfig(json::Value &_serviceConfig) noexcept {
-    using namespace ap::url;
+    using namespace rocketride::url;
 
     // Get the actual unique key from the unencoded parameters
     Text subkey;
@@ -242,4 +242,4 @@ Error IServiceEndpoint::getConfig(json::Value &_serviceConfig) noexcept {
     return {};
 }
 
-}  // namespace engine::store
+}  // namespace rocketride::store

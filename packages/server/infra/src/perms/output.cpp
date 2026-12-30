@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::perms {
+namespace rocketride::perms {
 //-------------------------------------------------------------------------
 /// @details
 ///     Gather the permissions info
@@ -123,12 +123,12 @@ ErrorOr<PermissionSet> getPermissions(Text &osPath) noexcept {
                 // won't have for some system files. Fail silently in this case.
                 // To reproduce, remove yourself as the owner of a file and set
                 // all "Read" rows in the file ACL to "Deny".
-                LOGX(ap::log::Lvl::JobPermissions,
+                LOGX(log::Lvl::JobPermissions,
                      "Unable to access file security info", sdBuffer.ccode());
                 return PermissionSet{};
 
             default:
-                return APERRX(ap::log::Lvl::JobPermissions, sdBuffer.ccode(),
+                return APERRX(log::Lvl::JobPermissions, sdBuffer.ccode(),
                               "Failed to retrieve file security info");
         }
     }
@@ -153,11 +153,11 @@ ErrorOr<PermissionSet> getPermissions(Text &osPath) noexcept {
     // Treat a file as failed if we weren't able to determine owner or DACL
     // rights
     if (rights.empty())
-        return APERRX(ap::log::Lvl::JobPermissions, Ec::NoPermissions,
+        return APERRX(log::Lvl::JobPermissions, Ec::NoPermissions,
                       "No mappable rights found for file");
 
     return _cast<PermissionSet>(rights);
 }
 #endif
 
-}  // namespace engine::perms
+}  // namespace rocketride::perms

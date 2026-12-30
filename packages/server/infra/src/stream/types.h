@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine {
+namespace rocketride {
 namespace stream {
 class iStream;
 
@@ -37,4 +37,4 @@ using file::isWriteMode;
 }  // namespace stream
 
 using StreamPtr = SharedPtr<stream::iStream>;
-}  // namespace engine
+}  // namespace rocketride

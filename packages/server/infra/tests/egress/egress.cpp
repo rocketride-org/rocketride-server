@@ -37,11 +37,14 @@
 #include <unistd.h>
 #endif
 
-namespace engine::task {
+namespace rocketride {
+
+
+namespace task {
 // Internal to engLib (execute.cpp); declared here to drive the logging path
 Error executeTaskConfigFile(const file::Path &path) noexcept;
 Error executeTaskManifestFile(const file::Path &path) noexcept;
-}  // namespace engine::task
+}  // namespace task
 
 namespace {
 
@@ -61,7 +64,7 @@ _const TextView ConfigSentinel = "SENTINEL-CONFIG-VALUE-3b7e"_tv;
 /// stdout (App::info writes a >INF line), which is why what reaches it
 /// matters: a value here lives in a task log, a test log and a CI job's
 /// output
-class RedactionCaptureMonitor : public engine::monitor::TestConsole {
+class RedactionCaptureMonitor : public rocketride::monitor::TestConsole {
 public:
     using TestConsole::TestConsole;
 
@@ -72,7 +75,7 @@ public:
     std::vector<json::Value> infos;
 
     void info(const json::Value &said) noexcept override {
-        engine::monitor::TestConsole::info(said);
+        rocketride::monitor::TestConsole::info(said);
         infos.push_back(said);
     }
 
@@ -99,7 +102,7 @@ json::Value spawnSection() {
 /// Everything the engine logs while fn runs, at the Job level
 template <typename Fn>
 Text logged(Fn &&fn) {
-    auto path = testPath() / "egress-log.txt";
+    auto path = test::testPath() / "egress-log.txt";
     FILE *capture = std::fopen(path.gen().c_str(), "w+");
     REQUIRE(capture);
 
@@ -242,8 +245,8 @@ TEST_CASE("egress: no log line carries the token") {
     }
 
     SECTION("a .json task file logged at the Job level") {
-        auto path = testPath() / "egress-task.json";
-        write(path, _ts(R"({"paths": {"base": ")", (testPath() / "egress-run").gen(),
+        auto path = test::testPath() / "egress-task.json";
+        write(path, _ts(R"({"paths": {"base": ")", (test::testPath() / "egress-run").gen(),
                         R"("}, "nodeId": "egress-test", "jobs": [],
                         "config": {"env": {"ROCKETRIDE_OPENAI_KEY": ")", EnvSentinel,
                         R"("}}, "egress": )", spawnSection().stringify(false), "}"));
@@ -256,8 +259,8 @@ TEST_CASE("egress: no log line carries the token") {
     }
 
     SECTION("a .json task file logged with Lvl::Job and Lvl::Json enabled") {
-        auto path = testPath() / "egress-task-json-trace.json";
-        write(path, _ts(R"({"paths": {"base": ")", (testPath() / "egress-run").gen(),
+        auto path = test::testPath() / "egress-task-json-trace.json";
+        write(path, _ts(R"({"paths": {"base": ")", (test::testPath() / "egress-run").gen(),
                         R"("}, "nodeId": "egress-test", "jobs": [],
                         "config": {"env": {"ROCKETRIDE_OPENAI_KEY": ")", EnvSentinel,
                         R"("}, "pipeline": {"schema": 2, "source": "s", "components": [
@@ -288,18 +291,18 @@ TEST_CASE("egress: no log line carries the token") {
         // value reaching it is a value on stdout, which outlives the process
         // in a task log or a CI job's output
         auto capture = new RedactionCaptureMonitor(
-            engine::monitor::Monitor::FactoryArgs{"TestConsole"});
-        ap::Ptr<engine::monitor::Monitor> mine(
-            capture, [](engine::monitor::Monitor *p) { delete p; });
-        auto saved = _mv(::engine::config::monitor());
-        ::engine::config::monitor() = _mv(mine);
+            rocketride::monitor::Monitor::FactoryArgs{"TestConsole"});
+        rocketride::Ptr<rocketride::monitor::Monitor> mine(
+            capture, [](rocketride::monitor::Monitor *p) { delete p; });
+        auto saved = _mv(::rocketride::config::monitor());
+        ::rocketride::config::monitor() = _mv(mine);
         util::Guard restore{[] {}, [&] {
-                                ::engine::config::monitor() = _mv(saved);
+                                ::rocketride::config::monitor() = _mv(saved);
                             }};
 
-        auto path = testPath() / "egress-component-secret.json";
+        auto path = test::testPath() / "egress-component-secret.json";
         write(path, _ts(R"({"paths": {"base": ")",
-                        (testPath() / "egress-run").gen(),
+                        (test::testPath() / "egress-run").gen(),
                         R"("}, "nodeId": "egress-test",
                         "taskId": "7f3a1c00-0000-4000-8000-0000000003b7",
                         "type": "configureService",
@@ -338,20 +341,20 @@ TEST_CASE("egress: no log line carries the token") {
         // where it used to hand back a sealed one, and this block rides the
         // same printed line
         auto capture = new RedactionCaptureMonitor(
-            engine::monitor::Monitor::FactoryArgs{"TestConsole"});
-        ap::Ptr<engine::monitor::Monitor> mine(
-            capture, [](engine::monitor::Monitor *p) { delete p; });
-        auto saved = _mv(::engine::config::monitor());
-        ::engine::config::monitor() = _mv(mine);
+            rocketride::monitor::Monitor::FactoryArgs{"TestConsole"});
+        rocketride::Ptr<rocketride::monitor::Monitor> mine(
+            capture, [](rocketride::monitor::Monitor *p) { delete p; });
+        auto saved = _mv(::rocketride::config::monitor());
+        ::rocketride::config::monitor() = _mv(mine);
         util::Guard restore{[] {}, [&] {
-                                ::engine::config::monitor() = _mv(saved);
+                                ::rocketride::config::monitor() = _mv(saved);
                             }};
 
-        const auto folder = testPath() / "egress-configure-service";
+        const auto folder = test::testPath() / "egress-configure-service";
         if (!file::exists(folder)) REQUIRE_NO_ERROR(file::mkdir(folder));
-        auto path = testPath() / "egress-service-secret.json";
+        auto path = test::testPath() / "egress-service-secret.json";
         write(path, _ts(R"({"paths": {"base": ")",
-                        (testPath() / "egress-run").gen(),
+                        (test::testPath() / "egress-run").gen(),
                         R"("}, "nodeId": "egress-test",
                         "taskId": "7f3a1c00-0000-4000-8000-0000000003b8",
                         "type": "configureService",
@@ -378,8 +381,8 @@ TEST_CASE("egress: no log line carries the token") {
     }
 
     SECTION("a .task manifest logged at the Job level") {
-        config::paths() = testPath() / "egress-run";
-        auto path = testPath() / "egress-manifest.task";
+        config::paths() = test::testPath() / "egress-run";
+        auto path = test::testPath() / "egress-manifest.task";
         write(path, _ts(R"({"egress": )", spawnSection().stringify(false),
                         R"(, "taskOptions": {"config": {"env": {"ROCKETRIDE_OPENAI_KEY": ")",
                         EnvSentinel, R"("}}, "taskType": "none"}})"));
@@ -399,8 +402,8 @@ TEST_CASE("egress: no log line carries the token") {
         // to launch::merge, as on the .json path, or the run goes ahead with
         // no line, no token and no refusal
         launch::reset();
-        config::paths() = testPath() / "egress-run";
-        auto path = testPath() / "egress-manifest-line.task";
+        config::paths() = test::testPath() / "egress-run";
+        auto path = test::testPath() / "egress-manifest-line.task";
         write(path, _ts(R"({"launchLine": 1, "egress": )",
                         spawnSection().stringify(false),
                         R"(, "taskOptions": {"config": {}, "taskType": "none"}})"));
@@ -425,7 +428,7 @@ TEST_CASE("egress: a roots bundle reached through a symlink is read, and a "
     // case says so and skips that half rather than passing it
     // THE PER-RUN TEST FOLDER, not the engine's cache: what one run
     // leaves behind must not decide what the next one sees
-    const auto folder = testPath() / "egress-links";
+    const auto folder = test::testPath() / "egress-links";
     if (!file::exists(folder)) REQUIRE_NO_ERROR(file::mkdir(folder));
 
     const auto real = folder / "real-bundle.pem";
@@ -504,7 +507,7 @@ TEST_CASE("egress: which roots a connection's CA is trusted beside") {
     // what this machine happens to have in /etc. The files hold no
     // certificate because the choice reads none - it answers which FILE
     // the roots are read from, and the bundle reads it afterwards
-    const auto folder = testPath() / "egress-roots";
+    const auto folder = test::testPath() / "egress-roots";
     if (!file::exists(folder)) REQUIRE_NO_ERROR(file::mkdir(folder));
 
     const auto engineFile = folder / "cacert.pem";
@@ -617,3 +620,5 @@ TEST_CASE("egress: which roots a connection's CA is trusted beside") {
         REQUIRE(egress::systemRootsCandidates() == expected);
     }
 }
+
+}  // namespace rocketride

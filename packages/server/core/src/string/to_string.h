@@ -26,7 +26,7 @@
 //
 #pragma once
 
-namespace ap::string {
+namespace rocketride::string {
 
 // This is the core api all others use for string conversions, it returns
 // errors, and accepts any
@@ -77,11 +77,11 @@ auto toStringBufferDelimited(BufferType &buffer, Args &&...args) noexcept {
         std::forward<Args>(args)...);
 }
 
-}  // namespace ap::string
+}  // namespace rocketride::string
 
-#define _ts ::ap::string::toString
-#define _tso ::ap::string::toStringOptions
-#define _tsb ::ap::string::toStringBuffer
-#define _tsbo ::ap::string::toStringBufferOptions
-#define _tsd ::ap::string::toStringDelimited
-#define _tsbd ::ap::string::toStringBufferDelimited
+#define _ts ::rocketride::string::toString
+#define _tso ::rocketride::string::toStringOptions
+#define _tsb ::rocketride::string::toStringBuffer
+#define _tsbo ::rocketride::string::toStringBufferOptions
+#define _tsd ::rocketride::string::toStringDelimited
+#define _tsbd ::rocketride::string::toStringBufferDelimited

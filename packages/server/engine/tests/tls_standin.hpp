@@ -52,7 +52,7 @@
 #include <openssl/ssl.h>
 #include <openssl/x509v3.h>
 
-namespace engine::test {
+namespace rocketride::test {
 
 //-------------------------------------------------------------------------
 /// @details
@@ -322,4 +322,4 @@ private:
     std::thread m_acceptor;
 };
 
-}  // namespace engine::test
+}  // namespace rocketride::test

@@ -23,6 +23,8 @@
 
 #include "test.h"
 
+namespace rocketride::log {
+
 TEST_CASE("log::Levels") {
     SECTION("Conversion from string") {
         for (auto l : Lvl{}) {
@@ -110,3 +112,5 @@ TEST_CASE("log::Levels") {
         }
     }
 }
+
+}  // namespace rocketride::log

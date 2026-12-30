@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::stream::zipbase {
+namespace rocketride::stream::zipbase {
 //-------------------------------------------------------------------------
 /// @details
 ///		Define the actual stream interface for the zipfile://
@@ -267,4 +267,4 @@ protected:
         return APERR(minizipCode, "Minizip failure");
     }
 };
-}  // namespace engine::stream::zipbase
+}  // namespace rocketride::stream::zipbase

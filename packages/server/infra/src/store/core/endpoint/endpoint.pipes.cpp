@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::store {
+namespace rocketride::store {
 template <typename T>
 using Ptr = std::unique_ptr<T, void (*)(T *)>;
 
@@ -806,7 +806,7 @@ Error IServiceEndpoint::putPipe(ServicePipe &pipe) noexcept {
     // the two together. A pooled pipe taken again for work with NO caller
     // would otherwise keep this caller's key and bind their IGlobal
     _block() {
-        engine::python::LockPython lock;
+        rocketride::python::LockPython lock;
 
         pipe->clearCaller();
         // Release any Entry retained across a failed write/open where cb_close
@@ -943,7 +943,7 @@ bool IServiceEndpoint::endPipeCalls() noexcept {
     // what is waited for runs Python, and would only ever time out
     const auto until =
         std::chrono::steady_clock::now() + endWait;
-    std::optional<engine::python::UnlockPython> unlocked;
+    std::optional<rocketride::python::UnlockPython> unlocked;
     if (Py_IsInitialized() && PyGILState_Check()) unlocked.emplace();
     while (m_pipeOps.load() > 0) {
         if (std::chrono::steady_clock::now() >= until) {
@@ -1036,4 +1036,4 @@ ServiceInstance IServiceEndpoint::stackFilter(size_t pipeId,
     return index < stack.size() ? stack[index] : ServiceInstance{};
 }
 
-}  // namespace engine::store
+}  // namespace rocketride::store

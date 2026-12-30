@@ -23,10 +23,12 @@
 
 #include "test.h"
 
+namespace rocketride::memory {
+
 TEST_CASE("memory::Data") {
     SECTION("Data") {
-        memory::Data<TextChr> data(1_mb);
-        memory::Data<TextChr> data2(1_mb);
+        Data<TextChr> data(1_mb);
+        Data<TextChr> data2(1_mb);
         REQUIRE(data.size() == 1_mb);
         memset(data.cast(), 0, 1_mb);
         memset(data2.cast(), 1, 1_mb);
@@ -35,8 +37,8 @@ TEST_CASE("memory::Data") {
         REQUIRE(memcmp(data.cast(), data2.cast(), 1_mb) == 0);
 
         SECTION("DataView from Data") {
-            auto view = memory::DataView<TextChr>{data};
-            auto view2 = memory::DataView<TextChr>{data2};
+            auto view = DataView<TextChr>{data};
+            auto view2 = DataView<TextChr>{data2};
 
             REQUIRE(view.size() == 1_mb);
             memset(view.cast(), 0, 1_mb);
@@ -51,7 +53,7 @@ TEST_CASE("memory::Data") {
         SECTION("std::vector<char>") {
             std::vector<char> stuff = {'a', 'b', 'c', 'd'};
 
-            memory::DataView<char> proxy(stuff);
+            DataView<char> proxy(stuff);
 
             REQUIRE(proxy.at(0) == 'a');
             REQUIRE(proxy.at(1) == 'b');
@@ -65,7 +67,7 @@ TEST_CASE("memory::Data") {
 
         SECTION("string::Str<uint32_t>") {
             string::Str<uint32_t> str = {1000, 1023, 8812};
-            memory::DataView<uint32_t> proxy(str);
+            DataView<uint32_t> proxy(str);
 
             REQUIRE(proxy.at(0) == 1000);
             REQUIRE(proxy.at(1) == 1023);
@@ -86,7 +88,7 @@ TEST_CASE("memory::Data") {
             std::array<char, 512> data;
             std::fill(data.begin(), data.begin() + 256, 'A');
             std::fill(data.begin() + 256, data.end(), 'B');
-            memory::DataView<char> proxy(data);
+            DataView<char> proxy(data);
 
             auto slice1 = proxy.sliceAt(0, 256);
             auto slice2 = proxy.sliceAt(256);
@@ -111,33 +113,33 @@ TEST_CASE("memory::Data") {
 
         SECTION("Deductions") {
             SECTION("TextView") {
-                auto view2 = memory::DataView("Hi there!"_tv);
+                auto view2 = DataView("Hi there!"_tv);
                 REQUIRE(view2 == "Hi there!"_tv);
             }
             SECTION("iTextView") {
-                auto view2 = memory::DataView(iTextView{"Hi there!"});
+                auto view2 = DataView(iTextView{"Hi there!"});
                 REQUIRE(view2 == "Hi there!"_tv);
             }
             SECTION("Text") {
                 Text data = "Hi there!";
-                auto view2 = memory::DataView{data};
+                auto view2 = DataView{data};
                 REQUIRE(view2 == "Hi there!"_tv);
             }
             SECTION("iText") {
                 iText data = "Hi there!";
-                auto view2 = memory::DataView(data);
+                auto view2 = DataView(data);
                 REQUIRE(view2 == "Hi there!"_tv);
             }
 #if ROCKETRIDE_PLAT_WIN
             SECTION("Utf16") {
                 Utf16 data = L"Hi there!";
-                auto view2 = memory::DataView(data);
+                auto view2 = DataView(data);
                 REQUIRE(view2 == L"Hi there!"_tv);
             }
 #endif
             SECTION("Array") {
                 std::array data{'H', 'i', ' ', 't', 'h', 'e', 'r', 'e', '!'};
-                auto view = memory::DataView(data);
+                auto view = DataView(data);
                 REQUIRE(view == "Hi there!"_tv);
             }
         }
@@ -153,3 +155,5 @@ TEST_CASE("memory::Data") {
         }
     }
 }
+
+}  // namespace rocketride::memory

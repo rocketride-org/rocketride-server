@@ -23,6 +23,8 @@
 
 #include "../store.h"
 
+namespace rocketride::store {
+
 namespace {
 // What the loader builds: a webhook source alone, so the build needs nothing
 // beyond the nodes the engine ships
@@ -69,8 +71,8 @@ void buildInstances(const ServiceEndpoint &endpoint) {
 // ordinary shape of a load - and that leaves instances for the end to find
 //-----------------------------------------------------------------------------
 TEST_CASE("store::ILoader::endLoad ends the endpoint it created") {
-    engine::python::LockPython lock;
-    auto pipes = engine::python::pyjson::jsonToDict(LOADER_PIPELINE);
+    rocketride::python::LockPython lock;
+    auto pipes = rocketride::python::pyjson::jsonToDict(LOADER_PIPELINE);
 
     ILoader loader;
     loader.beginLoad(pipes);
@@ -90,8 +92,8 @@ TEST_CASE("store::ILoader::endLoad ends the endpoint it created") {
 }
 
 TEST_CASE("store::ILoader::a loader destroyed without endLoad still ends it") {
-    engine::python::LockPython lock;
-    auto pipes = engine::python::pyjson::jsonToDict(LOADER_PIPELINE);
+    rocketride::python::LockPython lock;
+    auto pipes = rocketride::python::pyjson::jsonToDict(LOADER_PIPELINE);
 
     ServiceEndpoint endpoint;
     {
@@ -121,8 +123,8 @@ TEST_CASE("store::ILoader::a loader destroyed without endLoad still ends it") {
 // and called after it.
 //-----------------------------------------------------------------------------
 TEST_CASE("store::ILoader::a handle kept past endLoad refuses instead of crashing") {
-    engine::python::LockPython lock;
-    auto pipes = engine::python::pyjson::jsonToDict(LOADER_PIPELINE);
+    rocketride::python::LockPython lock;
+    auto pipes = rocketride::python::pyjson::jsonToDict(LOADER_PIPELINE);
 
     ILoader loader;
     loader.beginLoad(pipes);
@@ -206,8 +208,8 @@ TEST_CASE("store::ILoader::a handle kept past endLoad refuses instead of crashin
 // matters: a refusal that had already written something would be no better.
 //-----------------------------------------------------------------------------
 TEST_CASE("store::ILoader::a write to the handle's config is refused, not lost") {
-    engine::python::LockPython lock;
-    auto pipes = engine::python::pyjson::jsonToDict(LOADER_PIPELINE);
+    rocketride::python::LockPython lock;
+    auto pipes = rocketride::python::pyjson::jsonToDict(LOADER_PIPELINE);
 
     ILoader loader;
     loader.beginLoad(pipes);
@@ -265,7 +267,7 @@ TEST_CASE("store::ILoader::a write to the handle's config is refused, not lost")
     // A LIVE view is still writable: the mark belongs to the snapshot, not to
     // IJson as such, and the ordinary binding must keep working
     py::object live = py::cast(
-        engine::python::IJson(&loader.endpoint()->config.jobConfig));
+        rocketride::python::IJson(&loader.endpoint()->config.jobConfig));
     live.attr("__setitem__")("liveProbe", "value");
     REQUIRE(loader.endpoint()->config.jobConfig.isMember("liveProbe"));
 
@@ -295,7 +297,7 @@ TEST_CASE("store::ILoader::a write to the handle's config is refused, not lost")
 // was never the missing throw. It was what the old code did on its way past.
 //-----------------------------------------------------------------------------
 TEST_CASE("store::ILoader::remove refuses what is not an array") {
-    engine::python::LockPython lock;
+    rocketride::python::LockPython lock;
     // The IJson python type exists once engLib's module body has run, and
     // nothing in this binary's startup imports it: without this the case
     // passes only because an earlier case happened to import it, and the
@@ -314,7 +316,7 @@ TEST_CASE("store::ILoader::remove refuses what is not an array") {
     SECTION("an array: first, middle and last remove the right element") {
         json::Value value;
         for (int i = 0; i < 4; ++i) value[json::ArrayIndex(i)] = i;
-        py::object list = py::cast(engine::python::IJson(&value));
+        py::object list = py::cast(rocketride::python::IJson(&value));
 
         SECTION("first") {
             list.attr("remove")(0);
@@ -340,7 +342,7 @@ TEST_CASE("store::ILoader::remove refuses what is not an array") {
         value[0u] = 1;
         value[1u] = 2;
 
-        REQUIRE(raises(py::cast(engine::python::IJson(&value)), 9)
+        REQUIRE(raises(py::cast(rocketride::python::IJson(&value)), 9)
                     .find("list index out of range")
                 != std::string::npos);
         REQUIRE(value.size() == 2u);
@@ -353,7 +355,7 @@ TEST_CASE("store::ILoader::remove refuses what is not an array") {
         value["a"] = 1;
         value["b"] = 2;
 
-        REQUIRE(raises(py::cast(engine::python::IJson(&value)), 0)
+        REQUIRE(raises(py::cast(rocketride::python::IJson(&value)), 0)
                     .find("must be an array")
                 != std::string::npos);
         REQUIRE(value.isObject());
@@ -367,7 +369,7 @@ TEST_CASE("store::ILoader::remove refuses what is not an array") {
         json::Value value;
         value = 7;
 
-        REQUIRE(raises(py::cast(engine::python::IJson(&value)), 0)
+        REQUIRE(raises(py::cast(rocketride::python::IJson(&value)), 0)
                     .find("must be an array")
                 != std::string::npos);
         REQUIRE(value.isInt());
@@ -377,7 +379,7 @@ TEST_CASE("store::ILoader::remove refuses what is not an array") {
     SECTION("a NULL is refused, and stays null") {
         json::Value value;
 
-        REQUIRE(raises(py::cast(engine::python::IJson(&value)), 0)
+        REQUIRE(raises(py::cast(rocketride::python::IJson(&value)), 0)
                     .find("must be an array")
                 != std::string::npos);
         REQUIRE(value.isNull());
@@ -406,13 +408,13 @@ TEST_CASE("store::ILoader::remove refuses what is not an array") {
 // see it - the same trick the case above uses, for the same reason.
 //-----------------------------------------------------------------------------
 TEST_CASE("store::ILoader::a child of the handle's config is a snapshot too") {
-    engine::python::LockPython lock;
+    rocketride::python::LockPython lock;
     // The IJson python type is registered inside engLib's module body, and
     // nothing in this binary's startup imports it: a FILTERED run of this
     // case alone would fail at the cast below rather than reaching a single
     // assertion. The sibling cases import it for the same reason
     py::module_::import("engLib");
-    auto pipes = engine::python::pyjson::jsonToDict(LOADER_PIPELINE);
+    auto pipes = rocketride::python::pyjson::jsonToDict(LOADER_PIPELINE);
 
     ILoader loader;
     loader.beginLoad(pipes);
@@ -488,7 +490,7 @@ TEST_CASE("store::ILoader::a child of the handle's config is a snapshot too") {
     // REACHES the endpoint. Without this, marking every child everywhere
     // would pass each assertion above and break every node that writes
     // through its own config
-    py::object liveChild = py::cast(engine::python::IJson(&jobConfig))
+    py::object liveChild = py::cast(rocketride::python::IJson(&jobConfig))
                                .attr("__getitem__")("nested");
     liveChild.attr("__setitem__")("inner", "fourth");
     REQUIRE(jobConfig["nested"]["inner"].asString() == "fourth");
@@ -517,7 +519,7 @@ TEST_CASE("store::ILoader::a child of the handle's config is a snapshot too") {
 // already do this before a delete was possible at all.
 //-----------------------------------------------------------------------------
 TEST_CASE("store::ILoader::a config mutated under a live iterator raises") {
-    engine::python::LockPython lock;
+    rocketride::python::LockPython lock;
     // The IJson python type exists once engLib's module body has run, and
     // nothing in this binary's startup imports it: without this the case
     // passes only because an earlier case happened to import it, and casting
@@ -529,7 +531,7 @@ TEST_CASE("store::ILoader::a config mutated under a live iterator raises") {
     value["holder"]["b"] = 2;
     value["holder"]["c"] = 3;
 
-    py::object root = py::cast(engine::python::IJson(&value));
+    py::object root = py::cast(rocketride::python::IJson(&value));
 
     // ONE wrapper for the iteration and ANOTHER for the mutation, which is
     // what a node does without thinking about it
@@ -639,7 +641,7 @@ TEST_CASE("store::ILoader::a config mutated under a live iterator raises") {
         // that element as though a key had produced it
         json::Value one;
         one["holder"]["only"] = 1;
-        py::object owner = py::cast(engine::python::IJson(&one));
+        py::object owner = py::cast(rocketride::python::IJson(&one));
         py::object held = owner.attr("__getitem__")("holder");
         py::object iterator = held.attr("__iter__")();
 
@@ -733,7 +735,7 @@ TEST_CASE("store::ILoader::a config mutated under a live iterator raises") {
 // one that keeps the two apart.
 //-----------------------------------------------------------------------------
 TEST_CASE("store::ILoader::a delete through a live config removes the member") {
-    engine::python::LockPython lock;
+    rocketride::python::LockPython lock;
     // The IJson python type is registered inside engLib's module body, and
     // nothing in this binary's startup imports it: a FILTERED run of this
     // case alone would fail at the cast below rather than reaching a single
@@ -747,7 +749,7 @@ TEST_CASE("store::ILoader::a delete through a live config removes the member") {
     value["list"][1] = "one";
     value["scalar"] = 7;
 
-    py::object live = py::cast(engine::python::IJson(&value));
+    py::object live = py::cast(rocketride::python::IJson(&value));
 
     SECTION("a key is removed from an object, and its neighbour is not") {
         live.attr("__delitem__")("drop");
@@ -792,7 +794,7 @@ TEST_CASE("store::ILoader::a delete through a live config removes the member") {
 
         std::string said;
         try {
-            py::cast(engine::python::IJson(&scalar))
+            py::cast(rocketride::python::IJson(&scalar))
                 .attr("__delitem__")("anything");
         } catch (const py::error_already_set &raised) {
             said = py::str(raised.value());
@@ -829,13 +831,13 @@ TEST_CASE("store::ILoader::a delete through a live config removes the member") {
 // the declaration catching up with the contract, not a new one.
 //-----------------------------------------------------------------------------
 TEST_CASE("store::ILoader::toDict on an array root gives a list") {
-    engine::python::LockPython lock;
+    rocketride::python::LockPython lock;
     // The IJson python type is registered inside engLib's module body, and
     // nothing in this binary's startup imports it: a FILTERED run of this
     // case alone would fail at the cast below rather than reaching a single
     // assertion. The sibling cases import it for the same reason
     py::module_::import("engLib");
-    auto pipes = engine::python::pyjson::jsonToDict(LOADER_PIPELINE);
+    auto pipes = rocketride::python::pyjson::jsonToDict(LOADER_PIPELINE);
 
     ILoader loader;
     loader.beginLoad(pipes);
@@ -904,13 +906,13 @@ TEST_CASE("store::ILoader::toDict on an array root gives a list") {
         json::Value scalar;
         scalar = "lonely";
         py::object asScalar =
-            py::cast(engine::python::IJson(&scalar)).attr("toDict")();
+            py::cast(rocketride::python::IJson(&scalar)).attr("toDict")();
         REQUIRE(py::isinstance<py::str>(asScalar));
         REQUIRE(py::cast<std::string>(asScalar) == "lonely");
     }
 
     SECTION("a LIVE view too: the fault was never the snapshot's") {
-        py::object live = py::cast(engine::python::IJson(&jobConfig))
+        py::object live = py::cast(rocketride::python::IJson(&jobConfig))
                               .attr("__getitem__")("list")
                               .attr("toDict")();
         REQUIRE(py::isinstance<py::list>(live));
@@ -945,7 +947,7 @@ TEST_CASE("store::ILoader::toDict on an array root gives a list") {
 // one step, and beyond it is refused - which also makes a hole uncreatable.
 //-----------------------------------------------------------------------------
 TEST_CASE("store::ILoader::assigning by index writes and leaves the array dense") {
-    engine::python::LockPython lock;
+    rocketride::python::LockPython lock;
     // The IJson python type is registered inside engLib's module body and
     // nothing in this binary's startup imports it
     py::module_::import("engLib");
@@ -964,7 +966,7 @@ TEST_CASE("store::ILoader::assigning by index writes and leaves the array dense"
     };
 
     SECTION("a write WITHIN range replaces, and does not raise") {
-        py::object live = py::cast(engine::python::IJson(&value));
+        py::object live = py::cast(rocketride::python::IJson(&value));
 
         // The regression this section is really about: it wrote and then
         // threw, so an empty message here is the whole point
@@ -975,7 +977,7 @@ TEST_CASE("store::ILoader::assigning by index writes and leaves the array dense"
     }
 
     SECTION("a write AT size() appends, as insert at size() does") {
-        py::object live = py::cast(engine::python::IJson(&value));
+        py::object live = py::cast(rocketride::python::IJson(&value));
 
         REQUIRE(raises(live, 2, "two").empty());
         REQUIRE(value.size() == 3u);
@@ -983,7 +985,7 @@ TEST_CASE("store::ILoader::assigning by index writes and leaves the array dense"
     }
 
     SECTION("a write ONE PAST that is refused, and writes nothing") {
-        py::object live = py::cast(engine::python::IJson(&value));
+        py::object live = py::cast(rocketride::python::IJson(&value));
 
         REQUIRE(raises(live, 3, "three").find("list index out of range")
                 != std::string::npos);
@@ -994,7 +996,7 @@ TEST_CASE("store::ILoader::assigning by index writes and leaves the array dense"
 
     SECTION("a write FAR out is refused, and writes nothing") {
         // The shape that used to leave a million holes behind
-        py::object live = py::cast(engine::python::IJson(&value));
+        py::object live = py::cast(rocketride::python::IJson(&value));
 
         REQUIRE(raises(live, 999999, "far").find("list index out of range")
                 != std::string::npos);
@@ -1009,7 +1011,7 @@ TEST_CASE("store::ILoader::assigning by index writes and leaves the array dense"
         // back rather than by deleting one - a delete through this binding
         // is another change's business, and this section must say something
         // on its own branch
-        py::object live = py::cast(engine::python::IJson(&value));
+        py::object live = py::cast(rocketride::python::IJson(&value));
         REQUIRE(raises(live, 2, "two").empty());
         REQUIRE(value.size() == 3u);
 
@@ -1051,7 +1053,7 @@ TEST_CASE("store::ILoader::assigning by index writes and leaves the array dense"
         //
         // The second assertion is the one that would have failed before:
         // not that it raises, but that the array still has its elements
-        py::object live = py::cast(engine::python::IJson(&value));
+        py::object live = py::cast(rocketride::python::IJson(&value));
 
         std::string said;
         try {
@@ -1083,7 +1085,7 @@ TEST_CASE("store::ILoader::assigning by index writes and leaves the array dense"
         // message rather than required, so a later pybind11 upgrade that
         // changes the exception cannot quietly change the behaviour
         // underneath it
-        py::object live = py::cast(engine::python::IJson(&value));
+        py::object live = py::cast(rocketride::python::IJson(&value));
 
         std::string said;
         bool raised = false;
@@ -1105,7 +1107,7 @@ TEST_CASE("store::ILoader::assigning by index writes and leaves the array dense"
         // The branch above setitem's shape test: a null takes the kind its
         // key implies, and index 0 is then at size()
         json::Value empty;
-        py::object live = py::cast(engine::python::IJson(&empty));
+        py::object live = py::cast(rocketride::python::IJson(&empty));
 
         REQUIRE(raises(live, 0, "first").empty());
         REQUIRE(empty.isArray());
@@ -1131,7 +1133,7 @@ TEST_CASE("store::ILoader::assigning by index writes and leaves the array dense"
         // Nothing in a node does this by accident; it is here because the
         // engine must not be surprised by it, and because it is the one
         // shape that proves WHEN the size is read
-        py::object live = py::cast(engine::python::IJson(&value));
+        py::object live = py::cast(rocketride::python::IJson(&value));
         py::dict scope;
         scope["live"] = live;
         py::exec(R"PY(
@@ -1183,8 +1185,8 @@ payload = {Mutates(): 1}
 // deterministically by answering, with nothing undefined anywhere in the case
 //-----------------------------------------------------------------------------
 TEST_CASE("store::ILoader::an endpoint reached through the handle refuses too") {
-    engine::python::LockPython lock;
-    auto pipes = engine::python::pyjson::jsonToDict(LOADER_PIPELINE);
+    rocketride::python::LockPython lock;
+    auto pipes = rocketride::python::pyjson::jsonToDict(LOADER_PIPELINE);
 
     ILoader loader;
     loader.beginLoad(pipes);
@@ -1220,3 +1222,5 @@ TEST_CASE("store::ILoader::an endpoint reached through the handle refuses too") 
     REQUIRE(other.endpoint());
     REQUIRE(other.endpoint()->config.name == "nested-probe");
 }
+
+}  // namespace rocketride::store

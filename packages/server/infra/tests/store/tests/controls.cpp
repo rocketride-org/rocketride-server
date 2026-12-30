@@ -27,8 +27,10 @@
 
 #include "../store.h"
 
+namespace rocketride::store {
+
 namespace py = pybind11;
-using namespace engine::store::pythonBase;
+using namespace rocketride::store::python_base;
 
 //-----------------------------------------------------------------------------
 // One node, one IGlobal PER CALLER (plan 4.1 rule 1, C.22): the key is the
@@ -196,7 +198,7 @@ json::Value nodeDefinition() {
 
 // Installs the python package
 void installNode() {
-    engine::python::LockPython lock;
+    rocketride::python::LockPython lock;
     py::exec(kNodeSource);
 }
 
@@ -204,7 +206,7 @@ void installNode() {
 using Record = std::tuple<std::string, std::string, std::string>;
 
 std::vector<Record> records(const char *name) {
-    engine::python::LockPython lock;
+    rocketride::python::LockPython lock;
     std::vector<Record> out;
     for (auto item : py::module_::import(kNodePackage).attr(name)) {
         auto fields = item.cast<py::tuple>();
@@ -226,7 +228,7 @@ std::vector<Record> entries(const char *kind) {
 
 // What the engine told the IGlobal while it was built: (node, binding) rows
 std::vector<std::pair<std::string, std::string>> askedAs(const char *name) {
-    engine::python::LockPython lock;
+    rocketride::python::LockPython lock;
     std::vector<std::pair<std::string, std::string>> rows;
     for (const auto &row : py::module_::import(kNodePackage).attr(name)) {
         const auto pair = py::cast<py::tuple>(row);
@@ -240,43 +242,43 @@ std::vector<std::pair<std::string, std::string>> askedAs(const char *name) {
 }
 
 void setBeginDelay(double seconds) {
-    engine::python::LockPython lock;
+    rocketride::python::LockPython lock;
     py::module_::import(kNodePackage).attr("state")["begin_delay"] = seconds;
 }
 
 void setStash(bool stash) {
-    engine::python::LockPython lock;
+    rocketride::python::LockPython lock;
     py::module_::import(kNodePackage).attr("state")["stash"] = stash;
 }
 
 // beginGlobal keeps self and then raises: a build that fails after handing
 // the object to something that outlives it
 void setBeginRaise(bool raising) {
-    engine::python::LockPython lock;
+    rocketride::python::LockPython lock;
     py::module_::import(kNodePackage).attr("state")["begin_raise"] = raising;
 }
 
 void raiseOnEnd(const char *label) {
-    engine::python::LockPython lock;
+    rocketride::python::LockPython lock;
     py::module_::import(kNodePackage).attr("raise_on_end").attr("add")(label);
 }
 
 // Keeps every endGlobal inside the node from here on: 'gate' until letEndGo,
 // 'stop' until the thread that runs it is asked to stop
 void holdEnd(const char *until) {
-    engine::python::LockPython lock;
+    rocketride::python::LockPython lock;
     py::module_::import(kNodePackage).attr("state")["hold_end"] = until;
 }
 
 // Waits until an endGlobal is held; false when none came
 bool insideEnd() {
-    engine::python::LockPython lock;
+    rocketride::python::LockPython lock;
     return py::cast<bool>(
         py::module_::import(kNodePackage).attr("inside").attr("wait")(60));
 }
 
 void letEndGo() {
-    engine::python::LockPython lock;
+    rocketride::python::LockPython lock;
     py::module_::import(kNodePackage).attr("let_go").attr("set")();
 }
 
@@ -288,7 +290,7 @@ void letEndGo() {
 // for
 template <typename Endpoint>
 void forgeCallerIn(const char *hook, Endpoint &endpoint) {
-    engine::python::LockPython lock;
+    rocketride::python::LockPython lock;
     auto package = py::module_::import(kNodePackage);
     package.attr("state")["forge_in"] = hook;
     package.attr("handles")["endpoint"] =
@@ -296,7 +298,7 @@ void forgeCallerIn(const char *hook, Endpoint &endpoint) {
 }
 
 void forgeNowhere() {
-    engine::python::LockPython lock;
+    rocketride::python::LockPython lock;
     auto package = py::module_::import(kNodePackage);
     package.attr("state")["forge_in"] = "";
     package.attr("handles").attr("clear")();
@@ -346,7 +348,7 @@ Stamp callerIn(const std::string &controlId, const std::string &orgId,
 // empty and no config is given) and opens an entry: the first touch of the
 // node under that key. A null config is an open without one; otherwise it
 // is this node's entry of the open's config list, as stored
-Error openStamped(IFilterTest &test, ServiceEndpoint &endpoint,
+Error openStamped(test::IFilterTest &test, ServiceEndpoint &endpoint,
                   Binding &binding, const Stamp &stamp,
                   const json::Value *nodeConfig, const char *name) {
     auto pipe = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
@@ -354,7 +356,7 @@ Error openStamped(IFilterTest &test, ServiceEndpoint &endpoint,
     binding.pipe = *pipe;
 
     if (!stamp.controlId.empty() || !stamp.userId.empty() || nodeConfig) {
-        engine::python::LockPython lock;
+        rocketride::python::LockPython lock;
         py::dict caller;
         caller["controlId"] = stamp.controlId;
         if (!stamp.orgId.empty()) caller["orgId"] = stamp.orgId;
@@ -386,7 +388,7 @@ Error openStamped(IFilterTest &test, ServiceEndpoint &endpoint,
             for (size_t i = 0; i < endpoint->pipeStack.size(); ++i)
                 config.append(py::dict());
             config[nodeIndex(endpoint)] =
-                engine::python::pyjson::jsonToDict(*nodeConfig);
+                rocketride::python::pyjson::jsonToDict(*nodeConfig);
             caller["config"] = config;
         }
         // Through setCaller, as getPipe does it: that is where the engine
@@ -409,7 +411,7 @@ json::Value labelConfig(const char *label) {
 
 // The common case: one caller of one control, whose open carries one plain
 // label. A null label is an open without config
-Error openUnder(IFilterTest &test, ServiceEndpoint &endpoint, Binding &binding,
+Error openUnder(test::IFilterTest &test, ServiceEndpoint &endpoint, Binding &binding,
                 const Stamp &stamp, const char *label,
                 const char *name = "object.txt") {
     if (!label) return openStamped(test, endpoint, binding, stamp, nullptr, name);
@@ -464,7 +466,7 @@ private:
 // allows, without the wait
 void backdate(const std::shared_ptr<IPythonGlobalBase> &global) {
     for (auto &key : global->globalKeys()) {
-        engine::python::LockPython lock;
+        rocketride::python::LockPython lock;
         auto slot = global->acquireSlot(key, py::none());
         REQUIRE_NO_ERROR(slot);
         auto held = *slot;
@@ -492,11 +494,11 @@ void releaseNow(const char *controlId, const Text &globalKey) {
 class CallerSlotCapScope {
 public:
     explicit CallerSlotCapScope(size_t cap) noexcept
-        : m_saved(engine::store::pythonBase::g_maxCallerSlots) {
-        engine::store::pythonBase::g_maxCallerSlots = cap;
+        : m_saved(rocketride::store::python_base::g_maxCallerSlots) {
+        rocketride::store::python_base::g_maxCallerSlots = cap;
     }
     ~CallerSlotCapScope() {
-        engine::store::pythonBase::g_maxCallerSlots = m_saved;
+        rocketride::store::python_base::g_maxCallerSlots = m_saved;
     }
 
 private:
@@ -506,7 +508,7 @@ private:
 // A monitor that records every `>GLB` line the engine writes: what the server
 // is told about a slot. The engine writes the line to an app monitor only, so
 // this one claims to be one
-class SlotLineMonitor : public engine::monitor::TestConsole {
+class SlotLineMonitor : public rocketride::monitor::TestConsole {
 public:
     using TestConsole::TestConsole;
 
@@ -550,10 +552,10 @@ TEST_CASE("store::controls") {
     REQUIRE_NO_ERROR(scope);
 
     auto factoryGlobal =
-        Factory::makeFactory<engine::store::filter::python::IFilterGlobal,
+        Factory::makeFactory<rocketride::store::filter::python::IFilterGlobal,
                              IPythonGlobalBase>("ctl_node"_itv);
     auto factoryInstance =
-        Factory::makeFactory<engine::store::filter::python::IFilterInstance,
+        Factory::makeFactory<rocketride::store::filter::python::IFilterInstance,
                              IPythonInstanceBase>("ctl_node"_itv);
     REQUIRE_NO_ERROR(Factory::registerFactory(factoryGlobal, factoryInstance));
     util::Guard deregister{[] {}, [&] {
@@ -570,7 +572,7 @@ TEST_CASE("store::controls") {
     json::Value taskConfig = json::objectValue;
     taskConfig["config"]["service"]["filters"].append(node);
 
-    IFilterTest test({"pipe", "bottom"}, taskConfig);
+    test::IFilterTest test({"pipe", "bottom"}, taskConfig);
     REQUIRE_NO_ERROR(test.connect());
 
     // Nothing per caller is built with the endpoint
@@ -764,7 +766,7 @@ TEST_CASE("store::controls") {
         _block() {
             // Inside the pipe's chain, as node code is while it runs
             InChain inChain{mine.pipe, InChain::Kind::Call};
-            engine::python::LockPython lock;
+            rocketride::python::LockPython lock;
             py::object ep = py::cast(endpoint.get(),
                                      py::return_value_policy::reference);
             py::dict forged;
@@ -803,8 +805,8 @@ TEST_CASE("store::controls") {
         std::string raised;
         _block() {
             // No InChain here, exactly as inside a hook the engine called
-            engine::store::pythonBase::LifecycleScope lifecycle;
-            engine::python::LockPython lock;
+            rocketride::store::python_base::LifecycleScope lifecycle;
+            rocketride::python::LockPython lock;
             py::object ep = py::cast(endpoint.get(),
                                      py::return_value_policy::reference);
             py::dict forged;
@@ -861,7 +863,7 @@ TEST_CASE("store::controls") {
     }
 
     SECTION("the lifecycle mark nests, and clears when the outermost ends") {
-        using engine::store::pythonBase::LifecycleScope;
+        using rocketride::store::python_base::LifecycleScope;
         REQUIRE_FALSE(LifecycleScope::inside());
         _block() {
             LifecycleScope outer;
@@ -895,7 +897,7 @@ TEST_CASE("store::controls") {
         // correlationId, and without one the case below would compare two
         // empty bindings and pass whatever the code did
         _block() {
-            engine::python::LockPython lock;
+            rocketride::python::LockPython lock;
             py::dict stamped =
                 py::reinterpret_borrow<py::dict>(parent.pipe->caller());
             stamped["correlationId"] = "cid-parent";
@@ -912,7 +914,7 @@ TEST_CASE("store::controls") {
         // correlationId is forged too, because that one decides which
         // request the child's egress is ATTRIBUTED to - which is billing
         _block() {
-            engine::python::LockPython lock;
+            rocketride::python::LockPython lock;
             py::dict caller =
                 py::reinterpret_borrow<py::dict>(parent.pipe->caller());
             caller["userId"] = "user-forged";
@@ -925,7 +927,7 @@ TEST_CASE("store::controls") {
         Binding child;
         child.pipe = *sub;
         _block() {
-            engine::python::LockPython lock;
+            rocketride::python::LockPython lock;
             const auto held = parent.pipe->binding();
             child.pipe->adoptCaller(parent.pipe->caller(),
                                     parent.pipe->callerKey(),
@@ -1546,7 +1548,7 @@ TEST_CASE("store::controls") {
 
         // And the object the node kept is left holding NONE of it
         _block() {
-            engine::python::LockPython lock;
+            rocketride::python::LockPython lock;
             const py::object keptGlobal =
                 py::module_::import(kNodePackage).attr("kept")["global"];
             const py::object binding = keptGlobal.attr("_rr_binding");
@@ -1731,14 +1733,14 @@ TEST_CASE("store::controls") {
         REQUIRE(entries("end").size() == 1);
         REQUIRE(global->globalKeys().empty());
         {
-            engine::python::LockPython lock;
+            rocketride::python::LockPython lock;
             py::module_::import("gc").attr("collect")();
         }
 
         // Both still answer the values the open carried: they are the
         // node's own objects, nothing in them pointed into the slot
         {
-            engine::python::LockPython lock;
+            rocketride::python::LockPython lock;
             auto stashed = py::module_::import(kNodePackage).attr("kept");
             REQUIRE(py::cast<std::string>(stashed["connConfig"]["label"]) == "a-cfg");
             REQUIRE(py::isinstance<py::dict>(stashed["connConfig"]));
@@ -1778,7 +1780,7 @@ TEST_CASE("store::controls") {
         REQUIRE_NO_ERROR(closeUnder(endpoint, a));
         raiseOnEnd("a-cfg");
 
-        auto &monitor = ::engine::config::monitor();
+        auto &monitor = ::rocketride::config::monitor();
         const auto errorsBefore = monitor->errors().size();
 
         sweepNow();
@@ -1918,7 +1920,7 @@ TEST_CASE("store::controls") {
         REQUIRE_NO_ERROR(closeUnder(endpoint, a));
         raiseOnEnd("a-cfg");
 
-        auto &monitor = ::engine::config::monitor();
+        auto &monitor = ::rocketride::config::monitor();
         const auto errorsBefore = monitor->errors().size();
 
         releaseNow("control-a");
@@ -1956,13 +1958,13 @@ TEST_CASE("store::controls") {
         // Swap in the capturing monitor for the section (a managed factory
         // Ptr, like the one monitor init installs)
         auto capture = new SlotLineMonitor(
-            engine::monitor::Monitor::FactoryArgs{"TestConsole"});
-        ap::Ptr<engine::monitor::Monitor> mine(
-            capture, [](engine::monitor::Monitor *p) { delete p; });
-        auto saved = _mv(::engine::config::monitor());
-        ::engine::config::monitor() = _mv(mine);
+            rocketride::monitor::Monitor::FactoryArgs{"TestConsole"});
+        rocketride::Ptr<rocketride::monitor::Monitor> mine(
+            capture, [](rocketride::monitor::Monitor *p) { delete p; });
+        auto saved = _mv(::rocketride::config::monitor());
+        ::rocketride::config::monitor() = _mv(mine);
         util::Guard restore{[] {}, [&] {
-                                ::engine::config::monitor() = _mv(saved);
+                                ::rocketride::config::monitor() = _mv(saved);
                             }};
         auto &lines = capture->lines;
 
@@ -2067,13 +2069,13 @@ TEST_CASE("store::controls") {
 
     SECTION("a slot whose build fails is never announced (>GLB)") {
         auto capture = new SlotLineMonitor(
-            engine::monitor::Monitor::FactoryArgs{"TestConsole"});
-        ap::Ptr<engine::monitor::Monitor> mine(
-            capture, [](engine::monitor::Monitor *p) { delete p; });
-        auto saved = _mv(::engine::config::monitor());
-        ::engine::config::monitor() = _mv(mine);
+            rocketride::monitor::Monitor::FactoryArgs{"TestConsole"});
+        rocketride::Ptr<rocketride::monitor::Monitor> mine(
+            capture, [](rocketride::monitor::Monitor *p) { delete p; });
+        auto saved = _mv(::rocketride::config::monitor());
+        ::rocketride::config::monitor() = _mv(mine);
         util::Guard restore{[] {}, [&] {
-                                ::engine::config::monitor() = _mv(saved);
+                                ::rocketride::config::monitor() = _mv(saved);
                             }};
 
         setBeginRaise(true);
@@ -2124,7 +2126,7 @@ TEST_CASE("store::pythonGlobal::initOnlySubmodules") {
     constexpr const char *kInitNodePkg = "initonly_test";
 
     {
-        engine::python::LockPython lock;
+        rocketride::python::LockPython lock;
         py::exec(R"PY(
 import importlib.machinery, sys, types
 from rocketlib import IGlobalBase, IValidatorBase
@@ -2144,7 +2146,7 @@ sys.modules['initonly_test'] = pkg
 )PY");
     }
     util::Guard cleanPython{[] {}, [&] {
-        engine::python::LockPython lock;
+        rocketride::python::LockPython lock;
         auto mods = py::module_::import("sys").attr("modules");
         for (const char *name : {"initonly_test", "initonly_test.IGlobal",
                                  "initonly_test.IValidator"}) {
@@ -2172,7 +2174,7 @@ sys.modules['initonly_test'] = pkg
     REQUIRE_NO_ERROR(scope);
 
     auto factoryGlobal =
-        Factory::makeFactory<engine::store::filter::python::IFilterGlobal,
+        Factory::makeFactory<rocketride::store::filter::python::IFilterGlobal,
                              IPythonGlobalBase>(kInitNodeType);
     REQUIRE_NO_ERROR(Factory::registerFactory(factoryGlobal));
     util::Guard deregister{[] {}, [&] {
@@ -2239,7 +2241,7 @@ sys.modules['initonly_test'] = pkg
 
     SECTION("package without IGlobal or IValidator falls back cleanly") {
         {
-            engine::python::LockPython lock;
+            rocketride::python::LockPython lock;
             auto pkg = py::module_::import(kInitNodePkg);
             py::delattr(pkg, "IGlobal");
             py::delattr(pkg, "IValidator");
@@ -2274,7 +2276,7 @@ TEST_CASE("store::pythonEndpoint::rrNodeFromConfig") {
     constexpr const char *kEpPkg = "ep_rrnode_pkg";
 
     {
-        engine::python::LockPython lock;
+        rocketride::python::LockPython lock;
         py::exec(R"PY(
 import importlib.machinery, sys, types
 from rocketlib import IEndpointBase
@@ -2297,7 +2299,7 @@ sys.modules['ep_rrnode_pkg.IEndpoint'] = sub
 )PY");
     }
     util::Guard cleanPython{[] {}, [&] {
-        engine::python::LockPython lock;
+        rocketride::python::LockPython lock;
         auto mods = py::module_::import("sys").attr("modules");
         for (const char *name : {"ep_rrnode_pkg", "ep_rrnode_pkg.IEndpoint"}) {
             if (mods.contains(name)) mods.attr("pop")(name);
@@ -2322,7 +2324,7 @@ sys.modules['ep_rrnode_pkg.IEndpoint'] = sub
     REQUIRE_NO_ERROR(scope);
 
     auto factoryEndpoint =
-        Factory::makeFactory<engine::store::filter::python::IFilterEndpoint,
+        Factory::makeFactory<rocketride::store::filter::python::IFilterEndpoint,
                              IPythonEndpointBase>(kEpProvider);
     REQUIRE_NO_ERROR(Factory::registerFactory(factoryEndpoint));
     util::Guard deregister{[] {}, [&] {
@@ -2330,7 +2332,7 @@ sys.modules['ep_rrnode_pkg.IEndpoint'] = sub
     }};
 
     auto lastSeenNode = [&]() -> std::string {
-        engine::python::LockPython lock;
+        rocketride::python::LockPython lock;
         auto list = py::module_::import(kEpPkg).attr("seen_nodes");
         REQUIRE(py::len(list) > 0);
         auto last = list[py::int_(py::len(list) - 1)];
@@ -2422,3 +2424,5 @@ sys.modules['ep_rrnode_pkg.IEndpoint'] = sub
         REQUIRE(lastSeenNode() == kEpProvider);
     }
 }
+
+}  // namespace rocketride::store

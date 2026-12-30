@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::string {
+namespace rocketride::string {
 
 struct NoCaseCollator {
     using is_transparent = std::true_type;
@@ -38,4 +38,4 @@ struct NoCaseCollator {
     }
 };
 
-}  // namespace ap::string
+}  // namespace rocketride::string

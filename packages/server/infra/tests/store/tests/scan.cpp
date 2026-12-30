@@ -23,6 +23,8 @@
 
 #include "../store.h"
 
+namespace rocketride::store {
+
 //-----------------------------------------------------------------------------
 // A scan that finds nothing warns that its paths may be wrong. A scan that a
 // stop cut short found nothing because it stopped, so it does not warn
@@ -30,24 +32,24 @@
 namespace {
 // Raises the stop once the scan's work is done and before it counts what it
 // found, as a stop that arrives during the scan would
-class ScanStopScanner final : public engine::store::scan::Scanner {
+class ScanStopScanner final : public rocketride::store::scan::Scanner {
 public:
     bool stopAtEnd = false;
 
 protected:
-    Error addScanObject(engine::store::scan::ScanContext &, Entry &,
+    Error addScanObject(rocketride::store::scan::ScanContext &, Entry &,
                         const file::Path &) noexcept override {
         return {};
     }
 
     Error flushTask() noexcept override {
-        if (stopAtEnd) ap::async::globalCancelFlag() = true;
+        if (stopAtEnd) rocketride::async::globalCancelFlag() = true;
         return {};
     }
 };
 
 // The base Monitor keeps the warnings (the first 25)
-class ScanStopMonitor final : public engine::monitor::Monitor {
+class ScanStopMonitor final : public rocketride::monitor::Monitor {
 public:
     using Monitor::Monitor;
 
@@ -77,18 +79,18 @@ bool scanWarnedNotFound(bool stop) {
 
     // Made before this test's monitor takes the suite's place, so it pauses
     // the suite's; the scanner raises the stop
-    TestStop stopScope{false};
+    test::TestStop stopScope{false};
 
     auto capture = makePtr<ScanStopMonitor>(
-        _location, engine::monitor::Monitor::FactoryArgs{"scanStopTest"});
+        _location, rocketride::monitor::Monitor::FactoryArgs{"scanStopTest"});
     REQUIRE(capture);
     auto *recorder = (*capture).get();
 
-    auto previous = _mv(engine::config::monitor());
-    engine::config::monitor() =
-        castMovePtr<engine::monitor::Monitor>(_mv(*capture));
+    auto previous = _mv(rocketride::config::monitor());
+    rocketride::config::monitor() =
+        castMovePtr<rocketride::monitor::Monitor>(_mv(*capture));
     util::Guard monitorScope{
-        [&] { engine::config::monitor() = _mv(previous); }};
+        [&] { rocketride::config::monitor() = _mv(previous); }};
 
     auto endpoint = IServiceEndpoint::getSourceEndpoint(
         {.jobConfig = task,
@@ -104,7 +106,7 @@ bool scanWarnedNotFound(bool stop) {
     }
 
     // The stop ends with the scan
-    ap::async::globalCancelFlag() = false;
+    rocketride::async::globalCancelFlag() = false;
     REQUIRE_NO_ERROR((*endpoint)->endEndpoint());
 
     for (auto &warning : recorder->warnings())
@@ -123,3 +125,5 @@ TEST_CASE("store::scan: a stop is no empty scan") {
         REQUIRE_FALSE(scanWarnedNotFound(true));
     }
 }
+
+}  // namespace rocketride::store

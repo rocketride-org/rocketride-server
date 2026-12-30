@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::xml {
+namespace rocketride::xml {
 
 // Creates a documents root element (its declaration)
 inline auto declare(Document &doc, const char *declaration = {}) noexcept {
@@ -221,20 +221,20 @@ inline auto toString(const Node &node, bool compact = true,
     return buff;
 }
 
-}  // namespace ap::xml
+}  // namespace rocketride::xml
 
 namespace tinyxml2 {
 
 // ADL lookup for __toString of XMLNode
 template <typename Buffer>
 inline auto __toString(const XMLNode &node, Buffer &buff) noexcept {
-    return ::ap::xml::render(node, buff, false);
+    return ::rocketride::xml::render(node, buff, false);
 }
 
 // ADL lookup for __toString of XMLAttribute
 template <typename Buffer>
 inline auto __toString(const XMLAttribute &attrib, Buffer &buff) noexcept {
-    buff << *::ap::xml::value(&attrib);
+    buff << *::rocketride::xml::value(&attrib);
 }
 
 }  // namespace tinyxml2

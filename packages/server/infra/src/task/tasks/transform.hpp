@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::task::transform {
+namespace rocketride::task::transform {
 //-------------------------------------------------------------------------
 /// @details
 ///		Define the configured mode of the endpoint - this is what the
@@ -219,7 +219,7 @@ public:
     //-----------------------------------------------------------------
     bool fileExists(Path &path) {
         // See if it exists
-        return ap::file::isFile(path);
+        return file::isFile(path);
     }
 
     //-----------------------------------------------------------------
@@ -248,7 +248,7 @@ public:
         if (!path) return false;
 
         // Remove it
-        if (auto ccode = ap::file::remove(*path))
+        if (auto ccode = file::remove(*path))
             return false;
         else
             return true;
@@ -355,7 +355,7 @@ public:
             auto parentUnique = object.lookup<Text>("parentUnique");
             if (parentUnique) {
                 Text parentQuery =
-                    "unique=" + ap::url::encode(_ts(parentUnique));
+                    "unique=" + url::encode(_ts(parentUnique));
                 parent = Url(parent.protocol(), parent.fullpath(), parentQuery);
             }
         }
@@ -456,7 +456,7 @@ public:
                     // Build the parent url from the entry stack
                     Url uniqueUrl = parent / entryStack.uniquePath().parent();
                     Text parentQuery =
-                        "unique=" + ap::url::encode(_ts(uniqueUrl));
+                        "unique=" + url::encode(_ts(uniqueUrl));
                     Path parentPath =
                         (parent / entryStack.path().parent()).fullpath();
                     Url stackParent =
@@ -870,7 +870,7 @@ public:
             if (isSync(entry.url()) && entry.uniqueUrl) {
                 Text parentQuery =
                     "unique=" +
-                    ap::url::encode(_ts(entry.uniqueUrl().parent()));
+                    url::encode(_ts(entry.uniqueUrl().parent()));
                 thisParent =
                     (TextView)Url(entry.url().protocol(),
                                   entry.url().parent().fullpath(), parentQuery);
@@ -960,7 +960,7 @@ public:
                         auto parentUnique = object.lookup<Text>("parentUnique");
                         if (parentUnique) {
                             Text parentQuery =
-                                "unique=" + ap::url::encode(_ts(parentUnique));
+                                "unique=" + url::encode(_ts(parentUnique));
                             parent = Url(parent.protocol(), parent.fullpath(),
                                          parentQuery);
                         }
@@ -1056,7 +1056,7 @@ public:
 
                     // If a globber was specified...
                     if (m_glob) {
-                        auto matches = globber::glob<string::Case, 0>(
+                        auto matches = glob::glob<string::Case, 0>(
                             m_glob, (TextView)entry->url());
                         if (!matches) continue;
                     }
@@ -1220,4 +1220,4 @@ public:
 
     Opt<bool> m_syncEndpoint;
 };
-}  // namespace engine::task::transform
+}  // namespace rocketride::task::transform

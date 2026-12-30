@@ -64,6 +64,8 @@
 
 #include <fstream>
 
+namespace rocketride::store {
+
 // The control client below speaks TLS itself (the listener's header brings
 // in the OpenSSL headers it uses)
 
@@ -271,8 +273,8 @@ std::vector<test::StandInRequest> requestsWhere(
 
 // The TLS listener and the socket bound live in ../tls_standin.hpp, shared
 // with the azure cases: R333's untrusted listener is its Self form
-using engine::test::boundIo;
-using UntrustedTls = engine::test::TlsStandIn;
+using rocketride::test::boundIo;
+using UntrustedTls = rocketride::test::TlsStandIn;
 
 //-------------------------------------------------------------------------
 /// @details
@@ -356,7 +358,7 @@ int closedPort() {
 Entry objectEntry(TextView path) {
     Url url;
     REQUIRE_NO_ERROR(
-        Url::toUrl("rocketride.objstore"_itv, engine::store::Path{path}, url));
+        Url::toUrl("rocketride.objstore"_itv, rocketride::store::Path{path}, url));
     Entry entry{url};
     entry.size(ObjectBody.size());
     return entry;
@@ -462,7 +464,7 @@ TEST_CASE("objstore: lists a bucket at the provider, path style") {
     REQUIRE_NO_ERROR(endpoint);
 
     std::vector<std::pair<Text, bool>> found;
-    engine::store::Path path{"photos/2024"};
+    rocketride::store::Path path{"photos/2024"};
     REQUIRE_NO_ERROR((*endpoint)->scanObjects(path, [&](Entry &entry) -> Error {
         found.emplace_back(entry.name(), entry.isContainer());
         return {};
@@ -508,7 +510,7 @@ TEST_CASE("objstore: the root lists the node's buckets, and no ListBuckets "
 
     // The root: the buckets the node lists, from its config
     std::vector<Text> buckets;
-    engine::store::Path root;
+    rocketride::store::Path root;
     REQUIRE_NO_ERROR((*endpoint)->scanObjects(root, [&](Entry &entry) -> Error {
         REQUIRE(entry.isContainer());
         buckets.push_back(entry.name());
@@ -517,7 +519,7 @@ TEST_CASE("objstore: the root lists the node's buckets, and no ListBuckets "
     REQUIRE(buckets == std::vector<Text>{"photos", "docs"});
 
     // A bucket the node does not list is refused, never asked for
-    engine::store::Path other{"private/x"};
+    rocketride::store::Path other{"private/x"};
     REQUIRE((*endpoint)->scanObjects(other, [](Entry &) -> Error {
         return {};
     }));
@@ -586,7 +588,7 @@ TEST_CASE("objstore: HTTPS_PROXY and HTTP_PROXY in the environment are "
     auto endpoint = sourceEndpoint(job);
     REQUIRE_NO_ERROR(endpoint);
 
-    engine::store::Path path{"photos/2024"};
+    rocketride::store::Path path{"photos/2024"};
     REQUIRE_NO_ERROR(
         (*endpoint)->scanObjects(path, [](Entry &) -> Error { return {}; }));
 
@@ -619,7 +621,7 @@ TEST_CASE("objstore: a connection's CA is read, and what it means on this "
         auto job = jobFor(objstoreService("source"));
         auto endpoint = sourceEndpoint(job);
         if (endpoint.hasCcode()) return endpoint.ccode();
-        engine::store::Path path{"photos/2024"};
+        rocketride::store::Path path{"photos/2024"};
         return (*endpoint)->scanObjects(path,
                                         [](Entry &) -> Error { return {}; });
     };
@@ -681,7 +683,7 @@ TEST_CASE("objstore: the credential request names the binding when one is "
     // what is proved here
     test::StandInProxy provider{s3Reply};
     REQUIRE(provider);
-    engine::store::Path path{"photos/2024"};
+    rocketride::store::Path path{"photos/2024"};
     const auto noObject = [](Entry &) -> Error { return {}; };
 
     SECTION("with a binding current, the fetch is served and carries it") {
@@ -694,7 +696,7 @@ TEST_CASE("objstore: the credential request names the binding when one is "
         REQUIRE_NO_ERROR(endpoint);
 
         // As a run makes it current around a pipe's work
-        engine::egress::BindingScope request{Text{"cid-objstore-1"}};
+        rocketride::egress::BindingScope request{Text{"cid-objstore-1"}};
         REQUIRE_NO_ERROR((*endpoint)->scanObjects(path, noObject));
 
         REQUIRE_FALSE(served.asked().empty());
@@ -735,7 +737,7 @@ TEST_CASE("objstore: a credential the node cannot use fails the open, and "
     // not get
     test::StandInProxy provider{s3Reply};
     REQUIRE(provider);
-    engine::store::Path path{"photos/2024"};
+    rocketride::store::Path path{"photos/2024"};
     const auto noObject = [](Entry &) -> Error { return {}; };
 
     SECTION("the server refuses the fetch") {
@@ -830,7 +832,7 @@ TEST_CASE("objstore: no refusal message carries the connection's key, "
     REQUIRE_NO_ERROR(pipe);
 
     std::vector<Text> said;
-    engine::store::Path path{"photos/2024"};
+    rocketride::store::Path path{"photos/2024"};
     said.push_back((*endpoint)
                        ->scanObjects(path, [](Entry &) -> Error { return {}; })
                        .message());
@@ -889,7 +891,7 @@ TEST_CASE("objstore: the endpoint's scheme decides whether traffic is "
         auto endpoint = sourceEndpoint(job);
         REQUIRE_NO_ERROR(endpoint);
 
-        engine::store::Path path{"photos/2024"};
+        rocketride::store::Path path{"photos/2024"};
         const auto scanned = (*endpoint)->scanObjects(
             path, [](Entry &) -> Error { return {}; });
 
@@ -920,7 +922,7 @@ TEST_CASE("objstore: an endpoint that names no host is refused, and so is a "
     // bucket list, the one request this node never makes
     test::StandInProxy provider{s3Reply};
     REQUIRE(provider);
-    engine::store::Path path{"photos/2024"};
+    rocketride::store::Path path{"photos/2024"};
     const auto noObject = [](Entry &) -> Error { return {}; };
 
     SECTION("every endpoint that names no host, whatever follows") {
@@ -1059,7 +1061,7 @@ TEST_CASE("objstore: an endpoint that names no host is refused, and so is a "
         // An entry whose url has no path segment at all
         Url url;
         REQUIRE_NO_ERROR(Url::toUrl("rocketride.objstore"_itv,
-                                    engine::store::Path{""}, url));
+                                    rocketride::store::Path{""}, url));
         Entry empty{url};
 
         auto stat = (*pipe)->stat(empty);
@@ -1136,7 +1138,7 @@ TEST_CASE("objstore: one mapping for every call, over status, body and a "
         auto entry = objectEntry("photos/2024/a.txt");
 
         // A LIST
-        engine::store::Path path{"photos/2024"};
+        rocketride::store::Path path{"photos/2024"};
         const auto list = (*endpoint)->scanObjects(
             path, [](Entry &) -> Error { return {}; });
         REQUIRE(list);
@@ -1297,7 +1299,7 @@ TEST_CASE("objstore: every operation that names a bucket refuses one the node "
     }
 
     SECTION("a scan") {
-        engine::store::Path path{"private"};
+        rocketride::store::Path path{"private"};
         const auto refused =
             (*endpoint)->scanObjects(path, [](Entry &) -> Error { return {}; });
         REQUIRE(refused);
@@ -1345,7 +1347,7 @@ TEST_CASE(
         auto job = jobFor(objstoreService("source"));
         auto endpoint = sourceEndpoint(job);
         REQUIRE_NO_ERROR(endpoint);
-        engine::store::Path path{"docs"};
+        rocketride::store::Path path{"docs"};
         auto signature = (*endpoint)->scanObjects(path, noObject);
         REQUIRE(signature);
         REQUIRE(signature.message().find("SignatureDoesNotMatch") !=
@@ -1368,7 +1370,7 @@ TEST_CASE(
         auto deadJob = jobFor(objstoreService("source"));
         auto deadEndpoint = sourceEndpoint(deadJob);
         REQUIRE_NO_ERROR(deadEndpoint);
-        engine::store::Path path{"docs"};
+        rocketride::store::Path path{"docs"};
         auto unreachable = (*deadEndpoint)->scanObjects(path, noObject);
         REQUIRE(unreachable);
         INFO(unreachable.message());
@@ -1419,7 +1421,7 @@ TEST_CASE("objstore: gets an object from the provider, its session token "
     // segment itself, so a GET passed on the old code too)
     Url url;
     REQUIRE_NO_ERROR(Url::toUrl("rocketride.objstore"_itv,
-                                engine::store::Path{"photos/2024/a.txt"},
+                                rocketride::store::Path{"photos/2024/a.txt"},
                                 url));
     Entry entry{url};
     entry.size(ObjectBody.size());
@@ -1461,7 +1463,7 @@ TEST_CASE("objstore: puts and tags an object at the provider") {
             "include": []})");
     json::Value config;
     config["config"]["service"] = service;
-    IFilterTest filter({}, config);
+    test::IFilterTest filter({}, config);
     REQUIRE_NO_ERROR(filter.connect(OPEN_MODE::TARGET));
 
     auto pipe = filter.openObject("docs/report.txt");
@@ -1512,7 +1514,7 @@ TEST_CASE("objstore: a multipart upload to the provider") {
             "include": []})");
     json::Value config;
     config["config"]["service"] = service;
-    IFilterTest filter({}, config);
+    test::IFilterTest filter({}, config);
     REQUIRE_NO_ERROR(filter.connect(OPEN_MODE::TARGET));
 
     // Over the 8 MB part size: two parts, 8 MB and 1 MB
@@ -1579,7 +1581,7 @@ TEST_CASE("objstore: the store's TLS is verified") {
     auto endpoint = sourceEndpoint(job);
     REQUIRE_NO_ERROR(endpoint);
 
-    engine::store::Path path{"photos"};
+    rocketride::store::Path path{"photos"};
     REQUIRE((*endpoint)->scanObjects(path, [](Entry &) -> Error {
         return {};
     }));
@@ -1616,7 +1618,7 @@ TEST_CASE("objstore: a connection that still holds the off switch meets a "
     UntrustedTls tls{UntrustedTls::Issuer::OwnCa};
     REQUIRE(tls);
 
-    engine::store::Path path{"photos"};
+    rocketride::store::Path path{"photos"};
     const auto scan = [&](json::Value fields) {
         test::CredentialStandIn served{{{ConnectionType, _mv(fields)}}};
         auto job = jobFor(objstoreService("source"));
@@ -1911,7 +1913,7 @@ TEST_CASE("objstore: a target's store bucket must be in buckets") {
                 buckets, R"(, "include": []})"));
         json::Value config;
         config["config"]["service"] = service;
-        IFilterTest filter({}, config);
+        test::IFilterTest filter({}, config);
         auto ccode = filter.connect(OPEN_MODE::TARGET);
         REQUIRE(ccode);
         REQUIRE(ccode.message().find(
@@ -2023,7 +2025,7 @@ namespace objstoreTest {
 void objectsUnder(ServiceEndpoint &endpoint, const Text &path,
                   std::vector<Text> &found) {
     std::vector<Text> folders;
-    engine::store::Path where{path};
+    rocketride::store::Path where{path};
     REQUIRE_NO_ERROR(endpoint->scanObjects(where, [&](Entry &entry) -> Error {
         (entry.isContainer() ? folders : found)
             .push_back(_ts(path, "/", entry.name()));
@@ -2057,7 +2059,7 @@ Text oldEndpointKey(SERVICE_MODE serviceMode, TextView url,
 // server's fill give each case's stateKey
 //-------------------------------------------------------------------------
 json::Value stateKeyCases() {
-    auto contents = file::fetchString(application::execDir() / "datasets" /
+    auto contents = file::fetchString(app::execDir() / "datasets" /
                                       "state_key_cases.json");
     REQUIRE(contents);
     auto table = json::parse(*contents);
@@ -2130,3 +2132,5 @@ TEST_CASE(
             "s3/docs,photos");
     REQUIRE(provider.requests().empty());
 }
+
+}  // namespace rocketride::store

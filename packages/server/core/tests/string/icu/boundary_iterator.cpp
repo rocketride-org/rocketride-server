@@ -23,11 +23,13 @@
 
 #include "test.h"
 
-static application::Opt TextInput{"--icu.text"};
+namespace rocketride::string {
+
+static app::Opt TextInput{"--icu.text"};
 
 TEST_CASE("string::icu::BoundaryIterator") {
     SECTION("StandardRules") {
-        using StandardIter = string::TextBoundaryIter<string::icu::BaseRules>;
+        using StandardIter = TextBoundaryIter<icu::BaseRules>;
 
         SECTION("Basic parse") {
             auto results = *StandardIter::parseWords("A Very Simple Set! "_tv);
@@ -48,14 +50,16 @@ TEST_CASE("string::icu::tokenize") {
 
     // Enable ICU logging so that the default word and rule status logging in
     // BoundaryIterator is used
-    auto logScope = enableTestLogging(Lvl::Icu);
+    auto logScope = test::enableTestLogging(Lvl::Icu);
 
     LOG(Test, "Parsing: '{}'", *TextInput);
     size_t wordCount = 0;
-    string::icu::BoundaryIterator<string::icu::BaseRules, Utf8Chr> it(
+    icu::BoundaryIterator<icu::BaseRules, Utf8Chr> it(
         _cast<TextView>(TextInput));
     while (it.next()) {
         ++wordCount;
     }
     LOG(Test, "Parsed {} words", wordCount);
 }
+
+}  // namespace rocketride::string

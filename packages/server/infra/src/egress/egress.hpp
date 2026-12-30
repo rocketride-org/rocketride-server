@@ -54,11 +54,11 @@
 // a launch line from an older server never puts a token in a log line.
 //-----------------------------------------------------------------------------
 
-namespace engine::store {
+namespace rocketride::store {
 struct IServiceConfig;
-}  // namespace engine::store
+}  // namespace rocketride::store
 
-namespace engine::egress {
+namespace rocketride::egress {
 
 /// The reserved config key the server puts a node's resolved credential
 /// value under (rocketlib.config.CREDENTIAL_KEY)
@@ -300,4 +300,4 @@ private:
     SharedBinding m_previous;
 };
 
-}  // namespace engine::egress
+}  // namespace rocketride::egress

@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::store {
+namespace rocketride::store {
 //-------------------------------------------------------------------------
 /// @details
 ///		Define a data containing generic tag. This is used to get to
@@ -48,4 +48,4 @@ private:
     //-----------------------------------------------------------------
     TAG_DATA() {}
 };
-}  // namespace engine::store
+}  // namespace rocketride::store

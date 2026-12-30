@@ -36,7 +36,7 @@
 //-----------------------------------------------------------------------------
 #pragma once
 
-namespace engine::store::filter::bottom {
+namespace rocketride::store::filter::bottom {
 class IFilterGlobal;
 
 //-------------------------------------------------------------------------
@@ -298,4 +298,4 @@ public:
     //-----------------------------------------------------------------
     _const auto Factory = Factory::makeFactory<IFilterGlobal, Parent>(Type);
 };
-}  // namespace engine::store::filter::bottom
+}  // namespace rocketride::store::filter::bottom

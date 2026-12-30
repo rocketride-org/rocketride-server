@@ -24,29 +24,31 @@
 #include "test.h"
 #include <csignal>
 
+namespace rocketride::plat {
+
 TEST_CASE("plat::createMinidump") {
     // Set the crash dump location to our test path (and restore it when done)
-    auto oldCrashDumpLocation = ap::dev::crashDumpLocation();
+    auto oldCrashDumpLocation = dev::crashDumpLocation();
     util::Guard restoreCrashDumpLocation = [&] {
-        ap::dev::crashDumpLocation(oldCrashDumpLocation);
+        dev::crashDumpLocation(oldCrashDumpLocation);
     };
-    ap::dev::crashDumpLocation(testPath());
+    dev::crashDumpLocation(test::testPath());
 
     // Set the crash dump created callback (and restore it when done)
-    auto oldCrashDumpCreatedCallback = ap::dev::crashDumpCreatedCallback();
+    auto oldCrashDumpCreatedCallback = dev::crashDumpCreatedCallback();
     util::Guard restoreCrashDumpCreatedCallback = [&] {
-        ap::dev::crashDumpCreatedCallback() = oldCrashDumpCreatedCallback;
+        dev::crashDumpCreatedCallback() = oldCrashDumpCreatedCallback;
     };
     bool crashDumpCreated = false;
     file::Path minidumpPath;
-    ap::dev::crashDumpCreatedCallback() = [&](const file::Path &path) {
+    dev::crashDumpCreatedCallback() = [&](const file::Path &path) {
         crashDumpCreated = true;
         minidumpPath = path;
     };
 
     SECTION("writes a dump") {
         // Create the crash dump
-        ap::plat::createMinidump(SIGABRT);
+        plat::createMinidump(SIGABRT);
 
         // Verify results
         REQUIRE(crashDumpCreated);
@@ -55,21 +57,23 @@ TEST_CASE("plat::createMinidump") {
 
     // The crash handlers ask dev::dumpsEnabled() the same way
     SECTION("dev::dumpProcess() writes one only with --dumps") {
-        auto oldDumps = ap::dev::Dumps.val();
-        util::Guard restoreDumps = [&] { ap::dev::Dumps.setValue(oldDumps); };
+        auto oldDumps = dev::Dumps.val();
+        util::Guard restoreDumps = [&] { dev::Dumps.setValue(oldDumps); };
 
         // Unset, false, or a value that is not a boolean
         for (const char *value : {"", "false", "C:\\dumps"}) {
             CAPTURE(value);
-            ap::dev::Dumps.setValue(value);
-            REQUIRE(ap::dev::dumpProcess() == Ec::NotSupported);
+            dev::Dumps.setValue(value);
+            REQUIRE(dev::dumpProcess() == Ec::NotSupported);
             REQUIRE(!crashDumpCreated);
         }
 
         // A bare --dumps reaches the engine as "true"
-        ap::dev::Dumps.setValue("true");
-        REQUIRE(!ap::dev::dumpProcess());
+        dev::Dumps.setValue("true");
+        REQUIRE(!dev::dumpProcess());
         REQUIRE(crashDumpCreated);
         REQUIRE(file::exists(minidumpPath));
     }
 }
+
+}  // namespace rocketride::plat

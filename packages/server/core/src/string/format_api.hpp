@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::string {
+namespace rocketride::string {
 
 namespace {
 
@@ -54,11 +54,11 @@ inline Error formatPositional(PackAdapter<BufferType> &result,
         if (specifier.valid()) {
             argIndex = specifier.position();
             auto adapter = PackAdapter<Text>{argResult, EndPos};
-            ccode = internal::packSelector(arg, specifier.options() + opts,
+            ccode = detail::packSelector(arg, specifier.options() + opts,
                                            adapter);
         } else {
             auto adapter = PackAdapter<Text>{argResult, EndPos};
-            ccode = internal::packSelector(arg, opts, adapter);
+            ccode = detail::packSelector(arg, opts, adapter);
         }
 
         // Save the result for later
@@ -135,7 +135,7 @@ inline Error formatInOrder(PackAdapter<BufferType> &result, FormatOptions opts,
             if (auto field = fmt.field(nextFieldIndex++); field.valid()) {
                 if (auto specifier = field.specifier(); specifier.valid()) {
                     // Represents an argument render it directly now
-                    ccode = internal::packSelector(
+                    ccode = detail::packSelector(
                         arg, specifier.options() + opts, result);
                 } else {
                     // Field string, render it now then loop until we hit our
@@ -150,7 +150,7 @@ inline Error formatInOrder(PackAdapter<BufferType> &result, FormatOptions opts,
                 PackAdapter argResult{argResultBacking, BegPos};
 
                 // Add a delimiter if needed
-                ccode = internal::packSelector(arg, opts, argResult);
+                ccode = detail::packSelector(arg, opts, argResult);
                 if (argResultBacking && opts.delimiter() && !result.empty() &&
                     !endsWithControlOrColor(result.toString()) &&
                     !string::isControl(arg))
@@ -201,6 +201,6 @@ inline Error formatEx(BufferType &result, FormatOptions opts,
 }
 
 // Shorthand
-#define _fmt ::ap::string::format
+#define _fmt ::rocketride::string::format
 
-}  // namespace ap::string
+}  // namespace rocketride::string

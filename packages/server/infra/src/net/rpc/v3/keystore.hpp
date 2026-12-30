@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::net::rpc::v3::keystore {
+namespace rocketride::net::rpc::v3::keystore {
 /**
  * @brief Defines `get` command for the key store RPC
  */
@@ -216,4 +216,4 @@ struct MoveAllParam {
 
 using MoveAll = net::rpc::Command<MoveAllParam>;
 
-}  // namespace engine::net::rpc::v3::keystore
+}  // namespace rocketride::net::rpc::v3::keystore

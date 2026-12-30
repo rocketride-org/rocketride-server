@@ -59,7 +59,7 @@
 
 #include <infra.h>
 
-namespace engine::store::filter::hash {
+namespace rocketride::store::filter::hash {
 class IFilterGlobal;
 
 //-------------------------------------------------------------------------
@@ -120,13 +120,13 @@ private:
     /// @details
     ///		The context of the hash as we are generating
     //-----------------------------------------------------------------
-    ap::crypto::Sha512 m_context;
+    crypto::Sha512 m_context;
 
     //-----------------------------------------------------------------
     /// @details
     ///		The hash we generated
     //-----------------------------------------------------------------
-    ap::crypto::Sha512Hash m_hash;
+    crypto::Sha512Hash m_hash;
 };
 
 //-------------------------------------------------------------------------
@@ -151,4 +151,4 @@ public:
     //-----------------------------------------------------------------
     _const auto Factory = Factory::makeFactory<IFilterGlobal, Parent>(Type);
 };
-}  // namespace engine::store::filter::hash
+}  // namespace rocketride::store::filter::hash

@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::stream {
+namespace rocketride::stream {
 //-------------------------------------------------------------------------
 /// @details
 ///		Open a local stream on disk
@@ -96,4 +96,4 @@ ErrorOr<StreamPtr> openBufferedStream(const Url &url,
     // And return it
     return stream;
 }
-}  // namespace engine::stream
+}  // namespace rocketride::stream

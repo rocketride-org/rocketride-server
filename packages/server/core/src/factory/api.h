@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap {
+namespace rocketride {
 
 #if ROCKETRIDE_FACTORY_DEBUG
 namespace factory {
@@ -32,4 +32,4 @@ void renderActiveInstances() noexcept;
 }  // namespace factory
 #endif
 
-}  // namespace ap
+}  // namespace rocketride

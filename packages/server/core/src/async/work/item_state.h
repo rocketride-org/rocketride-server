@@ -23,9 +23,9 @@
 
 #pragma once
 
-namespace ap::async::work {
+namespace rocketride::async::work {
 
 // State states describe the state of a work item objects execution
 APUTIL_DEFINE_ENUM(ItemState, 0, 10, Init = _begin, Submit, Execute, Complete);
 
-}  // namespace ap::async::work
+}  // namespace rocketride::async::work

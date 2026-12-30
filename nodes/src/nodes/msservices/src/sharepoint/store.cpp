@@ -23,7 +23,7 @@
 
 #include "msservices.hpp"
 
-namespace engine::store::filter::sharepoint {
+namespace rocketride::store::filter::sharepoint {
 using namespace utility;
 
 //-----------------------------------------------------------------
@@ -316,4 +316,4 @@ Error IFilterInstance::processMetadata() noexcept {
     return {};
 }
 
-}  // namespace engine::store::filter::sharepoint
+}  // namespace rocketride::store::filter::sharepoint

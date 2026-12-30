@@ -26,7 +26,7 @@
 //
 #pragma once
 
-namespace ap {
+namespace rocketride {
 
 // These simple templates handle the conversion to and from
 // class enums, by convention all our class enums have two
@@ -76,4 +76,4 @@ static constexpr auto EnumNext(Type op) noexcept {
     return EnumFrom<Type>(EnumIndex(op) + 1);
 }
 
-}  // namespace ap
+}  // namespace rocketride

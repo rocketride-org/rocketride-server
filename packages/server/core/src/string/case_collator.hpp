@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::string {
+namespace rocketride::string {
 
 struct CaseCollator {
     using is_transparent = std::true_type;
@@ -38,4 +38,4 @@ struct CaseCollator {
     }
 };
 
-}  // namespace ap::string
+}  // namespace rocketride::string

@@ -23,6 +23,8 @@
 
 #include "test.h"
 
+namespace rocketride {
+
 // On Linux the C++ runtime asks glibc's __cxa_thread_atexit_impl to run these
 // destructors; a do-nothing definition of that name in the engine would take
 // over glibc's for the whole process, and none would run
@@ -52,3 +54,5 @@ TEST_CASE("runtime::thread_local") {
         REQUIRE(g_threadLocalsDestroyed == 1);
     }
 }
+
+}  // namespace rocketride

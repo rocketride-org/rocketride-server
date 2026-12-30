@@ -23,11 +23,13 @@
 
 #include "test.h"
 
+namespace rocketride::json {
+
 struct MyThing {
     Text val1 = "frodo";
     int val2 = 1;
     Size val3 = 1_mb;
-    json::Value params;
+    Value params;
     inline static bool valid = true;
 
     bool operator==(const MyThing &other) const noexcept {
@@ -60,3 +62,5 @@ TEST_CASE("json::Schema") {
     MyThing::valid = false;
     REQUIRE_THROWS(*_fjc<MyThing>(_tj(thing)));
 }
+
+}  // namespace rocketride::json

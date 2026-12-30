@@ -28,13 +28,13 @@
 // rebuilds those alone
 #include "store/core/abi.hpp"
 
-namespace engine::store {
+namespace rocketride::store {
 //-------------------------------------------------------------------------
 /// @details
 ///		Option to force into python mode
 //-------------------------------------------------------------------------
-static application::Opt ServiceName{"--serviceName"};
-static application::Opt ServiceCat{"--serviceCategory"};
+static app::Opt ServiceName{"--serviceName"};
+static app::Opt ServiceCat{"--serviceCategory"};
 
 //-------------------------------------------------------------------------
 /// @details
@@ -826,7 +826,7 @@ Error IServices::declareDefaultUrlMappers() noexcept {
             .protocol = def.logicalType,
             .toUrl = [](const iTextView fromProtocol,
                         const file::Path &fromPath, Url &toUrl) -> Error {
-                using namespace ap::url;
+                using namespace rocketride::url;
 
                 // Get our service definition based on the protocol (logical
                 // type)
@@ -1971,9 +1971,9 @@ Error IServices::declareNode(const ServiceDefinition &def) noexcept {
     // it from), the one this build staged in its seed folder.
     auto libPath = nodeParent / libName;
     if (!file::exists(libPath)) {
-        libPath = application::execDir() / "nodes" / nodeDir / libName;
+        libPath = app::execDir() / "nodes" / nodeDir / libName;
         const auto seeded =
-            application::execDir() / "seed" / "nodes" / nodeDir / libName;
+            app::execDir() / "seed" / "nodes" / nodeDir / libName;
         if (!file::exists(libPath) && file::exists(seeded)) libPath = seeded;
     }
 
@@ -2493,15 +2493,15 @@ Error IServices::registerFactories(const ServiceDefinition &def) noexcept {
     if (registerType == "filter") {
         LOG(Services, "    Register      : Filter");
         auto factoryGlobal =
-            Factory::makeFactory<engine::store::filter::python::IFilterGlobal,
-                                 engine::store::pythonBase::IPythonGlobalBase>(
+            Factory::makeFactory<rocketride::store::filter::python::IFilterGlobal,
+                                 rocketride::store::python_base::IPythonGlobalBase>(
                 def.logicalType);
 
         Factory::registerFactory(factoryGlobal);
 
         auto factoryInstance = Factory::makeFactory<
-            engine::store::filter::python::IFilterInstance,
-            engine::store::pythonBase::IPythonInstanceBase>(def.logicalType);
+            rocketride::store::filter::python::IFilterInstance,
+            rocketride::store::python_base::IPythonInstanceBase>(def.logicalType);
 
         Factory::registerFactory(factoryInstance);
     }
@@ -2509,21 +2509,21 @@ Error IServices::registerFactories(const ServiceDefinition &def) noexcept {
     if (registerType == "endpoint") {
         LOG(Services, "    Register      : Endpoint");
         auto factoryEndpoint = Factory::makeFactory<
-            engine::store::filter::python::IFilterEndpoint,
-            engine::store::pythonBase::IPythonEndpointBase>(def.logicalType);
+            rocketride::store::filter::python::IFilterEndpoint,
+            rocketride::store::python_base::IPythonEndpointBase>(def.logicalType);
 
         Factory::registerFactory(factoryEndpoint);
 
         auto factoryGlobal =
-            Factory::makeFactory<engine::store::filter::python::IFilterGlobal,
-                                 engine::store::pythonBase::IPythonGlobalBase>(
+            Factory::makeFactory<rocketride::store::filter::python::IFilterGlobal,
+                                 rocketride::store::python_base::IPythonGlobalBase>(
                 def.logicalType);
 
         Factory::registerFactory(factoryGlobal);
 
         auto factoryInstance = Factory::makeFactory<
-            engine::store::filter::python::IFilterInstance,
-            engine::store::pythonBase::IPythonInstanceBase>(def.logicalType);
+            rocketride::store::filter::python::IFilterInstance,
+            rocketride::store::python_base::IPythonInstanceBase>(def.logicalType);
 
         Factory::registerFactory(factoryInstance);
     }
@@ -3025,7 +3025,7 @@ Error IServices::init() noexcept { return {}; }
 ///		--nodes=<folder>. Called by a load, which holds the load lock
 //-------------------------------------------------------------------------
 Error IServices::loadSources() {
-    const auto sources = application::nodesSourceDir();
+    const auto sources = app::nodesSourceDir();
     if (s_sourcesLoaded || !sources) return {};
     s_sourcesLoaded = true;
     if (!file::exists(sources) || !file::isDir(sources)) {
@@ -3040,7 +3040,7 @@ Error IServices::loadSources() {
     // resolved with the installed core, loaded first
     if (!file::exists(sources / SharedCredentialsDir)) {
         if (auto ccode = loadNodeFolders(
-                installedNodesRoot(application::execDir()), {}))
+                installedNodesRoot(app::execDir()), {}))
             return ccode;
     }
     if (auto ccode = loadServices(sources, (Text) "*", true)) return ccode;
@@ -3064,7 +3064,7 @@ Error IServices::loadInstalled(const std::vector<Text> &folders) noexcept {
 
     if (auto ccode = loadSources()) return ccode;
     if (auto ccode = loadNodeFolders(
-            installedNodesRoot(application::execDir()), folders))
+            installedNodesRoot(app::execDir()), folders))
         return ccode;
     if (auto ccode = resolveRegistered()) return ccode;
 
@@ -3121,7 +3121,7 @@ Error IServices::loadInstalled() noexcept {
     // The installed nodes: every call scans them again, and adds the node
     // types installed since the last one. What is registered is kept, so
     // the node sources win over an installed copy of the same node
-    const auto rootPath = installedNodesRoot(application::execDir());
+    const auto rootPath = installedNodesRoot(app::execDir());
     if (!file::exists(rootPath) || !file::isDir(rootPath)) {
         // Said in the default log: an engine that serves no node at all is
         // otherwise silent about why (the Services category is off)
@@ -3451,4 +3451,4 @@ ErrorOr<json::Value> IServices::getCredentialTypes() noexcept {
     return types;
 }
 
-}  // namespace engine::store
+}  // namespace rocketride::store

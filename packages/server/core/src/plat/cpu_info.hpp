@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::plat {
+namespace rocketride::plat {
 
 // Uses the __cpuid intrinsic to get information about
 // CPU extended instruction set support.
@@ -217,4 +217,4 @@ inline const CpuInfo &cpuInfo() noexcept {
     return cpuInfo;
 }
 
-}  // namespace ap::plat
+}  // namespace rocketride::plat

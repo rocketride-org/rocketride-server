@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::file {
+namespace rocketride::file {
 
 // Provide helpers for when you need speed and want to customize
 // the encoding and type, or use a custom allocator within the
@@ -61,4 +61,4 @@ using DriveLetterScanner = scan::DriveLetterScanner<TextChr>;
 using MountPointScanner = scan::MountPointScanner<TextChr>;
 #endif
 
-}  // namespace ap::file
+}  // namespace rocketride::file

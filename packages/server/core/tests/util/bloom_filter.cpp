@@ -23,6 +23,8 @@
 
 #include "test.h"
 
+namespace rocketride::util {
+
 template <typename T>
 Array<uint64_t, 2> hash(const T &item) noexcept {
     auto data = memory::viewCast(item);
@@ -106,3 +108,5 @@ TEST_CASE("util::BloomFilter") {
     LOG(Test, "Possible: {,c} Not possible: {,c} Added: {,c} Errors: {,c}",
         possible, notPossible, added, errors);
 }
+
+}  // namespace rocketride::util

@@ -10,7 +10,7 @@ set(Boost_NO_WARN_NEW_VERSIONS 1)
 # that re-run resolves Homebrew's ICU instead of vcpkg's and fails, so the header must exist first.
 configure_file(
     ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/version.h.in
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/application/version.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/app/version.h
     @ONLY)
 rocketride_msg("Configured version.h")
 

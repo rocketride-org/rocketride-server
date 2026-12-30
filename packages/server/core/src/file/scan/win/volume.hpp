@@ -30,7 +30,7 @@ typedef unique_any_handle_invalid<decltype(&::FindVolumeClose),
     unique_hfindvolume;
 }  // namespace wil
 
-namespace ap::file::scan {
+namespace rocketride::file::scan {
 
 // Windows version of the os directory enumerator
 template <typename ChrT = Utf8Chr, typename AllocT = std::allocator<ChrT>,
@@ -90,4 +90,4 @@ private:
     wil::unique_hfindvolume m_hFind;
 };
 
-}  // namespace ap::file::scan
+}  // namespace rocketride::file::scan

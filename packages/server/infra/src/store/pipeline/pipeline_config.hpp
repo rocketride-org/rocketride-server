@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::store::pipeline {
+namespace rocketride::store::pipeline {
 
 /**
  * @brief PipelineConfig class for managing pipeline configurations.
@@ -73,4 +73,4 @@ private:
     json::Value m_targetConfig;
 };
 
-}  // namespace engine::store::pipeline
+}  // namespace rocketride::store::pipeline

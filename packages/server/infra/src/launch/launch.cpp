@@ -31,7 +31,7 @@
 #include <unistd.h>
 #endif
 
-namespace engine::launch {
+namespace rocketride::launch {
 namespace {
 
 using Clock = std::chrono::steady_clock;
@@ -523,4 +523,4 @@ void reset() noexcept {
     merged() = false;
 }
 
-}  // namespace engine::launch
+}  // namespace rocketride::launch

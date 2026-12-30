@@ -73,9 +73,9 @@
 #endif
 #pragma pop_macro("LOG")
 
-namespace ap::plat {
+namespace rocketride::plat {
 
-namespace internal {
+namespace detail {
 
 inline base::FilePath toFilePath(const file::Path &path) noexcept {
     return base::FilePath{std::string{_ts(path).c_str()}};
@@ -113,7 +113,7 @@ inline std::filesystem::path computeCrashDbDir() noexcept {
         // and by the executable so two installs on one box stay apart. Never by
         // pid: an unreported dump stays here, in one place per install.
         //
-        // Read /proc/self/exe rather than application::execPath(): we run from
+        // Read /proc/self/exe rather than app::execPath(): we run from
         // plat::init(), and bootstrap only resolves the real exec path *after*
         // that, so execPath() would still be argv[0] -- which varies with how
         // the engine was launched and would send each run to a different
@@ -467,7 +467,7 @@ inline void installFatalSignalHandlers() noexcept {
 }
 #endif
 
-}  // namespace internal
+}  // namespace detail
 
 // Owns the Crashpad client for the process lifetime. Construction starts the
 // out-of-process handler; there is no clean stop API.
@@ -480,7 +480,7 @@ public:
         if (auto env = plat::env("RR_CRASHPAD_HANDLER"))
             handlerPath = _cast<file::Path>(env);
         else
-            handlerPath = application::execDir() / "crashpad_handler";
+            handlerPath = app::execDir() / "crashpad_handler";
 
         if (!file::exists(handlerPath)) {
             LOG(Error, "crashpad_handler not found; crash reporting disabled",
@@ -488,7 +488,7 @@ public:
             return;
         }
 
-        const auto &dbDir = internal::crashDbDir();
+        const auto &dbDir = detail::crashDbDir();
         if (dbDir.empty()) return;  // computeCrashDbDir() logged the reason
 
         auto database = crashpad::CrashReportDatabase::Initialize(
@@ -505,10 +505,10 @@ public:
         // name at sweep time.
         auto str = [](auto &&v) { return std::string{_ts(v).c_str()}; };
         std::map<std::string, std::string> annotations;
-        annotations["exe"] = str(application::execPath().fileName(true));
-        if (auto version = application::projectVersion())
+        annotations["exe"] = str(app::execPath().fileName(true));
+        if (auto version = app::projectVersion())
             annotations["version"] = str(version);
-        if (auto hash = application::buildHash()) annotations["build"] = str(hash);
+        if (auto hash = app::buildHash()) annotations["build"] = str(hash);
         annotations["host"] = str(plat::hostName());
 
         // More memory: Crashpad has no full-memory flag; nominate ranges via
@@ -524,7 +524,7 @@ public:
 #endif
 
         bool ok = m_client.StartHandler(
-            internal::toFilePath(handlerPath),
+            detail::toFilePath(handlerPath),
             base::FilePath{std::string{dbDir.string()}},
             /*metrics_dir=*/base::FilePath{},
             /*url=*/std::string{}, annotations,
@@ -537,13 +537,13 @@ public:
             return;
         }
 
-        internal::startCrashReporter();
+        detail::startCrashReporter();
 #if ROCKETRIDE_PLAT_LIN
         crashpad::CrashpadClient::SetLastChanceExceptionHandler(
-            internal::onCrashDumped);
-        m_fatalitySlot = dev::registerFatalityHandler(internal::onFatality);
+            detail::onCrashDumped);
+        m_fatalitySlot = dev::registerFatalityHandler(detail::onFatality);
 #elif ROCKETRIDE_PLAT_MAC
-        internal::installFatalSignalHandlers();
+        detail::installFatalSignalHandlers();
 #endif
         LOG(Dev, "Crashpad handler started", handlerPath);
     }
@@ -557,4 +557,4 @@ private:
     size_t m_fatalitySlot = 0;
 };
 
-}  // namespace ap::plat
+}  // namespace rocketride::plat

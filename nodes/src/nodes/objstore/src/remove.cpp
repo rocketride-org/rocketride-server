@@ -28,7 +28,7 @@
 //-----------------------------------------------------------------------------
 #include "base.hpp"
 
-namespace engine::store::filter::baseObjectStore {
+namespace rocketride::store::filter::objstore::base {
 //-----------------------------------------------------------------
 /// @details
 ///		Removes the entry
@@ -67,4 +67,4 @@ Error IBaseInstance::removeObject(Entry &entry) noexcept {
 
     return {};
 }
-}  // namespace engine::store::filter::baseObjectStore
+}  // namespace rocketride::store::filter::objstore::base

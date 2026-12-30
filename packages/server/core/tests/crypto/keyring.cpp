@@ -23,6 +23,8 @@
 
 #include "test.h"
 
+namespace rocketride::crypto {
+
 TEST_CASE("crypto::Keyring") {
     using namespace crypto;
 
@@ -89,3 +91,5 @@ TEST_CASE("crypto::Keyring") {
         REQUIRE_THROWS(*keyring.addKey(key));
     }
 }
+
+}  // namespace rocketride::crypto

@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::util {
+namespace rocketride::util {
 
 // Removes items until the callback returns an error
 // Unlike std::remove_if that does not work on vectors, this does
@@ -41,4 +41,4 @@ inline Error removeUntilError(Container &c, Predicate &&pred) noexcept(false) {
     return ccode;
 }
 
-}  // namespace ap::util
+}  // namespace rocketride::util

@@ -24,7 +24,7 @@
 #include <core.h>
 #include <psapi.h>
 
-namespace ap::memory {
+namespace rocketride::memory {
 
 ErrorOr<Stats> stats() noexcept {
     Stats stats;
@@ -58,4 +58,4 @@ ErrorOr<Stats> stats() noexcept {
     return stats;
 }
 
-}  // namespace ap::memory
+}  // namespace rocketride::memory

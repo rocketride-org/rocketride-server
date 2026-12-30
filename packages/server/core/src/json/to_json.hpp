@@ -26,15 +26,15 @@
 //
 #pragma once
 
-namespace ap {
+namespace rocketride {
 // Allow specifying R"(json...)"_json string
 inline json::Value operator""_json(const char *str,
                                     std::size_t count) noexcept {
     return json::parse(str);
 }
-}  // namespace ap
+}  // namespace rocketride
 
-namespace ap::json {
+namespace rocketride::json {
 // Uses the schema system to render a json type
 template <typename Values, typename Paths>
 inline ErrorOr<Value> renderSchema(const Pair<Values, Paths> &schema) noexcept {
@@ -150,4 +150,4 @@ inline Value toJson(const T &type) noexcept {
     return _mv(*res);
 }
 
-}  // namespace ap::json
+}  // namespace rocketride::json

@@ -23,7 +23,7 @@
 
 #include <core.h>
 
-namespace ap::crypto {
+namespace rocketride::crypto {
 
 CipherCtx::CipherCtx(const Key &key, InputData iv,
                      bool encrypting) noexcept(false)
@@ -133,4 +133,4 @@ Error CipherCtx::setIv(uint64_t offset) noexcept {
     return {};
 }
 
-}  // namespace ap::crypto
+}  // namespace rocketride::crypto

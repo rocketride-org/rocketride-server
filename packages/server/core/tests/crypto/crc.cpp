@@ -23,6 +23,8 @@
 
 #include "test.h"
 
+namespace rocketride::crypto {
+
 TEST_CASE("crypto::crc") {
     _const auto string = "shamalamadingdong"_tv;
     const auto data = memory::viewCast<uint8_t>(string);
@@ -33,3 +35,5 @@ TEST_CASE("crypto::crc") {
         REQUIRE(crypto::crc64(data) == 0x7ec0ed645e1cdf7bull);
     }
 }
+
+}  // namespace rocketride::crypto

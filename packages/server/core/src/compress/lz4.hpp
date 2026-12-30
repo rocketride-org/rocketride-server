@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::compress {
+namespace rocketride::compress {
 
 // LZ4 api specialization, this is the lowest layer
 // of our abstraction
@@ -66,4 +66,4 @@ struct CompApi<Type::LZ4> {
     }
 };
 
-}  // namespace ap::compress
+}  // namespace rocketride::compress

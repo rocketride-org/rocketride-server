@@ -26,7 +26,7 @@
 //
 #pragma once
 
-namespace ap {
+namespace rocketride {
 
 // Common flags to allow or exclude some features
 #define CHUNKED_DOC_STRUCT  // allows to save document structure in chunks
@@ -249,9 +249,9 @@ inline T polymorphicConstCast(F &&arg) noexcept {
 #define _constCast const_cast
 #define _reCast reinterpret_cast
 #define _dynCast dynamic_cast
-#define _polyCast ::ap::polymorphicCast
-#define _polyPtrCast ::ap::polyPtrCast
-#define _polyConstCast ::ap::polymorphicConstCast
+#define _polyCast ::rocketride::polymorphicCast
+#define _polyPtrCast ::rocketride::polyPtrCast
+#define _polyConstCast ::rocketride::polymorphicConstCast
 #define _bind std::bind
 #define _visit std::visit
 #define _apply std::apply
@@ -290,4 +290,4 @@ _const uint32_t MAX_BUFFERS = 256;
 // When you want a range for, in reverse
 #define _foreachRev BOOST_REVERSE_FOREACH
 
-}  // namespace ap
+}  // namespace rocketride

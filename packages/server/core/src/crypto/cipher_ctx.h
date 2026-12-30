@@ -53,7 +53,7 @@
  *
  */
 
-namespace ap::crypto {
+namespace rocketride::crypto {
 
 // This is a wrapper around the OpenSSL EVP cipher API
 class CipherCtx {
@@ -108,4 +108,4 @@ protected:
     EVP_CIPHER_CTX *m_ctx = nullptr;
 };
 
-}  // namespace ap::crypto
+}  // namespace rocketride::crypto

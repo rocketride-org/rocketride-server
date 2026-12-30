@@ -23,11 +23,11 @@
 
 #pragma once
 
-namespace ap::file {
+namespace rocketride::file {
 
 template <typename ChrT, typename AllocT = std::allocator<ChrT>>
 class FilePath;
 
 using Path = FilePath<Utf8Chr>;
 
-}  // namespace ap::file
+}  // namespace rocketride::file

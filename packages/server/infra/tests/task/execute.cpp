@@ -23,6 +23,8 @@
 
 #include "test.h"
 
+namespace rocketride::task {
+
 namespace {
 // What the job of the next run returns from exec()
 Error g_statusJobError;
@@ -110,7 +112,7 @@ TEST_CASE("task::executeTask reports a failed job as Failed") {
 }
 
 TEST_CASE("task::executeTask does not report a stopped job as Failed") {
-    TestStop stopScope;
+    test::TestStop stopScope;
 
     SECTION("the job ends with the stop") {
         g_statusJobError = APERR(Ec::Cancelled);
@@ -137,3 +139,5 @@ TEST_CASE("task::executeTask does not report a stopped job as Failed") {
         REQUIRE(run.errors == 1);
     }
 }
+
+}  // namespace rocketride::task

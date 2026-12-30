@@ -23,8 +23,10 @@
 
 #include "test.h"
 
+namespace rocketride::store {
+
 //-----------------------------------------------------------------------------
-// Unit tests for engine::store::computePipelineStack, the canonical stack
+// Unit tests for rocketride::store::computePipelineStack, the canonical stack
 // (plan 7.2). The walk reads providers and wiring only (no service lookup),
 // so the providers below are plain labels.
 //
@@ -36,14 +38,14 @@ namespace {
 
 // The providers of a stack in stack order: the shape as a reader sees it
 std::vector<std::string> providersOf(
-    const engine::store::PipelineStack &stack) {
+    const rocketride::store::PipelineStack &stack) {
     std::vector<std::string> out;
     for (const auto &entry : stack.components) out.push_back(entry.provider);
     return out;
 }
 
 // The stack index of a component id
-int indexOf(const engine::store::PipelineStack &stack, const std::string &id) {
+int indexOf(const rocketride::store::PipelineStack &stack, const std::string &id) {
     for (const auto &entry : stack.components)
         if (entry.id == id) return entry.index;
     return -1;
@@ -173,7 +175,7 @@ const auto AGENT = R"({ "schema": 2,
 }  // namespace
 
 TEST_CASE("store::pipelineStack") {
-    using engine::store::computePipelineStack;
+    using rocketride::store::computePipelineStack;
 
     // The canonical order does not follow ids, file order or edge order, and
     // the hash ignores ids, names, configuration and UI data
@@ -618,3 +620,5 @@ TEST_CASE("store::pipelineStack") {
         REQUIRE(indexOf(*s1, "p4") == indexOf(*s2, "n4"));
     }
 }
+
+}  // namespace rocketride::store

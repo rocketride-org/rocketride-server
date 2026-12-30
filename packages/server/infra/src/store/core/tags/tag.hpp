@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::store {
+namespace rocketride::store {
 //-------------------------------------------------------------------------
 /// @details
 ///		Define the basic TAG. This is the first area of every tagged
@@ -106,4 +106,4 @@ protected:
     //-----------------------------------------------------------------
     TAG() {}
 };
-}  // namespace engine::store
+}  // namespace rocketride::store

@@ -26,7 +26,7 @@
 #include <azure/core/exception.hpp>
 #include <azure/core/http/raw_response.hpp>
 
-namespace engine::store::filter::azure {
+namespace rocketride::store::filter::azure {
 
 //-------------------------------------------------------------------------
 /// @details
@@ -174,4 +174,4 @@ inline Error callAndCatch(Location location, TextView desc, const Call &call,
     }
 }
 
-}  // namespace engine::store::filter::azure
+}  // namespace rocketride::store::filter::azure

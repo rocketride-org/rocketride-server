@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::task::actionRemove {
+namespace rocketride::task::action::remove {
 
 //@@@TODO: Refactor
 
@@ -75,4 +75,4 @@ public:
     //-----------------------------------------------------------------
     Error processItem(Entry &entry) noexcept override;
 };
-}  // namespace engine::task::actionRemove
+}  // namespace rocketride::task::action::remove

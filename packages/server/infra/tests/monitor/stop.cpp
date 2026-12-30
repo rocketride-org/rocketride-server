@@ -23,6 +23,8 @@
 
 #include "test.h"
 
+namespace rocketride::monitor {
+
 //-----------------------------------------------------------------------------
 // A STOP IS NO ERROR.
 //
@@ -39,7 +41,7 @@ namespace {
 // Everything the monitor writes while fn runs
 template <typename Fn>
 Text stopWritten(Fn &&fn) {
-    auto path = testPath() / "monitor-stop.txt";
+    auto path = test::testPath() / "monitor-stop.txt";
     FILE *capture = std::fopen(path.gen().c_str(), "w+");
     REQUIRE(capture);
 
@@ -73,7 +75,7 @@ void checkStopCancel(TextView type) {
         log::options().forceDecoration = decoration;
     }};
 
-    MonitorType mon{engine::monitor::Monitor::FactoryArgs{type}};
+    MonitorType mon{rocketride::monitor::Monitor::FactoryArgs{type}};
 
     // Each error is made before the capture: APERR itself logs an error
     // when the error trace level is on (--trace=error)
@@ -92,7 +94,7 @@ void checkStopCancel(TextView type) {
     }
 
     SECTION("during a stop") {
-        TestStop stopScope;
+        test::TestStop stopScope;
 
         SECTION("a cancel is kept but not written") {
             auto wait = APERR(Ec::Cancelled, "Condition wait");
@@ -140,9 +142,11 @@ void checkStopCancel(TextView type) {
 }  // namespace
 
 TEST_CASE("monitor::stop: App writes no cancel of a stop") {
-    checkStopCancel<engine::monitor::App>("App");
+    checkStopCancel<rocketride::monitor::App>("App");
 }
 
 TEST_CASE("monitor::stop: Console writes no cancel of a stop") {
-    checkStopCancel<engine::monitor::TestConsole>("TestConsole");
+    checkStopCancel<rocketride::monitor::TestConsole>("TestConsole");
 }
+
+}  // namespace rocketride::monitor

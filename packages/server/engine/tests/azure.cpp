@@ -46,6 +46,9 @@
 #include <optional>
 #include <tuple>
 
+namespace rocketride::store {
+
+
 // A named namespace, not an anonymous one: engine_tests builds its tests as one
 // unity source, where another test's helpers of the same name would collide
 namespace azure_test {
@@ -310,7 +313,7 @@ void requireProvider(const std::vector<test::StandInRequest> &requests) {
 Entry blobEntry(TextView path) {
     Url url;
     if (auto ccode = Url::toUrl("rocketride.azure"_itv,
-                                engine::store::Path{_ts(Account, "/", path)},
+                                rocketride::store::Path{_ts(Account, "/", path)},
                                 url))
         throw ccode;
     Entry entry(url);
@@ -331,7 +334,7 @@ TEST_CASE(
     // What the scan reports of each entry: its name, whether a container,
     // its size
     std::vector<std::tuple<Text, bool, uint64_t>> found;
-    engine::store::Path path{_ts(Account, "/alpha/docs")};
+    rocketride::store::Path path{_ts(Account, "/alpha/docs")};
     REQUIRE_NO_ERROR((*endpoint)->scanObjects(path, [&](Entry &entry) -> Error {
         found.emplace_back(entry.name(), entry.isContainer(),
                            entry.isContainer() ? 0 : entry.size());
@@ -370,7 +373,7 @@ TEST_CASE(
     REQUIRE_NO_ERROR(endpoint);
 
     std::vector<Text> containers;
-    engine::store::Path path{Account};
+    rocketride::store::Path path{Account};
     REQUIRE_NO_ERROR((*endpoint)->scanObjects(path, [&](Entry &entry) -> Error {
         REQUIRE(entry.isContainer());
         containers.push_back(entry.name());
@@ -390,7 +393,7 @@ TEST_CASE("azure: a container the node does not list never leaves") {
     SECTION("a scan of another container") {
         auto endpoint = rig.source();
         REQUIRE_NO_ERROR(endpoint);
-        engine::store::Path path{_ts(Account, "/gamma/docs")};
+        rocketride::store::Path path{_ts(Account, "/gamma/docs")};
         REQUIRE_ERROR(
             (*endpoint)->scanObjects(path, [](Entry &) -> Error { return {}; }),
             Ec::InvalidParam, "The container is not one this node lists:");
@@ -399,7 +402,7 @@ TEST_CASE("azure: a container the node does not list never leaves") {
     SECTION("a path under another account label") {
         auto endpoint = rig.source();
         REQUIRE_NO_ERROR(endpoint);
-        engine::store::Path path{"other/alpha/docs"};
+        rocketride::store::Path path{"other/alpha/docs"};
         REQUIRE_ERROR(
             (*endpoint)->scanObjects(path, [](Entry &) -> Error { return {}; }),
             Ec::InvalidParam,
@@ -592,7 +595,7 @@ TEST_CASE("azure: the credential request names the binding when one is "
 
     SECTION("with a binding current, the fetch is served and carries it") {
         // As a run makes it current around a pipe's work
-        engine::egress::BindingScope request{Text{"cid-azure-1"}};
+        rocketride::egress::BindingScope request{Text{"cid-azure-1"}};
 
         auto endpoint = rig.source();
         REQUIRE_NO_ERROR(endpoint);
@@ -688,7 +691,7 @@ TEST_CASE("azure: a credential the node cannot use fails the open, and "
                 // a client that reaches nothing, and the first request is
                 // where it fails. What must not happen either way is a
                 // request arriving at the real endpoint
-                engine::store::Path path{_ts(Account, "/alpha/docs")};
+                rocketride::store::Path path{_ts(Account, "/alpha/docs")};
                 const auto scanned = (*endpoint)->scanObjects(
                     path, [](Entry &) -> Error { return {}; });
                 REQUIRE(scanned);
@@ -726,7 +729,7 @@ TEST_CASE("azure: no refusal message carries the connection's account key") {
     auto stat = (*pipe)->stat(entry);
     if (stat.hasCcode()) said.push_back(stat.ccode().message());
     said.push_back((*pipe)->removeObject(entry).message());
-    engine::store::Path path{_ts(Account, "/alpha/docs")};
+    rocketride::store::Path path{_ts(Account, "/alpha/docs")};
     said.push_back(
         (*endpoint)
             ->scanObjects(path, [](Entry &) -> Error { return {}; })
@@ -812,7 +815,7 @@ TEST_CASE("azure: one mapping for every call, over status, body and a "
         REQUIRE(read.code() == answer.code);
 
         // A LIST
-        engine::store::Path path{_ts(Account, "/alpha/docs")};
+        rocketride::store::Path path{_ts(Account, "/alpha/docs")};
         const auto list = (*endpoint)->scanObjects(
             path, [](Entry &) -> Error { return {}; });
         REQUIRE(list);
@@ -830,7 +833,7 @@ TEST_CASE("azure: one mapping for every call, over status, body and a "
         writeService["parameters"]["storePath"] = "alpha";
         json::Value writeConfig = json::ValueType::objectValue;
         writeConfig["config"]["service"] = writeService;
-        IFilterTest filter({}, writeConfig);
+        test::IFilterTest filter({}, writeConfig);
         const auto wrote = filter.writeTagData("src/a.txt", {"hello"_tv});
         REQUIRE(wrote);
         INFO(wrote.message());
@@ -860,7 +863,7 @@ TEST_CASE("azure: a transport failure says where to put the CA, whatever the "
     REQUIRE_NO_ERROR(pipe);
     auto entry = blobEntry("alpha/docs/a.txt");
 
-    engine::store::Path path{_ts(Account, "/alpha/docs")};
+    rocketride::store::Path path{_ts(Account, "/alpha/docs")};
     const std::vector<std::pair<const char *, Error>> failures{
         {"a stat", (*pipe)->stat(entry).hasCcode()
                        ? (*pipe)->stat(entry).ccode()
@@ -1165,7 +1168,7 @@ TEST_CASE(
 
         auto endpoint = rig.source();
         REQUIRE_NO_ERROR(endpoint);
-        engine::store::Path path{_ts(Account, "/alpha/docs")};
+        rocketride::store::Path path{_ts(Account, "/alpha/docs")};
         return (*endpoint)->scanObjects(path,
                                         [](Entry &) -> Error { return {}; });
     };
@@ -1343,7 +1346,7 @@ TEST_CASE(
     service["parameters"]["storePath"] = "alpha";
     json::Value config = json::ValueType::objectValue;
     config["config"]["service"] = service;
-    IFilterTest filter({}, config);
+    test::IFilterTest filter({}, config);
 
     // Two stream data tags: two blocks
     REQUIRE_NO_ERROR(
@@ -1576,7 +1579,7 @@ TEST_CASE(
 
     // The root lists them, as it lists any listed container
     std::vector<Text> containers;
-    engine::store::Path root{Account};
+    rocketride::store::Path root{Account};
     REQUIRE_NO_ERROR((*endpoint)->scanObjects(root, [&](Entry &entry) -> Error {
         containers.push_back(entry.name());
         return {};
@@ -1585,7 +1588,7 @@ TEST_CASE(
 
     // A scan of one goes to the account under its own name, as the SDK
     // writes it
-    engine::store::Path path{_ts(Account, "/$web/site")};
+    rocketride::store::Path path{_ts(Account, "/$web/site")};
     REQUIRE_NO_ERROR(
         (*endpoint)->scanObjects(path, [](Entry &) -> Error { return {}; }));
     auto requests = rig.provider.requests();
@@ -1668,7 +1671,7 @@ TEST_CASE(
     // testdata/contracts/state_key_cases.json; the Python half checks the
     // conversion gives each case's stateKey); a node with none keys as before
     Rig rig;
-    auto contents = file::fetchString(application::execDir() / "datasets" /
+    auto contents = file::fetchString(app::execDir() / "datasets" /
                                       "state_key_cases.json");
     REQUIRE(contents);
     auto table = json::parse(*contents);
@@ -1724,3 +1727,5 @@ TEST_CASE(
 }
 
 }  // namespace azure_test
+
+}  // namespace rocketride::store

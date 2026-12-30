@@ -112,9 +112,9 @@
 //-----------------------------------------------------------------------------
 /// @details
 ///		Forward declare the pipe filter classes so we can bring them
-///		into the engine::store name space
+///		into the rocketride::store name space
 //-----------------------------------------------------------------------------
-namespace engine::store {
+namespace rocketride::store {
 namespace filter {
 namespace pipe {
 class IFilterGlobal;
@@ -124,36 +124,36 @@ namespace trace {
 class IFilterInstance;
 }
 }  // namespace filter
-}  // namespace engine::store
+}  // namespace rocketride::store
 
 //-----------------------------------------------------------------------------
 /// @details
-///		Define our global types for the engine::store name space
+///		Define our global types for the rocketride::store name space
 //-----------------------------------------------------------------------------
-namespace engine::store {
-using Path = ap::file::Path;
+namespace rocketride::store {
+using Path = file::Path;
 
 //-------------------------------------------------------------------------
 /// @details
-///		Bring these into the engine::store name space. They are written
+///		Bring these into the rocketride::store name space. They are written
 ///		and act like normal filter drivers but they manage the underlying
 ///		pipes
 //-------------------------------------------------------------------------
-using IServiceFilterInstancePipe = engine::store::filter::pipe::IFilterInstance;
-using IServierFilterGlobalPipe = engine::store::filter::pipe::IFilterGlobal;
+using IServiceFilterInstancePipe = store::filter::pipe::IFilterInstance;
+using IServierFilterGlobalPipe = store::filter::pipe::IFilterGlobal;
 
 //-------------------------------------------------------------------------
 /// @details
-///		Bring this into the engine::store name space. This is a wrapper
+///		Bring this into the rocketride::store name space. This is a wrapper
 ///		that can be applied to a filter instance to monitor its
 ///		input/output
 //-------------------------------------------------------------------------
-using IServiceTracerInstance = engine::store::filter::trace::IFilterInstance;
+using IServiceTracerInstance = store::filter::trace::IFilterInstance;
 
 //-------------------------------------------------------------------------
 /// @details
 ///		Forward declare our upper level classes - this live in the
-///		engine::store name space
+///		rocketride::store name space
 //-------------------------------------------------------------------------
 struct IServiceConfig;
 class IServiceEndpoint;
@@ -266,4 +266,4 @@ APUTIL_DEFINE_ENUM(
 // included by reference
 //-----------------------------------------------------------------------------
 #define localfcn [&]
-}  // namespace engine::store
+}  // namespace rocketride::store

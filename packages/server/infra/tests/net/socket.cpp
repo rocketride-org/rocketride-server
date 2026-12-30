@@ -40,6 +40,8 @@
 #include <unistd.h>
 #endif
 
+namespace rocketride::net {
+
 //-----------------------------------------------------------------------------
 // The few calls BSD sockets spell differently on Windows
 //-----------------------------------------------------------------------------
@@ -82,10 +84,10 @@ inline int pollAccept(RawSocket s, int ms) noexcept {
 }  // namespace sockettest
 
 TEST_CASE("net::Socket connect tries each resolved address") {
-    using namespace engine::net;
+    using namespace rocketride::net;
     using namespace sockettest;
 
-    auto logScope = enableTestLogging(Lvl::Socket);
+    auto logScope = test::enableTestLogging(Lvl::Socket);
 
     // Listen on 127.0.0.1 only, on an ephemeral port. Hold [::1] on the same
     // port bound but not listening, so a connect to ::1 fails for certain
@@ -144,7 +146,7 @@ TEST_CASE("net::Socket connect tries each resolved address") {
         }
 
         // Only a port already taken on ::1 is worth another pick
-        if (engine::net::lastSocketError() == ErrAddrInUse) continue;
+        if (rocketride::net::lastSocketError() == ErrAddrInUse) continue;
 
         // Any other failure (no ::1 address, say) means ::1 is not usable
         // here, so nothing can be reached there and no blocker is needed
@@ -182,7 +184,7 @@ TEST_CASE("net::Socket connect tries each resolved address") {
         if (probe != BadSocket) {
             auto probeResult = ::connect(probe, resolved->ai_addr,
                                          (socklen_t)resolved->ai_addrlen);
-            auto probeError = engine::net::lastSocketError();
+            auto probeError = rocketride::net::lastSocketError();
             closeRaw(probe);
             REQUIRE(probeResult != 0);
             if (haveIpv6) {
@@ -231,3 +233,5 @@ TEST_CASE("net::Socket connect tries each resolved address") {
     REQUIRE_NO_ERROR(client.read(BufferView{reply, sizeof(reply)}));
     REQUIRE(reply[0] == 'q');
 }
+
+}  // namespace rocketride::net

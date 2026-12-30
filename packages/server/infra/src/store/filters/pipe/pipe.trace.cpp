@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::store::filter::pipe {
+namespace rocketride::store::filter::pipe {
 // //-------------------------------------------------------------------------
 // /// @details
 // ///		Turns tracing on on the given pipe stack on
@@ -49,4 +49,4 @@ namespace engine::store::filter::pipe {
 // Error IFilterInstance::clearTrace() noexcept {
 //     return {};
 // }
-}  // namespace engine::store::filter::pipe
+}  // namespace rocketride::store::filter::pipe

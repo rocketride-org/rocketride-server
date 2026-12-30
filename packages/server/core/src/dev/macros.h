@@ -29,7 +29,7 @@
 #define ASSERTD_MSG(x, ...)                                               \
     do {                                                                  \
         if (!(x)) {                                                       \
-            ::ap::dev::enterDebugger(_location, "Assertion Failure:", #x, \
+            ::rocketride::dev::enterDebugger(_location, "Assertion Failure:", #x, \
                                      __VA_ARGS__);                        \
             std::abort();                                                 \
         }                                                                 \
@@ -38,7 +38,7 @@
 #define ASSERTD(x)                                                         \
     do {                                                                   \
         if (!(x)) {                                                        \
-            ::ap::dev::enterDebugger(_location, "Assertion Failure:", #x); \
+            ::rocketride::dev::enterDebugger(_location, "Assertion Failure:", #x); \
             std::abort();                                                  \
         }                                                                  \
     } while (false)
@@ -55,4 +55,4 @@
     } while (false)
 #endif
 
-#define _fatality(...) ::ap::dev::fatality(_location, __VA_ARGS__)
+#define _fatality(...) ::rocketride::dev::fatality(_location, __VA_ARGS__)

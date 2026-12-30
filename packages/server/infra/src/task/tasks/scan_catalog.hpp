@@ -23,9 +23,9 @@
 
 #pragma once
 
-namespace engine::task::scan::catalog {
-using namespace engine::store::scan;
-using namespace engine::task;
+namespace rocketride::task::scan::catalog {
+using namespace rocketride::store::scan;
+using namespace rocketride::task;
 
 //-------------------------------------------------------------------------
 ///	@details
@@ -33,7 +33,7 @@ using namespace engine::task;
 //-------------------------------------------------------------------------
 class Task : public IPipeTask<Lvl::JobScan> {
     using Parent = IPipeTask<Lvl::JobScan>;
-    using Path = ap::file::Path;
+    using Path = file::Path;
     using Parent::Parent;
 
 private:
@@ -124,4 +124,4 @@ private:
     //-----------------------------------------------------------------
     ScanCatalog m_scanner;
 };
-}  // namespace engine::task::scan::catalog
+}  // namespace rocketride::task::scan::catalog

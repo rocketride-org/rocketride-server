@@ -25,12 +25,12 @@
 
 namespace std::chrono {
 
-inline auto __fromJson(const ::ap::json::Value &val) noexcept(false) {
-    return ::ap::time::fromTimeT(val.asUInt64());
+inline auto __fromJson(const ::rocketride::json::Value &val) noexcept(false) {
+    return ::rocketride::time::fromTimeT(val.asUInt64());
 }
 
 inline auto __toJson(const time_point<system_clock> &stamp) noexcept(false) {
-    return ::ap::time::toTimeT(stamp);
+    return ::rocketride::time::toTimeT(stamp);
 }
 
 }  // namespace std::chrono

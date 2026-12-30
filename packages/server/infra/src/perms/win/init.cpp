@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::perms {
+namespace rocketride::perms {
 
 Sid g_machineSid;
 
@@ -38,4 +38,4 @@ Error init() noexcept {
 
 const Sid &machineSid() noexcept { return g_machineSid; }
 
-}  // namespace engine::perms
+}  // namespace rocketride::perms

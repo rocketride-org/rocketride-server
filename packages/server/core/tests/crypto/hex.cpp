@@ -23,6 +23,8 @@
 
 #include "test.h"
 
+namespace rocketride::crypto {
+
 TEST_CASE("crypto::hex") {
     SUBSECTION("Encode is lowercase, zero padded, width two") {
         uint8_t ab[] = {0xAB};
@@ -73,3 +75,5 @@ TEST_CASE("crypto::hex") {
         REQUIRE(crypto::hexDecode("az"_tv) == crypto::hexDecode("0a"_tv));
     }
 }
+
+}  // namespace rocketride::crypto

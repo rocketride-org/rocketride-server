@@ -26,7 +26,7 @@
 //
 #pragma once
 
-namespace ap::async {
+namespace rocketride::async {
 
 void globalCancel() noexcept;
 
@@ -52,4 +52,4 @@ void deinit() noexcept;
 void setCurrentThreadName(TextView name) noexcept;
 bool hasCtx() noexcept;
 
-}  // namespace ap::async
+}  // namespace rocketride::async

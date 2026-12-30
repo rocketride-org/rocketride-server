@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::store {
+namespace rocketride::store {
 
 //-------------------------------------------------------------------------
 /// @details
@@ -1137,8 +1137,8 @@ Error IServiceEndpoint::buildPipeStack() noexcept {
         return res.ccode();
 
     // We use these a couple of times
-    Text filterPipe = engine::store::filter::pipe::Type;
-    Text filterBottom = engine::store::filter::bottom::Type;
+    Text filterPipe = store::filter::pipe::Type;
+    Text filterBottom = store::filter::bottom::Type;
 
     // A filter that ships as a node may not be available - a host that cannot
     // load nodes (infra_tests) runs without it, and it resolves to nothing there
@@ -1379,4 +1379,4 @@ Error IServiceEndpoint::buildPipeStack() noexcept {
     // And done
     return {};
 }
-}  // namespace engine::store
+}  // namespace rocketride::store

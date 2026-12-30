@@ -29,7 +29,7 @@
 
 #include "azure.hpp"
 
-namespace engine::store::filter::azure {
+namespace rocketride::store::filter::azure {
 //-------------------------------------------------------------------------
 /// @details
 ///     Remove the entry object
@@ -63,4 +63,4 @@ Error IFilterInstance::removeObject(Entry &object) noexcept {
         }
     });
 }
-}  // namespace engine::store::filter::azure
+}  // namespace rocketride::store::filter::azure

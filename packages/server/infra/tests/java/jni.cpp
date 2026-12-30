@@ -23,6 +23,8 @@
 
 #include "test.h"
 
+namespace rocketride::java {
+
 TEST_CASE("java::jni::raiseNativeError") {
     REQUIRE_NO_ERROR(java::init());
 
@@ -205,3 +207,5 @@ TEST_CASE("java::detectJvmGcSelection") {
         REQUIRE(g1Off.explicitNonG1Gc);
     }
 }
+
+}  // namespace rocketride::java

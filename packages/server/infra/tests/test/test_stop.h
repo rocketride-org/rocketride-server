@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::test {
+namespace rocketride::test {
 //-----------------------------------------------------------------------------
 /// @details
 ///		Raises the stop (the global cancel) for its scope, as a SIGTERM
@@ -44,4 +44,4 @@ public:
 private:
     monitor::Monitor *m_monitor;
 };
-}  // namespace engine::test
+}  // namespace rocketride::test

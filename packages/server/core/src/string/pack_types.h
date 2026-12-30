@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::string::internal {
+namespace rocketride::string::detail {
 
 struct PackTag {
     struct UserMayFailMethod {};
@@ -209,4 +209,4 @@ constexpr auto detectUnpackTag() noexcept {
         return PackTag::Misc{};
 }
 
-}  // namespace ap::string::internal
+}  // namespace rocketride::string::detail

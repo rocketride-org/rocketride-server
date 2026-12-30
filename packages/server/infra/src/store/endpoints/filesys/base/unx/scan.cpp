@@ -30,7 +30,7 @@
 //-----------------------------------------------------------------------------
 #include <infra.h>
 
-namespace engine::store::filter::filesys::base {
+namespace rocketride::store::filter::filesys::base {
 //---------------------------------------------------------------------
 /// @details
 ///		Processes an entry
@@ -47,7 +47,7 @@ namespace engine::store::filter::filesys::base {
 //---------------------------------------------------------------------
 template <log::Lvl LvlT>
 Error IBaseSysEndpoint<LvlT>::processEntry(
-    const Path &objectPath, const ap::file::StatInfo &stat, Entry &object,
+    const Path &objectPath, const file::StatInfo &stat, Entry &object,
     const ScanAddObject &addObject) noexcept {
     if (!stat.changeTime) {
         auto ccode = APERR(errno, "changeTime wasn't filled");
@@ -159,4 +159,4 @@ Error IBaseSysEndpoint<LvlT>::scanObjects(
     // And return any error
     return ccode;
 }
-}  // namespace engine::store::filter::filesys::base
+}  // namespace rocketride::store::filter::filesys::base

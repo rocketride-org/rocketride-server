@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::store {
+namespace rocketride::store {
 //-------------------------------------------------------------------------
 // These methods are used for sending data to the target. They can only
 // be used by an pipe where the endpoint is in source mode
@@ -66,4 +66,4 @@ Error IServiceFilterInstance::close() noexcept {
     return ccode;
 }
 
-}  // namespace engine::store
+}  // namespace rocketride::store
