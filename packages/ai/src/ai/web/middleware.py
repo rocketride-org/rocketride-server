@@ -7,6 +7,14 @@ if TYPE_CHECKING:
     from ai.web import WebServer
 
 
+# Scope key set on a request that skipped authentication only because a
+# public-path predicate claimed its path. Such a request is meant for the
+# catch-all (or a route registered public); WebServer guards every other
+# route so it answers 401 for it, even when that route was added after the
+# auth decision (rocketride-org/rocketride-server#3166).
+PUBLIC_BY_PREDICATE = 'rr.public_by_predicate'
+
+
 def route_path(scope: Scope) -> str:
     """The path the router matches: ``scope['path']`` with ``root_path`` stripped.
 
@@ -45,7 +53,14 @@ class AuthMiddleware(BaseHTTPMiddleware):
             # If this is a public endpoint, just call it. Decide on the path the
             # router matches (root_path stripped, as Starlette's router does):
             # behind a proxy prefix the raw path would match no route at all.
-            if server.is_public_route(route_path(request.scope)):
+            public = server.public_route_kind(route_path(request.scope))
+            if public:
+                # A predicate judged this path on the route table as it is
+                # now; the router matches it a few awaits later. Mark the
+                # request so a private route added in between refuses it.
+                if public == 'predicate':
+                    request.scope[PUBLIC_BY_PREDICATE] = True
+
                 # Call it
                 return await call_next(request)
 
