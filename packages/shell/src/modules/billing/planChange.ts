@@ -48,21 +48,21 @@ const seats = (plan: CheckoutPlan): number => Math.max(wholeNumber(plan.metadata
 
 /**
  * Whether a change is an upgrade, applied now, or a downgrade, which waits for
- * the renewal. The server's rule, for RocketRide's own plans (the only ones
- * whose `metadata.order` it trusts).
+ * the renewal. The server's rule.
  *
  * @param current - The plan held now.
  * @param target - The plan chosen.
+ * @param trustRank - False for an app RocketRide does not publish: the server does not trust its `metadata.order`.
  * @returns The direction.
  */
-export function planChangeDirection(current: CheckoutPlan, target: CheckoutPlan): 'upgrade' | 'downgrade' {
+export function planChangeDirection(current: CheckoutPlan, target: CheckoutPlan, trustRank = true): 'upgrade' | 'downgrade' {
 	const up = (yes: boolean): 'upgrade' | 'downgrade' => (yes ? 'upgrade' : 'downgrade');
 	// Fewer seats always waits, whatever the tier says
 	if (seats(target) < seats(current)) return 'downgrade';
 	if (!isTier(current) || !isTier(target)) return up(perMonth(target) > perMonth(current));
 	const from = wholeNumber(current.metadata?.order);
 	const to = wholeNumber(target.metadata?.order);
-	const ranked = from !== null && to !== null;
+	const ranked = trustRank && from !== null && to !== null;
 	if (ranked && from !== to) return up(to > from);
 	if (current.interval !== target.interval) return up(ranked && target.interval === 'year');
 	return up(target.amountCents > current.amountCents);

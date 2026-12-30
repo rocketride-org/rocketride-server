@@ -28,7 +28,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { allowanceCaption, planActions, planAlert, planName, ringPercent } from './planBox';
-import { changeLine, planChangeDirection } from './planChange';
+import { changeBlocked, changeLine, changeReceipt, planChangeDirection } from './planChange';
 import { PLATFORM_APP_ID, PLATFORM_APP_NAME } from './platform';
 import type { CheckoutPlan } from '../checkout/types';
 
@@ -107,10 +107,25 @@ test('a plan change goes by tier, then period, as the server decides it, never b
 	assert.equal(planChangeDirection(pro, tier('Builder', 200, 'year', 55000, 2500)), 'downgrade');
 	assert.equal(planChangeDirection(pro, proYearly), 'upgrade');
 	assert.equal(planChangeDirection(proYearly, pro), 'downgrade');
+	assert.equal(planChangeDirection(pro, proYearly, false), 'downgrade');
 });
 
 test('an upgrade at the same period says the difference is charged today; one that changes the period says what is billed', () => {
 	const builder = tier('Builder', 200, 'month', 5000, 2500);
 	assert.equal(changeLine(builder, tier('Pro', 300, 'month', 25000, 15000), 'Jan 19'), 'Starts now. The difference for the rest of this period is charged today, and the extra tokens for it arrive when the payment clears. From Jan 19 you pay $250 a month and get 15,000 tokens a month.');
 	assert.match(changeLine(builder, tier('Pro', 300, 'year', 275000, 15000), 'Jan 19'), /\$2,750 yearly price is billed today/);
+});
+
+test('fewer seats always waits; a plan that is not a tier goes by price; the receipt follows the server', () => {
+	const builder = tier('Builder', 200, 'month', 5000, 2500);
+	const pro = tier('Pro', 300, 'month', 25000, 15000);
+	assert.equal(planChangeDirection({ ...pro, metadata: { order: 300, seats: 5 } }, tier('Team', 400, 'month', 75000, 30000)), 'downgrade');
+	assert.equal(planChangeDirection(tier('Free', 900, 'month', 0, 100), builder), 'upgrade');
+	assert.equal(changeReceipt(builder, pro, 'Jan 19', 'downgrade'), 'Change scheduled. You keep Builder until Jan 19.');
+});
+
+test('a past-due, ending or trial plan cannot be changed, and says why', () => {
+	assert.equal(changeBlocked('past_due', true, 'Jan 19'), 'Fix the payment first.');
+	assert.equal(changeBlocked('active', true, 'Jan 19'), 'Your plan ends on Jan 19. Resume it to change plans.');
+	assert.equal(changeBlocked('trialing', false, null), 'Plan changes open when your trial ends.');
 });
