@@ -28,7 +28,7 @@ import pytest
 from sqlalchemy import (
     BigInteger,
     DateTime,
-    Float,
+    Double,
     Integer,
     Text,
     create_engine,
@@ -595,7 +595,7 @@ def test_is_datetime_string_rejects_non_string_input(base):
         (2**31, BigInteger),  # past 32-bit INTEGER (PostgreSQL refuses it)
         (4155551234, BigInteger),
         (-(2**31) - 1, BigInteger),
-        (3.14, Float),
+        (3.14, Double),
         (True, Integer),  # bool → Integer (SQL stores 0/1)
         (False, Integer),
         ([1, 2, 3], Text),  # complex types → Text (JSON-serialised)
@@ -1465,7 +1465,7 @@ def test_create_table_from_data_infers_types_and_creates_table(base):
 
 
 def test_create_table_from_data_handles_widening_int_to_float(base):
-    """A column with both ints and floats widens to Float."""
+    """A column with both ints and floats widens to Double."""
     sample = [
         {'value': 10},
         {'value': 3.14},
@@ -1486,7 +1486,7 @@ def test_create_table_from_data_handles_widening_int_to_float(base):
         ([{'a': None}, {'a': 'abc'}, {'a': 5}], 'VARCHAR(255)'),
         # The control: only the null default is narrowed by the first value
         ([{'a': None}, {'a': 5}], 'INTEGER'),
-        ([{'a': None}, {'a': None}, {'a': 5}, {'a': 2.5}], 'FLOAT'),
+        ([{'a': None}, {'a': None}, {'a': 5}, {'a': 2.5}], 'DOUBLE'),
     ],
     ids=['string then int', 'string then ints', 'none string int', 'none then int', 'none then int then float'],
 )
@@ -1504,8 +1504,8 @@ def test_table_from_data_never_narrows_a_column_once_a_value_was_seen(rows, expe
         ([{'a': 4155551234}], 'BIGINT'),
         ([{'a': 5}, {'a': 4155551234}], 'BIGINT'),
         ([{'a': 4155551234}, {'a': 5}], 'BIGINT'),
-        ([{'a': 4155551234}, {'a': 2.5}], 'FLOAT'),
-        ([{'a': 2.5}, {'a': 4155551234}], 'FLOAT'),
+        ([{'a': 4155551234}, {'a': 2.5}], 'DOUBLE'),
+        ([{'a': 2.5}, {'a': 4155551234}], 'DOUBLE'),
         ([{'a': 4155551234}, {'a': 'abc'}], 'VARCHAR(255)'),
         # Past 2**53 a float would round the whole number, so the column keeps it as text
         ([{'a': 2.5}, {'a': 9007199254740993}], 'VARCHAR(255)'),
@@ -1528,6 +1528,26 @@ def test_table_from_data_types_a_long_whole_number_bigint(rows, expected):
 
     _, columns = table_from_data('t', rows)
     assert columns['a'][0] == expected
+
+
+@pytest.mark.parametrize(
+    'dialect, expected',
+    [('mysql', 'a DOUBLE'), ('mariadb', 'a DOUBLE'), ('postgresql', 'a DOUBLE PRECISION')],
+)
+@pytest.mark.parametrize(
+    'rows', [[{'a': 2.5}, {'a': 4155551234}], [{'a': 4155551234}, {'a': 2.5}]], ids=['float first', 'int first']
+)
+def test_table_from_data_types_a_decimal_column_double_precision_on_every_dialect(dialect, expected, rows):
+    """A decimal column is DOUBLE in the DDL (was: FLOAT, 4 bytes on MySQL and MariaDB: 4155551234 read back 4155551232)."""
+    from sqlalchemy.dialects import mysql, postgresql
+    from sqlalchemy.schema import CreateTable
+
+    from ai.common.database.db_global_base import table_from_data
+
+    dialects = {'mysql': mysql.dialect(), 'mariadb': mysql.dialect(is_mariadb=True), 'postgresql': postgresql.dialect()}
+    table, _ = table_from_data('t', rows)
+    ddl = str(CreateTable(table).compile(dialect=dialects[dialect]))
+    assert f'{expected},' in ddl or f'{expected}\n' in ddl, ddl
 
 
 def test_create_table_from_data_empty_input_returns_none(base):
