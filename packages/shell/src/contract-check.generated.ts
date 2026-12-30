@@ -17,6 +17,7 @@ import type { ShellApiShape } from './api';
 import type { ShellApiV0 } from '../contract/versions/v0';
 import type { ShellApiV1 } from '../contract/versions/v1';
 import type { ShellApiV2 } from '../contract/versions/v2';
+import type { ShellApiV3 } from '../contract/versions/v3';
 import type { CredentialScope as Frozen_CredentialScope } from '../contract/versions/v0';
 import type { CredentialScope as Current_CredentialScope } from './api';
 import type { CredentialStatus as Frozen_CredentialStatus } from '../contract/versions/v0';
@@ -1207,7 +1208,7 @@ import type { DashboardEngineMapUpdate as Frozen_DashboardEngineMapUpdate } from
 import type { DashboardEngineMapUpdate as Current_DashboardEngineMapUpdate } from './api';
 import type { DashboardEngineMapEvent as Frozen_DashboardEngineMapEvent } from '../contract/versions/v1';
 import type { DashboardEngineMapEvent as Current_DashboardEngineMapEvent } from './api';
-import type { ClientAppManifestEntry as Frozen_ClientAppManifestEntry } from '../contract/versions/v2';
+import type { ClientAppManifestEntry as Frozen_ClientAppManifestEntry } from '../contract/versions/v3';
 import type { ClientAppManifestEntry as Current_ClientAppManifestEntry } from './api';
 
 // VALUE floors — the live surface must still satisfy every frozen version.
@@ -1217,6 +1218,8 @@ const _floor_v1: ShellApiV1 = {} as ShellApiShape;
 void _floor_v1;
 const _floor_v2: ShellApiV2 = {} as ShellApiShape;
 void _floor_v2;
+const _floor_v3: ShellApiV3 = {} as ShellApiShape;
+void _floor_v3;
 
 // TYPE floors — each frozen exported type must still be satisfied.
 // Generic floors are emitted APPLIED (<any, …> at the frozen arity):

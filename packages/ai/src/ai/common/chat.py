@@ -71,9 +71,10 @@ from ai.common.llm_tools import (
 )
 
 
-# Finish reasons that mean the model ran out of output budget, as the Responses API
-# (max_output_tokens) and Chat Completions (length) report them.
-_OUTPUT_LIMIT_REASONS = ('length', 'max_output_tokens')
+def _output_limit(reason: Optional[str]) -> bool:
+    """Whether a finish reason means the output budget ran out, however the provider spells it."""
+    return stop_reason(reason, False) == 'max_tokens'
+
 
 #: How many replies an expectJson question is given to be JSON, on the text path and the
 #: structured path alike (``ChatBase._json_reply``): the first, then a repair for each other.
@@ -108,6 +109,13 @@ def note_finish(reason: Optional[str]) -> None:
     slot = _FINISH_VAR.get()
     if slot is not None and reason:
         slot[0] = reason
+
+
+# How the reply of the last chat_string ended, as its path reported it; None when that path
+# cannot tell (a driver's own _chat). Per call, for the same reason as _EXPECT_JSON_VAR.
+_FINISH_REASON_VAR: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar(
+    'rocketride_chat_finish_reason', default=None
+)
 
 
 # ==== The call ===================================================================
@@ -704,6 +712,7 @@ class ChatBase:
         text, _items = adapter.collect(prompt)
         # Why the model stopped, for the Answer's stopReason (ChatBase.chat)
         note_finish(raw_stop_reason(adapter.message))
+        _FINISH_REASON_VAR.set(adapter.finish_reason)
         return text
 
     def getTokens(self, value: str) -> int:
@@ -981,7 +990,7 @@ class ChatBase:
         try:
             adapter = NativeOpenAIResponsesAdapter(self)
             text, _items = drive_adapter(adapter, prompt, on_chunk, on_reasoning_chunk)
-            if not text and adapter.finish_reason in _OUTPUT_LIMIT_REASONS and _EXPECT_JSON_VAR.get():
+            if not text and _output_limit(adapter.finish_reason) and _EXPECT_JSON_VAR.get():
                 # The model spent its whole output budget (usually on reasoning) before
                 # writing anything. The fallback below would send the same request with
                 # the same budget and fail the same way, at the price of a second call.
@@ -1012,7 +1021,7 @@ class ChatBase:
             if content_text and on_chunk is not None:
                 on_chunk(content_text)
             if on_finish is not None:
-                on_finish('stop')
+                on_finish(adapter.finish_reason or 'stop')
             return content_text
 
     def _failed_after_text(self, error: Exception, on_finish: Optional[Callable[[Optional[str]], None]]) -> Exception:
@@ -1039,6 +1048,13 @@ class ChatBase:
             on_finish('error')
         return self.map_exception(error)
 
+    def output_limit_error(self) -> Exception:
+        """Return the error for a reply the output limit ended before any answer; a driver may name its own fix."""
+        return EmptyResponseError(
+            'the model reached its output limit before writing any answer, most likely while reasoning. '
+            f'Raise modelOutputTokens (now {self.getOutputTokens()}), or disable reasoning for this call'
+        )
+
     def chat_string(
         self,
         prompt: str,
@@ -1048,7 +1064,32 @@ class ChatBase:
     ) -> str:
         """Run a string prompt with token checks and retry; when callbacks are given,
         stream visible/reasoning deltas as they arrive. Returns the full answer.
+
+        Raises:
+            Exception: ``output_limit_error()`` when the reply ended on the output limit
+                with no answer text, whichever path served it.
         """
+        # Every path reports how its reply ended: a stream through on_finish, _chat through the variable
+        _FINISH_REASON_VAR.set(None)
+
+        def on_finish_w(reason: Optional[str]) -> None:
+            _FINISH_REASON_VAR.set(reason)
+            if on_finish is not None:
+                on_finish(reason)
+
+        text = self._chat_string(prompt, on_chunk, on_finish_w, on_reasoning_chunk)
+        if _output_limit(_FINISH_REASON_VAR.get()) and not text.strip():
+            raise self.output_limit_error()
+        return text
+
+    def _chat_string(
+        self,
+        prompt: str,
+        on_chunk: Optional[Callable[[str], None]],
+        on_finish: Callable[[Optional[str]], None],
+        on_reasoning_chunk: Optional[Callable[[str], None]],
+    ) -> str:
+        """Serve chat_string on the first path that applies, and report how the reply ended to ``on_finish``."""
         # The call's context window bounds the prompt and the truncation checks
         total_tokens = self.getTotalTokens()
 
@@ -1130,7 +1171,9 @@ class ChatBase:
                 # fans text/thinking to the callbacks and returns the joined answer.
                 adapter = LangChainAdapter(self.bound_llm(), stream_kwargs=_stop_kwargs(), provider=self.usage_provider)
                 answer, _items = drive_adapter(adapter, prompt, on_chunk_w, on_reasoning_chunk_w)
-                if answer:
+                # A reply the output limit ended before any text is not retried below: the same
+                # request runs out the same way
+                if answer or _output_limit(adapter.finish_reason):
                     result = answer
                     if on_finish is not None:
                         on_finish(adapter.finish_reason)
@@ -1206,14 +1249,10 @@ class ChatBase:
             question.checkTurn()
         except ValueError as e:
             raise InvalidTurn(str(e)) from e
-        names = ToolNames.build(question.tools, question.messages)
-        llm = self._turn_llm()
-        origin = model_origin(llm)
-        cache = bool(self.SUPPORTS_PROMPT_CACHE_PREFIX and question.cachePrefix)
-        history = to_langchain(question.getSystemPrompt(), question.getTurnMessages(), origin, cache)
-        message = self._converse(llm, history, question.tools, on_chunk, on_reasoning_chunk)
-
-        items, stop = from_langchain(message, names, origin)
+        # The driver's one way of sending a conversation, so a driver on its own SDK takes turns too
+        items, stop = self.reply_items(
+            question, question.getSystemPrompt(), question.getTurnMessages(), on_chunk, on_reasoning_chunk
+        )
         if on_finish is not None:
             on_finish(stop)
         return Answer(message=turn_message(items), stopReason=stop)
@@ -1578,9 +1617,12 @@ class ChatBase:
             EmptyResponseError: The reply has no text: a reasoning model whose output budget
                 ran out mid-thought, which resending the same prompt cannot fit.
             ThinkTruncatedError: The text is a ``<think>`` block cut off before any JSON.
-            ValueError: The text is not a JSON object or list.
+            ValueError: The text is not a JSON object or list, or is empty from a reply that
+                ended on its own (resampled like a bad parse).
         """
-        if not response.strip():
+        # A path that reports the finish reason raised on the limit already,
+        # so an empty reply it ended on its own is resampled like a bad parse.
+        if not response.strip() and _FINISH_REASON_VAR.get() not in ('stop', 'end_turn'):
             raise self._no_text()
         answer = Answer(expectJson=True)
         answer.setAnswer(parseJson(response))

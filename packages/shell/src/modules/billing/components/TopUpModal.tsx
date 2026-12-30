@@ -28,7 +28,7 @@ import { Modal } from '../../../components/modal/Modal';
 import { Banner } from '../../../components/banner/Banner';
 import { PlanPicker, planAmount } from '../../checkout/PlanPicker';
 import type { CheckoutPlan } from '../../checkout/types';
-import { owedNotice } from '../../account/components/billingReads';
+import { formatCount, owedNotice } from '../../account/components/billingReads';
 import { useShellLook } from '../../../components/workspace/WorkspaceContext';
 import { injectCheckoutStyles, lookClass } from '../../checkout/checkoutStyles';
 
@@ -60,6 +60,12 @@ export interface TopUpModalProps {
 	onClose: () => void;
 	/** Tokens already used past the balance; the purchase pays for them first. Absent or 0 = none. */
 	owedTokens?: number;
+	/**
+	 * Given by a host that shows the new balance itself (the plan box): the dialog
+	 * then closes as soon as the charge succeeds and hands it the tokens bought
+	 * (null when the pack does not say). Without it the dialog shows a receipt.
+	 */
+	onPurchased?: (tokens: number | null) => void;
 }
 
 // =============================================================================
@@ -84,7 +90,7 @@ function packTokens(plan: CheckoutPlan | null): number | null {
 // =============================================================================
 
 /** Modal dialog for purchasing token top-up packs. */
-export const TopUpModal: React.FC<TopUpModalProps> = ({ plans, onPurchase, onClose, owedTokens = 0 }) => {
+export const TopUpModal: React.FC<TopUpModalProps> = ({ plans, onPurchase, onClose, owedTokens = 0, onPurchased }) => {
 	const [selectedPlan, setSelectedPlan] = useState<CheckoutPlan | null>(null);
 	const [purchasing, setPurchasing] = useState(false);
 	const [success, setSuccess] = useState(false);
@@ -107,9 +113,11 @@ export const TopUpModal: React.FC<TopUpModalProps> = ({ plans, onPurchase, onClo
 		try {
 			const result = await onPurchase(selectedPlan);
 			if (result.status === 'succeeded') {
-				setSuccess(true);
-				// Auto-close after a brief success display
-				setTimeout(() => onClose(), 1500);
+				// The plan box shows the result; elsewhere the dialog keeps a receipt until it is dismissed
+				if (onPurchased) {
+					onPurchased(granted);
+					onClose();
+				} else setSuccess(true);
 			} else if (result.status === TOPUP_OPENED_CHECKOUT) {
 				// Paid on Stripe's page: nothing more to do here.
 				onClose();
@@ -131,10 +139,10 @@ export const TopUpModal: React.FC<TopUpModalProps> = ({ plans, onPurchase, onClo
 	return (
 		/* Stock Modal: inert backdrop (clicking outside never closes), Escape
 		   closes only the topmost overlay layer. No corner ✕ (showClose false):
-		   dismissal is the footer Cancel, Escape, or the success auto-close timer
-		   (refined popup policy 2026-07-08 — no redundant ✕ when an explicit
-		   close or auto-dismiss exists). Escape is suppressed while the purchase
-		   is in flight, mirroring the disabled Cancel button. */
+		   dismissal is the footer Cancel or Done, or Escape (refined popup policy
+		   2026-07-08 — no redundant ✕ when an explicit close exists). Escape is
+		   suppressed while the purchase is in flight, mirroring the disabled Cancel
+		   button. */
 		<Modal
 			title="Add More Capacity"
 			onClose={onClose}
@@ -142,7 +150,11 @@ export const TopUpModal: React.FC<TopUpModalProps> = ({ plans, onPurchase, onClo
 			showClose={false}
 			className={lookClass(desk, 'rr-co-dlg')}
 			closeOnEscape={!purchasing}
-			footer={success ? undefined : (
+			footer={success ? (
+				<button type="button" className="rr-co-btn is-primary" onClick={onClose}>
+					Done
+				</button>
+			) : (
 				<>
 					{/* Cancel — the dialog's explicit dismiss control. */}
 					<button
@@ -160,22 +172,24 @@ export const TopUpModal: React.FC<TopUpModalProps> = ({ plans, onPurchase, onClo
 						onClick={handleConfirm}
 						disabled={!selectedPlan || purchasing}
 					>
-						{purchasing ? 'Processing...' : selectedPlan ? `Purchase ${planAmount(selectedPlan)}` : 'Select a pack'}
+						{purchasing ? 'Purchasing…' : selectedPlan ? `Purchase ${planAmount(selectedPlan)}` : 'Select a pack'}
 					</button>
 				</>
 			)}
 		>
 			{success ? (
-				/* Success confirmation — shown briefly until the auto-close timer
-				   dismisses the dialog (the footer is dropped in this state). */
-				<div className="rr-co-tu-ok">Purchase successful! Your tokens have been added.</div>
+				/* The receipt, where no plan box is on screen to show the new balance (Settings, VS Code). */
+				<div className="rr-co-tu-ok" role="status">
+					{granted != null ? `${formatCount(granted)} tokens added.` : 'Tokens added.'}
+				</div>
 			) : (
-				<div className="rr-co-tu-body">
+				<div className={purchasing ? 'rr-co-tu-body is-buying' : 'rr-co-tu-body'} aria-busy={purchasing}>
 					{/* Plan picker -- reuses the same card grid */}
 					<PlanPicker
 						plans={topupPlans}
 						selectedPlan={selectedPlan}
-						onSelectPlan={setSelectedPlan}
+						// The receipt reads the selection: it stays the pack being bought (the keyboard can still reach the cards)
+						onSelectPlan={(plan) => { if (!purchasing) setSelectedPlan(plan); }}
 					/>
 
 					{/* Tokens already used past the balance come off this purchase first. */}

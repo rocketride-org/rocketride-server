@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV2 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-29T01:44:59.304Z
-// Source commit: 8bdb7eff11c53a29e3bcbc966fb879e713935f1f
+// Generated:     2026-12-30T00:45:48.816Z
+// Source commit: 477c2c2e234d12b99ab0cab6b92aae42934e6ead
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:freeze
 // =============================================================================
@@ -2124,21 +2124,6 @@ export interface BillingDetail {
     labels: Record<string, string> | null;
 }
 /**
- * Alternative click action for a plan card. Plans without an action
- * proceed to Stripe checkout. Plans with an action navigate the user
- * elsewhere (e.g. GitHub repo for free tier, mailto for enterprise).
- */
-export interface PlanAction {
-    /** ``link`` opens a URL, ``mailto`` opens email compose. */
-    type: "link" | "mailto";
-    /** Target URL (for ``link``) or email address (for ``mailto``). */
-    url: string;
-    /** Optional email subject line (only for ``mailto``). */
-    subject?: string;
-    /** Button label shown on the card (e.g. "Get started", "Contact us"). */
-    label: string;
-}
-/**
  * App pricing tier row from the ``app_prices`` table.
  * Returned by the ``prices`` subcommand. Used in the checkout plan picker.
  */
@@ -2500,14 +2485,7 @@ export interface CatalogCost {
     /** YYYYMM month the figure is from. */
     period: number;
 }
-/**
- * Result of resolving a promo code via `promo_validate`.
- *
- * `valid: false` carries a human-readable `reason`. A grant/hackathon code
- * is recognisable by `appId` + `creditsGranted`; a discount-only code has
- * neither and applies to whichever plan is selected at checkout.
- */
-export interface PromoValidation {
+interface PromoValidation {
     /** Whether the code resolved to an active Stripe promotion code. */
     valid: boolean;
     /** Human-readable failure reason when `valid` is false. */
@@ -2537,10 +2515,7 @@ export interface PromoValidation {
     /** First-invoice price in cents after the discount (if priceId given). */
     discountedAmountCents?: number;
 }
-/**
- * Result of redeeming a credit-grant code via `promo_redeem`.
- */
-export interface PromoRedemption {
+interface PromoRedemption {
     /** True when the redemption succeeded. */
     redeemed: boolean;
     /** 'subscribed' = new $0 subscription created; 'credits_only' = org was already subscribed. */
@@ -3435,7 +3410,7 @@ export interface LogReadParams {
     cursor?: number;
     /** Page limit (server clamps to its maximum). */
     maxEvents?: number;
-    /** Page byte limit (server clamps to its maximum). */
+    /** Page byte limit (server clamps to 1..maximum; a page always emits at least one matching event so paging advances). */
     maxBytes?: number;
     /** Server-side event-type filter (e.g. ['output'] for the Log page). */
     types?: string[];
@@ -3988,12 +3963,6 @@ export interface ConnectResult {
      */
     defaultOrgId?: string;
 }
-/**
- * A single app entry in the server-provided manifest.
- *
- * Same shape as the build-time apps.json entries, extended with
- * optional pricing and visibility metadata for SaaS deployments.
- */
 interface AppManifestEntry {
     /** Unique app identifier (e.g. "rocketride.pipeBuilder"). */
     id: string;
@@ -6080,7 +6049,8 @@ declare class BillingApi {
      * @param orgId      - Organisation UUID that owns the subscription.
      * @param appId      - App whose plan is changing ("rocketride.platform" for RocketRide's own plans).
      * @param newPriceId - Stripe price_* identifier for the target plan.
-     * @returns Object with status, new plan details, and subscription ID.
+     * @returns Object with status, new plan details, and subscription ID; `direction` is
+     *          'upgrade' (applied now) or 'downgrade' (starts on `effectiveDate`, the next renewal).
      */
     upgradeSubscription(orgId: string, appId: string, newPriceId: string): Promise<{
         status: string;
@@ -6089,6 +6059,8 @@ declare class BillingApi {
         planNickname: string | null;
         unitAmount: number | null;
         billingInterval: string | null;
+        direction?: "upgrade" | "downgrade";
+        effectiveDate?: string | null;
     }>;
     /**
      * Purchases a top-up pack by charging the customer's card on file.
@@ -7602,13 +7574,7 @@ export declare class LogEventStream {
      * A seek only positions: it stops the current delivery at once (events
      * that arrive meanwhile are kept), and nothing is delivered until the
      * next `play()` or `show()`. A later transport call supersedes a seek
-     * still reading: it then positions nothing (see OWNERSHIP). Seeking before
-     * the first surviving segment span (for example, into a deleted or evicted
-     * range) succeeds without error or a truncation marker: seeded reads return
-     * empty state (`getStatus()` is `null`, `getConsole()` is `[]`,
-     * `getTraces()` has empty `open`/`closed` arrays) when no segments survive
-     * or when the first surviving segment starts a run, or that segment's
-     * opening keyframe state if it is a mid-run continuation.
+     * still reading: it then positions nothing (see OWNERSHIP).
      *
      * @param pos - Epoch seconds, or 'live' to pin to now.
      */
@@ -7622,16 +7588,8 @@ export declare class LogEventStream {
      */
     getStatus(): Promise<Record<string, unknown> | null>;
     /**
-     * Console scrollback at the position (terminal semantics: the segment
-     * keyframe scrollback plus output printed since, last `n` lines).
-     *
-     * After a mid-run segment seal (16 MB or 24-hour backstop), the keyframe
-     * scrollback holds at most the trailing 2,000 lines, truncates lines to
-     * 400 characters without a marker, and normalizes line endings via Python's
-     * `splitlines()` (preserving blank lines as `''`). Use
-     * `client.log.read(stream, { types: ['output'] })` or `client.log.segment()`
-     * to avoid the keyframe scrollback limits across seals (individual output
-     * events remain subject to event-level recording truncation caps).
+     * The console exactly as it read at the position (terminal semantics:
+     * the keyframe scrollback + everything printed since, last `n` lines).
      *
      * @param n - Number of trailing lines wanted.
      * @returns The last `n` console lines as of the position.
@@ -7649,9 +7607,7 @@ export declare class LogEventStream {
      * One trace's complete event set (its call tree's raw material).
      *
      * IDENTITY CONTRACT: a trace is identified by its BEGIN event's continuum
-     * seq — monotonic and unique across normal runs, segment seals, and engine
-     * restarts (it may restart from 1 only after the stream is wiped with
-     * `delete(stream, { all: true })`). The flow events' `body.id`
+     * seq — the only key that is unique forever. The flow events' `body.id`
      * is a pipe SLOT, reused across requests, and cannot name a trace.
      * Resolution is deterministic and position-independent: locate the
      * segment containing the seq (the span table carries each segment's
@@ -7810,21 +7766,8 @@ declare class LogApi {
      * Deletes log data for a stream (destructive).
      *
      * Provide `beforeTime` to drop segments wholly older than the cutoff
-     * (chapters trimmed, horizon advanced), or `all: true` to delete all sealed
-     * historical segments, clear the chapter list, and remove the control file
-     * (when no live writer is active, the next fresh run may restart `logSeq`
-     * from 1; an engine kept idle from before the delete goes on above the old
-     * numbers). Calling `delete(stream, { all: true })` during a live run removes
-     * historical sealed segments and clears the chapter list while the active
-     * writer retains `lastSeq`, continues writing its active segment, and
-     * recreates the control file so later runs continue above that sequence;
-     * terminate the live run before deletion to wipe the stream and let
-     * `logSeq` restart from 1.
-     *
-     * A delete that comes while the last storage write of a run whose stop
-     * timed out is still running is refused (`previous storage write is still
-     * in flight`) and deletes nothing; call it again once that write has
-     * returned.
+     * (chapters trimmed, horizon advanced), or `all: true` to remove the
+     * entire stream including its control file.
      *
      * @param stream - Stream identity (projectId + source; teamId = a team deploy continuum).
      * @param options - Cutoff time and/or the delete-all flag.
@@ -8438,8 +8381,6 @@ export declare class RocketRideClient extends DAPClient {
      * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` (on the shell, in an app loaded from a deployed version, `{ pipe }`; a dev preview passes `version` itself)
      * @param options.source - Optional override for the source component ID
      * @param options.appId - The app a `pipeline` is labelled for, `developerId.slug`, exactly as on {@link use}; never beside `app`
-     * @param options.structureOnly - When true, validate structure, wiring, config, and static
-     *        credential declarations without failing on missing keyring connections
      * @returns Promise resolving to validation result with errors, warnings,
      *          and resolved component; `credentials` (when any node needs one) says, per node,
      *          whether the connection it names serves it for the caller, and if not why (`CredentialBinding`)
@@ -8468,7 +8409,6 @@ export declare class RocketRideClient extends DAPClient {
         app?: AppPipeRef;
         source?: string;
         appId?: string;
-        structureOnly?: boolean;
     }): Promise<ValidationResult>;
     /**
      * Start an RocketRide pipeline for processing data.
@@ -9173,11 +9113,6 @@ export declare class RocketRideClient extends DAPClient {
      * The filename is derived from `contents.body.startTime` so logs are
      * naturally sortable by execution start time.
      *
-     * @deprecated Retired on RocketRide 4.0+: `.logs/` is system-owned (`SYSTEM_TREES`),
-     * so `rrext_store` rejects direct access for non-`sys.admin` callers with
-     * `.logs/ is system-owned (use its API)`. Use `client.log.*` (`rrext_log`) for
-     * server-recorded run logs, or `fsWriteJson` under a regular path outside `.logs/`.
-     *
      * @param options.projectId - Project identifier that owns this log
      * @param options.source - Source component identifier the log is associated with
      * @param options.contents - Log payload; must contain `body.startTime`
@@ -9192,11 +9127,6 @@ export declare class RocketRideClient extends DAPClient {
     /**
      * Retrieve a previously saved pipeline execution log from the account store.
      *
-     * @deprecated Retired on RocketRide 4.0+: `.logs/` is system-owned (`SYSTEM_TREES`),
-     * so `rrext_store` rejects direct access for non-`sys.admin` callers with
-     * `.logs/ is system-owned (use its API)`. Use `client.log.*` (`rrext_log`) for
-     * server-recorded run logs, or `fsReadJson` under a regular path outside `.logs/`.
-     *
      * @param options.projectId - Project identifier that owns the log
      * @param options.name - Filename of the log (as returned by saveLog)
      * @returns The log payload that was saved
@@ -9209,11 +9139,6 @@ export declare class RocketRideClient extends DAPClient {
     /**
      * Delete a pipeline execution log from the account store.
      *
-     * @deprecated Retired on RocketRide 4.0+: `.logs/` is system-owned (`SYSTEM_TREES`),
-     * so `rrext_store` rejects direct access for non-`sys.admin` callers with
-     * `.logs/ is system-owned (use its API)`. Use `client.log.delete()` (`rrext_log`)
-     * for server-recorded run logs, or `fsDelete` under a regular path outside `.logs/`.
-     *
      * @param options.projectId - Project identifier that owns the log
      * @param options.name - Filename of the log to delete
      * @throws Error if the log does not exist or projectId is invalid
@@ -9224,12 +9149,6 @@ export declare class RocketRideClient extends DAPClient {
     }): Promise<void>;
     /**
      * List pipeline execution logs stored for a project, optionally filtered by source.
-     *
-     * @deprecated Retired on RocketRide 4.0+: `.logs/` is system-owned (`SYSTEM_TREES`),
-     * so `rrext_store` rejects direct access for non-`sys.admin` callers with
-     * `.logs/ is system-owned (use its API)`. Use `client.log.streams()` /
-     * `client.log.chapters()` (`rrext_log`) for server-recorded run logs, or
-     * `fsListDir` under a regular path outside `.logs/`.
      *
      * Results are sorted ascending by `modified` timestamp so the oldest log
      * appears first. The caller can page through or slice the array as needed.
@@ -10019,6 +9938,11 @@ export declare class RocketRideClient extends DAPClient {
      * ```
      */
     get log(): LogApi;
+    /**
+     * Send a DAP request and close a transport the server is already terminating
+     * after refusing an unauthenticated command.
+     */
+    request(message: DAPMessage, timeout?: number): Promise<DAPMessage>;
     /**
      * Sends a DAP command, unwraps the response body, and throws on failure.
      *
@@ -11512,13 +11436,31 @@ export interface AppConfiguration {
  * Lightweight descriptor for an app, available at boot before the app's
  * JavaScript bundle has been loaded.
  *
- * Extends the SDK's wire `AppManifestEntry` (`ClientAppManifestEntry`) with the
- * runtime `load` function (synthesised at runtime by `bootstrap.tsx` to trigger
- * the dynamic MF import) and shell-local metadata (`dev`, `costPer1k`,
- * `shellApiVersion`), narrowing `shells` and `configuration` to the shell's
- * normalized shapes.
+ * Generated at build time from each app's `package.json` `appManifest` field.
+ * The `load` function is the only non-JSON field — it is synthesised at
+ * runtime by `bootstrap.tsx` to trigger the dynamic MF import.
  */
-interface AppManifestEntry$1 extends Omit<AppManifestEntry, "shells" | "configuration"> {
+interface AppManifestEntry$1 {
+    /** Stable unique identifier — matches the AppDescriptor id. */
+    id: string;
+    /**
+     * Module Federation container name.  Derived from id by replacing
+     * non-identifier characters with underscores (e.g. 'rocketride.pipeBuilder' → 'rocketride_pipeBuilder').
+     * Populated at build time by the registerApp script; not declared in package.json.
+     */
+    moduleId: string;
+    /** Publisher name shown in the app store (e.g. 'Aparavi Software AG'). */
+    publisher?: string;
+    /** Display name shown in the app switcher. */
+    name: string;
+    /** Short description shown in the app store. */
+    description?: string;
+    /** URL to the app's icon (e.g. /apps/rocket-ui/icon.svg). */
+    icon?: string;
+    /** Markdown description shown on the app detail card. */
+    readme?: string;
+    /** Categories for filtering/grouping in the app store. */
+    categories?: string[];
     /**
      * Shell editions this app serves ('saas' | 'oss' | 'vscode'). Absent means
      * the app works on every shell. Matches the catalog wire's `shell` filter
@@ -11531,8 +11473,48 @@ interface AppManifestEntry$1 extends Omit<AppManifestEntry, "shells" | "configur
      * flattened from the configurations of all desktop apps.
      */
     configuration?: AppConfiguration;
+    /**
+     * Resolved app version (semver) for the desktop tile version chip —
+     * a built-in's package version, a marketplace app's active version, or
+     * a deployed pin's appVersion. Absent when the server sent none.
+     */
+    version?: string;
+    /**
+     * Registry version number the entry resolves to (the scope-walk winner) —
+     * present for published store apps; absent for built-ins and dev overlays.
+     * The desktop's version drop list matches on this (the wire identity),
+     * never the display semver.
+     */
+    registryVersion?: number;
     /** True when the entry is a dev-overlay override (live watch build). */
     dev?: boolean;
+    /**
+     * When false, the app can run without authentication (e.g. home/landing page).
+     * Defaults to true — most apps require the user to be logged in.
+     */
+    authenticated?: boolean;
+    /**
+     * The app's MONETIZATION MODEL: 'free' | 'paywall' | 'subscription'
+     * (absent = free). Declared in the app's manifest and passed through the
+     * wire. Distinct from {@link appStatus}, which is THIS account's current
+     * relationship to it — a free app never has subscription state, and a
+     * paid app's status varies per account.
+     */
+    mode?: string;
+    /** App lifecycle status: auth | free | unsubscribed | subscribed | trialing | past_due | canceled. */
+    appStatus?: string;
+    /** Whether this app is on the user's desktop. */
+    onDesktop?: boolean;
+    /**
+     * `'pipe'` on an AGENT entry: a published pipeline in the catalog or on
+     * the desktop (plan 9.1). It is no app of its own: it opens `hostAppId`
+     * bound to `pipe`. Absent on an app.
+     */
+    kind?: "app" | "pipe";
+    /** An agent entry's address `developerId.pipeId` (`id` carries the same name). */
+    pipe?: string;
+    /** The app an agent entry opens with `?pipe=<address>`; `moduleId` is that app's module. */
+    hostAppId?: string;
     /**
      * What 1,000 requests cost on average across every customer in the last
      * full month (`period`, `YYYYMM`): `tokens`, and `cents` at the floor price
@@ -11826,6 +11808,10 @@ export interface ShellApiConfig {
     RR_ZITADEL_URL?: string;
     /** Zitadel application client ID — required for PKCE OAuth login. */
     RR_ZITADEL_CLIENT_ID?: string;
+    /** Zitadel id of the Google identity provider; set = a sign-in can go straight to Google. */
+    RR_ZITADEL_IDP_GOOGLE?: string;
+    /** Zitadel id of the Microsoft identity provider; set = a sign-in can go straight to Microsoft. */
+    RR_ZITADEL_IDP_MICROSOFT?: string;
     /** Additional runtime settings loaded from .workspace/settings.json. */
     [key: string]: string | undefined;
 }
@@ -12140,6 +12126,29 @@ export interface IAuthProvider {
     isSignedIn(): Promise<boolean>;
 }
 /**
+ * Checkout module type definitions.
+ *
+ * Shapes for the plan picker and checkout flow. These mirror the server's
+ * DAP response shapes from the `rrext_account_billing` `prices` subcommand.
+ */
+/**
+ * Defines an alternative click action for a plan card.
+ *
+ * Plans without an action proceed to Stripe checkout as normal.
+ * Plans with an action navigate the user elsewhere instead (e.g. a
+ * GitHub repo for a free/OSS tier, or a mailto for enterprise sales).
+ */
+export interface PlanAction {
+    /** Action type: ``link`` opens a URL, ``mailto`` opens an email compose. */
+    type: "link" | "mailto";
+    /** Target URL (for ``link``) or email address (for ``mailto``). */
+    url: string;
+    /** Optional email subject line (only used when type is ``mailto``). */
+    subject?: string;
+    /** Button label shown on the card (e.g. "Get started", "Contact us"). */
+    label: string;
+}
+/**
  * A single plan card shown in the CheckoutModal plan picker.
  *
  * Mirrors the ``app_prices`` DB row shape returned by ``_price_to_dict``.
@@ -12167,17 +12176,68 @@ export interface CheckoutPlan {
     /** ISO 8601 creation timestamp. */
     createdAt: string | null;
 }
+/**
+ * UI-local result of validating a promo code via the host callback.
+ *
+ * Mirrors the SDK's `PromoValidation` response shape. A grant/hackathon
+ * code is recognisable by `appId` + `creditsGranted`; a discount-only code
+ * has neither and applies to whichever plan is selected.
+ */
+interface PromoValidation$1 {
+    /** Whether the code resolved to an active Stripe promotion code. */
+    valid: boolean;
+    /** Human-readable failure reason when `valid` is false. */
+    reason?: string;
+    /** Canonical code string as stored in Stripe. */
+    code?: string;
+    /** Human-readable description, e.g. "25% off for 3 months". */
+    description?: string;
+    /** Percentage discount (e.g. 25 or 100), if percent-based. */
+    percentOff?: number | null;
+    /** Fixed discount in cents, if amount-based. */
+    amountOffCents?: number | null;
+    /** ISO currency for `amountOffCents`. */
+    currency?: string | null;
+    /** Coupon duration: 'once' | 'repeating' | 'forever'. */
+    duration?: string | null;
+    /** Months the discount repeats for (duration === 'repeating'). */
+    durationInMonths?: number | null;
+    /** Credits granted on redemption ({resource: amount}) — grant codes only. */
+    creditsGranted?: Record<string, number> | null;
+    /** Target app for a grant code — presence marks a hackathon/grant code. */
+    appId?: string | null;
+    /** List price in cents of the plan passed as priceId (if any). */
+    amountCents?: number;
+    /** First-invoice price in cents after the discount (if priceId given). */
+    discountedAmountCents?: number;
+}
+/**
+ * UI-local result of redeeming a credit-grant code via the host callback.
+ * Mirrors the SDK's `PromoRedemption` response shape.
+ */
+interface PromoRedemption$1 {
+    /** True when the redemption succeeded. */
+    redeemed: boolean;
+    /** 'subscribed' = new $0 subscription; 'credits_only' = already subscribed. */
+    mode: "subscribed" | "credits_only";
+    /** App the code targets. */
+    appId: string;
+    /** Subscription status after redemption (e.g. 'active'). */
+    status?: string;
+    /** Credits granted ({resource: amount}). */
+    credits: Record<string, number>;
+}
 type CheckoutModalPromoProps = {
     /**
      * Resolves a promo code without side effects. Providing the pair
      * renders a Promo Code box under the plan cards.
      */
-    onValidatePromoCode: (code: string, priceId?: string) => Promise<PromoValidation>;
+    onValidatePromoCode: (code: string, priceId?: string) => Promise<PromoValidation$1>;
     /**
      * Redeems a credit-grant (hackathon) code — $0 subscription plus
      * immediate credits, no plan selection or payment step.
      */
-    onRedeemPromoCode: (code: string) => Promise<PromoRedemption>;
+    onRedeemPromoCode: (code: string) => Promise<PromoRedemption$1>;
 } | {
     onValidatePromoCode?: undefined;
     onRedeemPromoCode?: undefined;
@@ -12211,7 +12271,11 @@ interface CheckoutModalBaseProps {
      * preselected-plan checkout. Seeds the applied promo so the auto-advanced
      * payment step shows and charges the discounted amount.
      */
-    preselectedPromo?: PromoValidation | null;
+    preselectedPromo?: PromoValidation$1 | null;
+    /** A sentence above the rows of RocketRide's own plans: the plan held now. */
+    planNote?: string;
+    /** True when the host shows what a plan of RocketRide's own brought: the modal then closes without a receipt. */
+    noReceipt?: boolean;
     /** Fetches available subscription plans from the server. */
     onFetchPlans: () => Promise<CheckoutPlan[]>;
     /**
@@ -12241,8 +12305,11 @@ interface CheckoutModalBaseProps {
      * The server writes 'incomplete' status; the webhook later flips to 'active'.
      */
     onConfirmPending: (subscriptionId: string, priceId: string) => Promise<void>;
-    /** Called after a successful payment — host should close the modal. */
-    onSuccess: () => void;
+    /**
+     * Called after a successful payment — host should close the modal. True when
+     * the modal already told the person the result (its receipt).
+     */
+    onSuccess: (told?: boolean) => void;
     /** Called when the user dismisses the modal without completing checkout. */
     onClose: () => void;
     /**
@@ -12467,12 +12534,20 @@ interface ShellConnectionEventMap {
      * controls); it no longer changes the destination. `auto` marks a request
      * the shell raised itself (the auth gate of an app that requires sign-in)
      * rather than a click; it is reported on the auth:start telemetry fact.
+     * Optional `idp` names an external identity provider to go straight to,
+     * skipping the IdP's own login page; it is ignored when the shell has no
+     * id configured for that provider (see ShellApiConfig.RR_ZITADEL_IDP_*).
+     * Optional `createAccount` asks for the IdP's registration form instead of
+     * its login page. That form has no link back to the login page, so only a
+     * page that is nothing but sign-up sends it.
      */
     "shell:loginRequest": {
         appId?: string;
         register?: boolean;
         auto?: boolean;
         signupProperties?: SignupProperties;
+        idp?: "google" | "microsoft";
+        createAccount?: boolean;
     };
     /** Sign-out request initiated by the UI (e.g. "Sign Out" button). */
     "shell:logoutRequest": Record<string, never>;
@@ -12504,7 +12579,7 @@ interface ShellConnectionEventMap {
     "shell:subscribe": {
         app: ShellAppEntry;
         plan?: CheckoutPlan;
-        promo?: PromoValidation | null;
+        promo?: PromoValidation$1 | null;
         team?: string;
     };
     /**
@@ -14073,12 +14148,16 @@ export declare class ConnectionManager implements IConnectionManager {
      * @param context - What raised the request: the app the visitor was opening
      *                  (`appId`, else the pending app id) and whether the shell's
      *                  auth gate raised it rather than a click (`auto`). Reported
-     *                  on the auth:start telemetry fact.
+     *                  on the auth:start telemetry fact. `idp` names an external
+     *                  identity provider to go straight to; `createAccount` asks
+     *                  for the registration form instead of the login page.
      */
     startOAuth(register?: boolean, context?: {
         appId?: string;
         auto?: boolean;
         signupProperties?: SignupProperties;
+        idp?: "google" | "microsoft";
+        createAccount?: boolean;
     }): Promise<void>;
     /**
      * Run the one-time auth bootstrap sequence.
@@ -15781,7 +15860,18 @@ export declare class CloudAuthProvider implements IAuthProvider {
         zitadelUrl: string;
         clientId: string;
         relayOrigin?: string;
+        idps?: {
+            google?: string;
+            microsoft?: string;
+        };
     }): void;
+    /**
+     * Whether a sign-in asked to go to `idp` is really sent there.
+     *
+     * @param idp - The provider a caller named.
+     * @returns True for a known provider this shell has an id for.
+     */
+    hasIdp(idp: string | undefined): boolean;
     /**
      * Clean up resources.
      */
@@ -15798,8 +15888,14 @@ export declare class CloudAuthProvider implements IAuthProvider {
      *                   destination. All flows land on Zitadel's login page,
      *                   which offers a Register link for new users.
      * @param signup - Optional signup analytics; retained only for registration with active consent.
+     * @param to - Optional: `idp` is an external identity provider to go straight to, ignored
+     *             when no id is configured for it, so the visitor gets the IdP's own page;
+     *             `createAccount` asks for Zitadel's registration form instead of its login page.
      */
-    signIn(appId?: string, register?: boolean, signup?: SignupProperties | null): Promise<void>;
+    signIn(appId?: string, register?: boolean, signup?: SignupProperties | null, to?: {
+        idp?: "google" | "microsoft";
+        createAccount?: boolean;
+    }): Promise<void>;
     /**
      * Handle the OAuth callback after Zitadel redirects back with ?code=.
      *
@@ -21476,6 +21572,14 @@ export declare function formatDayTime(timestamp: number): string;
 export declare function formatTimeAgo(timestamp: number): string;
 /** Format a number with locale-appropriate thousands separators. */
 export declare function formatNumber(n: number): string;
+interface PlanChangeResult {
+    /** The server's word for the result. */
+    status?: string;
+    /** 'upgrade' (applied now) or 'downgrade' (waits for the renewal). */
+    direction?: string;
+    /** When a waiting change starts (ISO). */
+    effectiveDate?: string | null;
+}
 type UsageGroupBy$1 = "detail" | "user" | "team" | "subject" | "app";
 interface TokenLot$1 {
     /** Lot id. */
@@ -21745,7 +21849,7 @@ interface IAccountViewProps {
     /** Reads the prices again after a failed read. */
     onRetryPrices?: () => void;
     /** Called when the user confirms a plan upgrade/downgrade from the billing panel. */
-    onUpgradeSubscription?: (appId: string, newPriceId: string) => Promise<void>;
+    onUpgradeSubscription?: (appId: string, newPriceId: string) => Promise<PlanChangeResult | void>;
     /**
      * The on-demand billing reads (token lots, usage by day and by month,
      * history, earnings, payouts), bound by the host to its client and org.
@@ -22113,17 +22217,28 @@ interface UpgradeModalProps {
      * confirm. Ignored if it equals the current plan. Defaults to no selection.
      */
     preselectedPriceId?: string;
-    /** Called when the user confirms the plan change. */
-    onUpgrade: (newPriceId: string) => Promise<void>;
+    /** Called when the user confirms the plan change. Returns the server's result where the host has it. */
+    onUpgrade: (newPriceId: string) => Promise<PlanChangeResult | void>;
     /** Called when the modal is dismissed. */
     onClose: () => void;
+    /** The app whose plan changes; needed only when its plans may have failed to load. */
+    appId?: string;
+    /** When the current period ends (ISO); without it the dialog names no date. */
+    renewsAt?: string | null;
+    /** The current plan's period, to open on when that plan is no longer sold. */
+    currentInterval?: string | null;
+    /** The subscription's status; a past-due or trialing plan cannot be changed. */
+    status?: string;
+    /** True when the plan is set to end at the period's end; it cannot be changed then. */
+    cancelAtPeriodEnd?: boolean;
+    /** Why the plans could not be read, or null. */
+    plansError?: string | null;
+    /** Reads the plans again. */
+    onRetryPlans?: () => void;
 }
 /**
- * Modal dialog for upgrading or downgrading a subscription plan.
- *
- * Displays the PlanPicker grid with the current plan disabled. The user
- * selects a new plan and clicks Confirm to trigger the server-side
- * Stripe subscription modification with proration.
+ * Modal dialog for changing a subscription plan: rows for RocketRide's own
+ * plans, cards for a store app's.
  */
 export declare const UpgradeModal: React$1.FC<UpgradeModalProps>;
 /** The Settings section the Manage plan button opens: SettingsProvider's Billing entry. */
@@ -22155,7 +22270,7 @@ export declare function PlanBox({ minimised, onMinimise, instant, foldRef }: Pla
  * @returns The card, or null.
  */
 export declare function PlanTokensCard(): React$1.ReactElement | null;
-declare function shareWithTeam(client: Pick<RocketRideClient, "listDeployments" | "publishApp">, r: AppRequestRecord): Promise<string | null>;
+declare function shareWithTeam(client: RocketRideClient, r: AppRequestRecord): Promise<string | null>;
 /** What an Approve did. */
 export type ApproveResult = {
     state: "checkout";
@@ -22304,6 +22419,7 @@ export declare const PB: {
     readonly more: "is-more";
     readonly name: "rr-dk-pb-name";
     readonly cap: "rr-dk-pb-cap";
+    readonly added: "rr-dk-pb-added";
     readonly badge: "rr-dk-pb-badge";
     readonly info: "is-info";
     readonly warning: "is-warning";
@@ -22752,6 +22868,7 @@ export declare const shellApi: {
         readonly more: "is-more";
         readonly name: "rr-dk-pb-name";
         readonly cap: "rr-dk-pb-cap";
+        readonly added: "rr-dk-pb-added";
         readonly badge: "rr-dk-pb-badge";
         readonly info: "is-info";
         readonly warning: "is-warning";
@@ -22836,7 +22953,7 @@ export type ShellApiShape = typeof shellApi;
  * @returns The frozen `shellApi` object.
  */
 export declare function getShellApi(): ShellApiShape;
-export { AppManifestEntry as ClientAppManifestEntry, AppManifestEntry$1 as AppManifestEntry, ConnectResult as AuthUser, ConsentApi$1 as ConsentApi, Document$1 as Document, Explorer as DocExplorer, ExplorerChild as DocEntryChild, ExplorerConfig as DocExplorerConfig, ExplorerEntry as DocEntry, ExplorerStatus as DocEntryStatus, IExplorerProps as DocExplorerProps, PipelineControlConnection as IControlConnection, PipelineInputConnection as IInputConnection, ShellConnectionEventMap as ShellEventMap, TASK_STATE as ITaskState, TASK_STATUS as ITaskStatus, TASK_STATUS_FLOW as IFlowData, };
+export { AppManifestEntry$1 as AppManifestEntry, ConnectResult as AuthUser, ConsentApi$1 as ConsentApi, Document$1 as Document, Explorer as DocExplorer, ExplorerChild as DocEntryChild, ExplorerConfig as DocExplorerConfig, ExplorerEntry as DocEntry, ExplorerStatus as DocEntryStatus, IExplorerProps as DocExplorerProps, PipelineControlConnection as IControlConnection, PipelineInputConnection as IInputConnection, PromoRedemption$1 as PromoRedemption, PromoValidation$1 as PromoValidation, ShellConnectionEventMap as ShellEventMap, TASK_STATE as ITaskState, TASK_STATUS as ITaskStatus, TASK_STATUS_FLOW as IFlowData, };
 export {};
 // ===== END FROZEN BUNDLE =====
 export type ShellApiV2 = ShellApiShape;

@@ -1,7 +1,7 @@
 ---
 title: RocketRide for coding agents
 sidebar_label: Use from a coding agent
-description: Start page for coding agents. Connect to the hosted MCP server with an rr_ API key, or run the engine locally and use it from the CLI, SDK or MCP.
+description: Start page for coding agents. Connect to the hosted MCP server with browser sign-in or an rr_ API key, or run the engine locally and use it from the CLI, SDK or MCP.
 ---
 
 # RocketRide for coding agents
@@ -16,7 +16,13 @@ The quickest start installs nothing. RocketRide Cloud serves MCP at:
 https://api.rocketride.ai/mcp
 ```
 
-Send a RocketRide API key as a bearer token:
+Add that URL to your MCP client and sign in through your browser when it prompts you. No key is needed. In Claude Code, run `/mcp` first: if your claude.ai account already has the RocketRide connector, it is listed there, so use it. Otherwise run this command, then run `/mcp` to sign in ([Connect a Client](/connect/mcp/http/connect) covers other clients):
+
+```bash
+claude mcp add --transport http rocketride --scope user https://api.rocketride.ai/mcp
+```
+
+If your client cannot sign in through a browser, or for CI and scripts, send a RocketRide API key as a bearer token instead:
 
 ```text
 Authorization: Bearer rr_...
@@ -28,7 +34,7 @@ Create the key on the **API Keys** page of your account in the RocketRide web ap
 export ROCKETRIDE_APIKEY=rr_...
 ```
 
-Claude Code (your shell fills in the key, so Claude Code saves the key itself in its settings):
+Claude Code with a key (your shell fills in the key, so Claude Code saves the key itself in its settings):
 
 ```bash
 claude mcp add --transport http rocketride https://api.rocketride.ai/mcp \
@@ -60,7 +66,7 @@ bearer_token_env_var = "ROCKETRIDE_APIKEY"
 
 To check the connection, ask the agent "Which RocketRide components can I use?" It should call `search`, then `execute_read` with the `list_components` function, and list them.
 
-Clients that can open a browser (Claude, Cursor, VS Code) can skip the key and sign in with OAuth instead: see [Connect a Client](/connect/mcp/http/connect). Every tool is listed on [Tools](/connect/mcp/http/tools). A pipeline that calls a model provider takes the provider key from a connection: the model node names it in its config (`"connection": "Anthropic"`), and you add a connection by that name in Settings > Agent Connections, as in [Build your first agent](/quickstart/first-agent). The `credentials.types` function gives each kind's standard connection name, and `credentials.list` shows whether your runs find a connection by it.
+Every tool is listed on [Tools](/connect/mcp/http/tools). A pipeline that calls a model provider takes the provider key from a connection: the model node names it in its config (`"connection": "Anthropic"`), and you add a connection by that name in Settings > Agent Connections, as in [Build your first agent](/quickstart/first-agent). The `credentials.types` function gives each kind's standard connection name, and `credentials.list` shows whether your runs find a connection by it.
 
 ## Give a pipeline a model key
 
