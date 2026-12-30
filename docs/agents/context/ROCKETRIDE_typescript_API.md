@@ -331,7 +331,7 @@ The last two answer `converged: 'none'`, `reused: true`. Only your own run is ev
 - `filepath?: string` — path to a `.pipe` or JSON file (Node.js only); `{ "pipeline": { ... } }` wrappers are unwrapped automatically; a missing file rejects with Node's `ENOENT` error (`code: 'ENOENT'`, `path`) carrying the Python client's message, `Pipeline file not found: '<path>'. ...`
 - `token?: string` — overrides the pipeline-id segment of the task address (the `project_id` of the spec): the run is addressed `developerId.<token>.source`. One segment of letters, digits, `_` and `-`. Pass a distinct value per instance to run the same pipeline more than once at a time, and terminate what you start. Not a credential, and not what the result's `token` carries: the developer id and the owner still come from your account
 - `source?: string` — override the pipeline's source component
-- `threads?: number` — number of execution threads, applied on the builder's Play engine of its own; on a shared engine it is not applied and is listed in `ignored`. **No client default**
+- `threads?: number` — number of execution threads, applied on the builder's Play engine of its own (an isolated run), where a value outside `1`..`64` is refused with `TASK_INVALID_ARGUMENT`; on a shared engine it is not applied and is listed in `ignored`. **No client default**
 - `useExisting?: boolean` — validate and resolve the submitted pipeline, then attach to your run already live for this `(project_id, source)` as it runs, whatever its configuration (the result's `reused` flag says it happened; `ignored` lists `pipeline` when it runs another one)
 - `args?: string[]` — extra command-line flags for the run's engine process (see the note below), applied on the builder's Play engine of its own; on a shared engine they are not applied and are listed in `ignored`. Not a data channel
 - `ttl?: number` — idle time-to-live in seconds (server default when omitted; `0` = no timeout)
@@ -1187,7 +1187,7 @@ A call that takes an `appId` takes `'rocketride.platform'` for RocketRide's own 
 - `redeemPromoCode(orgId, code): Promise<PromoRedemption>` — redeem a credit-grant code ($0 subscription + immediate credits; discount-only codes are rejected — apply those at checkout)
 - `createPortalSession(orgId, returnUrl): Promise<{ url: string }>` — Stripe Billing Portal for payment methods
 - `cancelSubscription(orgId, appId): Promise<{ canceled: boolean }>` — cancel at period end (access retained until then)
-- `upgradeSubscription(orgId, appId, newPriceId)` — swap plans with automatic proration
+- `upgradeSubscription(orgId, appId, newPriceId)` — swap plans with automatic proration; the reply's `direction` is `'upgrade'` (applied now) or `'downgrade'` (starts on `effectiveDate`, the next renewal)
 
 **Compute credits:** `purchaseTopup(orgId, priceId): Promise<{ status; clientSecret? }>` (charges the card on file; credits land immediately; `clientSecret` returned when 3DS is required) · `getCreditBalance(orgId): Promise<CreditBalance>` (cheap; safe to poll ~1 req/s) · `listCreditPacks(): Promise<CreditPack[]>` · `createCreditCheckout(orgId, packId, returnUrl): Promise<{ url }>` (Stripe-hosted checkout) · `createTopupCheckout(orgId, priceId, returnUrl): Promise<{ url }>` (hosted Stripe Checkout for a token top-up pack, named by its Stripe price id; unlike `purchaseTopup` it needs no card on file and no subscription; the tokens are credited when Stripe confirms the payment; org admins only)
 

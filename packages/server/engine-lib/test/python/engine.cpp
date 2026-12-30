@@ -23,6 +23,8 @@
 
 #include <pybind11/embed.h>
 
+#include <thread>
+
 #include "test.h"
 
 namespace py = pybind11;
@@ -107,6 +109,56 @@ TEST_CASE("python::isCancelled observes native cancellation") {
 
     REQUIRE_NO_ERROR(callPython(python));
     REQUIRE_FALSE(ap::async::cancelled());
+}
+
+TEST_CASE("python::a thread's first call lives through a failed import of sys") {
+    // As while Python shuts down: setupDebug is noexcept, so an import that
+    // raised past it ended the process
+    REQUIRE_NO_ERROR(callPython(localfcn()->Error {
+        py::exec(R"(
+import _thread
+import builtins
+
+_rr_import = builtins.__import__
+_rr_owner = _thread.get_ident()
+_rr_refused = []
+
+def _rr_refuse(name, *args, **kwargs):
+    if name == 'sys' and _thread.get_ident() != _rr_owner:
+        _rr_refused.append(name)
+        raise ImportError('no sys: Python is shutting down')
+    return _rr_import(name, *args, **kwargs)
+
+builtins.__import__ = _rr_refuse
+)");
+        return {};
+    }));
+    util::Guard restore{[] {}, [] {
+                            (void)callPython(localfcn()->Error {
+                                py::exec("builtins.__import__ = _rr_import");
+                                return {};
+                            });
+                        }};
+
+    // The first call of a fresh thread is the one that sets it up
+    Error ccode;
+    bool called = false;
+    std::thread worker([&] {
+        ccode = callPython(localfcn()->Error {
+            called = true;
+            return {};
+        });
+    });
+    worker.join();
+    REQUIRE_NO_ERROR(ccode);
+    REQUIRE(called);
+
+    size_t refused = 0;
+    REQUIRE_NO_ERROR(callPython(localfcn()->Error {
+        refused = py::len(py::module_::import("__main__").attr("_rr_refused"));
+        return {};
+    }));
+    REQUIRE(refused > 0);
 }
 
 TEST_CASE("python::an error keeps its location after the next exception") {

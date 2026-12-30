@@ -86,6 +86,14 @@
 			"description": "The key the provider issued for this connection.",
 			"required": true
 		},
+		"llm_deepseek.reasoning_effort": {
+			"param": true,
+			"tool": false,
+			"type": "string",
+			"title": "Reasoning Effort",
+			"description": "How long the model thinks before it replies: none, low, high or max. None turns thinking off, which is fastest. Leave unset to use DeepSeek's own default (high).",
+			"enum": ["none", "low", "high", "max"]
+		},
 		"llm_deepseek.customModel": {
 			"param": true,
 			"tool": false,
@@ -130,7 +138,7 @@
 				"deepseek-flash": {
 					"title": "DeepSeek-V4.1-Flash",
 					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 393216 },
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 393216 },
 						{ "name": "reasoning", "type": "constant", "default": true },
 						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
@@ -184,7 +192,8 @@
 					"properties": ["llm_deepseek.customModel", "llm_deepseek.custom.modelTotalTokens", "llm_deepseek.custom.modelOutputTokens"]
 				}
 			}
-		}
+		},
+		"llm_deepseek.reasoning_effort"
 	],
 	//
 	// Optional:

@@ -10,8 +10,8 @@ receive a generated answer out.
 
 Built on **LangChain's `ChatOpenAI`** client (DeepSeek exposes an OpenAI-compatible
 API), aimed at the DeepSeek API with the key of the node's connection (see
-Authentication). Requests are made with **temperature 0**, and `max_tokens` is capped
-at the selected model's output-token limit.
+Authentication). Requests are made with **temperature 0**, except a question with tools, which carries
+no temperature, so DeepSeek's own default applies there. Either way `max_tokens` is capped at the selected model's output-token limit.
 
 The node reaches only the DeepSeek API. To run a DeepSeek model on a server of your
 own (Ollama, vLLM or any other OpenAI-compatible server), use the OpenAI-compatible
@@ -64,8 +64,8 @@ Write `customModel` exactly as the provider names the model, and set `modelTotal
 
 | Model | Model id | Context tokens | Output tokens |
 | ----- | -------- | -------------- | ------------- |
-| DeepSeek-V4.1-Flash **(default)** | `deepseek-flash` | 1,000,000 | 384,000 |
-| DeepSeek-V4-Pro | `deepseek-v4-pro` | 1,000,000 | 384,000 |
+| DeepSeek-V4.1-Flash **(default)** | `deepseek-flash` | 1,048,576 | 393,216 |
+| DeepSeek-V4-Pro | `deepseek-v4-pro` | 1,048,576 | 393,216 |
 | DeepSeek-V4-Flash-Vision-Exp | `deepseek-v4-flash-vision-exp` | 1,048,576 | 384,000 |
 | DeepSeek-V4-Flash | `deepseek-v4-flash` | 1,048,576 | 384,000 |
 | DeepSeek Reasoner | `deepseek-reasoner` | 128,000 | 4,096 |
@@ -76,6 +76,17 @@ Deprecated models: `deepseek-v4-flash-vision-exp`, `deepseek-v4-flash`, `deepsee
 `deepseek-chat`. DeepSeek has retired them. The settings form does not offer them for a new choice.
 A pipeline that already uses one keeps it, and the form shows it marked deprecated. Move such
 pipelines to `deepseek-flash`.
+
+### Reasoning effort
+
+**Reasoning Effort** (`reasoning_effort`) sets how long the model thinks before it replies: `low`,
+`high`, `max`, or `none` to turn thinking off, which is fastest. Left unset, DeepSeek uses its own
+default (high).
+
+### Tools
+
+The node takes questions with tools (native tool calling). The model's reasoning goes back to
+DeepSeek with each later request of the conversation, as its API requires.
 
 ### Custom model
 
@@ -116,6 +127,7 @@ DeepSeek: a connection's key is tested in Agent Connections.
 | `custom.customModel` | `string` | **Model id**<br/>Model id exactly as the provider names it |  |
 | `custom.modelTotalTokens` | `number` | **Tokens**<br/>Total context length of the model in tokens | `128000` |
 | `custom.modelOutputTokens` | `integer` | **Output Tokens**<br/>Most tokens the model may write in one reply (at least 1,024). Leave it empty to keep the node's default. Reasoning models count their thinking against this limit: set it well above the reply you expect, or they can spend it all thinking and return nothing. It cannot exceed Tokens; a larger value is lowered to it. | `4096` |
+| `reasoning_effort` | `string` | **Reasoning Effort**<br/>How long the model thinks before it replies: none, low, high or max. None turns thinking off, which is fastest. Leave unset to use DeepSeek's own default (high). |  |
 
 ## Dependencies
 

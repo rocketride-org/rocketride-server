@@ -221,7 +221,8 @@ export class BillingApi {
 	 * @param orgId      - Organisation UUID that owns the subscription.
 	 * @param appId      - App whose plan is changing ("rocketride.platform" for RocketRide's own plans).
 	 * @param newPriceId - Stripe price_* identifier for the target plan.
-	 * @returns Object with status, new plan details, and subscription ID.
+	 * @returns Object with status, new plan details, and subscription ID; `direction` is
+	 *          'upgrade' (applied now) or 'downgrade' (starts on `effectiveDate`, the next renewal).
 	 */
 	async upgradeSubscription(orgId: string, appId: string, newPriceId: string): Promise<{
 		status: string;
@@ -230,6 +231,8 @@ export class BillingApi {
 		planNickname: string | null;
 		unitAmount: number | null;
 		billingInterval: string | null;
+		direction?: 'upgrade' | 'downgrade';
+		effectiveDate?: string | null;
 	}> {
 		return this.client.call('rrext_account_billing', {
 			subcommand: 'upgrade',

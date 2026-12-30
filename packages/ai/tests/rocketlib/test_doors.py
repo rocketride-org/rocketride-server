@@ -30,7 +30,7 @@ import threading
 from types import SimpleNamespace
 
 import pytest
-from rocketlib import doors
+from rocketlib import doors, filters
 from rocketlib.doors import DoorError, NodeFiles, NodeState, setNodeChannel
 from rocketlib.filters import IGlobalBase, IInstanceBase
 
@@ -653,6 +653,60 @@ def test_a_door_read_in_the_constructor_is_the_one_kept_and_names_the_binding_bo
         ('state.put', 'cid-a'),
         ('fs_put_json', 'cid-a'),
     ]
+
+
+def _first_read_held(monkeypatch, inst, name, door_class):
+    """
+    Start a thread that reads the property ``name`` of ``inst`` first, and hold it where it has built its door but not stored it.
+
+    Returns:
+        A function that lets the thread store its door and returns the door the thread got.
+    """
+    built, resume, got = threading.Event(), threading.Event(), []
+
+    class _Held(door_class):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            if threading.current_thread() is reader:
+                built.set()
+                assert resume.wait(10), 'the test never let the first reader go on'
+
+    def finish():
+        resume.set()
+        reader.join(10)
+        assert got, 'the first reader did not get its door'
+        return got[0]
+
+    monkeypatch.setattr(filters, door_class.__name__, _Held)
+    reader = threading.Thread(target=lambda: got.append(getattr(inst, name)), daemon=True)
+    reader.start()
+    assert built.wait(10), 'the first reader built no door'
+    return finish
+
+
+def test_a_state_write_names_its_lock_when_another_thread_reads_the_door_first_too(channel, monkeypatch):
+    # The lock's token lives in the door that took it: a second door stored
+    # between the lock and the write would send the write without it
+    recorder = channel(({'acquired': True, 'token': 't1'}, None))
+    inst = _Instance({'correlationId': 'cid-a', 'userId': 'alice'})
+    finish_other = _first_read_held(monkeypatch, inst, 'state', NodeState)
+    with inst.state.lock('k'):
+        others = finish_other()
+        inst.state.put('k', 1)
+    assert [(r[0], r[1].get('token')) for r in recorder.requests] == [
+        ('state.lock', None),
+        ('state.put', 't1'),
+        ('state.unlock', 't1'),
+    ]
+    assert others is inst.state
+
+
+def test_two_threads_reading_the_files_door_first_get_one_door(monkeypatch):
+    inst = _Instance({'correlationId': 'cid-a', 'userId': 'alice'})
+    finish_other = _first_read_held(monkeypatch, inst, 'files', NodeFiles)
+    mine = inst.files
+    assert finish_other() is mine
+    assert inst.files is mine
 
 
 def test_the_doors_name_the_binding_frozen_at_bind(channel):
