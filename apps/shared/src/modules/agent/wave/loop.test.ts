@@ -220,8 +220,9 @@ test('a text reply that is only an answer finishes the run, and a wrapped conclu
 	const before = list.seen.length;
 	const found = await loop(scripted([prose, done('listed')], false), [list]);
 	assert.deepEqual({ ran: list.seen.length - before, answer: found.answer }, { ran: 1, answer: 'listed' });
-	// a plan cut short runs none of its calls
+	// a plan cut short runs none of its calls, and neither does a call inside an array, whole or cut short
 	for (const cut of ['{"tool_calls": [', '[']) await loop(scripted([raw(`${cut}{"tool": "list_components", "args": {}}, {"tool": "list_comp`), done('ok')], false), [list]);
+	for (const end of [']', '']) await loop(scripted([raw('```json\n["example", {"tool": "list_components", "args": {}}' + end), done('ok')], false), [list]);
 	assert.equal(list.seen.length - before, 1);
 });
 
@@ -254,12 +255,12 @@ test('a text reply in provider tool-call markup runs its calls with their values
 	await loop(scripted([raw(`{} ${markup('.no_such_tool', content)}`), done('ok')], false), [list]);
 	// a call inside a string of JSON that did not parse is a value too: markup behind unescaped quotes, with
 	// or without braces that seem to close the JSON before it, and JSON, fenced or not, behind single quotes;
-	// so is one behind curly quotes or after a comment, and one in JSON that follows a real markup call
+	// so is one behind curly quotes or after a comment, and one in JSON or an open array that follows a real markup call
 	const inner = '{"tool": "list_components", "args": {}}';
 	const single = (content: string) => `{'tool': 'write_file', 'args': {'content': '${content}'}}`;
 	const broken = `{"tool": "write_file", "args": {"content": "}} ${whole}"}}`;
 	const curly = `{\u201ctool\u201d: \u201cwrite_file\u201d, \u201cargs\u201d: {\u201ccontent\u201d: \u201c}} ${inner} ${whole}\u201d}}`;
-	for (const reply of [`{"tool": "write_file", "args": {"content": "${whole}"}}`, broken, single(inner), single('```json\n' + inner + '\n```'), curly, `{ // write it\n${single(`}} ${inner}`).slice(1)}`, `${markup('.no_such_tool', '')}\n${broken}`]) {
+	for (const reply of [`{"tool": "write_file", "args": {"content": "${whole}"}}`, broken, single(inner), single('```json\n' + inner + '\n```'), curly, `{ // write it\n${single(`}} ${inner}`).slice(1)}`, `${markup('.no_such_tool', '')}\n${broken}`, `${markup('.no_such_tool', '')}\n["\n${whole}`]) {
 		await loop(scripted([raw(reply), done('ok')], false), [list]);
 	}
 	assert.equal(list.seen.length, 1);
@@ -268,7 +269,9 @@ test('a text reply in provider tool-call markup runs its calls with their values
 	// a reply that is JSON as a whole is JSON: text in its strings that looks like an opened markup call is a value
 	const opened = { content: '<||X|| invoke name=' };
 	await loop(scripted([raw(JSON.stringify({ tool: 'list_components', args: opened })), done('ok')], false), [list]);
-	assert.deepEqual(list.seen.slice(1), [{ first: true }, opened]);
+	// two blocks both run with prose between them, an empty pair of braces included
+	await loop(scripted([raw(`${whole}\nHere is {} first.\n${whole}`), done('ok')], false), [list]);
+	assert.deepEqual(list.seen.slice(1), [{ first: true }, opened, { content, limit: 20 }, { content, limit: 20 }]);
 });
 
 // =============================================================================

@@ -170,12 +170,11 @@ interface TextReply {
 // =============================================================================
 
 /**
- * Where a JSON value can open in a reply: an object, by its first key (quoted either way, or bare) or
- * by its close, with any arrays opened around it. The quote may be curly, a backtick or escaped, a
- * comment may stand before it, and zero-width characters count as space. Any other `{` is a brace in
- * prose, matched alone.
+ * Where a JSON value can open in a reply: an array, or an object by its first key (quoted either way,
+ * or bare) or by its close. The quote may be curly, a backtick or escaped, a comment may stand before
+ * it, and zero-width characters count as space. Any other `{` is a brace in prose, matched alone.
  */
-const JSON_OPEN = /(?:\[\s*)*\{[\s\u200b-\u200d\u2060]*(?:["'`\\/}\u2018-\u201f]|[\w$]+\s*:)|\{/g;
+const JSON_OPEN = /\[|\{[\s\u200b-\u200d\u2060]*(?:["'`\\/}\u2018-\u201f]|[\w$]+\s*:)|\{/g;
 
 /** What a string can open with, straight or curly: text with none of these holds no string. */
 const QUOTE = /["'`\u2018-\u201f]/;
@@ -198,11 +197,11 @@ function scanReply(text: string): { values: unknown[]; markup: boolean } {
 	const whole = tryParse(text);
 	if (whole.ok) return { values: [whole.value], markup: false };
 	const values: unknown[] = [];
-	for (let from = 0; ; ) {
+	for (let from = 0, call = -1; ; ) {
 		JSON_OPEN.lastIndex = MARKUP_CALL.lastIndex = from;
 		const brace = JSON_OPEN.exec(text);
 		const open = brace?.index ?? text.length;
-		const call = MARKUP_CALL.exec(text)?.index ?? text.length;
+		if (call < from) call = MARKUP_CALL.exec(text)?.index ?? text.length;
 		if (call < open) return { values, markup: true };
 		let at = open;
 		for (let depth = 0, quoted = false; at < text.length; at++) {
@@ -404,8 +403,9 @@ function markupReply(text: string): TextReply | undefined {
 	let whole = true;
 	let end = -1;
 	const outside = text.replace(MARKUP_BLOCK, (block: string, _marker, _tag, calls: string, at: number) => {
-		// a brace between two blocks may open JSON that holds the later one in a string
-		if (end >= 0 && text.slice(end, at).includes('{')) whole = false;
+		// a later block must stand at top level too, after no brace but an empty pair: one may open JSON that holds it
+		const gap = text.slice(Math.max(end, 0), at).replace(/\{\s*\}/g, '');
+		if (end >= 0 && (gap.includes('{') || !scanReply(gap + block).markup)) whole = false;
 		end = at + block.length;
 		const besideCalls = calls.replace(MARKUP_INVOKE, (_call, _mark, tool: string, body: string) => {
 			const args: [string, unknown][] = [];
