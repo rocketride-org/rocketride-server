@@ -175,26 +175,26 @@ const JSON_FENCE = /```json\b[ \t]*\r?\n?([\s\S]*?)```/i;
 /** The first fenced block with no language tag. */
 const PLAIN_FENCE = /```[ \t]*\r?\n([\s\S]*?)```/;
 
+/** A JSON value found in a reply and where it starts there; with none found, `at` is the reply's end. */
+type Found = Parsed & { at: number };
+
 /**
- * Finds the JSON in a reply. Tries the first json fence, then the first plain
- * fence, then the whole text, then the text from the first `{` to the last `}`,
- * and keeps the first that parses. Trying on until one parses lets a fence cut
- * short by a ``` inside the answer text still be read.
+ * Finds the JSON in a reply. Tries the whole text, then the first json fence, then
+ * the first plain fence, then the text from the first `{` to the last `}`, and keeps
+ * the first that parses. A reply that is JSON as a whole is read as that alone: a
+ * fence inside one of its strings is that string's text. Trying on until one parses
+ * lets a fence cut short by a ``` inside the answer text still be read.
  */
-function extractJson(text: string): Parsed {
-	const sources: string[] = [];
-	const jsonFence = JSON_FENCE.exec(text);
-	if (jsonFence) sources.push(jsonFence[1]);
-	const plainFence = PLAIN_FENCE.exec(text);
-	if (plainFence) sources.push(plainFence[1]);
-	sources.push(text);
+function extractJson(text: string): Found {
+	const sources: [string, number][] = [[text, 0]];
+	for (const fence of [JSON_FENCE.exec(text), PLAIN_FENCE.exec(text)]) if (fence) sources.push([fence[1], fence.index]);
 	const open = text.indexOf('{');
 	const close = text.lastIndexOf('}');
-	if (open !== -1 && close > open) sources.push(text.slice(open, close + 1));
+	if (open !== -1 && close > open) sources.push([text.slice(open, close + 1), open]);
 
-	for (const source of sources) {
+	for (const [source, at] of sources) {
 		const parsed = tryParse(source);
-		if (parsed.ok) return parsed;
+		if (parsed.ok) return { ...parsed, at };
 	}
 	return embeddedReply(text);
 }
@@ -205,10 +205,11 @@ const REPLY_KEYS = ['tool', 'tool_calls', 'answer', 'done'];
 /**
  * The first reply-shaped JSON object written inside prose, for a model that explains itself around
  * its call or writes several objects in one reply. Each `{` is tried to its matching `}` (quotes
- * and escapes respected); an object with none of the reply's keys is passed over. A `{"` opens a JSON
- * object, read whole or not at all: a call inside a plan that was cut short is never run alone.
+ * and escapes respected); an object with none of the reply's keys is passed over. Braces that close
+ * are read whole or not at all, so a call inside a plan that did not parse (single quotes, say) is a
+ * value there. So is a `{"` left open: a call inside a plan that was cut short is never run alone.
  */
-function embeddedReply(text: string): Parsed {
+function embeddedReply(text: string): Found {
 	for (let open = text.indexOf('{'), next = 0; open !== -1; open = text.indexOf('{', next)) {
 		const json = /^\{\s*"/.test(text.slice(open));
 		next = json ? text.length : open + 1;
@@ -225,13 +226,13 @@ function embeddedReply(text: string): Parsed {
 			else if (ch === '{') depth++;
 			else if (ch === '}' && --depth === 0) {
 				const parsed = tryParse(text.slice(open, at + 1));
-				if (parsed.ok && isJsonObject(parsed.value) && REPLY_KEYS.some((key) => key in (parsed.value as Record<string, unknown>))) return parsed;
-				if (json) next = at + 1;
+				if (parsed.ok && isJsonObject(parsed.value) && REPLY_KEYS.some((key) => key in (parsed.value as Record<string, unknown>))) return { ...parsed, at: open };
+				next = at + 1;
 				break;
 			}
 		}
 	}
-	return { ok: false };
+	return { ok: false, at: text.length };
 }
 
 // =============================================================================
@@ -401,11 +402,8 @@ function unusable(problem: string): TextReply {
 const MARKUP_OPEN = /<([^\s<>/"'=]{0,24})\s*\w*calls\s*>(?=\s*<\1\s*invoke\s)/;
 const MARKUP_BLOCK = /<([^\s<>/"'=]{0,24})\s*(\w*calls)\s*>(\s*<\1\s*invoke\s[\s\S]*?)<\/\1\s*\2\s*>/g;
 const MARKUP_INVOKE = /<([^\s<>/"'=]{0,24})\s*invoke\s+name="([^"]+)"\s*>([\s\S]*?)<\/\1\s*invoke\s*>/g;
-/**
- * An opened call, matching every call MARKUP_INVOKE reads. Quotes inside a JSON string are escaped, so valid
- * JSON holds a raw `="` only where a string ends in `=`: a call quoted in a plan's value is not taken for one.
- */
-const MARKUP_CALL = /<[^\s<>/"'=]{0,24}\s*invoke\s+\w+="[^"]/;
+/** An opened call, with or without the wrapper around it, and wider than MARKUP_INVOKE reads: JSON after a call written loosely is still a value. */
+const MARKUP_CALL = /<[^\s<>/"'=]{0,24}\s*invoke\s/i;
 const MARKUP_PARAMETER = /<([^\s<>/"'=]{0,24})\s*parameter\s+name="([^"]+)"\s+string="(true|false)"\s*>([\s\S]*?)<\/\1\s*parameter\s*>/g;
 
 /**
@@ -432,8 +430,10 @@ function markupReply(text: string): TextReply | undefined {
 		if (besideCalls.trim()) whole = false;
 		return '';
 	});
-	if (!whole || toolCalls.length === 0 || MARKUP_OPEN.test(outside)) return undefined;
-	return { thought: text.slice(0, MARKUP_OPEN.exec(text)?.index).trim(), toolCalls, done: false, answer: '', problems: [] };
+	const before = text.slice(0, MARKUP_OPEN.exec(text)?.index);
+	// markup inside a brace left open is a value of JSON that did not parse (its quotes unescaped, say), not a call
+	if (!whole || toolCalls.length === 0 || MARKUP_OPEN.test(outside) || before.split('{').length > before.split('}').length) return undefined;
+	return { thought: before.trim(), toolCalls, done: false, answer: '', problems: [] };
 }
 
 // =============================================================================
@@ -443,27 +443,23 @@ function markupReply(text: string): TextReply | undefined {
 /**
  * Turns the model's text reply into a TextReply, repairing what is safe and naming each dropped
  * thing in words the model can act on. `done` holds only when the reply asked to finish with a non-
- * blank answer and no call was dropped. Only the first form found runs. Where a markup call opens, JSON
- * runs only if it is whole before that call: JSON from there on is a value, never a call. Markup that
- * opens before any `{` is read as markup only; other markup only when the JSON gave nothing to act on.
+ * blank answer and no call was dropped. Only the first form found runs, and where the reply's JSON starts
+ * decides it. Markup from there on is not looked for: inside the JSON it is a string's text. Markup that
+ * opens before it makes the reply markup, unless JSON is whole before that markup: JSON after the opening
+ * is a parameter's value, never a call. Markup is otherwise read only when the JSON gave nothing to act on.
  * @param text - Bare JSON, JSON in a fence or among prose, or tool-call markup.
  */
 function parseReply(text: string): TextReply {
-	const cut = 'the tool-call markup was cut short or malformed';
-	const call = MARKUP_CALL.exec(text);
-	if (call) {
-		const before = parseJsonReply(text.slice(0, call.index));
-		return before.done || before.toolCalls.length > 0 ? before : (markupReply(text) ?? unusable(cut));
-	}
-	const markup = MARKUP_OPEN.exec(text);
-	if (markup && !text.slice(0, markup.index).includes('{')) return markupReply(text) ?? unusable(cut);
-	const reply = parseJsonReply(text);
+	const json = extractJson(text);
+	const head = text.slice(0, json.at);
+	const open = Math.min(...[MARKUP_OPEN, MARKUP_CALL].map((markup) => markup.exec(head)?.index ?? head.length));
+	const first = open < head.length ? extractJson(head.slice(0, open)) : json;
+	const reply = first.ok || open === head.length ? jsonReply(first) : unusable('the tool-call markup was cut short or malformed');
 	return reply.done || reply.toolCalls.length > 0 ? reply : (markupReply(text) ?? reply);
 }
 
 /** Reads a reply written as JSON, the format the model was asked for. */
-function parseJsonReply(text: string): TextReply {
-	const parsed = extractJson(text);
+function jsonReply(parsed: Parsed): TextReply {
 	if (!parsed.ok) return unusable('the reply was not valid JSON');
 	const reply = parsed.value;
 	if (!isJsonObject(reply)) return unusable(`the reply was a JSON ${jsonType(reply)}, not an object`);
