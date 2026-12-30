@@ -84,6 +84,22 @@ def test_post_read_timeout_is_raised_without_sending_the_post_again(monkeypatch)
     assert calls['n'] == 1
 
 
+def test_post_body_read_timeout_is_raised_without_sending_the_post_again(monkeypatch):
+    # requests wraps a read timeout on the answer's body in a ConnectionError
+    from urllib3.exceptions import ReadTimeoutError
+
+    calls = {'n': 0}
+
+    def fake_post(*a, **k):
+        calls['n'] += 1
+        raise requests.exceptions.ConnectionError(ReadTimeoutError(None, None, 'Read timed out.'))
+
+    _patch_post(monkeypatch, fake_post)
+    with pytest.raises(requests.exceptions.ConnectionError):
+        post_with_retry('https://api.example.com', base_delay=0)
+    assert calls['n'] == 1
+
+
 @pytest.mark.full
 def test_post_whose_body_stalls_is_raised_without_sending_the_post_again():
     # requests raises a stalled body's read timeout as a ConnectionError: a real server answers headers, then waits
