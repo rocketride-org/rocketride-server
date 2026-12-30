@@ -28,8 +28,9 @@ the next. What ``start()`` fails to clear therefore leaks from one video into th
 
 Covers the two failure modes behind #1963: showinfo entries surviving a restart, and a
 complete frame waiting forever for an entry that never comes. Also covers the start-time
-seek, which ffmpeg applies after showinfo (an output seek), and the frames mode, whose
-numbers are counted from the start of the video.
+seek, which ffmpeg applies after showinfo (an output seek), the frames mode, whose numbers
+are counted from the start of the video, and a frame callback that raises because a
+downstream node failed the frame.
 """
 
 import queue
@@ -44,7 +45,10 @@ import imageio_ffmpeg
 import pytest
 from rocketlib import AVI_ACTION
 from ai.common.avi import frame as F
+from ai.common.avi import reader as R
 from ai.common.avi.frame import VideoFrameExtractor, frames_select
+
+from .conftest import ChunkedStdout, drive
 
 #: The catalog's test video: 25 fps, 74 s, so frame N sits at N / 25 seconds.
 _VIDEO = Path(__file__).resolve().parents[6] / 'testdata' / 'video' / 'BBC - Tear down this wall.mp4'
@@ -535,3 +539,196 @@ def test_frames_mode_numbers_frames_from_the_start_of_the_video():
 def test_frames_mode_with_an_empty_list_extracts_nothing():
     """select=0 runs ffmpeg to the end of the window and passes no frame."""
     assert _run(type='frames', frames=[], start_time=0, duration=2) == []
+
+
+# =============================================================================
+# A frame a downstream node failed
+# =============================================================================
+
+
+class _FailingConsumer:
+    """A frame callback that raises for the frames `fails` picks, and records every call."""
+
+    def __init__(self, fails):
+        """`fails(attempt)` says whether the call with that 0-based index raises."""
+        self.attempts = []
+        self.ended = False
+        self._fails = fails
+
+    def __call__(self, image, number, ts):
+        """Record the frame, then raise as a failing downstream node would."""
+        if image is None:
+            self.ended = True
+            return
+        self.attempts.append((image, number, ts))
+        if self._fails(len(self.attempts) - 1):
+            raise RuntimeError(f'downstream node failed frame {number}')
+
+
+def _failing_extractor(consumer):
+    """An extractor whose frame callback is `consumer`."""
+    return VideoFrameExtractor(consumer, name='FrameGrabber', config={'type': 'interval', 'fps': 1.0})
+
+
+def test_a_frame_error_is_raised_when_the_next_frame_waits_for_its_info(monkeypatch):
+    """The failed frame's error is kept when the pass ends at a frame with no showinfo entry."""
+    monkeypatch.setattr(F, '_FRAME_INFO_TIMEOUT', 0)
+    warnings = []
+    monkeypatch.setattr(F, 'warning', warnings.append)
+    first, second = _png(width=1), _png(width=2)
+    consumer = _FailingConsumer(fails=lambda attempt: attempt == 0)
+    extractor = _failing_extractor(consumer)
+    extractor.onInfo(_info(1, 1.0))
+    extractor._buffer = bytearray()
+
+    with pytest.raises(RuntimeError, match='frame 1'):
+        extractor.onData(first + second)
+
+    assert consumer.attempts == [(first, 1, 1.0)]
+    assert extractor._buffer == bytearray(second), 'the frame with no entry stays buffered'
+    assert len(warnings) == 1 and 'showinfo' in warnings[0]
+
+
+def test_one_failed_frame_does_not_shift_the_frames_after_it(monkeypatch):
+    """One failure in the reader's data loop: every other frame keeps its own number."""
+    monkeypatch.setattr(F, '_FRAME_INFO_TIMEOUT', 0.05)
+    warnings, errors = [], []
+    monkeypatch.setattr(F, 'warning', warnings.append)
+    monkeypatch.setattr(R, 'rocketlib_error', errors.append)
+
+    pngs = [_png(width=w) for w in (1, 2, 3, 4)]
+    consumer = _FailingConsumer(fails=lambda attempt: attempt == 1)
+    extractor = _failing_extractor(consumer)
+    extractor.start()  # AVIReader.start only resets state; ffmpeg starts on the first write
+    for number in range(4):
+        extractor.onInfo(_info(number, float(number)))
+
+    drive(extractor, pngs)
+
+    assert consumer.attempts == [(png, n, float(n)) for n, png in enumerate(pngs)]
+    assert consumer.ended, 'the end-of-stream marker still reaches the callback'
+    assert len(errors) == 1, 'the reader logs the one failure'
+    assert warnings == [], 'no frame was left waiting for a showinfo entry'
+    assert extractor._buffer == bytearray()
+    with pytest.raises(RuntimeError, match='frame 1'):
+        extractor.stop()  # the video still fails, with the frame's own error
+
+
+def test_frames_behind_a_failed_frame_in_the_same_read_are_sent(monkeypatch):
+    """Two frames per read and a persistent failure: all eight frames are sent once each.
+
+    A near-uniform frame is a few KB, so one 16 KiB read can hold several complete PNGs.
+    """
+    monkeypatch.setattr(F, '_FRAME_INFO_TIMEOUT', 0.05)
+    warnings = []
+    monkeypatch.setattr(F, 'warning', warnings.append)
+    monkeypatch.setattr(R, 'rocketlib_error', lambda message: None)
+
+    pngs = [_png(width=w) for w in range(1, 9)]
+    consumer = _FailingConsumer(fails=lambda attempt: attempt >= 1)
+    extractor = _failing_extractor(consumer)
+    extractor.start()
+    for number in range(8):
+        extractor.onInfo(_info(number, float(number)))
+
+    drive(extractor, [pngs[i] + pngs[i + 1] for i in range(0, 8, 2)])
+
+    assert consumer.attempts == [(png, n, float(n)) for n, png in enumerate(pngs)]
+    assert consumer.ended, 'the end-of-stream marker still reaches the callback'
+    assert not any('showinfo' in w for w in warnings), 'no frame was left waiting for a showinfo entry'
+    assert extractor._buffer == bytearray()
+    with pytest.raises(RuntimeError, match='frame 1'):
+        extractor.stop()  # the first error is the one kept
+
+
+def test_a_second_failed_frame_in_the_same_read_is_logged(monkeypatch):
+    """Only the first error of a pass is raised, so a later one goes to the log."""
+    warnings = []
+    monkeypatch.setattr(F, 'warning', warnings.append)
+    consumer = _FailingConsumer(fails=lambda attempt: True)
+    extractor = _failing_extractor(consumer)
+    extractor.onInfo(_info(1, 1.0))
+    extractor.onInfo(_info(2, 2.0))
+    extractor._buffer = bytearray()
+
+    with pytest.raises(RuntimeError, match='frame 1'):
+        extractor.onData(_png(width=1) + _png(width=2))
+
+    assert len(warnings) == 1 and 'frame 2 failed as well' in warnings[0]
+
+
+def test_a_frame_that_fails_in_the_final_flush_fails_the_video(monkeypatch):
+    """A frame whose entry comes only with the end of the output still fails `stop()`."""
+    monkeypatch.setattr(F, '_FRAME_INFO_TIMEOUT', 0)
+    monkeypatch.setattr(F, 'warning', lambda message: None)
+    errors = []
+    monkeypatch.setattr(R, 'rocketlib_error', errors.append)
+    png = _png()
+    consumer = _FailingConsumer(fails=lambda attempt: True)
+    extractor = _failing_extractor(consumer)
+
+    class LateEntry(ChunkedStdout):
+        """An output whose frame's showinfo entry comes with its end."""
+
+        def read(self, _size=-1):
+            """Return the next chunk; at the end, queue the entry first."""
+            data = super().read(_size)
+            if not data:
+                extractor.onInfo(_info(4, 4.0))
+            return data
+
+    extractor.start()
+    extractor.stdout = LateEntry([png])
+    extractor._data_process()
+
+    assert consumer.attempts == [(png, 4, 4.0)]
+    assert consumer.ended, 'the end marker must still reach the callback'
+    assert len(errors) == 1, 'the reader logs the failure'
+    with pytest.raises(RuntimeError, match='frame 4'):
+        extractor.stop()
+
+
+def _end_marker_failing_consumer(fail_frames):
+    """A frame callback whose end marker raises, and whose frames raise when asked to."""
+    seen = {'frames': [], 'ended': 0}
+
+    def consumer(image, number, ts):
+        if image is None:
+            seen['ended'] += 1
+            raise ValueError('cannot close the stream')
+        seen['frames'].append(number)
+        if fail_frames:
+            raise RuntimeError(f'downstream node failed frame {number}')
+
+    return consumer, seen
+
+
+def test_a_frame_error_is_kept_when_the_end_marker_also_fails(monkeypatch):
+    """The caller gets the frame's error, the cause; the end marker's error is logged."""
+    monkeypatch.setattr(F, '_FRAME_INFO_TIMEOUT', 1.0)
+    warnings = []
+    monkeypatch.setattr(F, 'warning', warnings.append)
+    consumer, seen = _end_marker_failing_consumer(fail_frames=True)
+    extractor = _failing_extractor(consumer)
+    extractor.onInfo(_info(4, 4.0))
+    extractor._buffer = bytearray(_png())
+
+    with pytest.raises(RuntimeError, match='frame 4'):
+        extractor.onData(None)
+
+    assert seen == {'frames': [4], 'ended': 1}, 'the end marker must still be sent, once'
+    assert len(warnings) == 1 and 'cannot close the stream' in warnings[0], 'the end marker error is logged'
+
+
+def test_an_end_marker_error_is_raised_when_the_final_flush_succeeds(monkeypatch):
+    """With no frame error to keep, the end marker's own error reaches the caller."""
+    monkeypatch.setattr(F, '_FRAME_INFO_TIMEOUT', 1.0)
+    consumer, seen = _end_marker_failing_consumer(fail_frames=False)
+    extractor = _failing_extractor(consumer)
+    extractor.onInfo(_info(4, 4.0))
+    extractor._buffer = bytearray(_png())
+
+    with pytest.raises(ValueError, match='cannot close the stream'):
+        extractor.onData(None)
+
+    assert seen == {'frames': [4], 'ended': 1}, 'the end marker is sent once, not retried'

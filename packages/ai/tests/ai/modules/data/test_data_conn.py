@@ -2273,6 +2273,20 @@ async def test_the_json_lane_refuses_a_top_level_value_that_is_not_an_object_or_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('body', [b'{"orderCode": 12345678901234567890123}', b'[-9223372036854775809]'])
+async def test_the_json_lane_refuses_a_whole_number_a_double_would_change(monkeypatch, body):
+    """Past 64 bits IJson keeps only a double that is the number itself; another would come back as a different number."""
+    conn, conn_pipe = _make_text_conn(monkeypatch)
+    conn_pipe.lane = 'json'
+
+    with pytest.raises(OverflowError, match='send it as a string'):
+        await conn._write({}, {'pipeId': 1, 'data': body})
+
+    conn_pipe.pipe.writeJson.assert_not_called()
+    assert conn_pipe.has_failed
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     'body, value',
     [

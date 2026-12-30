@@ -22,7 +22,7 @@
  * Plain React + inline styles using --rr-* theme tokens. No MUI.
  */
 
-import React, { ReactElement, useMemo, useState } from 'react';
+import React, { ReactElement, ReactNode, useMemo, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { Button } from 'shell';
 import type { ICallExampleParam } from '../../panels/params/callExamples';
@@ -93,6 +93,8 @@ export interface IEndpointInfo {
 export type OpenToolHandler = (appId: string, address: string, nodeId: string) => void;
 
 export interface IPipelineActionsProps {
+	/** A button drawn first in the strip, before the ones this component makes (a canvas source's Run / Stop). The strip is drawn for it alone. */
+	leading?: ReactNode;
 	/** The notes array from taskStatus: the endpoint info (the first endpoint-shaped note) and, absent `tools`, the buttons. */
 	notes?: (string | Record<string, unknown>)[];
 	/** The node's buttons when the caller resolved them itself (a canvas node: its notes across every source's status). */
@@ -146,7 +148,7 @@ function getEndpointInfo(notes?: (string | Record<string, unknown>)[], sourceId?
  * @param props - {@link IPipelineActionsProps}.
  * @returns The strip, or null when there is nothing to act on.
  */
-export default function PipelineActions({ notes, tools: toolsProp, sourceId, disabled = false, host, onOpenLink, onOpenTool, startTool, onStartTool, displayName, onCreateEndpointKey, params, lanes }: IPipelineActionsProps): ReactElement | null {
+export default function PipelineActions({ leading = null, notes, tools: toolsProp, sourceId, disabled = false, host, onOpenLink, onOpenTool, startTool, onStartTool, displayName, onCreateEndpointKey, params, lanes }: IPipelineActionsProps): ReactElement | null {
 	// The source's own endpoint note, which the Endpoint Info button and its modal show
 	const endpointInfo = useMemo(() => getEndpointInfo(notes, sourceId), [notes, sourceId]);
 	// The node's own buttons: one per open-tool note the server filled. Shown
@@ -167,7 +169,7 @@ export default function PipelineActions({ notes, tools: toolsProp, sourceId, dis
 	};
 
 	// Nothing to act on: no strip at all
-	if (buttons.length === 0) return null;
+	if (buttons.length === 0 && !leading) return null;
 
 	// Stock Buttons only, at the mini (canvas-node) size — the 26px small tier
 	// overflows the node card. Clicks stop at the container so a press never
@@ -177,6 +179,7 @@ export default function PipelineActions({ notes, tools: toolsProp, sourceId, dis
 	return (
 		<>
 			<div style={styles.container} onClick={(e: React.MouseEvent) => e.stopPropagation()}>
+				{leading}
 				{buttons.map((button) => (
 					<Button key={button.key} mini variant={button.kind === 'endpoint' ? 'secondary' : 'primary'} disabled={button.disabled} onClick={() => handlePress(button)}>
 						{button.label}

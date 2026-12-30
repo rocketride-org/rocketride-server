@@ -52,6 +52,7 @@ import { DevToolStore } from './providers/DevToolStore';
 import { BusHost } from './providers/toolhost/busHost';
 import { registerVscodeOps } from './ops';
 import { registerVscodeDevToolOps } from './ops/devtoolOps';
+import { fetchDevToolCatalog } from 'shared/tools/core/devToolCatalog';
 import { DevToolPanelProvider } from './providers/DevToolPanelProvider';
 // BillingProvider removed — billing is now a tab in AccountProvider
 // AuthProvider removed — auth failures now open the Settings page directly
@@ -324,8 +325,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 				progress.report({ increment: 60, message: 'Creating webview providers...' });
 
 				// Settings page: a framework page (page-frame + bus ops). The
-				// open command's positional args (focus section, auth-error
-				// banner) ride the settings controller's open-args seam.
+				// open command's positional args (the focus section, then an
+				// action to run there: 'subscribe' opens the plan selector)
+				// ride the settings controller's open-args seam.
 				const settingsPage = new FrameworkProvider(context, busHost, {
 					page: 'settings',
 					command: 'rocketride.page.settings.open',
@@ -334,7 +336,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 					onOpen: (args) => {
 						settingsOps.setOpenArgs({
 							focus: typeof args[0] === 'string' ? args[0] : undefined,
-							authError: typeof args[1] === 'string' ? args[1] : undefined,
+							...(args[1] === 'subscribe' ? { action: 'subscribe' as const } : {}),
 						});
 						settingsOps.pageOpened('settings');
 					},
@@ -420,22 +422,28 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 				// Tool sidebars follow the editor's fronted tab: the fronted
 				// tool document's key, or null when a non-tool tab is active.
 				devToolPanels.onActiveDocChange = (appId, docKey) => sidebar?.notifyToolActiveDoc(appId, docKey);
-				// The details page is a MULTI-INSTANCE framework page: one panel
-				// per tool, identity stamped as data-rr-args, title from the
-				// current catalog (best effort — the page itself stays correct
-				// off the mirror either way).
+				// The details page is ONE tab for every module: picking another
+				// module shows it in the same tab. Identity stamped as
+				// data-rr-args; the tab names the module.
 				const devToolReadme = new FrameworkProvider(context, busHost, {
 					page: 'devtool-readme',
 					command: 'rocketride.devtool.readme',
 					viewType: 'rocketride.page.devToolReadme',
 					title: 'Module',
-					instanceKey: (args) => (typeof args[0] === 'string' ? args[0] : ''),
+					subjectKey: (args) => (typeof args[0] === 'string' ? args[0] : ''),
+					// At once, from the account's own apps. A module that is
+					// not on the account is named only by the catalog
+					// (subjectTitle); until that answers the tab says "Module",
+					// never the module's id.
 					instanceTitle: (args) => {
-						// Best effort, synchronous (account row, else the raw
-						// id) — the page itself renders from the catalog.
 						const apps = (connectionManager?.getClient()?.getAccountInfo()?.apps ?? []) as Array<{ id: string; name?: string }>;
-						const name = apps.find((a) => a?.id === args[0])?.name ?? String(args[0]);
-						return `Module: ${name}`;
+						const name = apps.find((a) => a?.id === args[0])?.name;
+						return name ? `Module: ${name}` : 'Module';
+					},
+					subjectTitle: async (args) => {
+						if (!connectionManager?.isConnected()) return undefined;
+						const name = (await fetchDevToolCatalog(connectionManager.getClient())).find((entry) => entry.id === args[0])?.name;
+						return name ? `Module: ${name}` : undefined;
 					},
 					instanceArgs: (args) => ({ appId: String(args[0]) }),
 				});

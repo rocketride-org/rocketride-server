@@ -67,6 +67,8 @@ interface ConnectionSettingsProps {
 	isSaas?: boolean;
 	/** The probe could not reach the server (transport failure). */
 	probeUnreachable?: boolean;
+	/** The server refused the credential this connection presented. */
+	credentialRefused?: boolean;
 	/** Whether the user has an active subscription. */
 	isSubscribed?: boolean;
 	/** Checkout callbacks for CloudPanel's embedded CheckoutModal. */
@@ -159,6 +161,7 @@ export const ConnectionSettings: React.FC<ConnectionSettingsProps> = (props) => 
 					onProbeCloudServer={props.onProbeCloudServer}
 					isSaas={props.isSaas}
 					probeUnreachable={props.probeUnreachable}
+					credentialRefused={props.credentialRefused}
 					onClearCredentials={props.onClearCredentials}
 					onTestConnection={props.onTestConnection}
 					testMessage={props.testMessage}

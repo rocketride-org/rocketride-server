@@ -474,14 +474,22 @@ def test_json_arrives_as_text_where_nothing_reads_json(send, reads, content):
         b'[' * 257 + b']' * 257,
         b'[' + b'9' * 400 + b']',
         b'[-' + b'9' * 400 + b']',
+        b'[12345678901234567890123]',
+        b'[-9223372036854775809]',
         b'["\\ud800"]',
     ],
     ids=['caption', 'number', 'null', 'word', 'empty', 'bom', 'nan', 'infinity', 'overflow']
-    + ['unclosed', 'too-deep', 'too-big', 'too-small', 'half-a-character'],
+    + ['unclosed', 'too-deep', 'too-big', 'too-small', 'inexact', 'inexact-below', 'half-a-character'],
 )
 def test_json_the_json_lane_refuses_stays_text(send, content):
     """Android sends each plain field as a bare JSON value; it arrived as text, and must not fail now."""
     assert _read(send, ['json', 'text'], 'application/json', content) == ('text', content.decode('utf-8'))
+
+
+@pytest.mark.parametrize('content', [b'[18446744073709551615]', b'[-9223372036854775808]', b'[18446744073709551616]'])
+def test_json_a_whole_number_kept_exactly_reaches_the_json_lane(send, content):
+    """Inside 64 bits, or a double that is the number itself: the json lane takes it."""
+    assert _read(send, ['json', 'text'], 'application/json', content) == ('json', content.decode('utf-8'))
 
 
 @pytest.mark.parametrize('content_type', ['application/json', 'application/json; charset=iso-8859-1'])

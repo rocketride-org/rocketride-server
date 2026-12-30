@@ -81,6 +81,7 @@ import { RevenueShareBlock } from '../../../appdev/views/builder/panels/store/Re
 import { ReviewView } from '../../../appdev/views/builder/panels/review/ReviewView';
 import type { IReviewHost } from '../../../appdev/views/builder/panels/review/ReviewView';
 import { ParamsPanel } from '../params';
+import { defaultSourceOf } from '../../utils/parse';
 import type { IParamsProject } from '../params';
 import { overlayAssetsHost } from './packageDraft';
 import type { PendingFiles } from './packageDraft';
@@ -123,10 +124,12 @@ export interface IPackagePanelProps {
 	project: IPackageProject;
 	/** The source components of the pipeline (for Default source). */
 	sources: IPackageSource[];
-	/** The service catalog (the params page's descriptors). */
+	/** The service catalog: the params page's descriptors, and which components are sources (their class). */
 	servicesJson: Record<string, { title?: string; params?: ServiceParamDescriptor[] } | undefined>;
 	/** Resolves a node's schema on demand (the params page). */
 	getNodeSchema?: (provider: string) => Promise<Record<string, unknown> | undefined>;
+	/** Full definitions the host fetched, by provider: their settings say which source a call without one starts at. */
+	definitions?: Record<string, { properties?: unknown } | undefined>;
 	/** Writes the document (the host's in-memory draft, the one the canvas edits); absent on readonly hosts. */
 	onContentChanged?: (project: IPackageProject) => void;
 	/** Whether the document has unsaved changes: the save bar shows while it does. */
@@ -430,6 +433,23 @@ function documentWriter({ project, onContentChanged }: IPackagePanelProps): { re
 // =============================================================================
 
 /**
+ * The words of the default-source select's empty choice: what the server does
+ * with a call that names no source when the pipeline names no default.
+ *
+ * @param implied - {@link defaultSourceOf} of the pipeline without its `source`.
+ * @param sources - The pipeline's sources.
+ * @returns The words.
+ */
+function impliedSourceLabel(implied: string | null | undefined, sources: IPackageSource[]): string {
+	if (sources.length === 0) return 'No source';
+	if (implied === undefined) return 'Checking which source the server picks…';
+	if (implied === null) return 'None — callers must name a source';
+	if (sources.length === 1 && sources[0].id === implied) return 'The only source';
+	const source = sources.find((src) => src.id === implied);
+	return `Implied — ${source?.name ?? implied} (${implied})`;
+}
+
+/**
  * The Identity page: the pipeline's own fields, written through the document,
  * plus the store block's listing words when the block exists.
  *
@@ -437,11 +457,13 @@ function documentWriter({ project, onContentChanged }: IPackagePanelProps): { re
  * @returns The Identity pane.
  */
 function IdentitySection(props: IPackagePanelProps): React.ReactElement {
-	const { project, sources, developerId } = props;
+	const { project, sources, servicesJson, definitions, developerId } = props;
 	const { readonly, write, writeStore } = documentWriter(props);
 	const shortId = project.project_id ?? '';
 	const idProblem = shortId && !isShortId(shortId) ? 'A pipeline id is one dot-free segment: letters, digits, _ and - only (B5).' : null;
 	const publishedAs = `${developerId || '{developerId}'}.${shortId || '{pipeId}'}`;
+	// With no default chosen, the source a call without one starts at, as the server picks it
+	const implied = defaultSourceOf({ components: project.components }, servicesJson, definitions);
 	const store = project.store ?? defaultStoreBlock();
 	// The links editor keeps insertion order; an entry being renamed keeps its
 	// position because the map is rebuilt from the row list, not re-keyed.
@@ -506,7 +528,7 @@ function IdentitySection(props: IPackagePanelProps): React.ReactElement {
 			<div style={styles.formRow}>
 				<label htmlFor="rr-package-source" style={styles.formLabel}>Default source</label>
 				<select id="rr-package-source" style={styles.select} value={project.source ?? ''} disabled={readonly || sources.length === 0} onChange={(event) => write({ source: event.target.value || undefined })}>
-					<option value="">{sources.length > 1 ? 'None — callers must name a source' : 'The only source'}</option>
+					<option value="">{impliedSourceLabel(implied, sources)}</option>
 					{sources.map((src) => (
 						<option key={src.id} value={src.id}>
 							{src.name} ({src.id})
@@ -514,7 +536,7 @@ function IdentitySection(props: IPackagePanelProps): React.ReactElement {
 					))}
 				</select>
 				<div style={styles.help}>
-					The entry a two-segment address or a <span style={styles.mono}>submit()</span> without <span style={styles.mono}>source</span> uses. With several sources and no default, callers get <span style={styles.mono}>source_required</span>.
+					The entry a two-segment address or a <span style={styles.mono}>submit()</span> without <span style={styles.mono}>source</span> uses. With no default, the first choice says what the server does with a call that names no source: start at the source it shows, or refuse it with <span style={styles.mono}>source_required</span>.
 				</div>
 			</div>
 			<div style={styles.formRow}>
@@ -852,7 +874,7 @@ function ReviewSection({ review, onContentChanged }: IPackagePanelProps): React.
  * @returns The panel.
  */
 const PackagePanel: React.FC<IPackagePanelProps> = (props) => {
-	const { project, servicesJson, getNodeSchema, onContentChanged, onSave, onRevert, isDirty = false, onPendingChange, developerId, serverHost, assetsHost, initialSection = 'identity' } = props;
+	const { project, servicesJson, getNodeSchema, definitions, onContentChanged, onSave, onRevert, isDirty = false, onPendingChange, developerId, serverHost, assetsHost, initialSection = 'identity' } = props;
 	const [section, setSection] = useState<PackageSection>(initialSection);
 
 	// ── The draft ────────────────────────────────────────────────────────
@@ -983,7 +1005,7 @@ const PackagePanel: React.FC<IPackagePanelProps> = (props) => {
 			pane = <IdentitySection key={epoch} {...paneProps} />;
 			break;
 		case 'api-params':
-			pane = <ParamsPanel key={epoch} project={project} servicesJson={servicesJson} getNodeSchema={getNodeSchema} onContentChanged={paneProps.onContentChanged} address={address} serverHost={serverHost} />;
+			pane = <ParamsPanel key={epoch} project={project} servicesJson={servicesJson} getNodeSchema={getNodeSchema} definitions={definitions} onContentChanged={paneProps.onContentChanged} address={address} serverHost={serverHost} />;
 			break;
 		case 'assets':
 			pane = <AssetsSection key={epoch} {...paneProps} />;

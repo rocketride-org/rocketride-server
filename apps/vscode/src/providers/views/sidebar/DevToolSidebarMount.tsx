@@ -52,11 +52,13 @@ import type { CSSProperties, ReactNode } from 'react';
 import { init, registerRemotes, loadRemote } from '@module-federation/runtime';
 import * as shellNS from 'shell';
 import * as rocketrideNS from 'rocketride';
-import { createToolChannel } from 'shell';
+import { createToolChannel, ConnectionManager } from 'shell';
 import type { AppDescriptor, DevToolProps, IToolPeer } from 'shell';
 import { ToolMount } from 'shared/tools/core';
 import type { ToolDescriptorSource } from 'shared/tools/core';
 import type { ToolTab } from 'shared/tools/core/chrome/types';
+import { primeArtifactCookie } from '../devtool/artifactCookie';
+import type { IArtifactCredential } from '../devtool/artifactCookie';
 
 // =============================================================================
 // MANUAL MF HOST (one per sidebar document, created on first tool mount)
@@ -82,6 +84,11 @@ function ensureMfHost(): void {
 	});
 }
 
+
+/** The connection's credential and its engine from the extension host, for
+ *  the artifact-cookie request (host.devtools.artifactCredential). */
+const artifactCredential = (): Promise<IArtifactCredential | null> =>
+	(ConnectionManager.getInstance().request('host.devtools.artifactCredential', {}) as Promise<{ credential: string | null; engineHttpUrl: string }>).then((r) => (r.credential ? { credential: r.credential, engineHttpUrl: r.engineHttpUrl } : null));
 
 // =============================================================================
 // STYLES
@@ -175,6 +182,10 @@ export const DevToolSidebarMount: React.FC<DevToolSidebarMountProps> = ({ tool, 
 				// realm singleton, whose state is BUS-MIRRORED from the
 				// extension host (CM mirror subscriptions) and whose engine
 				// access is request('client.*') through the broker.
+				// The engine serves a tool that needs a plan only to a request
+				// carrying the artifact cookie: ask for it before the script tag
+				await primeArtifactCookie(host.engineHttpUrl, artifactCredential, (url, init) => fetch(url, init));
+				if (mountKeyRef.current !== mountKey) return;
 				registerRemotes([{ name: tool.moduleId!, entry: `${host.engineHttpUrl}/apps/${encodeURIComponent(tool.id)}/v${tool.registryVersion}/remoteEntry.js` }], { force: true });
 				const mod = (await loadRemote(`${tool.moduleId}/AppDescriptor`)) as { default: AppDescriptor } | null;
 				if (mountKeyRef.current !== mountKey) return;

@@ -9,7 +9,7 @@
  * Builds the project from the live canvas graph (the components as drawn,
  * stamped with the schema version) and hands it to the host's
  * `onRunPipeline(nodeId, project)`, which saves and starts the pipeline from
- * this source. The ▶ RunButton presses it, and so does a stopped request
+ * this source. The node menu's Run presses it, and so does a stopped request
  * source's Open in Playground (W1), so both start the same run.
  *
  * A node that lacks a setting it cannot answer without (`firstUnset`) stops

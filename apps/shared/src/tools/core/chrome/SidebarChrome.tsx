@@ -49,7 +49,7 @@ import type { CSSProperties, ReactNode } from 'react';
 import { Button, commonStyles, ConnectionManager, EmptyState, isStoreToolPin, PLATFORM_APP_ID, PLATFORM_APP_NAME, useAuthUser } from 'shell';
 import type { AppManifestEntry } from 'shell';
 import { fetchDevToolCatalog } from 'shared/tools/core/devToolCatalog';
-import { isModuleUsableOnPlan } from 'shared/tools/core/moduleAccess';
+import { isModuleUsableOnPlan, mayChoosePlan } from 'shared/tools/core/moduleAccess';
 import type { ModuleAccessAccount } from 'shared/tools/core/moduleAccess';
 import { BxGridAlt, BxTrash } from 'shell';
 import { SidebarMenu, TabControl, TabPanel } from 'shell';
@@ -392,7 +392,7 @@ export const SidebarChrome: React.FC<ISidebarChromeProps> = ({ items, headerSlot
 	// admin can check out a plan, by the shell's own test.
 	const authUser = useAuthUser();
 	const account = hostAccount !== undefined ? hostAccount : authUser;
-	const isOrgAdmin = account?.organization?.permissions?.includes('org.admin') ?? false;
+	const isOrgAdmin = mayChoosePlan(account);
 
 	// The tabs: builtin items, pinned MF tools (icon-only — a tab exists once
 	// its icon is in hand) and the Modules catalog, drawn in the module list's

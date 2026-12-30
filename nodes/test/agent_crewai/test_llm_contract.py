@@ -52,6 +52,7 @@ if str(_NODES_DIR) not in sys.path:
 _STUB_MODULE_NAMES = (
     'rocketlib',
     'crewai',
+    'crewai.llm',
     'ai',
     'ai.common',
     'ai.common.agent',
@@ -86,6 +87,8 @@ def _build_stubs() -> dict:
     # patches in crewai_base wrap their imports in try/except and no-op without them.
     mod_crewai = types.ModuleType('crewai')
     mod_crewai.BaseLLM = _StubBaseLLM
+    mod_crewai_llm = types.ModuleType('crewai.llm')
+    mod_crewai_llm.CONTEXT_WINDOW_USAGE_RATIO = 0.85
 
     mod_ai = types.ModuleType('ai')
     mod_ai_common = types.ModuleType('ai.common')
@@ -107,6 +110,7 @@ def _build_stubs() -> dict:
     return {
         'rocketlib': mod_rocketlib,
         'crewai': mod_crewai,
+        'crewai.llm': mod_crewai_llm,
         'ai': mod_ai,
         'ai.common': mod_ai_common,
         'ai.common.agent': mod_agent,
@@ -148,8 +152,14 @@ def _stubbed_crewai():
 class _Recorder(crewai_base.CrewBase):
     """Minimal CrewBase whose call_llm records what the adapter forwarded."""
 
+    context_length = None
+
     def __init__(self):
         self.calls = []
+
+    def model_context_length(self, context):
+        # The real adapter asks the model node; these tests set the answer per case.
+        return self.context_length
 
     def call_llm(self, context, messages, role=None, stop_words=None):
         self.calls.append({'context': context, 'messages': messages, 'role': role, 'stop_words': stop_words})
@@ -219,3 +229,18 @@ class TestCallForwarding:
 
         assert asyncio.run(llm.acall('question')) == 'host reply'
         assert recorder.calls[0]['messages'] == 'question'
+
+
+class TestContextWindow:
+    """A wrapper that states no window gets CrewAI's 4,096 tokens, so a large tool result gets its conversation summarized."""
+
+    def _window(self, context_length):
+        recorder = _Recorder()
+        recorder.context_length = context_length
+        return recorder._build_crew_llm(context=object(), role='Rocket Ralph').get_context_window_size()
+
+    def test_states_85_percent_of_the_model_nodes_window(self):
+        assert self._window(200_000) == 170_000
+
+    def test_falls_back_to_128000_when_the_node_gives_none(self):
+        assert self._window(None) == 108_800
