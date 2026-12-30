@@ -546,8 +546,8 @@ class AgentAnswerContract:
         assert run.media_paths == [made(1)]
         # What was wrong reached the model, with the files it may list
         assert any(
-            f'entry 1 names a file no tool of this run returned. The files the tools of this run returned: {made(1)}'
-            in str(prompt)
+            'entry 1 names a file no tool of this run returned' in str(prompt)
+            and f'The files the tools of this run returned: {made(1)}' in str(prompt)
             for prompt in run.prompts
         )
 

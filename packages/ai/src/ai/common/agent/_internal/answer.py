@@ -19,6 +19,8 @@ builds an agent's Answer from:
   broken is refused with the reason, for the model to be asked again.
 - `meant_as_items` / `items_of`: the two halves of that, for a caller that
   holds the JSON value already (the wave agent's plan).
+- `Refused` / `files_hint`: the reason a list is refused, safe to log, and the
+  files the model may list, for the model alone.
 - `items_reply`: a reply that is a well-formed list, or None, with no reason
   (the CrewAI manager joins its delegates' lists with it).
 - `json_reply`: read the final reply of a JSON question.
@@ -374,26 +376,85 @@ def _entry_ref(entry: Dict[str, Any]) -> Any:
     return entry.get('url')
 
 
-#: Where a list of items starts inside other text: ``[{"type":`` (CrewAI's task text doubles the brace).
-_LIST_START = re.compile(r'\[\s*\{{1,2}\s*"type"\s*:')
+#: Where an array of objects starts (CrewAI's task text doubles the brace, which this matches too).
+_ARRAY_START = re.compile(r'\[\s*\{')
+
+#: How many array starts inside other text are tried as the list of items.
+_STARTS_TRIED = 8
+
+#: An item's type as a model writes it in a list, ``"type": "text"``; and a file's alone.
+_ITEM_TYPE = re.compile(r'"type"\s*:\s*"(?:' + '|'.join(ENTRY_TYPES) + r')"')
+_FILE_TYPE = re.compile(r'"type"\s*:\s*"(?:' + '|'.join((*MEDIA_TYPES, 'media')) + r')"')
 
 #: A web address, which a model may give where a file's path belongs.
 _WEB_ADDRESS = re.compile(r'\Ahttps?://', re.I)
+
+
+class Refused(ValueError):
+    """
+    A list of items that cannot be the answer. Its message is the reason, and holds nothing of the run's data.
+
+    The reason names entries by their place and quotes neither what the model wrote nor a file's name,
+    so it can go to the engine log and into the Answer's error. What the model needs beside it to mend
+    a file it named wrongly, the files it may list, is ``files_hint``: for the model alone.
+
+    Args:
+        reason: Why, in words the model can act on.
+        unknown_file: An entry names a file no tool of the run returned.
+    """
+
+    def __init__(self, reason: str, unknown_file: bool = False) -> None:
+        super().__init__(reason)
+        self.unknown_file = unknown_file
+
+
+def files_hint(registry: MediaRegistry) -> str:
+    """
+    The files a run's answer may list, as a sentence for the run's model (see ``Refused``).
+
+    Args:
+        registry: The run's produced files.
+    """
+    made = registry.paths()
+    if made:
+        return 'The files the tools of this run returned: ' + ', '.join(made)
+    return 'No tool of this run returned a file, so the answer lists none'
+
+
+def _item_shaped(entry: Any) -> bool:
+    """Whether a list's entry is written as an item: its ``type`` is an item type, or it has a ``type`` and a ``path``."""
+    if not isinstance(entry, dict):
+        return False
+    return entry.get('type') in ENTRY_TYPES or (isinstance(entry.get('type'), str) and 'path' in entry)
+
+
+def _names_file(value: List[Any]) -> bool:
+    """Whether a list hands over a file: an entry of a file's type that names one."""
+    return any(
+        isinstance(entry, dict) and entry.get('type') in (*MEDIA_TYPES, 'media') and bool(_entry_ref(entry))
+        for entry in value
+    )
+
+
+def _spellings(text: str) -> List[str]:
+    """A text as written, and with doubled braces single: CrewAI's task text doubles every brace, and a model may copy that."""
+    return [text, text.replace('{{', '{').replace('}}', '}')] if '{{' in text else [text]
 
 
 def is_items_value(value: Any) -> bool:
     """
     Whether a JSON value is meant as the list of items, well formed or not.
 
-    An array is, when it is empty or any entry of it is an object with a ``type``; an object is, when it
-    is one item on its own (its ``type`` is an item type). Any other JSON is data the model answered
-    with: an array of numbers, of objects that have no ``type``, an object of its own.
+    An array is, when it is empty or any entry of it is written as an item (``_item_shaped``); an
+    object is, when it is one item on its own (its ``type`` is an item type). Any other JSON is data
+    the model answered with, and is the answer as written: an array of numbers, an array of objects
+    that are not items (``{"company": "Acme", "type": "supplier"}``), an object of its own.
 
     Args:
         value: A JSON value.
     """
     if isinstance(value, list):
-        return not value or any(isinstance(entry, dict) and 'type' in entry for entry in value)
+        return not value or any(_item_shaped(entry) for entry in value)
     return isinstance(value, dict) and value.get('type') in ENTRY_TYPES
 
 
@@ -402,10 +463,16 @@ def meant_as_items(text: Any) -> Any:
     The JSON value a final reply gives as its list of items, or None for a reply that is not that list.
 
     A reply is prose, and is the answer as written, unless it holds JSON meant as the list
-    (``is_items_value``): as the whole reply (in a markdown fence or not), in its first ```json block,
-    or starting at the first ``[{"type":`` inside other text. The value is returned as the model wrote
-    it, so a list that is malformed (one item outside a list, an entry with no type) is returned too:
-    ``items_of`` says what is wrong with it.
+    (``is_items_value``):
+
+    - as the whole reply, in a markdown fence or not;
+    - inside other words (in a ```json block, or where an array of objects starts), only when the
+      list hands over a file. A list is how a file reaches the person, so the words around one do not
+      make it text; an explanation that shows a list of text items as a code sample stays the
+      explanation it is.
+
+    The value is returned as the model wrote it, so a list that is malformed (one item outside a
+    list, an entry with no type) is returned too: ``items_of`` says what is wrong with it.
 
     Args:
         text: The model's final reply.
@@ -414,7 +481,8 @@ def meant_as_items(text: Any) -> Any:
         The JSON value, or None.
 
     Raises:
-        ValueError: The reply holds the start of a list of items that is not valid JSON; the message says why.
+        Refused: The reply holds a list of items that is not valid JSON: it starts the reply and has
+            an item's type in it, or it is inside other words and has a file's type in it.
     """
     if not isinstance(text, str) or not text.strip():
         return None
@@ -423,31 +491,36 @@ def meant_as_items(text: Any) -> Any:
     if fenced:
         body = fenced.group(1).strip()
 
-    # The whole reply is JSON: the list, or data that is the answer as written.
-    # CrewAI's task text doubles every brace, and a model may copy that
-    spellings = [body, body.replace('{{', '{').replace('}}', '}')] if '{{' in body else [body]
-    for spelling in spellings:
+    # The whole reply is JSON: the list, or data that is the answer as written
+    for spelling in _spellings(body):
         try:
             value = json.loads(spelling)
         except ValueError:
             continue
         return value if is_items_value(value) else None
 
-    # A list inside other text: in a ```json block, or where its first item starts
-    block, start = _JSON_FENCE.search(body), _LIST_START.search(body)
-    fault: Optional[ValueError] = None
-    for at in (block.end() if block else None, start.start() if start else None):
-        if at is None:
-            continue
-        try:
-            value, _end = json.JSONDecoder().raw_decode(body, at)
-        except ValueError as exc:
-            fault = fault or exc
-            continue
-        if isinstance(value, list) and is_items_value(value):
-            return value
-    if start is not None:
-        raise ValueError(f'the list of items in it is not valid JSON ({fault})')
+    # A list inside other words: in a ```json block, or where an array of objects starts
+    block = _JSON_FENCE.search(body)
+    arrays = [found.start() for found, _ in zip(_ARRAY_START.finditer(body), range(_STARTS_TRIED))]
+    faults: Dict[int, ValueError] = {}
+    for at in ([block.end()] if block else []) + arrays:
+        tail = body[at:].lstrip()
+        for spelling in _spellings(tail):
+            try:
+                value, _end = json.JSONDecoder().raw_decode(spelling)
+            except ValueError as exc:
+                faults.setdefault(at, exc)
+                continue
+            faults.pop(at, None)
+            if isinstance(value, list) and is_items_value(value) and _names_file(value):
+                return value
+            break
+
+    # A list that does not parse: the reply itself, or one inside other words that hands over a file
+    if arrays and arrays[0] in faults:
+        written_as = _ITEM_TYPE if arrays[0] == 0 else _FILE_TYPE
+        if written_as.search(body, arrays[0]):
+            raise Refused(f'the list of items in it is not valid JSON ({faults[arrays[0]]})')
     return None
 
 
@@ -460,7 +533,7 @@ def items_of(value: Any, registry: Optional[MediaRegistry]) -> List[Dict[str, An
     under that path, its type and MIME type from what the tool reported (the url is added by the
     caller). Nothing is dropped: a list with any entry that cannot be used is refused whole, and the
     reason names every such entry by its place, in words the model can act on. It quotes nothing the
-    model wrote.
+    model wrote and names no file (``Refused``).
 
     Args:
         value: What ``meant_as_items`` returned (or the JSON value a caller holds).
@@ -472,13 +545,13 @@ def items_of(value: Any, registry: Optional[MediaRegistry]) -> List[Dict[str, An
         Wire-form item dicts; a media item's value is the registry entry without ``type``.
 
     Raises:
-        ValueError: The value is not a list, the list is empty, or an entry cannot be used; the
+        Refused: The value is not a list, the list is empty, or an entry cannot be used; the
             message is the reason.
     """
     if not isinstance(value, list):
-        raise ValueError('it is one item, not a list: put the item inside [ ]')
+        raise Refused('it is one item, not a list: put the item inside [ ]')
     if not value:
-        raise ValueError('the list is empty: answer in plain text, or list at least one item')
+        raise Refused('the list is empty: answer in plain text, or list at least one item')
     items: List[Dict[str, Any]] = []
     problems: List[str] = []
     unknown_file = False
@@ -521,15 +594,7 @@ def items_of(value: Any, registry: Optional[MediaRegistry]) -> List[Dict[str, An
                     problems.append(f'entry {index} names a file no tool of this run returned')
     if not problems:
         return items
-    reason = '; '.join(problems)
-    if unknown_file and registry is not None:
-        made = registry.paths()
-        reason += (
-            '. The files the tools of this run returned: ' + ', '.join(made)
-            if made
-            else '. No tool of this run returned a file, so the answer lists none'
-        )
-    raise ValueError(reason)
+    raise Refused('; '.join(problems), unknown_file)
 
 
 def read_items(text: Any, registry: MediaRegistry) -> Optional[List[Dict[str, Any]]]:
@@ -545,7 +610,7 @@ def read_items(text: Any, registry: MediaRegistry) -> Optional[List[Dict[str, An
         items (``items_of``).
 
     Raises:
-        ValueError: The reply is meant as the list and cannot be the answer; the message is the reason.
+        Refused: The reply is meant as the list and cannot be the answer; the message is the reason.
     """
     value = meant_as_items(text)
     return None if value is None else items_of(value, registry)

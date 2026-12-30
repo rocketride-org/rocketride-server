@@ -72,6 +72,7 @@ def test_a_finished_plan_with_a_broken_list_is_not_done_and_says_why(check, answ
         # JSON the model answers with that is not a list of items: data, as written
         [{'company': 'Acme'}],
         {'company': 'Acme', 'type': 'supplier'},
+        [{'company': 'Acme', 'type': 'supplier'}],
         [1, 2, 3],
         'The rows:\n```json\n[{"name": "a"}]\n```',
     ],
@@ -146,13 +147,29 @@ def test_a_broken_list_goes_through_the_planners_own_retry_with_the_reason(wave)
     assert result['done'] is True and result['answer'] == GOOD
     assert result['problems'] == []
     # Asked once more, in the planning conversation, with what was wrong and the files it may list
+    assert 'unknown_file' not in result
     assert len(model.prompts) == 2
     assert 'Your previous reply was not usable' not in model.prompts[0]
     assert (
         'Your previous reply was not usable: its answer is not a valid list of items '
-        '(entry 1 names a file no tool of this run returned. '
-        f'The files the tools of this run returned: {MADE})'
+        '(entry 1 names a file no tool of this run returned). '
+        f'The files the tools of this run returned: {MADE}. Reply with exactly one of the two shapes'
     ) in model.prompts[1]
+
+
+def test_the_files_a_run_made_are_told_to_the_model_and_not_to_the_engine_log(wave, monkeypatch):
+    """The planner keeps the run's data out of the engine log; a file's name is the run's data."""
+    logged = []
+    monkeypatch.setattr(wave.planner, 'debug', lambda message, *args, **kwargs: logged.append(str(message)))
+    forged = [{'type': 'image', 'path': '.tmp/forged.png'}]
+    model = _Replies({'done': True, 'answer': forged}, {'done': True, 'answer': forged})
+
+    result = _plan(wave, model)
+
+    assert f'The files the tools of this run returned: {MADE}' in model.prompts[1]
+    assert any('names a file no tool of this run returned' in line for line in logged)
+    assert all(MADE not in line for line in logged)
+    assert all(MADE not in problem for problem in result['problems'])
 
 
 def test_a_list_still_broken_on_the_retry_is_no_plan_and_its_reason_is_kept(wave):

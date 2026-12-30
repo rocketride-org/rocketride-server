@@ -31,10 +31,13 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import pytest
 
+import ai.common.agent.agent as agent_module
 from ai.common.agent import AgentBase, AgentContext
 from ai.common.agent._internal.answer import (
     ANSWER_FORMAT,
     MediaRegistry,
+    Refused,
+    files_hint,
     items_of,
     items_reply,
     json_reply,
@@ -612,6 +615,12 @@ PROSE = [
     '[{"company": "Acme"}]',
     '[1, 2, 3]',
     '{"company": "Acme", "type": "supplier"}',
+    # Data whose objects have a "type" of their own: not an item's type, so not a list of items
+    '[{"company": "Acme", "type": "supplier"}, {"company": "Bolt", "type": "customer"}]',
+    # An explanation that shows a list of items as a code sample is the explanation, sample and all
+    'Send the reply like this:\n```json\n[{"type": "text", "text": "hi"}]\n```\nThe client shows each item.',
+    'A reply is a list such as [{"type": "text", "text": "hi"}], one entry per item.',
+    'Build it in code: [{"type": "text", "text": greeting}] and send it.',
     # An ordinary answer that shows some JSON
     'Here is the config you asked for:\n```json\n{"retries": 3}\n```\nSet it in settings.',
     'The rows:\n```json\n[{"name": "a"}, {"name": "b"}]\n```',
@@ -641,10 +650,13 @@ def test_prose_is_one_text_item_as_written_and_costs_no_model_call(reply):
         'Here is my answer:\n[{"type": "text", "text": "Hi."}, {"type": "image", "path": ".tmp/a.png"}]',
         'Final Answer: [{"type": "text", "text": "Hi."}, {"type": "image", "path": ".tmp/a.png"}] Done.',
         'Sure.\n```json\n[{"type": "text", "text": "Hi."}, {"type": "image", "path": ".tmp/a.png"}]\n```',
+        # Indented inside its fence, the type not the first key, and with CrewAI's doubled braces
+        'Sure.\n```json\n   [{"text": "Hi.", "type": "text"}, {"path": ".tmp/a.png", "type": "image"}]\n```',
+        'Final Answer: [{{"type": "text", "text": "Hi."}}, {{"type": "image", "path": ".tmp/a.png"}}]',
     ],
 )
 def test_a_list_inside_other_words_is_still_the_list(reply):
-    """A model that says something around its list has still given the list: the person never sees it as text."""
+    """A model that says something around the list that hands over its file has still given the list."""
     _, answer, ii = _run(_generate_then_reply(1, reply), results=[_image_result(A)])
 
     assert [item.type for item in answer.items()] == ['text', 'image']
@@ -666,6 +678,10 @@ ALL_FORGED = json.dumps([{'type': 'image', 'path': '.tmp/forged.png'}])
 
 BROKEN = [
     (NOT_JSON, 'is not valid JSON'),
+    # The same fault whatever the order of an entry's keys
+    ('[{"text": "Here it is.", "type": "text"} {"path": ".tmp/a.png", "type": "image"}]', 'is not valid JSON'),
+    # ... and inside other words, when the list hands over a file
+    ('Final Answer: [{"type": "text", "text": "Hi."} {"type": "image", "path": ".tmp/a.png"}]', 'is not valid JSON'),
     ('{"type": "text", "text": "Hi."}', 'it is one item, not a list'),
     ('[]', 'the list is empty'),
     ('[{"type": "text", "text": "Hi."}, {"text": "no type"}]', 'entry 1 has no type'),
@@ -730,6 +746,23 @@ def test_a_list_whose_every_entry_is_refused_is_never_an_empty_answer():
     assert len(model.asked) == 2
 
 
+def test_the_files_a_run_made_are_told_to_the_model_and_to_nothing_else(monkeypatch):
+    """A file's name is the run's data: the model needs it to mend its list; the engine log and the error do not hold it."""
+    logged: List[str] = []
+    for level in ('debug', 'warning', 'error'):
+        monkeypatch.setattr(agent_module, level, lambda message, *args, **kwargs: logged.append(str(message)))
+    model = _Model(ALL_FORGED)
+
+    payload, answer, _ = _run(_generate_then_reply(1, ALL_FORGED), results=[_image_result(A)], model=model)
+
+    # The model was told, each time it was asked again
+    assert all(f'The files the tools of this run returned: {A}' in asked.getPrompt() for asked in model.asked)
+    # The refusals were logged, and the failure; none of it names the file
+    assert any('refused' in line and 'names a file no tool of this run returned' in line for line in logged)
+    assert all(A not in line for line in logged)
+    assert A not in answer.error.message and A not in payload['content']
+
+
 def test_the_second_reply_asked_again_can_be_the_answer_and_prose_is_accepted_there():
     """Asked again, the model may answer in plain text: that is an answer too."""
     model = _Model(NOT_JSON, 'I drew a tiger for you.')
@@ -773,11 +806,15 @@ def test_a_reply_is_read_as_prose_a_list_or_a_broken_list():
         {'type': 'text', 'value': 'Here it is.'},
         {'type': 'image', 'value': {'mimeType': 'image/png', 'path': A}},
     ]
-    with pytest.raises(ValueError, match='not valid JSON'):
+    with pytest.raises(Refused, match='not valid JSON') as broken:
         read_items(NOT_JSON, registry)
-    # With no file made, the reason says so
-    with pytest.raises(ValueError, match='No tool of this run returned a file'):
-        read_items(ALL_FORGED, MediaRegistry())
+    assert broken.value.unknown_file is False
+    # A file no tool made: the reason names no file; what the model may list is said apart, for the model
+    with pytest.raises(Refused, match='entry 0 names a file no tool of this run returned') as forged:
+        read_items(ALL_FORGED, registry)
+    assert forged.value.unknown_file is True and A not in str(forged.value)
+    assert files_hint(registry) == f'The files the tools of this run returned: {A}'
+    assert files_hint(MediaRegistry()) == 'No tool of this run returned a file, so the answer lists none'
 
 
 def test_every_fault_of_a_list_is_named_at_once_and_nothing_the_model_wrote_is_quoted():

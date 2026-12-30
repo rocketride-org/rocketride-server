@@ -36,7 +36,7 @@ from ai.common.llm_tools import tmp_location
 from ai.common.util import ExplainedError
 from ai.common.utils import parse_bool, safe_str
 
-from ._internal.answer import ANSWER_FORMAT, makes_files, json_reply, read_items
+from ._internal.answer import ANSWER_FORMAT, Refused, files_hint, makes_files, json_reply, read_items
 from ._internal.host import (
     FILE_SENDS_PER_RUN,
     FILES_PER_REQUEST,
@@ -622,8 +622,9 @@ class AgentBase(ABC):
         def listed(reply: str) -> Optional[List[Dict[str, Any]]]:
             try:
                 return read_items(reply, context.media)
-            except ValueError as exc:
-                raise ValueError(f"the agent's final reply is not a valid list of items: {exc}") from exc
+            except Refused as exc:
+                said = f"the agent's final reply is not a valid list of items: {exc}"
+                raise Refused(said, exc.unknown_file) from exc
 
         items, content = self._read(context, question, content, reason, listed, _ITEMS_AGAIN)
         if items is None:
@@ -648,7 +649,8 @@ class AgentBase(ABC):
 
         The one repair of every driver's final reply, as the LLM node repairs a JSON reply
         (``ChatBase._json_reply``). A reply ``read`` refuses is sent back to the agent's model with the
-        question, the reply itself and the reason (``_asked_again``), through ``call_llm``: no tools, and
+        question, the reply itself and the reason (``_asked_again``; for a file it named wrongly, the
+        files it may list as well), through ``call_llm``: no tools, and
         none of the framework's own conversation, so what comes back is the answer and nothing else. A
         reply that was cut short (the run's step limit, the model's output limit) is not asked again:
         the same budget would cut it again, so it fails at once with that sentence. The last reply that
@@ -681,6 +683,10 @@ class AgentBase(ABC):
                 if attempt == JSON_ATTEMPTS:
                     raise AgentAnswerError(f'{why} (asked {JSON_ATTEMPTS} times)') from exc
                 warning(f'agent base run_id={context.run_id}: final reply {attempt} refused ({why}); asking again')
+                # The files the answer may list are for the model alone: they are the run's data,
+                # and stay out of the log line above and out of the Answer's error
+                if isinstance(exc, Refused) and exc.unknown_file:
+                    why = f'{why}. {files_hint(context.media)}'
             attempt += 1
             content = self.call_llm(context, _asked_again(question, content, why, again))
             if not isinstance(content, str):

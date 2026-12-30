@@ -36,7 +36,14 @@ from typing import Any, Dict, List, Optional, Tuple
 from rocketlib import debug
 
 from ai.common.agent import AgentBase, AgentContext
-from ai.common.agent._internal.answer import MediaRegistry, is_items_value, items_of, meant_as_items
+from ai.common.agent._internal.answer import (
+    MediaRegistry,
+    Refused,
+    files_hint,
+    is_items_value,
+    items_of,
+    meant_as_items,
+)
 from ai.common.schema import Question
 
 from ai.common.utils import safe_str
@@ -497,7 +504,9 @@ def normalize_plan(reply: Any, produced: Optional[MediaRegistry] = None) -> Tupl
     - ``done`` is not done either when the answer is a list of items that cannot be
       the answer (``produced`` given, ``_broken_list``): the reason is one of the
       problems, as the base would say it, so the model is asked again here and the
-      base finds nothing left to refuse.
+      base finds nothing left to refuse. The problem names no file; a plan whose
+      list names a file no tool made carries ``unknown_file``, for ``plan`` to tell the
+      model the files it may list.
 
     Args:
         reply: The parsed JSON the model sent.
@@ -590,9 +599,12 @@ def normalize_plan(reply: Any, produced: Optional[MediaRegistry] = None) -> Tupl
         plan['done'] = False
     if plan['done'] and produced is not None:
         broken = _broken_list(plan.get('answer'), produced, files_known=not calls)
-        if broken:
+        if broken is not None:
             problems.append(f'its answer is not a valid list of items ({broken})')
             plan['done'] = False
+            if broken.unknown_file:
+                # For the retry's instruction (``plan``): the model is told the files it may list
+                plan['unknown_file'] = True
     if plan['done'] and dropped:
         # The reply described work that did not all happen, so its answer cannot stand.
         plan['done'] = False
@@ -603,7 +615,7 @@ def normalize_plan(reply: Any, produced: Optional[MediaRegistry] = None) -> Tupl
     return plan, problems
 
 
-def _broken_list(answer: Any, produced: MediaRegistry, *, files_known: bool) -> Optional[str]:
+def _broken_list(answer: Any, produced: MediaRegistry, *, files_known: bool) -> Optional[Refused]:
     """Why a finished plan's answer is a list of items that cannot be the answer, or None.
 
     The one reader the base uses (``meant_as_items``, ``items_of``), so both say the same of
@@ -622,7 +634,7 @@ def _broken_list(answer: Any, produced: MediaRegistry, *, files_known: bool) -> 
         files_known: The reply has no calls of its own left to run.
 
     Returns:
-        The reason, in words the model can act on, or None.
+        The refusal, its message the reason in words the model can act on, or None.
     """
     try:
         if isinstance(answer, str):
@@ -637,8 +649,8 @@ def _broken_list(answer: Any, produced: MediaRegistry, *, files_known: bool) -> 
         else:
             return None
         items_of(value, produced if files_known else None)
-    except ValueError as exc:
-        return str(exc)
+    except Refused as exc:
+        return exc
     return None
 
 
@@ -711,15 +723,20 @@ def plan(
         # The retry is asked only to fix its shape, so notes this reply wrote are
         # kept unless the retry writes new ones.
         first_scratch = result.get('scratch')
+        # The files the answer may list are for the model alone: the problems, which the
+        # line above logs, name none
+        files = f'. {files_hint(context.media)}' if result.pop('unknown_file', False) else ''
         wave_prompt.addInstruction(
             'CRITICAL',
             'Your previous reply was not usable: '
             + '; '.join(problems)
+            + files
             + '. Reply with exactly one of the two shapes in Response Format.',
         )
         reply = agent_base.call_llm_json(context, wave_prompt)
         debug(f'plan: retry result {_reply_shape(reply)}')
         result, problems = normalize_plan(reply, produced)
+        result.pop('unknown_file', None)
         if first_scratch and not safe_str(result.get('scratch', '')).strip():
             result['scratch'] = first_scratch
 
