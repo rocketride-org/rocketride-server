@@ -58,6 +58,9 @@ def is_turn(question: Any) -> bool:
     return isinstance(question, Question) and question.isTurn()
 
 
+_UNSUPPORTED = 'does not support native tool calling'
+
+
 def is_structured(question: Any) -> bool:
     """
     True for a Question without ``messages`` that must reach the model as a structured conversation.
@@ -100,7 +103,16 @@ class ToolsUnsupported(Exception):
 
     def __init__(self, provider: str):
         """Name the node's provider in the message."""
-        super().__init__(f'{provider} does not support native tool calling')
+        super().__init__(f'{provider} {_UNSUPPORTED}')
+
+
+def is_tools_unsupported(error: BaseException) -> bool:
+    """True when `error` is a ToolsUnsupported refusal.
+
+    A caller that asked through an engine invoke gets the refusal back as a plain
+    Exception: only its text crosses the engine, so the text is checked too.
+    """
+    return isinstance(error, ToolsUnsupported) or _UNSUPPORTED in str(error)
 
 
 class InvalidRequest(ValueError):
