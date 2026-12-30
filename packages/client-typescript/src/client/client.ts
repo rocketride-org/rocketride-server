@@ -1723,7 +1723,7 @@ export class RocketRideClient extends DAPClient {
 	private async _discardTransport(transport?: TransportWebSocket, reason = 'Transport discarded'): Promise<void> {
 		if (!transport) return;
 		if (this._transport === transport) {
-			this._invalidateBoundTransport(transport, new Error(reason));
+			this._invalidateBoundTransport(transport, new ConnectionException({ message: reason }));
 		}
 		await transport.disconnect();
 	}
@@ -2295,6 +2295,7 @@ export class RocketRideClient extends DAPClient {
 		try {
 			await this.call('rrext_ping', undefined, { token });
 		} catch (err) {
+			if (err instanceof ConnectionException) throw err;
 			throw new Error(`Ping failed: ${err instanceof Error ? err.message : err}`);
 		}
 	}
@@ -2455,6 +2456,7 @@ export class RocketRideClient extends DAPClient {
 			// never need null guards on a passing validation.
 			return { ...result, errors: result?.errors ?? [], warnings: result?.warnings ?? [] };
 		} catch (err) {
+			if (err instanceof ConnectionException) throw err;
 			const message = `Pipeline validation failed: ${err instanceof Error ? err.message : err}`;
 			// Keep the server's code with the message
 			if (err instanceof CommandException) throw new CommandException({ ...err.dapResult, message });
@@ -3049,7 +3051,7 @@ export class RocketRideClient extends DAPClient {
 		} catch (err) {
 			const errorMsg = err instanceof Error ? err.message : String(err);
 			this.debugMessage(`Pipeline restart failed: ${errorMsg}`);
-			if (err instanceof CommandException) throw err;
+			if (err instanceof DAPException) throw err;
 			throw new Error(errorMsg);
 		}
 	}
@@ -4279,6 +4281,7 @@ export class RocketRideClient extends DAPClient {
 			try {
 				await this.call('rrext_monitor', { types: validated, pipeId }, { token });
 			} catch (err) {
+				if (err instanceof ConnectionException) throw err;
 				throw new Error(`Event subscription failed: ${err instanceof Error ? err.message : err}`);
 			}
 			return;
@@ -4352,6 +4355,7 @@ export class RocketRideClient extends DAPClient {
 				// An add or a remove changed the key since: the found subscription stands again with them
 				this._replaySetEventsRefusal(keyStr, types, id, prevKeys, prevAdds, prevLanded, journal);
 			}
+			if (err instanceof ConnectionException) throw err;
 			throw new Error(`Event subscription failed: ${err instanceof Error ? err.message : err}`);
 		} finally {
 			if (this._setEventsJournals.get(keyStr) === journal) this._setEventsJournals.delete(keyStr);

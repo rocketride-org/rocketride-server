@@ -61,6 +61,7 @@ from typing import Dict, Any, Union, Optional
 from .constants import (
     CONST_DEFAULT_SERVICE,
     CONST_SOCKET_TIMEOUT,
+    CONST_WS_CLOSE_TIMEOUT,
     CONST_WS_MAX_SIZE,
     CONST_WS_PING_INTERVAL,
     CONST_WS_PING_TIMEOUT,
@@ -68,10 +69,6 @@ from .constants import (
 )
 
 # Optional dependency handling for websockets library
-# Closing handshake cap in seconds: a frozen peer must not block disconnect()
-# for CONST_SOCKET_TIMEOUT (180 s). Matches _internal_logout()'s 5 s deauth cap.
-_WS_CLOSE_TIMEOUT = 5
-
 try:
     import websockets
     import websockets.exceptions
@@ -265,6 +262,8 @@ class TransportWebSocket(TransportBase):
         self._headers = headers
         self._message_tasks: set = set()
         self._draining: bool = False
+        self._disconnect_reason: Optional[str] = None
+        self._disconnect_has_error: bool = False
 
     def get_connection_info(self) -> Optional[str]:
         """Return connection info for the "connected" callback (URI)."""
@@ -296,12 +295,21 @@ class TransportWebSocket(TransportBase):
         Does not notify the application — call _cleanup() for that.
         Safe to call multiple times.
         """
-        if self._websocket:
-            try:
-                await self._websocket.close()
-            except Exception:
-                pass
+        ws = self._websocket
+        if ws:
             self._websocket = None
+            try:
+                # websockets.connect() uses close_timeout=CONST_WS_CLOSE_TIMEOUT
+                # so its own close handshake finishes cleanly first; the outer
+                # bound protects any socket whose close() does not self-bound.
+                await asyncio.wait_for(ws.close(), timeout=CONST_WS_CLOSE_TIMEOUT + 0.5)
+            except Exception:
+                transport = getattr(ws, 'transport', None)
+                if transport is not None:
+                    try:
+                        transport.abort()
+                    except Exception:
+                        pass
 
     async def _drain_message_tasks(self) -> None:
         """
@@ -507,9 +515,12 @@ class TransportWebSocket(TransportBase):
                 message = None
                 data = None
                 task = None
+                ws = self._websocket
+                if ws is None:
+                    break
                 if self._is_fastapi_websocket():
                     # FastAPI WebSocket receiving
-                    message = await self._websocket.receive()
+                    message = await ws.receive()
 
                     if message['type'] == 'websocket.disconnect':
                         if fastapi and WebSocketDisconnect:
@@ -518,7 +529,7 @@ class TransportWebSocket(TransportBase):
                             raise ConnectionError('Connection closed')
 
                     elif message['type'] == 'websocket.ping':
-                        await self._websocket.pong(message.get('bytes', b''))
+                        await ws.pong(message.get('bytes', b''))
                         self._debug_message('Responded to client ping')
                         continue
 
@@ -539,7 +550,7 @@ class TransportWebSocket(TransportBase):
 
                 else:
                     # websockets library receiving
-                    data = await self._websocket.recv()
+                    data = await ws.recv()
 
                 # While draining, discard incoming packets — don't create new tasks
                 if self._draining:
@@ -571,7 +582,7 @@ class TransportWebSocket(TransportBase):
             await self._receive_loop()
 
         except asyncio.CancelledError:
-            # disconnect() cancelled us after draining — clean exit
+            # disconnect() cancelled us after draining
             reason = 'Disconnected by request'
             has_error = False
 
@@ -591,8 +602,13 @@ class TransportWebSocket(TransportBase):
                 has_error = True
 
         finally:
+            if self._disconnect_reason is not None:
+                reason = self._disconnect_reason
+                has_error = self._disconnect_has_error
             self._connected = False
             self._draining = False
+            self._disconnect_reason = None
+            self._disconnect_has_error = False
             await self._drain_message_tasks()
             await self._close_websocket()
             await self._transport_disconnected(reason, has_error)
@@ -633,7 +649,7 @@ class TransportWebSocket(TransportBase):
                 self._uri,
                 ping_interval=CONST_WS_PING_INTERVAL,
                 ping_timeout=CONST_WS_PING_TIMEOUT,
-                close_timeout=_WS_CLOSE_TIMEOUT,
+                close_timeout=CONST_WS_CLOSE_TIMEOUT,
                 open_timeout=effective_open_timeout,
                 max_size=CONST_WS_MAX_SIZE,  # the server's own limit, so no answer it may send is refused
                 compression=None,
@@ -642,6 +658,8 @@ class TransportWebSocket(TransportBase):
 
             self._connected = True
             self._draining = False
+            self._disconnect_reason = None
+            self._disconnect_has_error = False
             self._debug_message(f'Successfully connected to {self._uri}')
 
             # Start background receive task — _run_receive_task owns its cleanup
@@ -698,6 +716,8 @@ class TransportWebSocket(TransportBase):
             self._websocket = websocket
             self._connected = True
             self._draining = False
+            self._disconnect_reason = None
+            self._disconnect_has_error = False
 
             client_info = (
                 f'ws://{websocket.client.host}:{websocket.client.port}' if websocket.client else 'ws://unknown'
@@ -723,8 +743,13 @@ class TransportWebSocket(TransportBase):
             # closed it) or needs closing now (peer disconnect / error).
             # Await any in-flight message tasks so they can finish sending
             # responses before we tear down and notify disconnection.
+            if self._disconnect_reason is not None:
+                reason = self._disconnect_reason
+                has_error = self._disconnect_has_error
             self._connected = False
             self._draining = False
+            self._disconnect_reason = None
+            self._disconnect_has_error = False
             await self._drain_message_tasks()
             await self._close_websocket()
             await self._transport_disconnected(reason, has_error)
@@ -794,6 +819,34 @@ class TransportWebSocket(TransportBase):
             self._drain_task = asyncio.create_task(self._do_disconnect())
         return self._drain_task
 
+    @staticmethod
+    def _send_done(task: 'asyncio.Future') -> None:
+        if not task.cancelled():
+            task.exception()
+
+    @classmethod
+    async def _await_send(cls, coro) -> None:
+        """Await one underlying socket send bounded by ``CONST_SOCKET_TIMEOUT``.
+
+        Uses ``asyncio.wait`` rather than ``asyncio.wait_for`` so a caller's
+        ``CancelledError`` arriving in the same event-loop turn as send
+        completion is never dropped on Python 3.10/3.11 (matching
+        ``DAPClient._send_within``).
+        """
+        task = asyncio.ensure_future(coro)
+        task.add_done_callback(cls._send_done)
+        try:
+            await asyncio.wait({task}, timeout=CONST_SOCKET_TIMEOUT)
+        except asyncio.CancelledError:
+            task.cancel()
+            raise
+        if not task.done():
+            task.cancel()
+            await asyncio.wait({task})
+            if task.cancelled():
+                raise asyncio.TimeoutError() from None
+        task.result()
+
     async def send(self, message: Dict[str, Any]) -> None:
         """
         Send a DAP message with automatic format selection.
@@ -813,9 +866,11 @@ class TransportWebSocket(TransportBase):
         if not self.is_connected():
             raise ConnectionError('WebSocket not connected. Call connect() or accept() first.')
 
-        if not self._websocket:
+        ws = self._websocket
+        if not ws:
             raise ConnectionError('WebSocket connection lost before send')
 
+        is_fastapi = fastapi and WebSocket is not None and isinstance(ws, WebSocket)
         binary_data = None
         arguments = message.get('arguments', {})
         # A write_stream event carries its data in ``body``, as a DAP event carries its fields.
@@ -847,28 +902,32 @@ class TransportWebSocket(TransportBase):
                 self._refuse_over_limit(len(json_header) + 1 + size)
                 combined_message = json_header + b'\n' + binary_data
 
-                if self._is_fastapi_websocket():
-                    await self._websocket.send_bytes(combined_message)
+                if is_fastapi:
+                    await self._await_send(ws.send_bytes(combined_message))
                 else:
-                    await self._websocket.send(combined_message)
+                    await self._await_send(ws.send(combined_message))
 
             else:
                 # Standard JSON message
                 if self._debug_protocol_on():
                     self._debug_protocol(traced('SEND', message))
 
-                if self._is_fastapi_websocket():
-                    await self._websocket.send_text(dumps_json(message, separators=(',', ':'), ensure_ascii=False))
+                if is_fastapi:
+                    await self._await_send(ws.send_text(dumps_json(message, separators=(',', ':'), ensure_ascii=False)))
                 else:
                     # dumps_json writes ASCII only, so the text's length is its size in bytes
                     text = dumps_json(message)
                     self._refuse_over_limit(len(text))
-                    await self._websocket.send(text)
+                    await self._await_send(ws.send(text))
 
         except asyncio.TimeoutError:
+            err_msg = f'Send timeout after {CONST_SOCKET_TIMEOUT} seconds'
             self._connected = False
+            self._disconnect_reason = err_msg
+            self._disconnect_has_error = True
             self._debug_message(f'WebSocket send timeout after {CONST_SOCKET_TIMEOUT}s')
-            raise ConnectionError(f'Send timeout after {CONST_SOCKET_TIMEOUT} seconds')
+            self.disconnect()
+            raise ConnectionError(err_msg)
 
         except (ConnectionResetError, BrokenPipeError) as e:
             self._connected = False
