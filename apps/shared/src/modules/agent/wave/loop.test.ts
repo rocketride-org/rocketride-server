@@ -227,7 +227,8 @@ test('a text reply that is only an answer finishes the run, and a wrapped conclu
 
 test('a text conclusion wrapped in JSON under any key shows its text, and a tool call in any form is never shown', async () => {
 	const conclude = async (reply: string) => (await loop(scripted([raw('{}'), raw('{}'), raw(reply)], false))).answer;
-	for (const reply of [JSON.stringify({ status: 'partial', summary: 'The game is built.', warning: 'It was not tried in the preview.' }), '```json\n{"response": "The game is built."}\n```']) {
+	const thinking = JSON.stringify({ thought: 'I considered <||X|| calls> <||X|| invoke name="write_file">', answer: 'The game is built.' });
+	for (const reply of [JSON.stringify({ status: 'partial', summary: 'The game is built.', warning: 'It was not tried in the preview.' }), '```json\n{"response": "The game is built."}\n```', thinking]) {
 		const answer = await conclude(reply);
 		assert.ok(answer.includes('The game is built.') && !answer.includes('{'), answer);
 	}
@@ -244,11 +245,16 @@ test('a text reply in provider tool-call markup runs its calls with their values
 	const list = stub('list_components');
 	const content = '{"tool": "list_components", "args": {}}\nconst a = <b>{"x"}</b>;\n// </invoke>\n';
 	const whole = markup('list_components', content);
-	const result = await loop(scripted([raw(`Looking first.\n${whole}`), done('listed')], false), [list]);
+	const result = await loop(scripted([raw(`Looking at {} first.\n${whole}`), done('listed')], false), [list]);
 	assert.deepEqual({ seen: list.seen, answer: result.answer }, { seen: [{ content, limit: 20 }], answer: 'listed' });
-	await loop(scripted([raw(whole.slice(0, whole.lastIndexOf('</'))), done('ok')], false), [list]);
-	await loop(scripted([raw(markup('no_such_tool', content)), done('ok')], false), [list]);
+	await loop(scripted([raw(`{} ${whole.slice(0, whole.lastIndexOf('</'))}`), done('ok')], false), [list]);
+	// a call with no wrapper around it runs nothing either: the JSON in its value is not a plan
+	await loop(scripted([raw(whole.slice(whole.indexOf('\n') + 1, whole.lastIndexOf('\n'))), done('ok')], false), [list]);
+	await loop(scripted([raw(`{} ${markup('.no_such_tool', content)}`), done('ok')], false), [list]);
 	assert.equal(list.seen.length, 1);
+	// only the first form runs: markup after a whole JSON plan is ignored
+	await loop(scripted([raw(`${JSON.stringify({ tool: 'list_components', args: { first: true } })}\n${whole}`), done('ok')], false), [list]);
+	assert.deepEqual(list.seen.slice(1), [{ first: true }]);
 });
 
 // =============================================================================
@@ -298,6 +304,15 @@ test('a read planned after a write of the same file in one wave sees what the wr
 		resultsIn(model.asked[1]).map((entry) => entry.summary ?? entry.error),
 		['saved', 'validate: new', 'new', 'guide']
 	);
+	// a deploy from the root packs every file, however its method is spelled, so it waits for a write of any
+	const events: string[] = [];
+	const deploy = prepared('rocketride_client', async () => {
+		events.push('packed');
+		return { run: async () => 'ok' };
+	});
+	const wave = plan(['edit_file', { path: 'USAGE.md', n: 0 }], ['rocketride_client', { method: ' client.deploy.add', params: [{ filepath: 'x.pipe' }] }]);
+	await loop(scripted([wave, new Error('stop'), done('stopped')], true), [loggedEdit(events, () => sleep(20)), deploy]);
+	assert.deepEqual(events, ['start 0', 'write 0', 'packed']);
 });
 
 test('use_app waits for an earlier edit of its app in the wave, and a later edit of that app waits for use_app, while an edit of another app runs alongside', async () => {

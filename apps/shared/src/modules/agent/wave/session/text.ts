@@ -357,10 +357,12 @@ function bareCall(reply: Record<string, unknown>): Record<string, unknown> | und
  * conclusion. A tool call, where words were asked for, is none, so it reads as blank and the loop reports instead.
  */
 function plainConclusion(text: string): string {
-	const markup = MARKUP_OPEN.exec(text);
-	if (markup) return text.slice(0, markup.index).trim();
 	const parsed = tryParse((WHOLE_FENCE.exec(text)?.[1] ?? text).trim());
-	if (!parsed.ok || typeof parsed.value !== 'object' || parsed.value === null) return text;
+	if (!parsed.ok || typeof parsed.value !== 'object' || parsed.value === null) {
+		// markup is read only in text that is not JSON: inside a JSON wrapper it is a value, the `thought` say
+		const markup = MARKUP_OPEN.exec(text);
+		return markup ? text.slice(0, markup.index).trim() : text;
+	}
 	const answer = isJsonObject(parsed.value) ? asText(parsed.value.answer) : '';
 	return answer.trim() ? answer : allText(parsed.value);
 }
@@ -399,6 +401,11 @@ function unusable(problem: string): TextReply {
 const MARKUP_OPEN = /<([^\s<>/"'=]{0,24})\s*\w*calls\s*>(?=\s*<\1\s*invoke\s)/;
 const MARKUP_BLOCK = /<([^\s<>/"'=]{0,24})\s*(\w*calls)\s*>(\s*<\1\s*invoke\s[\s\S]*?)<\/\1\s*\2\s*>/g;
 const MARKUP_INVOKE = /<([^\s<>/"'=]{0,24})\s*invoke\s+name="([^"]+)"\s*>([\s\S]*?)<\/\1\s*invoke\s*>/g;
+/**
+ * An opened call, matching every call MARKUP_INVOKE reads. Quotes inside a JSON string are escaped, so valid
+ * JSON holds a raw `="` only where a string ends in `=`: a call quoted in a plan's value is not taken for one.
+ */
+const MARKUP_CALL = /<[^\s<>/"'=]{0,24}\s*invoke\s+\w+="[^"]/;
 const MARKUP_PARAMETER = /<([^\s<>/"'=]{0,24})\s*parameter\s+name="([^"]+)"\s+string="(true|false)"\s*>([\s\S]*?)<\/\1\s*parameter\s*>/g;
 
 /**
@@ -436,13 +443,20 @@ function markupReply(text: string): TextReply | undefined {
 /**
  * Turns the model's text reply into a TextReply, repairing what is safe and naming each dropped
  * thing in words the model can act on. `done` holds only when the reply asked to finish with a non-
- * blank answer and no call was dropped. Provider tool-call markup that opens before any `{` is read
- * as markup only, since JSON inside it is a value; other markup only when the JSON gave nothing to act on.
+ * blank answer and no call was dropped. Only the first form found runs. Where a markup call opens, JSON
+ * runs only if it is whole before that call: JSON from there on is a value, never a call. Markup that
+ * opens before any `{` is read as markup only; other markup only when the JSON gave nothing to act on.
  * @param text - Bare JSON, JSON in a fence or among prose, or tool-call markup.
  */
 function parseReply(text: string): TextReply {
+	const cut = 'the tool-call markup was cut short or malformed';
+	const call = MARKUP_CALL.exec(text);
+	if (call) {
+		const before = parseJsonReply(text.slice(0, call.index));
+		return before.done || before.toolCalls.length > 0 ? before : (markupReply(text) ?? unusable(cut));
+	}
 	const markup = MARKUP_OPEN.exec(text);
-	if (markup && !text.slice(0, markup.index).includes('{')) return markupReply(text) ?? unusable('the tool-call markup was cut short or malformed');
+	if (markup && !text.slice(0, markup.index).includes('{')) return markupReply(text) ?? unusable(cut);
 	const reply = parseJsonReply(text);
 	return reply.done || reply.toolCalls.length > 0 ? reply : (markupReply(text) ?? reply);
 }
