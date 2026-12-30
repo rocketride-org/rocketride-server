@@ -35,7 +35,7 @@
 import { isJsonObject, redactText, workspacePath } from '../toolkits/common';
 import { stripAppsPrefix } from '../toolkits/inventory';
 import { folderArg } from '../toolkits/nodeTools';
-import { PIPELINE_METHODS, runRole } from '../toolkits/rocketrideClient';
+import { PIPELINE_METHODS, plannedMethod, runRole } from '../toolkits/rocketrideClient';
 import type { SecretMarkers } from '../toolkits/secretMarkers';
 import { RefusedError, type AgentTool, type ToolAct, type ToolStep, type UserTime } from '../tools';
 import { COULD_NOT_FINISH, ownName, type AgentEvents, type TurnReport } from '../turn';
@@ -554,12 +554,14 @@ function readPaths(call: ToolCall): string[] {
 			return cleanPath(args.path);
 		case 'rocketride_client': {
 			const first: unknown = Array.isArray(args.params) ? args.params[0] : undefined;
-			if (!PIPELINE_METHODS.has(String(args.method)) || !isJsonObject(first) || typeof first.filepath !== 'string') return [];
+			const method = plannedMethod(args.method);
+			if (!PIPELINE_METHODS.has(method) || !isJsonObject(first) || typeof first.filepath !== 'string') return [];
 			try {
 				const pipe = workspacePath(first.filepath.trim());
 				// deploy.add packs the README beside the pipe too, so an edit of anything in its folder planned before it is in the version
-				if (args.method !== 'deploy.add') return [pipe];
-				return pipe.includes('/') ? [pipe.slice(0, pipe.lastIndexOf('/'))] : [pipe, 'README.md'];
+				if (method !== 'deploy.add') return [pipe];
+				// a pipe at the root has the whole workspace as its folder: `''`, which touches every path
+				return [pipe.slice(0, Math.max(0, pipe.lastIndexOf('/')))];
 			} catch {
 				// a path the tool refuses reads nothing
 				return [];
@@ -575,9 +577,9 @@ function roleOf(call: ToolCall): 'start' | 'request' | undefined {
 	return call.tool === 'rocketride_client' ? runRole(call.args.method, call.args.params) : undefined;
 }
 
-/** True when one path equals the other or is a folder holding it (`apps/x` holds `apps/x/a.ts`, not `apps/xy`). */
+/** True when one path equals the other or is a folder holding it (`apps/x` holds `apps/x/a.ts`, not `apps/xy`; `''`, the root, holds all). */
 function pathsTouch(a: string, b: string): boolean {
-	return a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
+	return a === '' || b === '' || a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
 }
 
 /** True when any path in `a` equals, holds or sits under any path in `b`. Empty lists never overlap. */

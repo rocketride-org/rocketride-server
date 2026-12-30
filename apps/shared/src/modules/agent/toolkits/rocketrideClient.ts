@@ -85,13 +85,16 @@ export const RUN_METHODS = new Set(['use', 'submit', 'restart']);
  * @returns The role, or undefined for any other call.
  */
 export function runRole(method: unknown, params: unknown): 'start' | 'request' | undefined {
-	// step: spelled as the toolkit reads it (textArg trims, methodName takes `client.` off), so "use " is a start too
-	const text = String(method).trim();
-	const name = text.startsWith('client.') ? text.slice('client.'.length) : text;
+	const name = plannedMethod(method);
 	const planned: readonly unknown[] = Array.isArray(params) ? params : [];
 	if (requestRun(name, planned)) return 'request';
 	if (name === 'submit') return submitStartsPipeline(planned[0]) ? 'start' : undefined;
 	return RUN_METHODS.has(name) ? 'start' : undefined;
+}
+
+/** A planned `method` as the toolkit reads it (textArg trims, methodName takes `client.` off), so "use " is `use` too. */
+export function plannedMethod(method: unknown): string {
+	return String(method).trim().replace(/^client\./, '');
 }
 
 /** The methods whose top-level `token` is the run token, kept readable. */

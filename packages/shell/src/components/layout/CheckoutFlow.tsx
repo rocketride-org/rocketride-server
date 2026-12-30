@@ -261,7 +261,7 @@ export const CheckoutFlow: React.FC<CheckoutFlowProps> = ({ stripeKey, orgId }) 
 					return;
 				}
 				// The plan box shows the plan and its tokens as they arrive
-				if (fromPlanBox && planCheckoutPaid(orgId)) return;
+				if (fromPlanBox && planCheckoutPaid(cm.getAccountInfo()?.organization?.id ?? '')) return;
 				// The receipt said it, and the plan is not active until Stripe confirms the payment
 				if (told) return;
 				// The platform app is open to billing staff only: its buyer has no app to switch to and stays where they are.

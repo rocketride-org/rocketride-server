@@ -43,10 +43,19 @@ const picturePath = (folder: string, scope: WorkspaceScope): string => `.preview
 const known = new Map<string, string | null>();
 const listeners = new Set<() => void>();
 let forgetting: (() => void) | undefined;
+/** Sign-outs so far: a picture is kept only within the sign-in its preview opened in. */
+let signOuts = 0;
+
+function watchSignOut(): void {
+	// a personal path names no account, so the next person to sign in on this page must not find them
+	forgetting ??= ConnectionManager.getInstance().on('shell:logout', () => {
+		signOuts++;
+		known.clear();
+	});
+}
 
 function learn(path: string, picture: string | null): void {
-	// a personal path names no account, so the next person to sign in on this page must not find them
-	forgetting ??= ConnectionManager.getInstance().on('shell:logout', () => known.clear());
+	watchSignOut();
 	known.set(path, picture);
 	for (const listener of [...listeners]) listener();
 }
@@ -122,11 +131,13 @@ export function keepPictures(session: WebDevSession, take: (win: Window) => Prom
 	let broken = false;
 	let newest = 0;
 	let stopped = false;
+	watchSignOut();
+	const signIn = signOuts;
 
 	const shoot = (win: Window): void => {
 		const id = ++newest;
 		void take(win)
-			.then((bytes) => (bytes && id === newest ? savePicture(path, bytes) : undefined))
+			.then((bytes) => (bytes && id === newest && signIn === signOuts ? savePicture(path, bytes) : undefined))
 			.catch((err: unknown) => console.debug('[appPicture] no picture taken:', err));
 	};
 	const settled = async (): Promise<void> => {

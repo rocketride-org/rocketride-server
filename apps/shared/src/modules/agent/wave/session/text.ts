@@ -399,6 +399,8 @@ function unusable(problem: string): TextReply {
 const MARKUP_OPEN = /<([^\s<>/"'=]{0,24})\s*\w*calls\s*>(?=\s*<\1\s*invoke\s)/;
 const MARKUP_BLOCK = /<([^\s<>/"'=]{0,24})\s*(\w*calls)\s*>(\s*<\1\s*invoke\s[\s\S]*?)<\/\1\s*\2\s*>/g;
 const MARKUP_INVOKE = /<([^\s<>/"'=]{0,24})\s*invoke\s+name="([^"]+)"\s*>([\s\S]*?)<\/\1\s*invoke\s*>/g;
+/** An opened call. Valid JSON never holds a raw `="` and a letter (quotes inside its strings are escaped), so this is never a value in it. */
+const MARKUP_CALL = /<[^\s<>/"'=]{0,24}\s*invoke\s+\w+="\w/;
 const MARKUP_PARAMETER = /<([^\s<>/"'=]{0,24})\s*parameter\s+name="([^"]+)"\s+string="(true|false)"\s*>([\s\S]*?)<\/\1\s*parameter\s*>/g;
 
 /**
@@ -436,13 +438,20 @@ function markupReply(text: string): TextReply | undefined {
 /**
  * Turns the model's text reply into a TextReply, repairing what is safe and naming each dropped
  * thing in words the model can act on. `done` holds only when the reply asked to finish with a non-
- * blank answer and no call was dropped. Provider tool-call markup that opens before any `{` is read
- * as markup only, since JSON inside it is a value; other markup only when the JSON gave nothing to act on.
+ * blank answer and no call was dropped. Only the first form found runs. Where a markup call opens, JSON
+ * runs only if it is whole before that call: JSON from there on is a value, never a call. Markup that
+ * opens before any `{` is read as markup only; other markup only when the JSON gave nothing to act on.
  * @param text - Bare JSON, JSON in a fence or among prose, or tool-call markup.
  */
 function parseReply(text: string): TextReply {
+	const cut = 'the tool-call markup was cut short or malformed';
+	const call = MARKUP_CALL.exec(text);
+	if (call) {
+		const before = parseJsonReply(text.slice(0, call.index));
+		return before.done || before.toolCalls.length > 0 ? before : (markupReply(text) ?? unusable(cut));
+	}
 	const markup = MARKUP_OPEN.exec(text);
-	if (markup && !text.slice(0, markup.index).includes('{')) return markupReply(text) ?? unusable('the tool-call markup was cut short or malformed');
+	if (markup && !text.slice(0, markup.index).includes('{')) return markupReply(text) ?? unusable(cut);
 	const reply = parseJsonReply(text);
 	return reply.done || reply.toolCalls.length > 0 ? reply : (markupReply(text) ?? reply);
 }
