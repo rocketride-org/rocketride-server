@@ -197,6 +197,11 @@ class TestProfileListFormat:
             '1 process(es), 0 profiling',
         ]
 
+    def test_coerces_non_string_session_defensively(self):
+        entries = [{'token': None, 'name': None, 'status': {'active': True, 'runtime': 1.0, 'session': {'a': 1}}}]
+        lines = format_profile_list(entries)
+        assert any("{'a': 1}" in line for line in lines)
+
 
 class TestRunWaiting:
     @pytest.mark.asyncio

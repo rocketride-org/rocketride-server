@@ -65,7 +65,8 @@ from typing import Any, Callable, Dict, Optional, Tuple
 # InsecureTransportError is re-exported here: build_providers raises it, so
 # callers importing this module should not need to reach into .config.
 from .config import InsecureTransportError as InsecureTransportError
-from .config import validate_transport_security
+from .config import InvalidOtelHeadersError as InvalidOtelHeadersError
+from .config import validate_env_headers, validate_transport_security
 
 logger = logging.getLogger(__name__)
 
@@ -508,6 +509,7 @@ def build_providers(
     # unsafe to export with must not become acceptable just because the
     # caller brought its own mapper.
     validate_transport_security(config)
+    validate_env_headers(config, with_tracer=with_tracer, with_meter=with_meter)
     install_otel_log_redaction()
 
     try:
