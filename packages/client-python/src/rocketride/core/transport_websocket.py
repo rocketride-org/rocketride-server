@@ -973,10 +973,22 @@ class TransportWebSocket(TransportBase):
                     break
                 try:
                     if is_server:
-                        # FastAPI WebSocket receiving
-                        message = await ws.receive()
+                        # FastAPI WebSocket receiving. A stalled peer blocks close() too,
+                        # and a Starlette WebSocket has no .transport to abort, so abort()
+                        # must end this wait itself.
+                        receiving = asyncio.ensure_future(ws.receive())
+                        aborting = asyncio.ensure_future(abort_event.wait())
+                        try:
+                            await asyncio.wait({receiving, aborting}, return_when=asyncio.FIRST_COMPLETED)
+                        finally:
+                            aborting.cancel()
+                            if not receiving.done():
+                                receiving.cancel()
                         if abort_event.is_set():
+                            if receiving.done() and not receiving.cancelled():
+                                receiving.exception()  # mark retrieved; the abort wins
                             break
+                        message = receiving.result()
 
                         if message['type'] == 'websocket.disconnect':
                             if fastapi and WebSocketDisconnect:

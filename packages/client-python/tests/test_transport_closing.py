@@ -356,3 +356,49 @@ async def test_accept_preserves_send_timeout_reason(monkeypatch):
 
     await asyncio.wait_for(accept_task, 1.5)
     assert heard == [('Send timeout after 0.05 seconds', True)]
+
+
+async def test_abort_ends_server_receive_when_close_hangs_and_socket_has_no_transport(monkeypatch):
+    """abort() on an accepted socket whose close() never returns, and which has no .transport, still reports the disconnect."""
+    from rocketride.core import transport_websocket as tw
+
+    connected = asyncio.Event()
+    heard = []
+
+    async def on_connected(_info):
+        connected.set()
+
+    async def on_disconnected(reason, has_error):
+        heard.append((reason, has_error))
+
+    class _StalledServerSocket:
+        """A Starlette-like socket of a peer that stopped reading: nothing arrives and close() never returns."""
+
+        client = type('Client', (), {'host': '127.0.0.1', 'port': 1234})()
+
+        async def accept(self):
+            pass
+
+        async def receive(self):
+            await asyncio.Event().wait()
+
+        async def send_text(self, _message):
+            await asyncio.Event().wait()
+
+        async def close(self, code=1000, reason=None):
+            await asyncio.Event().wait()
+
+    monkeypatch.setattr(tw, 'fastapi', True)
+    monkeypatch.setattr(tw, 'WebSocket', _StalledServerSocket)
+    monkeypatch.setattr(tw, 'CONST_WS_CLOSE_TIMEOUT', 0.05)
+    socket = _StalledServerSocket()
+    assert not hasattr(socket, 'transport')
+    transport = TransportWebSocket('ws://localhost:1')
+    transport.bind(on_connected=on_connected, on_disconnected=on_disconnected)
+    accept_task = asyncio.create_task(transport.accept(socket))
+    await asyncio.wait_for(connected.wait(), 1.5)
+
+    transport.abort()
+
+    await asyncio.wait_for(accept_task, 1.5)
+    assert len(heard) == 1

@@ -795,9 +795,10 @@ async def test_wedged_transport_is_disconnected_on_send_timeout(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_non_wildcard_slow_subscriber_receives_queued_end_after_forget_control(catalog, engines, monkeypatch):
-    """R14-C07-04-b1: a project-scoped subscriber still receives queued lifecycle end after remove_task strips its key."""
-    from ai.modules.task.commands.cmd_monitor import owner_key
+@pytest.mark.parametrize('by', ['project', 'token'])
+async def test_non_wildcard_slow_subscriber_receives_queued_end_after_forget_control(catalog, engines, monkeypatch, by):
+    """R14-C07-04-b1: a subscriber by project key or by token still receives queued lifecycle end after remove_task strips its key."""
+    from ai.modules.task.commands.cmd_monitor import control_key, owner_key
 
     monkeypatch.setattr(task_server_module, 'CONST_EVENT_SEND_TIMEOUT', 2.0)
     monkeypatch.setattr(task_server_module, 'CONST_EVENT_INLINE_WAIT', 0.005)
@@ -806,9 +807,10 @@ async def test_non_wildcard_slow_subscriber_receives_queued_end_after_forget_con
     project_key = owner_key(
         control.run_kind, control.owner_id, control.project_id, control.source, control.pinned_version
     )
+    sub_key = project_key if by == 'project' else control_key(control)
     slow = _task_listener(ts)
     slow._session_epoch = 1
-    slow._monitors = {project_key: EVENT_TYPE.FLOW | EVENT_TYPE.TASK}
+    slow._monitors = {sub_key: EVENT_TYPE.FLOW | EVENT_TYPE.TASK}
 
     gate, entered = asyncio.Event(), asyncio.Event()
     received = []
@@ -823,15 +825,34 @@ async def test_non_wildcard_slow_subscriber_receives_queued_end_after_forget_con
 
     await ts.broadcast_task_event(EVENT_TYPE.FLOW, control.key, {'event': 'apaevt_flow', 'body': {'n': 1}})
     await asyncio.wait_for(entered.wait(), 2)
-    # remove_task announces end (queued behind flow) and immediately calls _forget_control (stripping project_key)
+    # remove_task announces end (queued behind flow) and immediately calls _forget_control (stripping sub_key)
     await ts.remove_task(control.key, reason='user')
-    assert project_key not in slow._monitors
+    assert sub_key not in slow._monitors
     assert control.key not in ts._task_control
 
     gate.set()
     await asyncio.wait_for(ts._delivery_queues()[1].task, 2)
     assert [name for name, _ in received] == ['apaevt_flow', 'apaevt_task']
     assert received[1][1]['action'] == 'end'
+
+
+@pytest.mark.asyncio
+async def test_forgotten_sub_delivery_refused_while_the_run_is_still_registered(catalog, engines):
+    """A forgotten-subscription delivery is allowed only once the run left the registry, not while it still answers to its key."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    listener = _task_listener(ts)
+    listener._session_epoch = 1
+    listener._monitors = {'*': EVENT_TYPE.DASHBOARD}
+    event = {'event': 'apaevt_task', 'body': {'action': 'running'}}
+
+    await listener._deliver_task_event(EVENT_TYPE.TASK, control.key, event, control=control, allow_forgotten_sub=True)
+    listener.send_event.assert_not_awaited()
+
+    ts._forget_control(control)
+    assert ts._task_control.get(control.key) is not control
+    await listener._deliver_task_event(EVENT_TYPE.TASK, control.key, event, control=control, allow_forgotten_sub=True)
+    listener.send_event.assert_awaited_once()
 
 
 @pytest.mark.asyncio

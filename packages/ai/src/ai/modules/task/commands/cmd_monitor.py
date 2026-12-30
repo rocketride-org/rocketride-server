@@ -628,14 +628,13 @@ class MonitorCommands(DAPConn):
             control.run_kind, control.owner_id, control.project_id, control.source, control.pinned_version
         )
         pipe_id = (event or {}).get('body', {}).get('pipeId')
-        if pipe_id is not None:
-            pipe_key = f'{project_key}.{pipe_id}'
-            pipe_pref = self._monitors.get(pipe_key)
-            if pipe_pref is not None and bool(pipe_pref & event_type):
-                captured[pipe_key] = revs.get(pipe_key, 0)
-        proj_pref = self._monitors.get(project_key)
-        if proj_pref is not None and bool(proj_pref & event_type):
-            captured[project_key] = revs.get(project_key, 0)
+        # _forget_control strips the project key and the control's own key (a subscription by token)
+        for own_key in (project_key, control_key(control)):
+            names = (own_key,) if pipe_id is None else (f'{own_key}.{pipe_id}', own_key)
+            for name in names:
+                pref = self._monitors.get(name)
+                if pref is not None and bool(pref & event_type):
+                    captured[name] = revs.get(name, 0)
         return captured
 
     def _matches_control_monitor(
@@ -854,9 +853,9 @@ class MonitorCommands(DAPConn):
 
         # The run's own key, its owner's project wildcard, for a pinned run
         # the all-sources key of its version, and the control's own key
-        for key in keys:
-            if key in self._monitors:
-                merged_preference |= self._monitors[key]
+        for monitor_key in keys:
+            if monitor_key in self._monitors:
+                merged_preference |= self._monitors[monitor_key]
 
         # Global wildcard check (all tasks)
         if '*' in self._monitors:

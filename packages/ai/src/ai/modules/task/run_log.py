@@ -5038,67 +5038,6 @@ class RunLogReader:
             return int(segments[idx + 1].get('seq') or 0) - 1
         return 2**62
 
-    async def _read_segment_lines(self, seg_id: int, *, uploaded: bool = True) -> List[str]:
-        """
-        Read the JSONL lines of one segment — spool first, store fallback.
-
-        The spool copy is preferred when present (faster, and the only copy
-        while 'spooled'); access is lease-guarded so the uploader's deferred
-        delete can never pull the file mid-read — and the lease is held ONLY
-        for the duration of the file read (deterministic release; a lazy
-        generator would leave releases to garbage-collection timing when a
-        page limit stops iteration mid-segment). Any local failure falls
-        back to the store — the bytes are identical by construction.
-
-        Args:
-            seg_id: Segment number within this stream.
-            uploaded: Whether the catalog marks this segment as durably uploaded.
-                Missing un-uploaded (crashed-process spool) segments return ``[]``;
-                missing uploaded segments and all non-not-found I/O errors warn and raise.
-
-        Returns:
-            The segment's non-empty lines (a segment is bounded at 16 MB,
-            so whole-segment reads are the page ceiling by design).
-        """
-        spool_err: Optional[OSError] = None
-        local_path = self._spool_path(seg_id)
-
-        def _read_spool_lines() -> Optional[List[str]]:
-            if not os.path.exists(local_path):
-                return None
-            nonlocal spool_err
-            LEASES.acquire(local_path)
-            try:
-                with open(local_path, encoding='utf-8') as f:
-                    return [line for line in f if line.strip()]
-            except FileNotFoundError:
-                return None  # raced with delete after upload; fall through to store
-            except OSError as exc:
-                spool_err = exc  # fall through to the store copy if uploaded
-                return None
-            finally:
-                LEASES.release(local_path)
-
-        spooled = await asyncio.to_thread(_read_spool_lines)
-        if spooled is not None:
-            return spooled
-
-        try:
-            raw = await self._store.read(self._segment_path(seg_id))
-        except StorageNotFoundError as exc:
-            if spool_err is not None:
-                warning(f'Run-log segment {seg_id} of {self._stream} could not be read from spool: {spool_err}')
-                raise spool_err from None
-            if not uploaded:
-                return []
-            warning(f'Run-log segment {seg_id} of {self._stream} could not be read: {exc}')
-            raise
-        except Exception as exc:
-            warning(f'Run-log segment {seg_id} of {self._stream} could not be read: {exc}')
-            raise
-        text = raw.decode('utf-8') if isinstance(raw, (bytes, bytearray)) else str(raw)
-        return [line for line in text.split('\n') if line.strip()]
-
     # -------------------------------------------------------------------------
     # RAW SEGMENT FETCH (DVR v2 bulk path)
     # -------------------------------------------------------------------------
@@ -5184,7 +5123,7 @@ class RunLogReader:
     async def _segment_bytes(self, seg_id: int) -> bytes:
         """
         Read one segment's raw bytes — spool first (lease-guarded, read in a worker thread),
-        store fallback. Mirrors _read_segment_lines but WITHOUT any line handling.
+        store fallback, with no line handling.
 
         Raises:
             FileNotFoundError: When it is not in the spool, and the store has none that the log lists.
