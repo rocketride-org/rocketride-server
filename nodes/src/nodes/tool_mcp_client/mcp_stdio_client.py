@@ -41,8 +41,10 @@ import queue
 import subprocess
 import threading
 import time
+from concurrent.futures import Future
+from concurrent.futures import TimeoutError as FutureTimeout
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from ai.common.child_environment import child_environment
 from hosting import is_shared_host
@@ -134,6 +136,8 @@ class McpStdioClient:
         # Fed by the stdout reader: its lines, None at EOF
         self._stdout_lines: 'queue.Queue[Optional[str]]' = queue.Queue(maxsize=_MAX_QUEUED_LINES)
         self._stdout_error: Optional[Exception] = None
+        # Fed to the stdin writer: (line, its outcome), None to close stdin
+        self._stdin_lines: 'queue.Queue[Optional[Tuple[str, Future]]]' = queue.Queue()
 
     def start(self) -> None:
         if self._proc is not None:
@@ -172,6 +176,8 @@ class McpStdioClient:
         )
         # stdout is read by a thread: a blocking read could not honor the call's timeout
         self._process.thread(self._read_stdout, self._proc.stdout, name='McpStdioStdout', daemon=True)
+        # stdin too: a server that stops reading fills the pipe, and a blocking write could not honor it either
+        self._process.thread(self._write_stdin, self._proc.stdin, name='McpStdioStdin', daemon=True)
 
         # MCP lifecycle: initialize then notifications/initialized
         init_result = self._request(
@@ -193,13 +199,9 @@ class McpStdioClient:
         if proc is None:
             return
 
-        # Only stdin is closed here: stdout is closed by its reader at EOF, since
-        # closing it here waits for a read that a descendant of the server can hold open forever
-        if proc.stdin:
-            try:
-                proc.stdin.close()
-            except Exception:
-                pass
+        # Neither pipe is closed here: the writer closes stdin after its queued lines and stdout's reader at EOF,
+        # since either close waits for a write or read that a stalled server or a descendant can hold forever
+        self._stdin_lines.put(None)
 
         # Give server a moment to exit gracefully
         try:
@@ -269,21 +271,42 @@ class McpStdioClient:
             msg: Dict[str, Any] = {'jsonrpc': '2.0', 'id': req_id, 'method': method}
             if params is not None:
                 msg['params'] = params
-            self._send(msg)
-            return self._recv_response(req_id=req_id)
+            # One deadline for the write and the answer: the call's timeout bounds both
+            deadline = time.monotonic() + self._timeout_s
+            self._send(msg, deadline=deadline)
+            return self._recv_response(req_id=req_id, deadline=deadline)
 
-    def _send(self, msg: Dict[str, Any]) -> None:
+    def _send(self, msg: Dict[str, Any], *, deadline: Optional[float] = None) -> None:
         proc = self._proc
         if proc is None or proc.stdin is None:
             raise RuntimeError('MCP stdio client not started')
-        line = json.dumps(msg, ensure_ascii=False)
+        if deadline is None:
+            deadline = time.monotonic() + self._timeout_s
+        written: Future = Future()
+        self._stdin_lines.put((json.dumps(msg, ensure_ascii=False) + '\n', written))
         try:
-            proc.stdin.write(line + '\n')
-            proc.stdin.flush()
+            written.result(timeout=max(deadline - time.monotonic(), 0))
+        except FutureTimeout:
+            raise TimeoutError(f'MCP request {msg.get("id")} timed out: the server did not read it') from None
         except OSError:
             # The server closed its stdin, as a server that stopped at start does (a missing variable, before the
             # initialize request is written): the same error as an exit while waiting
             raise RuntimeError(_exit_message(msg.get('id'), self._exit_code(proc), sending=True)) from None
+
+    def _write_stdin(self, stdin: Any) -> None:  # noqa: ANN401
+        """Write the queued lines in order until stop() queues None; each line's outcome goes to its future."""
+        try:
+            while (item := self._stdin_lines.get()) is not None:
+                line, written = item
+                try:
+                    stdin.write(line)
+                    stdin.flush()
+                except Exception as e:
+                    written.set_exception(e)
+                else:
+                    written.set_result(None)
+        finally:
+            _close_quietly(stdin)
 
     @staticmethod
     def _exit_code(proc: Any) -> Optional[int]:  # noqa: ANN401
@@ -315,12 +338,13 @@ class McpStdioClient:
             self._queue_line(None)
             _close_quietly(stdout)
 
-    def _recv_response(self, *, req_id: int) -> Any:  # noqa: ANN401
+    def _recv_response(self, *, req_id: int, deadline: Optional[float] = None) -> Any:  # noqa: ANN401
         proc = self._proc
         if proc is None:
             raise RuntimeError('MCP stdio client not started')
 
-        deadline = time.monotonic() + self._timeout_s
+        if deadline is None:
+            deadline = time.monotonic() + self._timeout_s
 
         while True:
             # Checked before every read: a server that keeps writing other lines still runs out of time

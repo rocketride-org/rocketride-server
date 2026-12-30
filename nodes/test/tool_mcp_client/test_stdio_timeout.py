@@ -55,12 +55,13 @@ def _run_with_watchdog(client, fn, limit_s):
             out['error'] = e
 
     began = time.monotonic()
+    started = client._proc
     worker = threading.Thread(target=target, daemon=True)
     worker.start()
     worker.join(limit_s)
     elapsed = time.monotonic() - began
     if worker.is_alive():
-        client._proc.kill()
+        (client._proc or started).kill()
         worker.join(5)
         return 'hung', elapsed
     return out, elapsed
@@ -192,6 +193,38 @@ def test_output_that_is_not_utf8_is_reported_as_unreadable_not_as_an_exit():
         assert isinstance(error.__cause__, UnicodeDecodeError)
     finally:
         client.stop()
+
+
+_DEAF_SERVER = """
+import json, sys, time
+msg = json.loads(sys.stdin.readline())
+print(json.dumps({'jsonrpc': '2.0', 'id': msg['id'], 'result': {'protocolVersion': '2024-11-05'}}), flush=True)
+# Busy for good: it never reads its stdin again, so a large message fills the pipe
+time.sleep(3600)
+"""
+
+
+def _writers():
+    return [t for t in threading.enumerate() if t.name == 'McpStdioStdin']
+
+
+def test_a_server_that_stops_reading_its_stdin_times_out_the_call_and_the_stop():
+    client = McpStdioClient(command=sys.executable, args=['-c', _DEAF_SERVER], timeout_s=1.0, process=_PROCESS)
+    before = set(_writers())
+    client.start()
+    # Far past any pipe buffer (64 KB on Linux and macOS, a few KB on Windows)
+    big = {'text': 'x' * 4_000_000}
+    outcome, _ = _run_with_watchdog(client, lambda: client.call_tool(name='echo', arguments=big), limit_s=20.0)
+    assert outcome != 'hung', 'the call blocked writing to a server that does not read'
+    assert isinstance(outcome.get('error'), TimeoutError)
+
+    outcome, _ = _run_with_watchdog(client, client.stop, limit_s=20.0)
+    assert outcome != 'hung', 'stop() blocked behind the write'
+    # The killed server breaks the pipe: the writer's write fails and the writer ends
+    deadline = time.monotonic() + 20.0
+    while set(_writers()) - before and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert not set(_writers()) - before
 
 
 class _NeverQuiet(queue.Queue):

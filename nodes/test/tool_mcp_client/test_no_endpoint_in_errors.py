@@ -35,6 +35,7 @@ from __future__ import annotations
 import contextlib
 import importlib
 import io
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -216,6 +217,9 @@ def _stopped_client(*, code=1, stdin=None):
     client._proc = SimpleNamespace(stdin=stdin, stdout=io.StringIO(''), poll=lambda: code)
     # What the stdout reader does: stdout's end queued
     client._read_stdout(client._proc.stdout)
+    # The stdin writer, on a thread of its own as start() runs it
+    if stdin is not None:
+        threading.Thread(target=client._write_stdin, args=(stdin,), daemon=True).start()
     return client
 
 
