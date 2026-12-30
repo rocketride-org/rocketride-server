@@ -263,6 +263,40 @@ def test_a_run_that_returns_after_the_cancel_writes_no_answer():
     assert isinstance(raised, agent_module.AgentCancelled)
 
 
+@pytest.mark.parametrize('emit_answers_lane', [True, False])
+def test_a_cancel_while_the_answer_is_built_gives_no_answer(emit_answers_lane: bool):
+    """
+    The run returned on a live request, and the person stops it while the answer is built.
+
+    Building the answer is work of its own (a link for each file, the model asked again). Nothing is
+    written to the lane, and an agent called as a tool hands its caller no answer either.
+    """
+    request = _Request()
+    instance = _Instance(request, _Host(_Model(), _Tools(request, {})))
+
+    class _Driver(AgentBase):
+        FRAMEWORK = 'stub'
+
+        def _run(self, *, context: AgentContext, question: Any) -> Tuple[str, Any]:
+            return 'Here it is.', {'stop_reason': 'done'}
+
+        def _answer_of(self, *args: Any, **kwargs: Any) -> Any:
+            built = super()._answer_of(*args, **kwargs)
+            request.cancelled = True
+            return built
+
+    raised: Optional[BaseException] = None
+    returned: Any = None
+    try:
+        returned = _Driver.__new__(_Driver).run_agent(instance, _question(), emit_answers_lane=emit_answers_lane)
+    except Exception as exc:
+        raised = exc
+
+    assert returned is None
+    assert request.written == []
+    assert isinstance(raised, agent_module.AgentCancelled)
+
+
 def test_a_sub_agents_cancel_ends_its_parents_run_too():
     """An agent called as a tool raises the cancel, and its parent, on the same request, ends on it."""
     request = _Request()

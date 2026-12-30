@@ -377,6 +377,11 @@ class AgentBase(ABC):
                 # The Answer, built once for every agent type from the model's final reply
                 answer, content = self._answer_of(context, question, content, raw, expect_json=expect_json)
 
+                # Building the answer takes time too (a link for each file, the model asked again): a
+                # request stopped meanwhile has no answer either, for a sub-agent's caller as for the lane
+                if _cancelled(iInstance):
+                    raise AgentCancelled(_CANCELLED)
+
                 ended_at = now_iso()
 
                 answer_payload: Dict[str, Any] = {
