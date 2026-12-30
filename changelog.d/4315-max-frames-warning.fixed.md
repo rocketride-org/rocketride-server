@@ -1,0 +1,1 @@
+- **embedding_video**: when `max_frames` stops frame extraction before the end of the video, the node now logs a warning with the time it stopped at, and the field description says the default of 50 frames covers about 4 minutes. The default cut long videos with only a debug line (#4315)

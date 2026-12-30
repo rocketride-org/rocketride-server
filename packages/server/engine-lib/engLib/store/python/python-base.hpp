@@ -192,6 +192,24 @@ _const int CONST_IGLOBAL_SWEEP_SECONDS = 60;
 
 //-------------------------------------------------------------------------
 /// @details
+///		The sweep period in force, which a TEST may shorten, as it may
+///		lower g_maxCallerSlots below: a case about the sweep thread cannot
+///		wait a minute for it. Atomic: a test writes it while the thread
+///		runs. Production never writes it
+//-------------------------------------------------------------------------
+extern std::atomic<std::chrono::milliseconds> g_sweepPeriod;
+
+//-------------------------------------------------------------------------
+/// @details
+///		How long the engine's exit waits in stopSweep for a sweep that is
+///		inside a node's endGlobal. Short of the 5 s the server gives a task
+///		it stops (CONST_CANCEL_WAIT_TIMEOUT_SECONDS). A node that takes
+///		longer meets the rest of the exit, which may wait for it again
+//-------------------------------------------------------------------------
+_const int CONST_IGLOBAL_STOP_SECONDS = 2;
+
+//-------------------------------------------------------------------------
+/// @details
 ///		How many live caller slots one control SHOULD hold on one node. An
 ///		IGlobal belongs to ONE CALLER, so a control with many users holds
 ///		callers x nodes IGlobals, each able to hold connections, clients
@@ -542,6 +560,26 @@ public:
 
     //-----------------------------------------------------------------
     /// @details
+    ///		Stop the sweep thread before Python shuts down: the thread
+    ///		would otherwise call into an interpreter that is being taken
+    ///		apart. Asks it to stop, waits for a sweep that is running now
+    ///		and joins the thread. The globals stay registered. After a stop
+    ///		that returned true the next global built starts a new thread,
+    ///		which sleeps a whole period before its first sweep. Must be
+    ///		called WITHOUT the GIL: the node's endGlobal it waits for needs
+    ///		it
+    ///	@param[in]	wait
+    ///		The longest to wait. The engine's exit gives
+    ///		CONST_IGLOBAL_STOP_SECONDS; a test may give any
+    ///	@returns
+    ///		true when no sweep thread is left; false when `wait` passed
+    ///		first: the thread is asked to stop but still runs, and is
+    ///		joined later, by the last global or the static destructor
+    //-----------------------------------------------------------------
+    static bool stopSweep(std::chrono::milliseconds wait) noexcept;
+
+    //-----------------------------------------------------------------
+    /// @details
     ///		Release a CONTROL's IGlobals on every node: EVERY caller's
     ///		slot of that control, in one step. A slot no binding holds
     ///		is ended (endGlobal) and erased now; a held slot is marked
@@ -694,13 +732,24 @@ private:
     /// @details
     ///		Every live node global, for the engine-wide sweep, and the
     ///		one sweep thread: started with the first global, stopped
-    ///		with the last. The sweep never calls into Python with the
-    ///		registry lock held (a node's endGlobal may construct or
-    ///		destroy a global of its own); it pins the globals instead
+    ///		with the last, or before Python shuts down (stopSweep). The
+    ///		sweep never calls into Python with the registry lock held (a
+    ///		node's endGlobal may construct or destroy a global of its
+    ///		own); it pins the globals instead
     //-------------------------------------------------------------
     static std::mutex s_registryLock;
     static std::condition_variable s_registryIdle;
     static std::set<IPythonGlobalBase *> s_registry;
+
+    //-------------------------------------------------------------
+    /// @details
+    ///		How many sweep threads are inside sweepProcess, guarded by
+    ///		s_registryLock; s_sweepEnded says one left. A count, not a
+    ///		flag: a thread the last global retired may still be leaving
+    ///		when the next global has started another
+    //-------------------------------------------------------------
+    static int s_sweepsInside;
+    static std::condition_variable s_sweepEnded;
     static Opt<async::Thread> s_sweeper;
 
     //-------------------------------------------------------------
