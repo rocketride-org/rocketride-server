@@ -43,6 +43,12 @@ from ai.common.agent import AgentBase, AgentContext
 from ai.common.utils import safe_str
 
 
+# Context window, in tokens, told to CrewAI when the model node cannot say. CrewAI's
+# own fallback is 4,096, which one tool result can fill, and recent versions then
+# replace the conversation with a summary.
+_FALLBACK_CONTEXT_TOKENS = 128_000
+
+
 # ────────────────────────────────────────────────────────────────────────────────
 # CREWAI ASYNC COMPATIBILITY PATCHES (applied once: delegation at import time,
 # planning when crewai_runner.get_shared_runner() first makes the shared runner)
@@ -213,9 +219,9 @@ class CrewBase(AgentBase):
 
         Used by all three CrewAI drivers to weave their `instructions` config
         field into the CrewAI Agent's backstory.  Without this, instructions
-        loaded by `AgentBase.__init__` (and copied onto the Question by
-        `AgentBase.run_agent` via `addInstruction`) never reach CrewAI — Crew
-        only ever sees what's in `Agent(backstory=...)` and `Task(description=...)`.
+        loaded by `AgentBase.__init__` never reach CrewAI, which only sees
+        `Agent(backstory=...)` and `Task(description=...)`.  They are on the
+        Question as well only while `INSTRUCTIONS_ON_QUESTION` is set.
 
         Empty/whitespace-only entries are dropped.  If no instructions remain
         after cleaning, the backstory is returned unchanged.
@@ -241,14 +247,31 @@ class CrewBase(AgentBase):
         channels carried by `context`.
         """
         from crewai import BaseLLM
+        from crewai.llm import CONTEXT_WINDOW_USAGE_RATIO
 
         outer_self = self
         outer_context = context
         outer_role = role
 
+        # Recent CrewAI versions count the conversation before every model call and,
+        # when it is larger than the model's window, ask the model for a summary and
+        # throw the conversation away (Agent.respect_context_window, on by default). A
+        # custom BaseLLM that states no window gets CrewAI's fixed 4,096 tokens, so a
+        # large tool result led to a summary that lost the question, the exact values
+        # and the tool results. State the real window, read once here
+        # from the model node this context talks to (a sub-agent's own node for a
+        # sub-agent), less the share CrewAI keeps free with its own models.
+        window = self.model_context_length(context) or _FALLBACK_CONTEXT_TOKENS
+        usable_tokens = int(window * CONTEXT_WINDOW_USAGE_RATIO)
+
         class HostInvokeLLM(BaseLLM):
             def __init__(self):
                 super().__init__(model='RocketRide-host-llm', temperature=None)
+
+            def get_context_window_size(self) -> int:
+                # Overridden, not passed as BaseLLM's `context_window_size`: CrewAI 1.14
+                # has no such field, and every check it makes goes through this method.
+                return usable_tokens
 
             def call(
                 self,
