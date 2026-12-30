@@ -466,7 +466,7 @@ def meant_as_items(text: Any) -> Any:
     (``is_items_value``):
 
     - as the whole reply, in a markdown fence or not;
-    - inside other words (in a ```json block, or where an array of objects starts), only when the
+    - inside other words (in a ```json block or not: where an array of objects starts), only when the
       list hands over a file. A list is how a file reaches the person, so the words around one do not
       make it text; an explanation that shows a list of text items as a code sample stays the
       explanation it is.
@@ -499,29 +499,70 @@ def meant_as_items(text: Any) -> Any:
             continue
         return value if is_items_value(value) else None
 
-    # A list inside other words: in a ```json block, or where an array of objects starts
-    block = _JSON_FENCE.search(body)
-    arrays = [found.start() for found, _ in zip(_ARRAY_START.finditer(body), range(_STARTS_TRIED))]
-    faults: Dict[int, ValueError] = {}
-    for at in ([block.end()] if block else []) + arrays:
-        tail = body[at:].lstrip()
-        for spelling in _spellings(tail):
+    # A list inside other words, in a ```json block or not: wherever an array of objects starts. The
+    # arrays are taken in the reply's order, each whole: one that does not parse is judged as it
+    # stands, and nothing inside it is read as an answer of its own
+    read_to, tried = 0, 0
+    for at in (found.start() for found in _ARRAY_START.finditer(body)):
+        if at < read_to:
+            continue
+        if tried == _STARTS_TRIED:
+            break
+        tried += 1
+        read_to = _array_end(body, at)
+        fault: Optional[ValueError] = None
+        for spelling in _spellings(body[at:]):
             try:
                 value, _end = json.JSONDecoder().raw_decode(spelling)
             except ValueError as exc:
-                faults.setdefault(at, exc)
+                fault = fault or exc
                 continue
-            faults.pop(at, None)
             if isinstance(value, list) and is_items_value(value) and _names_file(value):
                 return value
+            fault = None
             break
-
-    # A list that does not parse: the reply itself, or one inside other words that hands over a file
-    if arrays and arrays[0] in faults:
-        written_as = _ITEM_TYPE if arrays[0] == 0 else _FILE_TYPE
-        if written_as.search(body, arrays[0]):
-            raise Refused(f'the list of items in it is not valid JSON ({faults[arrays[0]]})')
+        # An array that does not parse: the reply itself when it is written as a list of items, or
+        # one inside other words that hands over a file
+        written_as = _ITEM_TYPE if at == 0 else _FILE_TYPE
+        if fault is not None and written_as.search(body, at, read_to):
+            raise Refused(f'the list of items in it is not valid JSON ({fault})')
     return None
+
+
+def _array_end(text: str, at: int) -> int:
+    """
+    Where the array that opens at ``at`` ends in a text, by its brackets alone; the text's end when it never closes.
+
+    Counted without parsing, so it holds for an array that is not valid JSON too: brackets and braces
+    outside strings, a string ending at its closing quote. What lies before this place is the array's
+    own, its nested arrays included.
+
+    Args:
+        text: The text.
+        at: The place of the array's opening bracket.
+
+    Returns:
+        The place after the array's closing bracket.
+    """
+    depth, quoted, escaped = 0, False, False
+    for place in range(at, len(text)):
+        char = text[place]
+        if quoted:
+            if escaped:
+                escaped = False
+            elif char == '\\':
+                escaped = True
+            elif char == '"':
+                quoted = False
+        elif char == '"':
+            quoted = True
+        elif char in '[{':
+            depth += 1
+        elif char in ']}':
+            depth -= 1
+            if depth <= 0:
+                return place + 1
+    return len(text)
 
 
 def items_of(value: Any, registry: Optional[MediaRegistry]) -> List[Dict[str, Any]]:

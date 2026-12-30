@@ -621,6 +621,8 @@ PROSE = [
     'Send the reply like this:\n```json\n[{"type": "text", "text": "hi"}]\n```\nThe client shows each item.',
     'A reply is a list such as [{"type": "text", "text": "hi"}], one entry per item.',
     'Build it in code: [{"type": "text", "text": greeting}] and send it.',
+    # A sample that does not parse, before a list that does not hand over a file: still the explanation
+    'In code: [{"name": user}] and then [{"type": "text", "text": "hi"}] for the reply.',
     # An ordinary answer that shows some JSON
     'Here is the config you asked for:\n```json\n{"retries": 3}\n```\nSet it in settings.',
     'The rows:\n```json\n[{"name": "a"}, {"name": "b"}]\n```',
@@ -653,6 +655,9 @@ def test_prose_is_one_text_item_as_written_and_costs_no_model_call(reply):
         # Indented inside its fence, the type not the first key, and with CrewAI's doubled braces
         'Sure.\n```json\n   [{"text": "Hi.", "type": "text"}, {"path": ".tmp/a.png", "type": "image"}]\n```',
         'Final Answer: [{{"type": "text", "text": "Hi."}}, {{"type": "image", "path": ".tmp/a.png"}}]',
+        # Something that is not JSON, in brackets, before the list: the list is still found
+        'Steps [{draw: tiger}] are done.\n[{"type": "text", "text": "Hi."}, {"type": "image", "path": ".tmp/a.png"}]',
+        'Data: [{"company": "Acme"}]\nFinal: [{"type": "text", "text": "Hi."}, {"type": "image", "path": ".tmp/a.png"}]',
     ],
 )
 def test_a_list_inside_other_words_is_still_the_list(reply):
@@ -682,6 +687,11 @@ BROKEN = [
     ('[{"text": "Here it is.", "type": "text"} {"path": ".tmp/a.png", "type": "image"}]', 'is not valid JSON'),
     # ... and inside other words, when the list hands over a file
     ('Final Answer: [{"type": "text", "text": "Hi."} {"type": "image", "path": ".tmp/a.png"}]', 'is not valid JSON'),
+    # A list that never closes is refused whole: a list of files nested in it is not an answer of its own
+    ('[{"type": "json", "value": [{"type": "image", "path": ".tmp/a.png"}]}', 'is not valid JSON'),
+    ('Final: [{"type": "json", "value": [{"type": "image", "path": ".tmp/a.png"}]}', 'is not valid JSON'),
+    # ... and data that parses, earlier in the reply, does not hide a broken list of files after it
+    ('Data: [{"company": "Acme"}]\nFinal: [{"type": "image", "path": ".tmp/a.png"}', 'is not valid JSON'),
     ('{"type": "text", "text": "Hi."}', 'it is one item, not a list'),
     ('[]', 'the list is empty'),
     ('[{"type": "text", "text": "Hi."}, {"text": "no type"}]', 'entry 1 has no type'),
