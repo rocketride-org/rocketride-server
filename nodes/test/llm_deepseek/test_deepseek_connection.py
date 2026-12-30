@@ -161,3 +161,16 @@ def test_a_turn_sends_the_reasoning_back_and_its_output_limit():
     assert sent['max_tokens'] == 9000 and 'max_completion_tokens' not in sent
     assert sent['temperature'] == 0, 'without tools (an image question) it is sent at 0, as a text call is'
     assert 'temperature' not in llm._get_request_payload('Hi', tools=[{'type': 'function'}])
+
+
+def test_reasoning_effort_none_turns_thinking_off_and_any_other_is_passed_through():
+    chat = node_chat.Chat.__new__(node_chat.Chat)
+    settings = {'model': 'deepseek-flash', 'modelTotalTokens': 128000, 'modelOutputTokens': 4096}
+
+    chat._control_call = chat.resolve_call({**settings, 'reasoning_effort': 'none'})
+    off = chat.call_kwargs()
+    assert off['extra_body'] == {'thinking': {'type': 'disabled'}} and 'reasoning_effort' not in off
+
+    chat._control_call = chat.resolve_call({**settings, 'reasoning_effort': 'high'})
+    passed = chat.call_kwargs()
+    assert passed['reasoning_effort'] == 'high' and 'extra_body' not in passed
