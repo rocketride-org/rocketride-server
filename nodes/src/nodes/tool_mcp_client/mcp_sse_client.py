@@ -301,12 +301,12 @@ class McpSseClient:
     def _recv_response(self, *, req_id: int, stream: _SseStream | None) -> Any:  # noqa: ANN401
         deadline = time.time() + self._timeout_s
 
-        # First, see if we already buffered it.
-        if req_id in self._pending:
-            msg = self._pending.pop(req_id)
-            return self._unwrap_result(req_id=req_id, msg=msg)
-
         while True:
+            # Parallel calls share the queue: another one may have stashed this answer, also while this one waits
+            msg = self._pending.pop(req_id, None)
+            if msg is not None:
+                return self._unwrap_result(req_id=req_id, msg=msg)
+
             if time.time() > deadline:
                 raise TimeoutError(f'MCP request {req_id} timed out waiting for response')
 

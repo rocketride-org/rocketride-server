@@ -260,3 +260,34 @@ def test_a_stream_the_client_gave_up_hands_on_no_endpoint():
     stream.closed.set()
     client._reader_loop(stream)
     assert client._endpoint_url is None
+
+
+def test_a_response_another_call_read_off_the_stream_reaches_its_caller():
+    client = McpSseClient(process=_Process(), sse_endpoint='http://127.0.0.1:1/sse', http_client=None, timeout_s=2.0)
+    stream = _SseStream()
+    results = {}
+
+    class _CallTwoReadsEverything(queue.Queue):
+        """Parallel calls share one queue: here call 2 happens to take both answers off it."""
+
+        def get(self, block=True, timeout=None):
+            if threading.current_thread() is one:
+                time.sleep(timeout or 0)
+                raise queue.Empty
+            return super().get(block, timeout)
+
+    def wait_for_one():
+        try:
+            results[1] = client._recv_response(req_id=1, stream=stream)
+        except Exception as e:
+            results[1] = e
+
+    client._incoming = _CallTwoReadsEverything()
+    one = threading.Thread(target=wait_for_one)
+    one.start()
+    time.sleep(0.3)  # call 1 is waiting past its first look at the stashed answers
+    client._incoming.put({'jsonrpc': '2.0', 'id': 1, 'result': {'for': 1}})
+    client._incoming.put({'jsonrpc': '2.0', 'id': 2, 'result': {'for': 2}})
+    assert client._recv_response(req_id=2, stream=stream) == {'for': 2}
+    one.join(5.0)
+    assert results[1] == {'for': 1}
