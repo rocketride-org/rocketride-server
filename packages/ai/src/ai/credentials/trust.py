@@ -304,6 +304,21 @@ def system_roots(context: ssl.SSLContext) -> None:
                 context.load_verify_locations(cadata=bytes(certificates))
 
 
+def system_roots_pem() -> str:
+    """
+    The system's trusted roots as PEM text, for a client that takes a file (libpq): never the environment's either.
+
+    Returns:
+        The text; ``''`` when the system installs none.
+    """
+    from ai.common.utils import outbound
+
+    if sys.platform == 'win32':
+        return outbound._system_roots_pem()
+    paths = ssl.get_default_verify_paths()
+    return outbound._store_roots_pem(paths.openssl_cafile, paths.openssl_capath)
+
+
 @functools.lru_cache(maxsize=1)
 def default_verify_flags() -> ssl.VerifyFlags:
     """

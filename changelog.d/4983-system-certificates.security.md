@@ -1,0 +1,1 @@
+- **nodes (Postgres, ClickHouse, Atlas)**: on Linux and macOS a connection that uses the system's certificates now takes `SSL_CERT_FILE` and `SSL_CERT_DIR` as OpenSSL does. A path that is missing or empty no longer brings the default certificates back, and `SSL_CERT_DIR` may list several folders.

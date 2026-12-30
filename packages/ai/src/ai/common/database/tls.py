@@ -44,8 +44,8 @@ def _no_file() -> str:
 
     A file that is not there leaves libpq without a client certificate and
     without a revocation list, which is what a connection naming none asks
-    for; only a verifying mode with no root certificate fails, and it names
-    the file, which is the connection's to fix.
+    for; only a verifying mode with no root certificate fails (``verify-full``
+    has the system's), and it names the file, which is the connection's to fix.
 
     Returns:
         The path.
@@ -96,15 +96,6 @@ def _libpq_version() -> int:
     except ImportError:
         return 0
     return int(getattr(psycopg2, '__libpq_version__', 0) or 0)
-
-
-def _libpq_reads_system_roots() -> bool:
-    """
-    Whether the libpq psycopg2 links reads the system's trust roots for ``sslrootcert='system'``.
-
-    libpq 16 is the first that does; without psycopg2, or with an older libpq, the answer is no.
-    """
-    return _libpq_version() >= 160000
 
 
 def _libpq_takes_sslcertmode() -> bool:
@@ -164,6 +155,12 @@ def _root_certificates(fields: Mapping[str, Any], mode: str) -> str:
     ``verify-full`` only: libpq reads a root file under ``require`` as a
     request to check the certificate, so a server CA must not turn a
     ``require`` connection to a self-signed database into one that refuses it.
+    With no server CA either, ``verify-full`` gets the system's roots, and
+    ``verify-ca`` none: libpq then tells it to name one.
+
+    The system's roots go in a file, not as ``sslrootcert=system``: for that
+    word libpq asks the OpenSSL inside psycopg2, whose own store is a path on
+    the machine that built the wheel, so it refuses every server.
 
     Args:
         fields: The fetched credential's fields, by their short names.
@@ -181,6 +178,9 @@ def _root_certificates(fields: Mapping[str, Any], mode: str) -> str:
     operator = current()
     if mode in ('verify-ca', 'verify-full') and operator is not None and operator.ca_pem:
         return connection_roots_pem(base='certifi')
+    if mode == 'verify-full':
+        roots = connection_roots_pem(base='system')
+        return roots if roots.strip() else ''
     return ''
 
 
@@ -205,9 +205,9 @@ def libpq_connect_args(fields: Mapping[str, Any], write_pem: Callable[[str], str
     ``PGSSLKEY`` and, for the revocation list the form has no field for,
     ``PGSSLCRL``; where libpq takes ``sslcertmode`` (16 and later), a
     connection with no client certificate says so outright. ``options`` is
-    the connection's or empty, never ``PGOPTIONS``. A verifying mode with no
-    root certificate trusts the system's roots where libpq can read them (16
-    and later). ``sslpassword`` and ``targetSessionAttrs`` are what the
+    the connection's or empty, never ``PGOPTIONS``. ``verify-full`` with no
+    root certificate trusts the system's roots (:func:`_root_certificates`).
+    ``sslpassword`` and ``targetSessionAttrs`` are what the
     connection says and are left out where it says nothing, since libpq
     refuses an empty value for them.
 
@@ -243,11 +243,6 @@ def libpq_connect_args(fields: Mapping[str, Any], write_pem: Callable[[str], str
     if args['sslcert'] == NO_FILE and _libpq_takes_sslcertmode():
         # Said outright where libpq takes it: this connection sends no client certificate
         args['sslcertmode'] = 'disable'
-    if args['sslmode'] == 'verify-full' and args['sslrootcert'] == NO_FILE and _libpq_reads_system_roots():
-        # A publicly trusted server needs the system's roots, which libpq reads only when asked by name.
-        # Only for verify-full: libpq refuses the pair outright ('weak sslmode "verify-ca" may not be
-        # used with sslrootcert=system'), and verify-ca with no root certificate is told to name one.
-        args['sslrootcert'] = 'system'
     for name, arg in (
         ('sslpassword', 'sslpassword'),
         ('targetSessionAttrs', 'target_session_attrs'),

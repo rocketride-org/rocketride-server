@@ -15,15 +15,23 @@ libpq would otherwise take from a ``PG*`` variable, or from the engine user's
 own ``~/.postgresql`` files, is passed.
 """
 
+import importlib.util
 import os
 import stat
 import tempfile
+from pathlib import Path
 
 import pytest
 
 from ai.common.database import tls
 from ai.common.utils import outbound
 from ai.common.database.tls import libpq_connect_args, libpq_hosts, pem_file
+
+# The shared TLS helper module sits among the ai.common.utils tests: loaded by its path, as test_outbound.py does
+_TLS_HELPER = Path(__file__).parent.parent / 'utils' / 'tls_test_server.py'
+_spec = importlib.util.spec_from_file_location('database_tls_test_server', _TLS_HELPER)
+tls_test_server = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(tls_test_server)
 
 #: A certificate as a connection holds it: PEM text, not a path.
 A_PEM = '-----BEGIN CERTIFICATE-----\nMIIBmTCCAUOgAwIBAgIUP\n-----END CERTIFICATE-----\n'
@@ -217,32 +225,57 @@ def test_the_servers_outbound_ca_never_makes_a_mode_that_checks_nothing_check(mo
     assert files == [] and args['sslrootcert'] == tls.NO_FILE
 
 
-def test_a_verifying_mode_with_no_root_certificate_trusts_the_system_roots_where_libpq_can(monkeypatch):
-    """From libpq 16, 'system' reads the system's roots; an older libpq is left to its own default."""
-    monkeypatch.setattr(tls, '_libpq_reads_system_roots', lambda: True)
+def test_verify_full_with_no_root_certificate_is_given_the_systems_roots_as_a_file(monkeypatch):
+    """The file holds the machine's store and nothing else; no other mode is given it."""
+    monkeypatch.setattr(outbound, '_system_roots_pem', lambda: A_PEM)
+    args, files = _written({'sslmode': 'verify-full'})
+    try:
+        assert files == [args['sslrootcert']]
+        with open(files[0], encoding='utf-8') as written:
+            assert written.read() == A_PEM
+    finally:
+        _remove(files)
+
+    # A verify-ca connection with no root certificate is told by libpq to name one
+    for mode in ('verify-ca', 'require', 'prefer'):
+        args, files = _written({'sslmode': mode})
+        _remove(files)
+        assert files == [] and args['sslrootcert'] == tls.NO_FILE
+
+    # A machine whose store cannot be read: libpq refuses the connection, naming the file that is not there
+    monkeypatch.setattr(outbound, '_system_roots_pem', lambda: '')
     args, files = _written({'sslmode': 'verify-full'})
     _remove(files)
-    assert args['sslrootcert'] == 'system'
+    assert files == [] and args['sslrootcert'] == tls.NO_FILE
 
-    # libpq refuses the pair: 'weak sslmode "verify-ca" may not be used with sslrootcert=system'.
-    # A verify-ca connection with no root certificate is told by libpq to name one.
-    args, files = _written({'sslmode': 'verify-ca'})
-    _remove(files)
-    assert args['sslrootcert'] == tls.NO_FILE
 
-    args, files = _written({'sslmode': 'require'})
-    _remove(files)
-    assert args['sslrootcert'] == tls.NO_FILE
+@pytest.mark.parametrize('trusted', [True, False])
+def test_libpq_checks_a_server_against_the_systems_roots(monkeypatch, tmp_path, trusted):
+    """
+    The driver's own handshake: a server whose root the machine trusts is accepted, another is refused.
 
-    args, files = _written({'sslmode': 'verify-full', 'sslrootcert': A_PEM})
-    _remove(files)
-    assert args['sslrootcert'] == files[0]
+    ``sslrootcert=system`` would refuse both (see ``tls._root_certificates``).
+    """
+    import psycopg2
 
-    monkeypatch.setattr(tls, '_libpq_reads_system_roots', lambda: False)
+    for name in ('server', 'other'):
+        (tmp_path / name).mkdir()
+    cert, key = tls_test_server.make_cert(tmp_path / 'server', 'The server')
+    other, _ = tls_test_server.make_cert(tmp_path / 'other', 'Another root')
+    with open(cert if trusted else other, encoding='ascii') as root:
+        store = root.read()
+    monkeypatch.setattr(outbound, '_system_roots_pem', lambda: store)
+
     args, files = _written({'sslmode': 'verify-full'})
-    _remove(files)
-    # An older libpq is left with the file that is never there, and says that file does not exist
-    assert args['sslrootcert'] == tls.NO_FILE
+    try:
+        with tls_test_server.PostgresTlsServer(cert, key) as server:
+            with pytest.raises(psycopg2.OperationalError) as refusal:
+                psycopg2.connect(host='127.0.0.1', port=server.port, user='u', dbname='d', connect_timeout=30, **args)
+    finally:
+        _remove(files)
+    # The stand-in speaks no more than TLS, so the login fails either way: the handshake is what tells the two apart
+    assert server.handshakes == [trusted]
+    assert ('certificate verify failed' in str(refusal.value)) is not trusted
 
 
 @pytest.mark.skipif(os.name != 'posix', reason='Windows has no POSIX group or other bits: a file carries an ACL')

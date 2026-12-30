@@ -119,6 +119,29 @@ since a node's library records the engine it was built against, every node
 rebuilds with it. The reverse is not true: changing one node rebuilds that node
 only.
 
+#### What a node links on Linux
+
+`libengine.so` exports only the names listed in
+`packages/server/engine-mod/exports.map`: its entry points, the embedded
+Python, the engine's own C++ API, ICU's C++ API and the few other names the
+engine's headers need. The other libraries built into the engine (Boost, curl,
+zlib and so on) stay inside it. A node that uses such a library links its own
+copy in its `CMakeLists.txt`, as on Windows:
+
+```cmake
+find_package(ZLIB REQUIRED)
+target_link_libraries(my_node PRIVATE ZLIB::ZLIB)
+```
+
+Without that the node's link stops with `undefined reference` (in a Sanitize
+build the node links, and fails at the first call). If the missing name belongs
+to the engine itself, add it to `exports.map`; that changes the engine's build
+hash and, on Linux, the layout stamp below.
+
+`server:check-engine-exports` runs in every `server:build` and fails when the
+engine exports a name that is not on the list. It cannot see a pattern that is
+too wide: write a C name in full.
+
 #### A node module must match the engine that loads it
 
 A C++ node's classes derive from the engine's and read their members by

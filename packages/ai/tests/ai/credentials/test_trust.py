@@ -46,7 +46,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
 from ai.common.utils.outbound import CA_FILE_VARIABLE
-from ai.credentials.trust import OperatorBundleError, OperatorRoots, operator_roots, verified_context
+from ai.credentials.trust import OperatorBundleError, OperatorRoots, operator_roots, system_roots_pem, verified_context
 
 #: The names the gate read before RR_OUTBOUND_CA_FILE: none of them adds to its trust now.
 RETIRED = (
@@ -293,6 +293,20 @@ def test_the_environment_never_replaces_the_system_roots(pki, monkeypatch):
     assert _ders(verified_context(OperatorRoots())) == before
     # nor is it read as the operator's: the gate's own roots are unchanged by it
     assert _ders(verified_context(operator_roots({'SSL_CERT_FILE': str(ca)}))) == before
+
+
+def test_the_system_roots_as_text_are_the_systems_whatever_the_environment_names(pki, tmp_path, monkeypatch):
+    """What a database door hands libpq: this machine's own store, which OpenSSL reads whole."""
+    ca, _ = pki
+    for name in ('SSL_CERT_FILE', 'SSL_CERT_DIR'):
+        monkeypatch.delenv(name, raising=False)
+    before = system_roots_pem()
+    (tmp_path / 'roots.pem').write_text(before, encoding='utf-8')
+    client = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    client.load_verify_locations(cafile=tmp_path / 'roots.pem')
+    assert _ders(client)
+    monkeypatch.setenv('SSL_CERT_FILE', str(ca))
+    assert system_roots_pem() == before
 
 
 # ==== A CA variable the doors no longer read is named at the start ===================

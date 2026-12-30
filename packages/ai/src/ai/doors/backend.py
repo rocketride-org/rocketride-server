@@ -202,6 +202,36 @@ def hosted_rule() -> bool:
     return _HOSTED is not False
 
 
+#: The file :func:`_system_roots_file` wrote, or '' before its first call
+_roots_file = ''
+
+
+def _system_roots_file() -> str:
+    """
+    A file of the system's roots for libpq, one per server process, written anew when it no longer holds them.
+
+    A file, not ``sslrootcert=system``: see :func:`ai.common.database.tls._root_certificates`.
+    """
+    import atexit
+
+    from ai.common.database.tls import pem_file
+    from ai.common.utils.outbound import _remove_quietly
+    from ai.credentials.trust import system_roots_pem
+
+    global _roots_file
+    roots = system_roots_pem()
+    try:
+        # Read back, not only looked for: the temp directory is anyone's to clean and to write in
+        with open(_roots_file, encoding='utf-8') as written:
+            if written.read() == roots:
+                return _roots_file
+    except (OSError, UnicodeDecodeError):
+        pass
+    _roots_file = pem_file(roots, prefix='rr-door-')
+    atexit.register(_remove_quietly, _roots_file)
+    return _roots_file
+
+
 def pg_connect_args(host: str) -> Dict[str, str]:
     """
     The TLS arguments a door's PostgreSQL connection adds to its target's own.
@@ -230,7 +260,10 @@ def pg_connect_args(host: str) -> Dict[str, str]:
         addresses = {'8.8.8.8'}
     if not any(ipaddress.ip_address(address.split('%')[0]).is_global for address in addresses):
         return {}
-    return {'sslmode': 'verify-full', 'sslrootcert': os.environ.get('RR_OUTBOUND_CA_FILE', '').strip() or 'system'}
+    return {
+        'sslmode': 'verify-full',
+        'sslrootcert': os.environ.get('RR_OUTBOUND_CA_FILE', '').strip() or _system_roots_file(),
+    }
 
 
 #: Bytes one SQLite value may hold (``sqlite_guard``); a reply is held to :data:`MAX_REPLY_BYTES` besides.

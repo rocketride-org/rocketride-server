@@ -1,0 +1,1 @@
+- **engine (Linux)**: `libengine.so` no longer exports the libraries built into it, as `engine.dll` never did on Windows. It exports the engine's own API, Python's, ICU's C++ API and the few other names the engine's headers need. Rebuild a C++ node of your own, and link the libraries it uses in its `CMakeLists.txt`.

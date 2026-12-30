@@ -230,6 +230,12 @@ function(rocketride_add_node targetName)
         set_target_properties(${targetName} PROPERTIES
             INSTALL_RPATH "\$ORIGIN/../..:\$ORIGIN/../../lib"
             BUILD_WITH_INSTALL_RPATH TRUE)
+
+        # A name neither the node nor the engine (engine-mod/exports.map)
+        # defines fails here, not at its first call. Not in a sanitizer build,
+        # which leaves the sanitizer's own names to the program
+        target_link_options(${targetName} PRIVATE
+            "$<$<CONFIG:Release,RelWithDebInfo>:LINKER:-z,defs>")
     elseif(ROCKETRIDE_PLAT_MAC)
         set_target_properties(${targetName} PROPERTIES
             INSTALL_RPATH "@loader_path/../..;@loader_path/../../lib"

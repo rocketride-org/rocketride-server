@@ -1,0 +1,1 @@
+- **nodes, server (Postgres over TLS)**: a connection with TLS mode `verify-full` and no root certificate now accepts a database whose certificate the system trusts. On Windows it refused every server.

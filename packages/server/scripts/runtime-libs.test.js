@@ -26,6 +26,7 @@
  * host's multiarch lib dir, and finding the real compiler behind a ccache link.
  * Also for the embedded Python check's and the stack check's: reading readelf's
  * output, the staged _sysconfigdata, and which files the stack check reads.
+ * And for the exports check's, with the engine's own export list.
  * Run with: node --test packages/server/scripts/runtime-libs.test.js
  */
 
@@ -46,6 +47,7 @@ const {
 	executableStackProblem,
 	distinctElfFiles,
 	missingEngineFiles,
+	unlistedExports,
 } = require('./runtime-libs');
 
 test('an import nm marks weak (w, v) is never one the runtime must define', () => {
@@ -388,4 +390,52 @@ test('a stack check that read no engine or no libengine.so beside it checked not
 	]);
 	assert.deepStrictEqual(missingEngineFiles([engine, `${dist}/lib/libengine.so`], dist), ['libengine.so']);
 	assert.deepStrictEqual(missingEngineFiles([engineLib], dist), ['engine']);
+});
+
+// The list the engine is linked with
+const EXPORTS_MAP = fs.readFileSync(path.join(__dirname, '..', 'engine-mod', 'exports.map'), 'utf8');
+
+test("the engine exports its entry points, its Python, its own C++ names and the nodes' shared types", () => {
+	const own = [
+		'engine_run',
+		'engine_test_run',
+		'PyLong_FromLong',
+		'_PyObject_New',
+		// ap::Error::Error(), a const engine method, the type and the vtable of an engine class
+		'_ZN2ap5ErrorC1Ev',
+		'_ZNK6engine5store4Node4nameEv',
+		'_ZTIN2ap5ErrorE',
+		'_ZTVN6engine5store4NodeE',
+		// A thunk to a method of a second base class, and to a const one
+		'_ZThn8_N6engine5store4Node4stopEv',
+		'_ZThn8_NK6engine5store4Node4nameEv',
+		// A Python error raised in a node is caught in the engine by the address of this type
+		'_ZTIN8pybind1117error_already_setE',
+		'_ZTSN8pybind1117error_already_setE',
+		'_ZN4date12current_zoneEv',
+		'u_errorName_78',
+	];
+	assert.deepStrictEqual(unlistedExports(new Set(own), EXPORTS_MAP), []);
+});
+
+test('the engine exports no name outside its list', () => {
+	const foreign = [
+		'inflate',
+		'curl_easy_init',
+		'SSL_CTX_new',
+		'EVP_MD_fetch',
+		// Another library's engine_ function: the entry points are listed by name, not as engine_*
+		'engine_table_register',
+		'u_strlen_78',
+		'XML_ParserCreate',
+		'_ZN5boost10filesystem4path6appendEv',
+		// A class of another library whose name only ends in "ap", and a std type of an ap one
+		'_ZN5boost4heap4sizeEv',
+		'_ZNSt3__16vectorIN2ap5ErrorEE4sizeEv',
+	];
+	assert.deepStrictEqual(unlistedExports(new Set([...foreign, 'engine_run']), EXPORTS_MAP), [...foreign].sort());
+});
+
+test('an export list with no global names is an error, not an engine that exports too much', () => {
+	assert.throws(() => unlistedExports(new Set(['engine_run']), '{ local: *; };'), /No global list/);
 });
