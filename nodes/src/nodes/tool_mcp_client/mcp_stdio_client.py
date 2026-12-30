@@ -265,16 +265,20 @@ class McpStdioClient:
         self._send(msg)
 
     def _request(self, method: str, params: Any) -> Any:  # noqa: ANN401
-        with self._request_lock:
+        # One deadline for the wait on an earlier call, the write and the answer: the call's timeout bounds all three
+        deadline = time.monotonic() + self._timeout_s
+        if not self._request_lock.acquire(timeout=self._timeout_s):
+            raise TimeoutError(f'MCP {method} timed out waiting for an earlier request to the server')
+        try:
             req_id = self._next_id
             self._next_id += 1
             msg: Dict[str, Any] = {'jsonrpc': '2.0', 'id': req_id, 'method': method}
             if params is not None:
                 msg['params'] = params
-            # One deadline for the write and the answer: the call's timeout bounds both
-            deadline = time.monotonic() + self._timeout_s
             self._send(msg, deadline=deadline)
             return self._recv_response(req_id=req_id, deadline=deadline)
+        finally:
+            self._request_lock.release()
 
     def _send(self, msg: Dict[str, Any], *, deadline: Optional[float] = None) -> None:
         proc = self._proc

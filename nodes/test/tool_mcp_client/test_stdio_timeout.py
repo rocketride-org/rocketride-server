@@ -227,6 +227,17 @@ def test_a_server_that_stops_reading_its_stdin_times_out_the_call_and_the_stop()
     assert not set(_writers()) - before
 
 
+def test_a_call_behind_one_that_holds_the_server_times_out_on_its_own_deadline():
+    client = McpStdioClient(command='server', args=[], timeout_s=0.5, process=_PROCESS)
+    client._proc = types.SimpleNamespace(kill=lambda: None, stdin=None)
+    # An earlier call that never ends holds the server
+    client._request_lock.acquire()
+    outcome, _ = _run_with_watchdog(client, lambda: client.call_tool(name='echo', arguments={}), limit_s=20.0)
+    assert outcome != 'hung', 'the call waited for the earlier one past its own timeout'
+    assert isinstance(outcome.get('error'), TimeoutError)
+    assert 'earlier request' in str(outcome['error'])
+
+
 class _NeverQuiet(queue.Queue):
     """Stdout of a server that never answers but never goes quiet: a line is always waiting."""
 
