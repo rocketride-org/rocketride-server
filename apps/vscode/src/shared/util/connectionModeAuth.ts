@@ -82,3 +82,45 @@ export interface ICredentialFacts {
 export function credentialRefused(facts: ICredentialFacts): boolean {
 	return facts.refused !== '' && facts.refused === facts.current;
 }
+
+/** The fields of a connection group that say WHICH connection it is: where it goes and what it presents. */
+export interface IConnectionIdentity {
+	/** The connection mode. */
+	connectionMode?: string | null;
+	/** Direct connect: the server's address. */
+	hostUrl?: string;
+	/** Direct connect: the API key. */
+	apiKey?: string;
+	/** Cloud: whether a server other than the default is used. */
+	useCustomServer?: boolean;
+	/** Cloud: that other server's address. */
+	cloudUrl?: string;
+}
+
+/**
+ * Whether a refusal of the saved connection is about the connection the
+ * Settings page is showing.
+ *
+ * The server refused the connection that was SAVED: its mode, its target and
+ * its credential. The page shows a draft, and a draft that names another
+ * mode, another server or another key is a connection nobody has tried yet:
+ * the refusal says nothing about it (a Docker panel must not say the
+ * container refused its key because a Direct Connect key was refused).
+ *
+ * @param refused - The saved connection was refused its credential.
+ * @param saved - The connection as saved; undefined before the page has loaded it.
+ * @param draft - The connection as the page shows it.
+ * @returns True when the refusal belongs to what is shown.
+ */
+export function refusalDescribesDraft(refused: boolean, saved: IConnectionIdentity | undefined, draft: IConnectionIdentity): boolean {
+	if (!refused || !saved) return false;
+	if ((saved.connectionMode ?? '') !== (draft.connectionMode ?? '')) return false;
+	// The target and the credential count only in the mode that reads them
+	if (draft.connectionMode === 'onprem') return (saved.hostUrl ?? '') === (draft.hostUrl ?? '') && (saved.apiKey ?? '') === (draft.apiKey ?? '');
+	if (draft.connectionMode === 'cloud') {
+		const savedCustom = Boolean(saved.useCustomServer);
+		if (savedCustom !== Boolean(draft.useCustomServer)) return false;
+		return !savedCustom || (saved.cloudUrl ?? '') === (draft.cloudUrl ?? '');
+	}
+	return true;
+}

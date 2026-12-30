@@ -40,6 +40,7 @@ import { TOOL_SETTINGS_CONTRIBUTIONS } from 'shared/tools/toolSettingsContributi
 import { INTEGRATIONS_SETTINGS, INTEGRATIONS_APP_ID } from '../../../shared/integrationsSettings';
 import { useMirroredWorkspaceSettings } from './settingsMirror';
 import { handSignInReturns } from '../../../shared/util/settingsSignIn';
+import { refusalDescribesDraft } from '../../../shared/util/connectionModeAuth';
 import type { SettingsData as SharedSettingsData, SettingsConnectionMode, SettingsPayload, SettingsOpenArgs, CloudAuthStatus, EngineVersionItem as SharedEngineVersionItem, EngineVersionsPayload, EngineStatusPayload, EngineControlResult, EngineProgress, ServerProbeResult } from 'shared/ops/settingsOps';
 
 import 'shell/themes/rocketride-default.css';
@@ -859,7 +860,7 @@ export const Settings: React.FC = () => {
 							onProbeCloudServer={(url) => handleProbeCloudServer('development', url)}
 							isSaas={devProbe.isSaas}
 							probeUnreachable={devProbe.unreachable}
-							credentialRefused={credentialRefused.development}
+							credentialRefused={refusalDescribesDraft(credentialRefused.development, savedSettingsRef.current?.development, settings.development)}
 							dockerStatus={dockerStatus}
 							dockerProgress={dockerProgress}
 							dockerError={dockerError}
@@ -927,7 +928,7 @@ export const Settings: React.FC = () => {
 							onProbeCloudServer={(url) => handleProbeCloudServer('deployment', url)}
 							isSaas={deployProbe.isSaas}
 							probeUnreachable={deployProbe.unreachable}
-							credentialRefused={credentialRefused.deployment}
+							credentialRefused={refusalDescribesDraft(credentialRefused.deployment, savedSettingsRef.current?.deployment, settings.deployment)}
 							dockerStatus={dockerStatus}
 							dockerProgress={dockerProgress}
 							dockerError={dockerError}

@@ -23,7 +23,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { connectionModeRequiresApiKey, isCloudConnectionConfigured, credentialRefused } from '../shared/util/connectionModeAuth';
+import { connectionModeRequiresApiKey, isCloudConnectionConfigured, credentialRefused, refusalDescribesDraft } from '../shared/util/connectionModeAuth';
 
 test('cloud mode does not require a manual API key', () => {
 	assert.equal(connectionModeRequiresApiKey('cloud'), false);
@@ -81,4 +81,31 @@ test('a credential is refused only while it is the one the server refused', () =
 	assert.equal(credentialRefused({ refused: '', current: '' }), false, 'no credential and no refusal');
 	assert.equal(credentialRefused({ refused: 'key-a', current: 'key-a' }), true, 'an API key the server refused, still saved');
 	assert.equal(credentialRefused({ refused: 'key-a', current: 'key-b' }), false, 'a different API key saved since');
+});
+
+test('a refusal of the saved connection is shown only while the draft is that connection', () => {
+	const saved = { connectionMode: 'onprem', hostUrl: 'https://one.example.test', apiKey: 'key-a', useCustomServer: false, cloudUrl: '' };
+
+	assert.equal(refusalDescribesDraft(true, saved, { ...saved }), true, 'the draft is the saved connection');
+	assert.equal(refusalDescribesDraft(false, saved, { ...saved }), false, 'nothing was refused');
+	assert.equal(refusalDescribesDraft(true, undefined, { ...saved }), false, 'the saved settings are not loaded yet');
+
+	// Direct Connect refused the key; the person picks Docker without saving
+	assert.equal(refusalDescribesDraft(true, saved, { ...saved, connectionMode: 'docker' }), false, 'another mode was never tried');
+	assert.equal(refusalDescribesDraft(true, saved, { ...saved, hostUrl: 'https://two.example.test' }), false, 'another server was never tried');
+	assert.equal(refusalDescribesDraft(true, saved, { ...saved, apiKey: 'key-b' }), false, 'another key was never tried');
+});
+
+test('a field the mode does not read does not hide the refusal', () => {
+	const docker = { connectionMode: 'docker', hostUrl: '', apiKey: '', useCustomServer: false, cloudUrl: '' };
+	// A host address left over from a Direct Connect draft says nothing about the container
+	assert.equal(refusalDescribesDraft(true, docker, { ...docker, hostUrl: 'https://left.over.test', apiKey: 'left-over' }), true);
+
+	const cloud = { connectionMode: 'cloud', useCustomServer: false, cloudUrl: '' };
+	assert.equal(refusalDescribesDraft(true, cloud, { ...cloud, cloudUrl: 'https://typed.not.used.test' }), true, 'the default server is still the one used');
+	assert.equal(refusalDescribesDraft(true, cloud, { ...cloud, useCustomServer: true, cloudUrl: 'https://other.example.test' }), false, 'another cloud server was never tried');
+
+	const custom = { connectionMode: 'cloud', useCustomServer: true, cloudUrl: 'https://one.example.test' };
+	assert.equal(refusalDescribesDraft(true, custom, { ...custom }), true);
+	assert.equal(refusalDescribesDraft(true, custom, { ...custom, cloudUrl: 'https://two.example.test' }), false);
 });
