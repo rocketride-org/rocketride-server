@@ -291,3 +291,28 @@ def test_a_response_another_call_read_off_the_stream_reaches_its_caller():
     assert client._recv_response(req_id=2, stream=stream) == {'for': 2}
     one.join(5.0)
     assert results[1] == {'for': 1}
+
+
+def test_a_stop_during_a_reconnect_leaves_no_stream_open(server, http_client):
+    client = McpSseClient(process=_Process(), sse_endpoint=server.url, http_client=http_client, timeout_s=2.0)
+    client.start()
+    server.sessions['s-1'].put(None)
+    assert client._stream.closed.wait(2.0)
+    caller = threading.current_thread()
+    stopped = []
+
+    class _StopAfterTheCheck(threading.Event):
+        """The request ends (stop) right after the call's reconnect saw the client still running."""
+
+        def is_set(self):
+            was = super().is_set()
+            if not was and threading.current_thread() is caller and not stopped:
+                stopped.append(True)
+                client.stop()
+            return was
+
+    client._stop = _StopAfterTheCheck()
+    with pytest.raises(RuntimeError, match='stopped'):
+        client.call_tool(name='echo', arguments={})
+    assert client._stream.closed.is_set()
+    assert server.calls == []

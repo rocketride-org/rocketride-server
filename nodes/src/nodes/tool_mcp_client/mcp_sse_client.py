@@ -158,11 +158,11 @@ class McpSseClient:
     def start(self) -> None:
         if self._reader_thread is not None:
             raise RuntimeError('MCP SSE client already started')
+        self._stop.clear()
         self._connect()
 
     def _connect(self) -> None:
         """Open an SSE stream (a new server session) and run the MCP initialize on it."""
-        self._stop.clear()
         self._endpoint_url = None
         stream = self._stream = _SseStream()
         self._reader_thread = self._process.thread(lambda: self._reader_loop(stream), name='McpSseReader', daemon=True)
