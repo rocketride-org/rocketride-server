@@ -16,7 +16,11 @@ from .test_tool_schema import _Recorder
 SCHEMA = {
     'type': 'object',
     'required': ['guest'],
-    'properties': {'guest': {'$ref': '#/$defs/Guest'}, 'floor': {'type': 'integer', 'default': 1}},
+    'properties': {
+        'guest': {'$ref': '#/$defs/Guest'},
+        'floor': {'type': 'integer', 'default': 1},
+        'notes': {'type': 'string'},
+    },
     '$defs': {
         'Guest': {
             'type': 'object',
@@ -50,7 +54,7 @@ def test_crewai_shows_the_tools_own_schema_once(parsed):
     )
 
 
-def test_a_parsed_tool_still_calls_the_host_tool():
+def test_a_parsed_tool_sends_the_host_what_the_model_sent():
     pytest.importorskip('crewai')
     from crewai.utilities.agent_utils import parse_tools
 

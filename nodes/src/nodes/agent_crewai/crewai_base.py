@@ -429,6 +429,13 @@ class CrewBase(AgentBase):
             def formatted_description(self) -> str:
                 return self._original_tool.formatted_description
 
+            def _parse_args(self, raw_args: Any) -> Dict[str, Any]:
+                # CrewAI fills every optional argument the model left out with None, which a
+                # tool whose schema does not allow null rejects. Declared defaults still go out.
+                args = super()._parse_args(raw_args)
+                sent = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+                return {key: value for key, value in args.items() if value is not None or key in sent}
+
         class HostTool(BaseTool):
             name: str
             description: str
@@ -447,7 +454,7 @@ class CrewBase(AgentBase):
                 return f'Tool Name: {name}\nTool Arguments: {schema}\nTool Description: {self.description}'
 
             def _generate_description(self) -> None:
-                # CrewAI 1.14 has no `formatted_description`: it keeps the block in `description`.
+                # CrewAI before 1.15.3 has no `formatted_description`: it keeps the block in `description`.
                 if not hasattr(BaseTool, 'formatted_description'):
                     self.description = self.formatted_description
 
