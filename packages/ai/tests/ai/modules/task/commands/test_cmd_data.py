@@ -1692,6 +1692,7 @@ async def test_a_cancel_by_request_goes_out_on_a_draining_engine_while_its_reque
     client = SimpleNamespace(dap_request=AsyncMock(side_effect=written), did_fail=lambda _r: False)
     draining = SimpleNamespace(
         state=EngineState.STOPPING,
+        limited=False,
         _is_terminating=False,
         _drain_aborted=False,
         _channel_signalled=False,

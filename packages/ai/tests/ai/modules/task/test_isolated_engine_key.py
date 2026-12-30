@@ -39,8 +39,9 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any, Dict
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import rocketlib
@@ -146,6 +147,41 @@ async def test_seeded_node_versions_split_engines(catalog, engines, seeded):
     assert b.platform_nodes['rocketride.prompt']['sha256'] == 'sha-2'
     assert a.task is not b.task and a.task is c.task
     assert a.task.shared and b.task.shared and a.task.engine_key != _shape()
+
+
+@pytest.mark.asyncio
+async def test_a_node_with_a_box_of_its_own_leaves_the_engine_an_ordinary_one(catalog, engines, monkeypatch):
+    """The engine of a run whose published nodes have boxes counts as no custom-node engine and installs none of theirs."""
+    rows = {}
+
+    async def resolve_kinds(account_info, pipeline, *, strict=True, engine_rows=True):
+        return dict(rows), {}
+
+    async def requirement_files(node):
+        return {'requirements.txt': 'rapidfuzz'}
+
+    monkeypatch.setattr(task_server.node_store, 'resolve_kinds', resolve_kinds)
+    monkeypatch.setattr(task_server.node_store, 'requirement_files', requirement_files)
+    monkeypatch.setattr(rocketlib, 'nodesSourceDir', lambda: '', raising=False)
+    ts = _server()
+    ts._require_custom_nodes_allowed = AsyncMock()
+    ordinary = ts.launcher()
+    ts.custom_node_launcher = lambda: SimpleNamespace(isolated=True)
+    light = {'module': 'prompt', 'sha256': 'sha-1', 'box': {'route': 'light'}}
+
+    rows['rocketride.prompt'] = light
+    a = await _start(ts, _pipeline(), user='user-a', team='team-a', org='org-a')
+    assert (a.nodes, a.box_nodes) == ({}, {'rocketride.prompt': light}) and ts._require_custom_nodes_allowed.await_count
+    assert (a.task.nodes, a.task.box_nodes, a.task.node_requirements) == ({}, a.box_nodes, {})
+    assert a.task._launcher is ordinary and a.task.engine_key != _shape()
+
+    rows['rocketride.prompt'] = whole = {**light, 'sha256': 'sha-2', 'box': {'route': 'whole'}}
+    b = await _start(ts, _pipeline(), user='user-a', team='team-a', org='org-a')
+    assert (b.nodes, b.box_nodes) == ({'rocketride.prompt': whole}, {}) and b.node_requirements
+
+    # Where every task is in a container already, a light node runs in its task's own, as before boxes
+    ts.custom_node_launcher = ts.launcher = lambda: SimpleNamespace(isolated=True)
+    assert not ts._starts_boxes()
 
 
 # =============================================================================

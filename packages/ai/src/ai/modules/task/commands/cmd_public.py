@@ -116,8 +116,9 @@ class PublicCommands(DAPConn):
             'capabilities': acct.capabilities,
             'platform': sys.platform,
             # Server features a client checks before using them: an SDK's
-            # submit() refuses clearly against a server without it (plan 3.1)
-            'features': ['submit'],
+            # submit() refuses clearly against a server without it (plan 3.1).
+            # custom_nodes: this server is set up to run published nodes
+            'features': ['submit', *(['custom_nodes'] if self._server.custom_nodes_available() else [])],
             'apps': await public_apps(acct),
             # The server's public addresses. ALWAYS present, both keys, so no
             # client ever branches on absence: each value is an absolute URL

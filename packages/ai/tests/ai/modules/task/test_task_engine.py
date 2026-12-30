@@ -35,6 +35,7 @@ import os
 import re
 import sys
 import tempfile
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -57,6 +58,8 @@ from ai.modules.task.task_engine import (
     CONST_TRACE_PAYLOAD_CAP,
     CONST_TRACE_PREVIEW_BYTES,
     SHARED_EXIT_CRASHED,
+    SHARED_EXIT_NOT_INSTALLED,
+    SHARED_EXIT_OUT_OF_MEMORY,
     SHARED_EXIT_START_FAILED,
     SHARED_EXIT_STOPPED,
     TaskEngine,
@@ -115,6 +118,8 @@ def _task(*, source='src-id', task_name=None, pipeline=None, status=None):
     t.engine_id = 1
     # No node of its pipeline has a requirement file, as __init__ leaves an engine given none
     t.node_requirements = {}
+    # Nor a published custom node
+    t.nodes = {}
     # Refused output lines' reports, as __init__ starts them (the teardown cancels any due)
     t._refusal_reports = {}
     t._is_terminating = False
@@ -1946,7 +1951,7 @@ async def test_an_isolated_task_of_a_hosted_engine_gets_shared_host(monkeypatch,
 
     assert checked == [True]
     spec = t._launcher.start.call_args.args[0]
-    assert (spec.hosted, spec.shared_host) == (True, True)
+    assert (spec.hosted, spec.shared_host, spec.custom_nodes) == (True, True, False)
     assert not {'HOME', 'USERPROFILE'} & set(spec.env)
     assert list(_launch_homes_in_tmp_path.iterdir()) == []
 
@@ -3299,7 +3304,6 @@ def test_analytics_slowest_list_bounded_and_sorted():
 def test_analytics_reset_clears_state():
     """_reset_status clears analytics fields AND correlation state."""
     t = _analytics_task()
-    t._status_trace = []
     t.info = {}
     TaskEngine._accumulate_analytics(t, 'begin', 0, 'p', ['x'], {'eventTime': 1.0, 'logSeq': 1})
     TaskEngine._accumulate_analytics(t, 'enter', 0, 'p', [], {'eventTime': 1.0})
@@ -3395,7 +3399,6 @@ def test_analytics_idle_refresh_extends_open_stretch():
 def test_analytics_idle_reset():
     """_reset_status clears the pipe-unused counters with the rest."""
     t = _analytics_task()
-    t._status_trace = []
     t.info = {}
     TaskEngine._accumulate_analytics(t, 'begin', 0, 'p', ['a'], {'eventTime': 1.0, 'logSeq': 1})
     TaskEngine._accumulate_analytics(t, 'end', 0, 'p', [], {'eventTime': 2.0})
@@ -4226,7 +4229,6 @@ def _event_task(trigger='', shared=False):
     t._run_trigger = trigger
     t.shared = shared
     t._last_pipeline_event = 0.0
-    t._status_trace = []
     # No node line cut yet, as __init__ leaves it: the output branch masks with this carry
     t._output_cuts = {}
     # The trace branch walks the per-pipe execution stack before anything else.
@@ -5164,7 +5166,6 @@ async def test_exit_event_marks_the_run_as_reported():
 def test_a_new_run_starts_from_exit_code_zero():
     """A run started again after an error: a stop by the server, which keeps the code, must not read the old one."""
     t = _analytics_task()
-    t._status_trace = []
     t.info = {}
     t._status.exitCode = 3
     t._status.exitMessage = 'boom'
@@ -6405,18 +6406,41 @@ async def test_a_container_task_a_crash_signal_ended_stopped_unexpectedly(code, 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    'code, crash',
+    'code, crash, status, sentence',
     [
-        (137, "SIGKILL (code 9): the kernel's out-of-memory killer ended the task (OOMKilled)"),
+        (
+            137,
+            "SIGKILL (code 9): the kernel's out-of-memory killer ended the task (OOMKilled)",
+            'Ran out of memory',
+            SHARED_EXIT_OUT_OF_MEMORY,
+        ),
         # The killer sends SIGKILL only: a reason the pod gives beside another signal is about another process
-        (134, 'SIGABRT (code 6)'),
+        (134, 'SIGABRT (code 6)', 'Stopped unexpectedly', SHARED_EXIT_CRASHED),
     ],
 )
-async def test_a_container_task_the_out_of_memory_killer_ended_says_so(code, crash):
+async def test_a_container_task_the_out_of_memory_killer_ended_says_so(code, crash, status, sentence):
     t = _ending_container_task(code, oom_killed=True)
     await TaskEngine._terminated(t)
+    # The owner of a private engine, then a holder of a shared one
+    assert t._status.status == TaskEngine.holder_exit_text(t) == status
+    t.shared = True
+    assert TaskEngine.holder_exit_text(t) == sentence
     assert _console(t) == [f'Unexpected termination: {crash}\n']
     assert t._launch.oom_killed.await_count == (code == 137)
+
+
+@pytest.mark.asyncio
+async def test_a_run_that_could_not_install_its_nodes_says_so():
+    """The owner reads the run's own words; a holder of a shared engine reads which kind of failure it was."""
+    t = _ending_task(1, was_running=False)
+    t._run_logs = {}
+    t._status.warnings = [_REFUSAL]
+    t.platform_nodes = {'rocketride.qa': 1}
+    await TaskEngine._terminated(t)
+    said = 'Refusing to run: rocketride.qa cannot be installed with the engine: × No solution'
+    assert TaskEngine.holder_exit_text(t) == said
+    t.shared = True
+    assert TaskEngine.holder_exit_text(t) == SHARED_EXIT_NOT_INSTALLED
 
 
 @pytest.mark.asyncio
@@ -6855,6 +6879,89 @@ async def test_an_open_answered_after_a_relaunch_keeps_the_trace_prefix_of_the_l
     assert t._own_trace(response['body']['traceId']) is None  # never one of the new launch's trees
 
 
+async def test_a_flood_of_messages_from_custom_nodes_is_held_back(monkeypatch):
+    """The next message waits while too many are being handled, and past the burst for the steady rate."""
+    from ai.modules.task import task_engine
+
+    monkeypatch.setattr(task_engine, 'CONST_CUSTOM_NODE_WS_MAX_WAITING', 2)
+    monkeypatch.setattr(task_engine, 'CONST_CUSTOM_NODE_WS_BURST_SECONDS', 0.1)
+    transport = task_engine.CustomNodeWebSocket('ws://127.0.0.1:1/task/data', headers={})
+    assert transport._max_queue == 1  # what waits beside those counted here is bounded too
+    since = time.monotonic()
+    for _ in range(300):  # 100 at once, 200 more at 1000 a second
+        await transport._before_next_message()
+    assert time.monotonic() - since > 0.15
+
+    done = asyncio.Event()
+    transport._message_tasks = {asyncio.ensure_future(done.wait()) for _ in range(2)}
+    for handled in transport._message_tasks:
+        handled.add_done_callback(transport._on_message_task_done)
+    held = asyncio.ensure_future(transport._before_next_message())
+    await asyncio.sleep(0.05)
+    assert not held.done()
+    done.set()
+    await asyncio.wait_for(held, 5)
+
+    # So does one whose bytes are too many, for as long as a handler it was passed to keeps them
+    monkeypatch.setattr(task_engine, 'CONST_CUSTOM_NODE_WS_MAX_SIZE', 100)
+    done.clear()
+
+    async def receive(self, data):
+        transport.handled_by(asyncio.ensure_future(done.wait()))
+
+    monkeypatch.setattr(task_engine.TransportWebSocket, '_receive_data', receive)
+    large = asyncio.ensure_future(transport._receive_data('x' * 100))
+    held = asyncio.ensure_future(transport._before_next_message())
+    await asyncio.sleep(0.05)
+    assert large.done() and not held.done()
+    done.set()
+    await asyncio.wait_for(held, 5)
+
+
+@pytest.mark.parametrize('stuck', [False, True], ids=['a-cancel-ends-it', 'a-stuck-node'])
+async def test_a_request_past_its_time_limit_is_cancelled_and_only_a_stuck_one_stops_the_engine(monkeypatch, stuck):
+    """Its caller is told at once that it may have run in part; the other callers of the engine keep their requests."""
+    from ai.modules.task import task_engine
+    from ai.modules.task.types import TaskError
+
+    monkeypatch.setattr(task_engine, 'CONST_CUSTOM_NODE_REQUEST_TIMEOUT', 0.05)
+    monkeypatch.setattr(task_engine, 'CONST_DATA_SHUTDOWN_TIMEOUT', 0.05)
+    t = _task()
+    t.limited = True
+    t.state = EngineState.RUNNING
+    t._data_lock = asyncio.Lock()
+    t._provider = None
+    t._server._stop_engine_now = AsyncMock()
+    ending = []
+
+    async def ttl_stop(work):
+        ending.append(asyncio.ensure_future(work))
+
+    t._server._ttl_stop = ttl_stop
+    answered = asyncio.Event()
+    sent = []
+
+    async def dap_request(command, arguments, **kwargs):
+        sent.append(arguments)
+        if arguments['subcommand'] != 'cancel':
+            await answered.wait()
+        elif not stuck:
+            answered.set()
+        return {'success': True}
+
+    t._data_client = MagicMock(name='data-client', dap_request=dap_request)
+    stamp = {'correlationId': 'c-1'}
+    request = {'command': 'rrext_process', 'arguments': {'subcommand': 'write', 'pipeId': 3, '_caller': stamp}}
+    with pytest.raises(TaskError, match='over an hour') as err:
+        await TaskEngine._send_data(t, request)
+    assert err.value.code == TaskError.STOPPED and err.value.mayHaveRun is True
+
+    await ending[0]
+    assert sent[1] == {'subcommand': 'cancel', 'pipeId': 3, '_caller': stamp}
+    assert t._server._stop_engine_now.await_count == (1 if stuck else 0)
+    assert t.dormant_reason == ('timeout' if stuck else None)
+
+
 async def test_data_request_without_a_token_fails_at_once(monkeypatch):
     """A request that outlived the run fails clearly, with no retries and no ``Bearer None``."""
     from ai.modules.task import task_engine
@@ -7140,7 +7247,7 @@ async def test_a_start_whose_stdio_cannot_be_read_ends_its_run(monkeypatch, stdi
 
 def _reader_parent() -> tuple:
     """A stand-in engine for a stdio reader: what its start-failure mark was each time the reader ended the run."""
-    parent = SimpleNamespace(_start_failed=False, _debug_stdio=None)
+    parent = SimpleNamespace(_start_failed=False, _debug_stdio=None, limited=False)
     marks: list = []
     ended = asyncio.Event()
 
@@ -7841,6 +7948,34 @@ async def test_start_task_wraps_os_launch_error_as_engine_start_failed_without_h
     assert 'Errno' not in str(exc_info.value)
     assert len(warnings_logged) == 1
     assert secret_path in warnings_logged[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('hosted', [True, False])
+async def test_a_custom_node_container_that_does_not_start_is_told_in_plain_words(monkeypatch, hosted):
+    """On the hosted engine the runtime's own error goes to the log only; elsewhere the caller is who can act on it."""
+    import ai.modules.task.task_engine as te_mod
+    from ai.modules.task.types import TaskError
+
+    t, _launches = _startable_task(monkeypatch)
+    t.nodes = {'acme.echo': {'sha256': 'sha-1', 'module': 'acme__echo', 'version': 1}}
+    start = AsyncMock(side_effect=RuntimeError('No usable docker daemon at /srv/docker.sock'))
+    t._launcher = SimpleNamespace(isolated=True, name='docker', task_data_path='/data', start=start)
+    logged = []
+    monkeypatch.setattr(te_mod, 'warning', logged.append)
+    monkeypatch.setattr(te_mod, '_is_saas_engine', lambda: hosted)
+
+    if not hosted:
+        with pytest.raises(RuntimeError, match='/srv/docker.sock'):
+            await TaskEngine.start_task(t)
+        return
+    with pytest.raises(TaskError) as refused:
+        await TaskEngine.start_task(t)
+
+    assert start.call_args.args[0].custom_nodes is True
+    assert (refused.value.code, refused.value.reason) == (TaskError.ENGINE_UNAVAILABLE, 'custom_node_start_failed')
+    assert 'docker' not in str(refused.value)
+    assert any('/srv/docker.sock' in line for line in logged)
 
 
 @pytest.mark.asyncio

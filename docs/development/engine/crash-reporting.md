@@ -144,7 +144,7 @@ A task in a container or a pod (`--runtime=docker`, `--runtime=k8s`) is a Linux
 process whatever the engine's platform, so it reads as on Linux above. Its
 runtime reports the signal that ended it as an exit code of 128 plus the
 signal's number, which the engine reads by Linux's numbers; an out-of-memory
-kill adds what the runtime saw. [Tasks in
+kill the runtime saw reads `Ran out of memory`. [Tasks in
 Containers](../../public/product/operate/self-hosting/task-containers.md#when-a-task-ends-without-reporting-it)
 has the details. A crash the engine reports itself reads the same in every
 runtime. With `--dumps` the task writes its dump inside the container, which is

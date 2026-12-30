@@ -87,6 +87,10 @@ MAX_PYTHON_FSTRING_FIELDS = 2000
 # hold the GIL and spike server memory before _check_icon rejects it.
 MAX_ICON_BYTES = 256 * 1024
 
+# The largest definitions of an uploaded node, its services*.json files and marker together: far above any real
+# node, as the most a shipped one holds is 34 KiB
+MAX_DEFINITION_BYTES = 128 * 1024
+
 # The node's IInstance, as a module or as a package: the engine imports nodes.<module>.IInstance for every instance
 _INSTANCE_MODULES = ('IInstance.py', 'IInstance/__init__.py')
 
@@ -302,6 +306,8 @@ def inspect_package(data: bytes, developer_id: Optional[str]) -> Dict[str, Any]:
     files = {entry.filename[len(module) + 1 :]: entry for entry in entries if not entry.is_dir()}
     if '.rrnode' not in files:
         raise NodePackageInvalid('The package has no .rrnode marker')
+    if sum(e.file_size for name, e in files.items() if name == '.rrnode' or _is_services(name)) > MAX_DEFINITION_BYTES:
+        raise NodePackageInvalid(f'The services.json files are over the {MAX_DEFINITION_BYTES // 1024} KiB limit')
     marker = _object(archive, files['.rrnode'], '.rrnode')
     if marker.get('contract') != CONST_NODES_CONTRACT:
         raise NodePackageInvalid(f'The package was built for node contract {marker.get("contract")!r}')

@@ -48,6 +48,8 @@ from ai.constants import CONST_SUBPROCESS_BUFFER_LIMIT
 from ai.modules.task.launcher import LaunchSpec, SubprocessLauncher
 from ai.modules.task.launcher import subprocess as spawn
 from ai.modules.task.launcher.subprocess import file_checksum
+from ai.modules.task.task_engine import TaskEngine
+from ai.modules.task.types import TaskError
 
 from .test_task_engine import _fields_of_a_start_the_server_cut, _stop_while_starting
 
@@ -665,6 +667,61 @@ def test_file_checksum_empty_file_yields_empty_sha256(tmp_path):
     p = tmp_path / 'empty.bin'
     p.write_bytes(b'')
     assert file_checksum(str(p)) == hashlib.sha256(b'').hexdigest()
+
+
+# ---------------------------------------------------------------------------
+# Which runtime a run gets
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'main, setting, hosted, expected',
+    [
+        ('spawn', 'docker', True, 'docker'),
+        ('spawn', 'k8s', True, 'k8s'),
+        ('spawn', 'docker', False, 'docker'),
+        ('docker', '', True, 'docker'),
+        ('spawn', '', False, 'spawn'),
+        ('spawn', '', True, None),
+        ('spawn', 'spawn', True, None),
+        ('spawn', 'podman', False, None),
+    ],
+)
+async def test_only_a_run_with_a_published_node_leaves_the_main_runtime(monkeypatch, main, setting, hosted, expected):
+    """Such a run gets a container or, but for a self-hosted engine that names no runtime, is refused."""
+    from ai.modules.task import task_server
+
+    monkeypatch.setenv('RR_CUSTOM_NODE_RUNTIME', setting)
+    monkeypatch.setattr(task_server, '_is_saas_engine', lambda: hosted)
+    server = task_server.TaskServer.__new__(task_server.TaskServer)
+    server._config = {'runtime': main}
+    server._launcher = server._custom_node_launcher = None
+
+    def engine(nodes) -> TaskEngine:
+        """An engine of this server that runs these published nodes."""
+        return TaskEngine(
+            server=server,
+            id='t',
+            project_id='p',
+            source='c',
+            engine_key='hash',
+            address='acme.p.c',
+            pipeline={},
+            nodes=nodes,
+        )
+
+    assert engine({})._launcher.name == main
+    assert server.custom_nodes_available() is (expected is not None)
+    nodes = {'acme.echo': {'version': 1}}
+    if expected is None:
+        with pytest.raises(TaskError) as refused:
+            engine(nodes)
+        assert refused.value.code == TaskError.ENGINE_UNAVAILABLE
+        assert refused.value.reason == 'custom_nodes_unavailable'
+    else:
+        assert engine(nodes)._launcher.name == expected
+        assert engine(nodes)._launcher is engine(nodes)._launcher
 
 
 @pytest.mark.skipif(os.name == 'nt', reason='POSIX process groups')

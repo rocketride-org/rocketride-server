@@ -79,6 +79,18 @@ RUN --mount=type=bind,from=seed-nodes,source=chunker,target=/tmp/chunker \
     && rm -rf "$target" \
     && du -sh "$TIKTOKEN_CACHE_DIR"
 
+# One run with no pipeline, as every task starts: the packages and compiled
+# Python it leaves are what each container would otherwise make again and throw
+# away. Its verdicts stay, for they describe this image's own installed set.
+# With RR_CUSTOM_NODES a run that fails ends the build.
+# Group-writable in the same RUN, as above.
+RUN touch /tmp/.layer-start \
+    && RR_CUSTOM_NODES=1 ./engine ai/node.py </dev/null \
+    && rm -f /opt/rocketride/cache/install.lock \
+    && find "$UV_CACHE_DIR" /opt/rocketride /home/rocketride -cnewer /tmp/.layer-start -user rocketride \
+            -perm -u=w ! -perm -g=w ! -type l -exec chmod g+w {} + \
+    && rm /tmp/.layer-start
+
 # The Launcher supplies the whole command line. tini reaps the uv processes a
 # task spawns.
 ENTRYPOINT ["/usr/bin/tini", "--"]

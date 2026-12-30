@@ -87,6 +87,12 @@ from .types import EngineState, LAUNCH_TYPE, TaskError
 # and absent from every other status body.
 STATUS_AWAITING_REQUEST_AFTER_RESTART = 'awaitingRequestAfterRestart'
 
+#: The status line of a run with published custom nodes until its engine says something itself (``project_status``)
+STATUS_STARTING_CUSTOM_NODES = 'Starting the custom nodes. This can take a few seconds'
+#: Its status line once its engine stopped and the next request starts it: idle, or after a crash (``project_status``)
+STATUS_ASLEEP = 'Asleep. The next request starts it'
+STATUS_DORMANT = '{ended}. The next request starts it again'
+
 
 # ==== Status notes ============================================================
 
@@ -844,6 +850,9 @@ class EngineShape:
     # The seeded nodes the rail serves its owner (``TaskControl.platform_nodes``), which the run asks for; the key
     # holds their digests too
     platform_nodes: Dict[str, Dict[str, Any]] = field(default_factory=dict, compare=False)
+    # The published nodes that run in boxes of their own (``TaskControl.box_nodes``): it is handed their stand-ins.
+    # The key holds their digests too
+    box_nodes: Dict[str, Dict[str, Any]] = field(default_factory=dict, compare=False)
     # The requirement files of those nodes (``TaskControl.node_requirements``), which its task file carries.
     # Not in the key: they are part of the node versions the key and the rail already name
     node_requirements: Dict[str, Dict[str, str]] = field(default_factory=dict, compare=False)
@@ -1204,6 +1213,8 @@ class TaskControl:
     # (node_store.resolve_kinds): what the run is handed when it asks for its nodes (node_fetch), each with
     # its definition and schema unless the engine has it
     platform_nodes: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+    # The published nodes that run in boxes of their own; ``nodes`` holds the others (``node_bundle.split``)
+    box_nodes: Dict[str, Dict[str, Any]] = field(default_factory=dict)
 
     # The requirement and override files of the nodes above, published and seeded, by the node's folder
     # name: {module: {path inside the node: text}} (node_store.requirement_files). The run's task file
@@ -1405,7 +1416,7 @@ class TaskControl:
         # Deferred: the node store reads the account, which this module's importers need not load
         from . import node_store
 
-        return node_store.using({**self.platform_nodes, **self.nodes})
+        return node_store.using({**self.platform_nodes, **self.box_nodes, **self.nodes})
 
     def caller_config(self) -> List[Dict[str, Any]]:
         """
@@ -1670,6 +1681,7 @@ class TaskControl:
         self.isolated = spec.isolated
         self.nodes = dict(spec.nodes)
         self.platform_nodes = dict(spec.platform_nodes)
+        self.box_nodes = dict(spec.box_nodes)
         self.node_requirements = dict(spec.node_requirements)
         self.credentials = {
             node: replace(credential, value={**copy.deepcopy(credential.value), 'control': self.control_id})
@@ -2066,7 +2078,7 @@ class TaskControl:
         if 'name' in body:
             body['name'] = self.display_name
         if not shared and not multi_holder:
-            return body
+            return self._say_waiting(body)
         # Step 2: a shared engine's counters are replaced by this control's own
         body.update(
             totalCount=self.stats.totalCount,
@@ -2128,6 +2140,18 @@ class TaskControl:
         # model ids folded away (a model id can name the owner's fine-tune, account or deployment; D50)
         if shared:
             body['advisoryUsage'] = fold_llm_models(body['advisoryUsage'])
+        return self._say_waiting(body)
+
+    def _say_waiting(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        """``body``, its status line saying what a run with published custom nodes waits for: its start, or a request."""
+        if not getattr(self.task, 'nodes', None) or self.moved:
+            return body
+        if body.get('state') in (TASK_STATE.STARTING.value, TASK_STATE.INITIALIZING.value):
+            body['status'] = body.get('status') or STATUS_STARTING_CUSTOM_NODES
+        elif self.dormant and self.task.dormant_reason == 'ttl':
+            body['status'] = STATUS_ASLEEP
+        elif self.dormant and not body.get('status'):
+            body['status'] = STATUS_DORMANT.format(ended=self.task.holder_exit_text())
         return body
 
     def status_view(self) -> Dict[str, Any]:

@@ -35,6 +35,7 @@ cmd/task tests).
 
 import asyncio
 import time
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -440,6 +441,18 @@ class TestStartRun:
         dispatch.side_effect = RuntimeError('subprocess died')
         await scheduler._start_run(entry)
         account_stub.deployments_set_state.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_run_with_no_custom_node_slot_is_tried_again_in_a_minute(self, scheduler, account_stub, dispatch):
+        scheduler.sync('org-1', _dep(schedules={'src-1': {'cron': '0 0 1 1 *', 'paused': False}}))
+        entry = scheduler._entries[('=team/team-1', 'proj-1', 'src-1')]
+        account_stub.deployments_get.return_value = _dep(schedules={'src-1': {'cron': '0 0 1 1 *', 'paused': False}})
+        dispatch.side_effect = TaskError(TaskError.ENGINE_UNAVAILABLE, 'busy', reason='custom_node_slots')
+        await scheduler._start_run(entry)
+        again = scheduler._entries[entry.key]
+        assert again.retry and 0 < again.next_run - datetime.now().timestamp() <= 60
+        # It stands in for the next occurrence, which firing it queues again
+        assert [e for e in scheduler._schedule if not e.cancelled] == [again]
 
     @pytest.mark.asyncio
     async def test_deployment_gone_drops_entries(self, scheduler, account_stub, dispatch):

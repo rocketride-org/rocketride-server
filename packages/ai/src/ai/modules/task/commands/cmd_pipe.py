@@ -1073,7 +1073,7 @@ class DeployPipeCommands(_DeployBase):
         ref = control.by_reference
         team = self._team_fields(control.owner_id) if rung == 'team' else {}
         # The spec's nodes as the control resolved them at its start, read with the spec
-        nodes = {**control.platform_nodes, **control.nodes}
+        nodes = {**control.platform_nodes, **control.box_nodes, **control.nodes}
         node_store.use(nodes)
         lookup = services_catalog.lookup_in(nodes)
 

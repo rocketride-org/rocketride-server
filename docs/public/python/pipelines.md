@@ -327,7 +327,12 @@ finds one you may use; see
 
 `terminate(token)` stops the pipeline and frees server resources. A task started
 without `ttl` stops after 15 minutes idle (the server default, 900 s); pass
-`ttl=0` for a task that runs until you terminate it. Reusing an existing control
+`ttl=0` for a task that runs until you terminate it. On RocketRide Cloud, a pipeline
+with a custom node that waits for requests goes to sleep after 5 idle minutes
+whatever its `ttl`, and its next request wakes it; one request may run for an
+hour. That holds for a node that runs with its whole pipeline: one in a
+container of its own ends 60 seconds after its last request, and its pipeline
+keeps its `ttl`. Reusing an existing control
 with `use_existing=True` keeps that control's original `ttl` — to change an
 existing control to `ttl=0`, call `terminate()` first and start a new one with
 `ttl=0`.

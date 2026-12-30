@@ -52,7 +52,7 @@ Caller responsibilities:
 import asyncio
 import heapq
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Dict, List, Tuple
 
@@ -62,7 +62,7 @@ from rocketlib import debug, error, warning
 from ai.account import account
 from ai.account.deployment_backend import DeploymentMoved
 from ai.account.pipe_deploy import incomplete_build_of, incomplete_build_refusal, listing_of, version_deploy_failed
-from ai.constants import CONST_SHUTDOWN_REASON
+from ai.constants import CONST_CUSTOM_NODE_RETRY_REASONS, CONST_CUSTOM_NODE_RETRY_SECONDS, CONST_SHUTDOWN_REASON
 from . import deployment_failures, services_catalog
 from .deploy_events import broadcast_deploy_changed
 from .interfaces import schedule_refusal
@@ -102,6 +102,8 @@ class ScheduledRun:
     org_id: str = field(compare=False)
     cron: str = field(compare=False)
     cancelled: bool = field(default=False, compare=False)
+    # Another try of an occurrence that found no custom node slot or container (_try_again)
+    retry: bool = field(default=False, compare=False)
 
 
 class TaskScheduler:
@@ -519,6 +521,12 @@ class TaskScheduler:
                 await self._mark_errored(org_id, team_id, project_id, dep.get('version'))
                 return
             except TaskError as e:
+                if getattr(e, 'reason', None) in CONST_CUSTOM_NODE_RETRY_REASONS:
+                    warning(f'[SCHEDULER] {entry.key}: no room to run it yet: {e}')
+                    if not entry.retry:
+                        await self._record_refusal(entry.key, org_id, dep, str(e))
+                    self._try_again(entry)
+                    return
                 if e.code != TaskError.AUTH_REQUIRED:
                     await self._start_failed(entry.key, org_id, dep, e, str(e))
                     return
@@ -545,6 +553,24 @@ class TaskScheduler:
             # the guard reopens for the next tick.
             if self._active_tokens.get(entry.key) == _DISPATCHING:
                 self._active_tokens.pop(entry.key, None)
+
+    def _try_again(self, entry: ScheduledRun) -> None:
+        """
+        Fire ``entry`` again in a minute, for a run the server had no room for; its next occurrence comes first.
+
+        The try takes the place of the next occurrence in the heap, and firing it queues that occurrence again
+        (``_run``), so a schedule never has two entries. One paused, removed or changed meanwhile is left as it is.
+
+        Args:
+            entry: The occurrence that was refused.
+        """
+        following = self._entries.get(entry.key)
+        again = datetime.now().timestamp() + CONST_CUSTOM_NODE_RETRY_SECONDS
+        if following is None or following.cancelled or following.cron != entry.cron or following.next_run <= again:
+            return
+        following.cancelled = True
+        self._entries[entry.key] = replace(following, next_run=again, cancelled=False, retry=True)
+        heapq.heappush(self._schedule, self._entries[entry.key])
 
     async def _start_failed(self, key: RunKey, org_id: str, dep: Dict[str, Any], exc: Exception, text: str) -> None:
         """

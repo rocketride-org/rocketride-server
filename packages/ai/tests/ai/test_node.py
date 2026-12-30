@@ -34,6 +34,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import runpy
 import shutil
 import sys
 import threading
@@ -604,6 +605,19 @@ def test_run_refuses_when_the_task_could_not_be_made_private(monkeypatch):
     with pytest.raises(node.TaskNotPrivateError, match='could not make the task process private'):
         node.run()
     assert started == []
+
+
+def test_a_run_that_fails_before_the_engine_takes_over_exits_non_zero(monkeypatch):
+    """In a container for custom nodes, an import that fails at the start is a failed run, not a completed one."""
+    monkeypatch.setattr(sys, 'argv', ['node.py'])
+    monkeypatch.setitem(sys.modules, 'ai.web.metrics', None)
+    monkeypatch.delenv('RR_CUSTOM_NODES', raising=False)
+    runpy.run_path(node.__file__, run_name='__main__')  # any other run ends as before
+
+    monkeypatch.setenv('RR_CUSTOM_NODES', '1')
+    with pytest.raises(SystemExit) as ended:
+        runpy.run_path(node.__file__, run_name='__main__')
+    assert ended.value.code == 1
 
 
 # ---------------------------------------------------------------------------
@@ -1187,6 +1201,22 @@ def test_a_run_compiles_the_constraints_of_its_own_nodes_with_no_file_to_install
     # pipeline's folders and no other; the shared core is the engine's own
     assert calls == [((), {})]
     assert named == [[os.path.join(str(tmp_path), 'llm_x')]]
+
+
+def test_a_container_for_custom_nodes_installs_the_packages_of_the_nodes_it_fetched(monkeypatch, tmp_path):
+    import depends
+
+    installed = []
+    monkeypatch.setattr(depends, 'depends', installed.append)
+    monkeypatch.setattr(node, '_nodes_dir', lambda: str(tmp_path))
+    monkeypatch.setattr(node, '_env_dir', None)
+    monkeypatch.setattr(node, '_open_channel_and_install', lambda server, future: ['acme__echo'])
+    monkeypatch.setattr(node, '_compile_requirements', lambda modules: None)
+    monkeypatch.setenv('RR_CUSTOM_NODES', '1')
+
+    # A node that runs in a container of its own never asks for its packages, and must load here too
+    node._install_and_resolve(None)
+    assert installed == [os.path.join(str(tmp_path), 'acme__echo', 'requirements.txt')]
 
 
 def rocketlib_engine():

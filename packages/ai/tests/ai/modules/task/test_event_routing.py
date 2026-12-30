@@ -36,17 +36,18 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from rocketride import EVENT_TYPE
+from rocketride import EVENT_TYPE, TASK_STATE
 
 from ai.account.models import AccountInfo
 from ai.constants import CONST_BINDING_GRACE_SECONDS
 from ai.modules.task.commands.cmd_data import DataCommands
 from ai.modules.task.commands.cmd_monitor import MonitorCommands
-from ai.modules.task.task_control import ControlStats, TaskControl
+from ai.modules.task.task_control import STATUS_ASLEEP, STATUS_STARTING_CUSTOM_NODES, ControlStats, TaskControl
 from ai.modules.task.task_credentials import CredentialDecl
 from ai.modules.task.task_engine import TaskEngine
 from ai.modules.task.task_server import TaskServer
 from ai.modules.task.trace_owner import TraceOwners
+from ai.modules.task.types import EngineState
 
 from . import test_task_engine_sharing as sharing
 from .test_task_engine_sharing import _caller, _data_conn, _pipeline, _publish, _server, _start, frame_written
@@ -483,6 +484,27 @@ def test_project_status_scrubs_a_shared_engines_diagnostics_metrics_and_tokens()
     body = control.project_status(status, shared=True)
     assert body['completedCount'] == 0 and body['errors'] == []
     assert body['metrics']['cpu_percent'] == 0.0 and body['tokens']['total'] == 0.0
+
+
+@pytest.mark.parametrize('shared', [True, False], ids=['shared-engine', 'private-engine'])
+def test_a_run_with_custom_nodes_says_what_it_waits_for(shared):
+    control = TaskControl()
+    control.task = SimpleNamespace(dormant_reason=None, state=None, is_live=True, nodes={'acme.echo': 1})
+    control.engine_starting = False
+
+    def line(state):
+        return control.project_status({'state': state.value, 'status': ''}, shared=shared)['status']
+
+    assert line(TASK_STATE.STARTING) == line(TASK_STATE.INITIALIZING) == STATUS_STARTING_CUSTOM_NODES
+    assert line(TASK_STATE.RUNNING) == ''
+    # Its engine stopped, and the next request starts it: idle, then after a crash
+    control.task.state, control.task.dormant_reason = EngineState.STOPPED, 'ttl'
+    assert line(TASK_STATE.CANCELLED) == STATUS_ASLEEP
+    control.task.dormant_reason = 'crash'
+    control.task.holder_exit_text = lambda: 'The pipeline ran out of memory'
+    assert line(TASK_STATE.CANCELLED) == 'The pipeline ran out of memory. The next request starts it again'
+    control.task.nodes = {}
+    assert line(TASK_STATE.STARTING) == line(TASK_STATE.CANCELLED) == ''
 
 
 def test_a_shared_engines_holder_sees_its_own_requests_in_flight_never_the_engines_count():
@@ -1199,7 +1221,7 @@ async def test_a_log_trace_or_error_from_the_engine_is_masked_before_anything_ke
 
     sent = _everything_sent(task_events, server_events, *logs)
     kept = repr((control.task._status.errors, control.task._status.warnings, control.task._status.status))
-    kept += repr((control.task._status.currentObject, control.task._status.notes, control.task._status_trace))
+    kept += repr((control.task._status.currentObject, control.task._status.notes))
     for form in _forms(HANDED_OUT):
         assert form not in sent and form not in kept, form
     assert '***' in sent + kept
@@ -1381,9 +1403,8 @@ async def test_a_value_in_a_node_line_the_engines_sink_cut_reaches_no_reader_on_
     finally:
         credential_scrub.release_control(control.key)
 
-    sent = _everything_sent(task_events, server_events, *logs) + repr(control.task._status_trace)
+    sent = _everything_sent(task_events, server_events, *logs)
     assert HANDED_OUT[:12] not in sent and HANDED_OUT[12:] not in sent
-    assert f'{"x" * 64} key=***\n' in control.task._status_trace and '*** sent\n' in control.task._status_trace
     # Both pieces were stored in the run log, masked: a log write that went missing cannot pass the search above
     stored = '\n'.join(repr(call) for log in logs for call in log.append.call_args_list)
     assert f'{"x" * 64} key=***\\n' in stored and '*** sent\\n' in stored
@@ -1408,7 +1429,7 @@ async def test_a_value_ending_in_blanks_printed_last_on_its_line_reaches_no_read
     """
     The stdio reader outputs each line without its trailing blanks, the last piece of a line the engine's sink cut
     too, so a value ending in blanks printed last on its line reaches the masking without them: neither the value nor
-    the part of it a cut left in the last piece may reach the holder, the run log or the status trace.
+    the part of it a cut left in the last piece may reach the holder or the run log.
     """
     from ai.common.dap.transport_stdio import TransportStdio
     from ai.modules.task import credential_scrub
@@ -1447,10 +1468,9 @@ async def test_a_value_ending_in_blanks_printed_last_on_its_line_reaches_no_read
     finally:
         credential_scrub.release_control(control.key)
 
-    sent = _everything_sent(task_events, server_events, *logs) + repr(control.task._status_trace)
+    sent = _everything_sent(task_events, server_events, *logs)
     assert BLANK_ENDED.rstrip() not in sent and BLANK_ENDED[6:].rstrip() not in sent
-    # The line reached the status trace and the run log masked, so the search above read what was kept
-    assert ''.join(control.task._status_trace).endswith('***\n')
+    # The line reached the run log masked, so the search above read what was kept
     assert '***\\n' in '\n'.join(repr(call) for log in logs for call in log.append.call_args_list)
 
 

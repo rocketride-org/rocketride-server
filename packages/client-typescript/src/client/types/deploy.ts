@@ -304,6 +304,11 @@ export interface PublishResult {
 	deployment?: Deployment;
 	/** With `deployTo`: the entries of the new version's `uses` the target's levels provide no connection for. */
 	unavailable?: UnavailableUse[];
+	/**
+	 * A node, on a server that runs published nodes in containers: `light` runs in a container of its own, `whole` in
+	 * one that runs its whole pipeline, with the `reasons` in words for the node's author.
+	 */
+	box?: { route: 'light' | 'whole'; reasons: string[] };
 }
 
 /** The standard list-API request arguments (page/search/filter/sort). */

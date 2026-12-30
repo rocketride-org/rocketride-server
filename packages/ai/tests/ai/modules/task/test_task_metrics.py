@@ -27,6 +27,7 @@ import asyncio
 import json
 import math
 import sys
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -1868,9 +1869,9 @@ def _engine_metrics(fake_psutil, owners, shared=True, start=True, seeded=True):
     tm.usage_sink.post = lambda usage, tokens, requests=0: posts.append((usage.control_key, dict(tokens), requests))
     post_share = tm._post_cpu_share
 
-    def share(control, ms, rate, requests=0):
+    def share(control, ms, rate, requests=0, **of):
         posts.shares.append((control.attribution.control_key, ms * rate))
-        post_share(control, ms, rate, requests)
+        post_share(control, ms, rate, requests, **of)
 
     tm._post_cpu_share = share
     if start:
@@ -6007,6 +6008,76 @@ class _Sampler:
         """The next canned reading, or None once they run out."""
         self.calls += 1
         return self._readings.pop(0) if self._readings else None
+
+
+@pytest.mark.parametrize('shared', [True, False])
+async def test_a_boxs_cpu_is_billed_once_to_the_control_it_works_for(fake_psutil, shared):
+    """With no request in flight on the engine; a missing reading's time is billed by the next one."""
+    tm, status, posts = _engine_metrics(fake_psutil, {}, shared=shared)
+    tm.sample_interval = 0.02
+    tm._attribute_control = _owned_by
+    sampler = _Sampler([(100.0, 1), None, (100.0, 1)])
+    began = time.time()
+    tm.add_box('rr-box-1', sampler, 'ctl-a')
+    # A pod's reading of a time before the box was the control's
+    tm.add_box('rr-box-2', _Sampler([(100.0, 1, began - 5)]), 'ctl-b')
+    meter = tm._boxes['rr-box-1']
+    while sampler.calls < 4:
+        await asyncio.sleep(0.005)
+    read_ms = (meter.since - began) * 1000
+
+    tm._prepare_report()
+    tm.end_box('rr-box-1')
+    tm.end_box('rr-box-1')
+    tm.end_box('rr-box-2')
+    tm._prepare_report()
+
+    # One core for the whole time: 0.001 tokens a millisecond
+    assert read_ms >= 60 and not tm._boxes
+    if shared:
+        assert posts.shares == [('ctl-a', pytest.approx(read_ms * 0.001, abs=0.005))]
+        assert tm._owner_cpu_ms == 0
+    else:
+        assert posts.shares == []
+        assert tm._owner_cpu_ms == pytest.approx(read_ms, abs=5)
+
+
+async def test_a_box_whose_container_counts_its_cpu_is_billed_that_count_up_to_its_last_reading(fake_psutil):
+    """Not a percentage times the time between two readings, and nothing is lost after the last periodic one."""
+    tm, _status, _posts = _engine_metrics(fake_psutil, {}, shared=False)
+    tm.sample_interval = 3600
+    tm._attribute_control = _owned_by
+    sampler, counts = _Sampler([(100.0, 1)]), [0.4, None, 1.5]
+
+    async def cpu_seconds():
+        return counts.pop(0)
+
+    sampler.cpu_seconds = cpu_seconds
+    tm.add_box('rr-box-1', sampler, 'ctl-a')
+    for _ in range(3):  # the last as the box is told to end
+        await tm.read_box('rr-box-1')
+    # It ends by itself 2 s after that reading: nothing can read it any more, and that time is billed in full
+    tm._boxes['rr-box-1'].since -= 2
+    tm.bill_box_unread('rr-box-1', 0.5)
+    tm.end_box('rr-box-1')
+    tm._prepare_report()
+    assert tm._owner_cpu_ms == pytest.approx(2500, abs=50) and sampler.calls == 0
+
+
+async def test_a_box_that_counts_its_own_cpu_is_read_sooner_than_an_average_is_made_anew(fake_psutil):
+    tm, _status, _posts = _engine_metrics(fake_psutil, {}, shared=False)
+    tm.sample_interval = 0.01
+    tm._attribute_control = _owned_by
+    sampler, read = _Sampler([], min_interval=3600), asyncio.Event()
+
+    async def cpu_seconds():
+        read.set()
+        return 0.1
+
+    sampler.cpu_seconds, sampler.count_interval = cpu_seconds, 0.01
+    tm.add_box('rr-box-1', sampler, 'ctl-a')
+    await asyncio.wait_for(read.wait(), 5)
+    tm.end_box('rr-box-1')
 
 
 def _make_sampled(fake_psutil, sampler, sample_interval=1.0):

@@ -647,6 +647,32 @@ class AccountBase(ABC):
         """
         return None
 
+    async def custom_node_policy(self, org_id: str, user_id: str, nodes: List[str]) -> Optional[Dict[str, Any]]:
+        """
+        What the org may do with the published custom nodes ``nodes``.
+
+        The server asks when a run that names such a node starts or
+        restarts, when one is uploaded, and at every cleanup pass for the
+        runs that are up. A refusal stops those too. An exception refuses
+        the run: a custom node never runs on a policy that could not be
+        read. OSS sets no policy.
+
+        Args:
+            org_id: The paying org; '' for a run with none.
+            user_id: The ledger user of the run, or the person uploading; '' for none.
+            nodes: The ids of the published nodes.
+
+        Returns:
+            None for no policy, or a dict with any of: ``refusal`` (why
+            not, as the caller is told), ``maxRunning`` (containers with
+            custom nodes at once, of one node or of a whole pipeline),
+            ``alwaysOn`` (false: none in a pipeline
+            whose source drives itself), ``startsPerHour``, ``hoursPerDay``
+            (both of those containers together) and ``priority`` (false:
+            leaves the reserved places free).
+        """
+        return None
+
     async def has_subscription(self, org_id: str, registry_name: str) -> bool:
         """
         Whether the org holds a subscription that grants access to a published name (plan 8.4).

@@ -1260,6 +1260,34 @@ function makeBuildImageAction(options = {}) {
 	};
 }
 
+// The light image one custom node runs in, from this tree's Python sources: it holds no engine and none of
+// dist/server, so any OS with a daemon builds it.
+function makeBuildBoxAction(options = {}) {
+	return {
+		run: async (ctx, task) => {
+			await checkLocalDocker('container:build-box');
+
+			const { box } = await imageNames();
+			task.output = `Building ${box}...`;
+			await execCommand(
+				'docker',
+				[
+					'build',
+					...LOCAL_BUILD_FLAGS,
+					'-f',
+					path.join(PROJECT_ROOT, 'docker', 'Dockerfile.nodebox'),
+					'-t',
+					box,
+					PROJECT_ROOT,
+				],
+				// The per-Dockerfile .dockerignore needs BuildKit
+				{ task, env: { ...process.env, DOCKER_BUILDKIT: '1' }, verbose: options.verbose }
+			);
+			task.output = `Built ${box}`;
+		},
+	};
+}
+
 // Stage 0 of the container tests: the node image as a run gets it, checked by
 // docker/test-node-image.sh (the release workflow runs the same script before
 // signing), with the seeded nodes the image's cache was warmed from.
@@ -1739,6 +1767,7 @@ async function imageNames() {
 		base: `rocketride/engine-base:${version}`,
 		node: `rocketride/node:${version}`,
 		clean: `rocketride/node:${version}-clean`,
+		box: `rocketride/nodebox:${version}`,
 	};
 }
 
@@ -1840,6 +1869,14 @@ const containerModule = {
 					'client-python:sync-source',
 					{ name: 'container:build-image', action: makeBuildImageAction(options) },
 				],
+			}),
+		},
+		{
+			name: 'container:build-box',
+			global: false,
+			action: (options) => ({
+				description: 'Build the light image each custom node runs in (no engine, any OS with docker)',
+				steps: [{ name: 'container:build-box-image', action: makeBuildBoxAction(options) }],
 			}),
 		},
 		// Not part of nodes:test nor of `builder test`: it builds the image first

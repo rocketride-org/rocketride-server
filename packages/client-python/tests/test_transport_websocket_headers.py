@@ -92,3 +92,16 @@ async def test_no_headers_leaves_the_connect_call_unchanged(monkeypatch):
     kwargs = connect.call_args.kwargs
     assert 'additional_headers' not in kwargs
     assert 'extra_headers' not in kwargs
+
+
+async def test_a_client_connection_takes_smaller_message_limits_of_its_own(monkeypatch):
+    """The default is the server's own limit; a caller that talks to something it trusts less names a smaller one."""
+    connect = _fake_websockets(monkeypatch, '16.0')
+
+    await _connect_and_close(TransportWebSocket('ws://127.0.0.1:1/task/data'))
+    await _connect_and_close(TransportWebSocket('ws://127.0.0.1:1/task/data', max_size=1024, max_queue=1))
+
+    assert [call.kwargs['max_size'] for call in connect.call_args_list] == [transport_module.CONST_WS_MAX_SIZE, 1024]
+    # Left out by default: None would be no limit at all
+    assert ['max_queue' in call.kwargs for call in connect.call_args_list] == [False, True]
+    assert connect.call_args.kwargs['max_queue'] == 1

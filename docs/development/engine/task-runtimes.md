@@ -51,6 +51,9 @@ docker system df                              # the image takes several gigabyte
 The first build is long: it fills the image's wheel cache. A rebuild with
 nothing changed takes seconds.
 
+A custom node runs in a light image of its own, `rocketride/nodebox:<version>`. It holds no engine, so every OS with a
+daemon builds it: `./builder container:build-box`.
+
 A task runs the Python that is **in the image**, not the one in your checkout.
 After editing Python, refresh the image, which takes seconds:
 
@@ -515,6 +518,38 @@ pgrep -af kubectl
 # Windows
 Get-CimInstance Win32_Process -Filter "Name='kubectl.exe'" | Select-Object ProcessId, CommandLine
 ```
+
+## The key service
+
+A hosted engine (`--saas`) that runs some tasks as child processes and others
+as Jobs needs the key service: it refuses the `k8s` runtime without one. An
+engine that runs every task as a Job needs none.
+
+The key service runs `kubectl` for the engine. It is a second container of the
+engine's own pod, from the same image, and the only one that mounts the
+cluster credentials:
+
+```bash
+./engine -m ai.modules.task.launcher.key_service
+```
+
+Give both containers the same `RR_K8S_KEY_URL`, `RR_K8S_KEY_TOKEN` and other
+`RR_K8S_*` settings, and `RR_K8S_INSTANCE` if the engine's port is not 5565.
+Set `stdin: true` on both containers: the engine process needs its stdin open.
+The service listens on `127.0.0.1` only. It runs the commands the engine needs
+for its own Jobs and pods, and creates a Job only with the image, user, limits
+and node those settings and the `RR_NODE_BOX_*` ones name, so give both
+containers those too. It does not forward ports, so the engine must
+reach pods by IP. It takes 64 connections at once. Each box, build and
+Job keeps one, and reading a box's CPU takes one more for a moment: keep twice
+`RR_NODE_BOX_MAX` plus `RR_CUSTOM_NODE_MAX` under 60. If it stops, the tasks that run as Jobs end, and starts fail
+until it is back.
+
+The two variables are `RR_K8S_KEY_URL`, `ws://127.0.0.1:<port>`, and
+`RR_K8S_KEY_TOKEN`, a password of at least 32 characters. Give each engine pod
+an instance of its own (`RR_K8S_INSTANCE` unset takes the pod's name): an engine
+that starts deletes the Jobs of its instance, also those of a pod that still
+serves during a rollout.
 
 ## Cleaning up and common problems
 

@@ -151,6 +151,7 @@ development; to keep them, see Persistence in
 | `Dockerfile.engine-base` | `rocketride/engine-base:<version>` (`container:build`), `rocketride/engine-base:local` (compose) | `ghcr.io/rocketride-org/rocketride-engine-base:<version>` | The engine from `dist/server`, its Python baseline installed, the libc++ load check. No entrypoint. |
 | `Dockerfile.engine` | the compose `engine` service | `ghcr.io/rocketride-org/rocketride-engine:<version>` and `latest` | The server: engine-base plus `static/`, runs `ai/eaas.py` under tini. |
 | `Dockerfile.node` | `rocketride/node:<version>` (`container:build`) | `ghcr.io/rocketride-org/rocketride-node:<version>`, never `latest` | One pipeline task: engine-base plus a warmed uv wheel cache and tiktoken's encodings; tini, no command. |
+| `Dockerfile.nodebox` | `rocketride/nodebox:<version>` (`container:build-box`) | `ghcr.io/rocketride-org/rocketride-nodebox:<version>`, never `latest` | One custom node (a box): plain Python with the engine's packages and the host that runs the node; no engine and no node. |
 
 The engine and node images are built FROM the engine-base of the same version
 (`--build-arg ENGINE_BASE=...`). On Linux, `./builder container:build`
@@ -196,16 +197,17 @@ a new digest every time, so the node image built
 FROM it would miss its cache.
 CI runs it on Linux when the image's inputs change, and the release workflow
 runs the same script on the published node image before signing it. All three
-published images are cosign-signed. The node image has no `latest` tag on
+engine images and the box image are cosign-signed. The node image has no `latest` tag on
 purpose: a server starts tasks only from the node image of its own version.
 
 ## Image tasks
 
-The node image has five builder tasks of its own:
+The images have six builder tasks of their own:
 
 | Task | Where | What it does |
 | ---- | ----- | ------------ |
 | `container:build` | Linux, WSL included | Builds engine-base and the node image from `dist/server`; tags `rocketride/node:<version>` and `rocketride/node:<version>-clean` and labels them with the SHA-256 of `libengine.so`. |
+| `container:build-box` | Anywhere with a daemon | Builds `rocketride/nodebox:<version>` from this tree's Python sources. It needs no `dist/server`. Run it again after editing `nodebox/`, `rocketlib` or `ai`. |
 | `container:test` | Linux | The image probe (`test-node-image.sh <image> dist/server/seed/nodes`), then `nodes:test --runtime=docker`. |
 | `container:sync` | Windows and Linux; macOS on a pulled image, untested | Copies the Python trees of `dist/server` (`ai/`, `nodes/`, `rocketride/`, `rocketride_common/`) and the engine's Python baseline (`requirements.txt`) over `<version>-clean` and recompiles `constraints.txt` once (`Dockerfile.node-overlay`). Seconds; the binaries are never touched. |
 | `container:build-on-wsl` | Windows | Runs `container:build` in a WSL checkout: `--checkout=` or `RR_WSL_CHECKOUT`, and `--distro=` or `RR_WSL_DISTRO` (default `Ubuntu-22.04`, which must be 22.04 like the image base). |
