@@ -685,9 +685,48 @@ def test_read_capped_returns_once_the_byte_past_the_cap_arrives_from_a_stalled_s
     server = threading.Thread(target=serve, daemon=True)
     server.start()
     try:
-        resp = requests.get(f'http://127.0.0.1:{listener.getsockname()[1]}/', stream=True, timeout=1)
-        assert read_capped(resp, 1024) == (b'x' * 1024, True)
+        # No proxy from the environment: a proxied request never reaches the listener, which then waits in accept()
+        with requests.Session() as session:
+            session.trust_env = False
+            resp = session.get(f'http://127.0.0.1:{listener.getsockname()[1]}/', stream=True, timeout=1)
+            assert read_capped(resp, 1024) == (b'x' * 1024, True)
     finally:
         release.set()
-        server.join()
+        server.join(10)
         listener.close()
+
+
+def test_read_capped_decodes_a_compressed_body_and_caps_the_decoded_bytes():
+    """A server may gzip its answer: the text comes back, and the cap counts the decoded bytes."""
+    import gzip
+
+    from ai.common.utils import read_capped
+    from urllib3 import HTTPResponse
+
+    resp = requests.Response()
+    resp.raw = HTTPResponse(
+        io.BytesIO(gzip.compress(b'x' * 2000)), headers={'Content-Encoding': 'gzip'}, preload_content=False
+    )
+    assert read_capped(resp, 1000) == (b'x' * 1000, True)
+
+
+def test_read_capped_raises_requests_own_error_for_a_body_that_breaks_off():
+    """The callers catch requests' errors only, so urllib3's error must not reach them."""
+    from ai.common.utils import read_capped
+    from urllib3 import HTTPResponse
+
+    resp = requests.Response()
+    resp.raw = HTTPResponse(io.BytesIO(b'x' * 10), headers={'Content-Length': '20'}, preload_content=False)
+    with pytest.raises(requests.exceptions.ChunkedEncodingError):
+        read_capped(resp, 1000)
+
+
+def test_abort_after_aborts_the_session_once_the_time_is_up():
+    """The timer runs on this thread with 0 seconds left, so the test does not depend on real time."""
+    from ai.common.utils import abort_after
+
+    session = Mock()
+    process = Mock(thread=lambda fire, daemon: fire())
+    with abort_after(session, 0, process=process) as timed_out:
+        assert timed_out.is_set()
+    session.abort.assert_called_once_with()
