@@ -19,11 +19,11 @@
 
 import * as https from 'https';
 import * as vscode from 'vscode';
-import { RocketRideClient, ConnectionException } from 'rocketride';
+import { RocketRideClient } from 'rocketride';
 // The shell's DOM-free entry (see busHost.ts).
 import { registerOpHandlers } from 'shell/core';
 import type { IOpBus, OpImplTable } from 'shell/core';
-import type { SettingsHostOpMap, SettingsData, SettingsPayload, SettingsOpenArgs, CloudAuthStatus, EngineVersionItem, EngineVersionsPayload, EngineStatusPayload, EngineProgress } from 'shared/ops/settingsOps';
+import type { SettingsHostOpMap, SettingsData, SettingsPayload, SettingsOpenArgs, CloudAuthStatus, EngineVersionItem, EngineVersionsPayload, EngineStatusPayload, EngineProgress, ServerProbeResult } from 'shared/ops/settingsOps';
 import { EngineInstaller } from '../engine/shared/engine-installer';
 import { IMAGE_BASE } from '../engine/docker/docker-manager';
 import { ConnectionManager, commitStagedCloudCredentials } from '../connection/connection';
@@ -36,6 +36,8 @@ import { getConnectionManager, getEngineRegistry, setCachedEngineVersions, setCa
 import { clientHoldsPlatformPlan } from '../shared/util/subscriptionGate';
 import { getLogger } from '../shared/util/output';
 import { icons } from '../shared/util/icons';
+import { probeServer } from '../shared/util/serverProbe';
+import { LatestPublish } from '../shared/util/latestPublish';
 
 // =============================================================================
 // TYPES
@@ -52,7 +54,7 @@ export interface ISettingsOpsDeps {
 
 /** The host-side hooks the extension wires to the pages' panel lifecycle. */
 export interface ISettingsOpsController {
-	/** Stores + pushes the Settings open command's arguments (focus/authError).
+	/** Stores + pushes the Settings open command's arguments (the focus section, and an action to run there).
 	 *  Called on EVERY command invocation so stale args never replay. */
 	setOpenArgs(args: SettingsOpenArgs): void;
 	/** A settings-family page's panel opened/revealed — engine status polling
@@ -100,11 +102,26 @@ export function registerVscodeSettingsOps(bus: IOpBus, deps: ISettingsOpsDeps): 
 
 	// ── Cloud auth change feed — stored AND staged changes push one status.
 	const cloudAuth = CloudAuthProvider.getInstance();
-	const onAuthChanged = (): void => {
-		void buildCloudStatus().then((status) => broadcast('host.cloud.statusChanged', status));
-	};
+	// The status takes several reads to build, and a second change can come
+	// while the first is being built: the feed publishes only the build
+	// started last, and compares a connection tick against what was last
+	// published only when no build is on its way (latestPublish.ts).
+	const cloudStatus = new LatestPublish<CloudAuthStatus>(buildCloudStatus, (status) => JSON.stringify(status.rejected), (status) => broadcast('host.cloud.statusChanged', status));
+	const onAuthChanged = (): void => cloudStatus.refresh();
 	cloudAuth.onDidChange.on('changed', onAuthChanged);
 	context.subscriptions.push({ dispose: () => cloudAuth.onDidChange.removeListener('changed', onAuthChanged) });
+
+	// A refused credential is a fact about a connection, not about the auth
+	// store: it begins when a connection is refused and ends when one
+	// succeeds, so the connections' own status changes push it too.
+	const onConnectionChanged = (): void => {
+		void refusedCredentials().then((rejected) => cloudStatus.refreshIfChanged(JSON.stringify(rejected)));
+	};
+	for (const manager of [getConnectionManager(), DeployManager.getDeployInstance()]) {
+		if (!manager) continue;
+		manager.on('shell:statusChange', onConnectionChanged);
+		context.subscriptions.push({ dispose: () => manager.off('shell:statusChange', onConnectionChanged) });
+	}
 
 	// ── Settings payload (the one copy of what used to be loadAllSettings).
 	// Connection groups ONLY: pipeline values ride the shared workspace
@@ -265,6 +282,10 @@ export function registerVscodeSettingsOps(bus: IOpBus, deps: ISettingsOpsDeps): 
 			return { hasApiKey: configManager.hasApiKey() };
 		},
 		'host.settings.getOpenArgs': () => openArgs,
+		// The action ran once: keep the focus, drop the action
+		'host.settings.openActionDone': () => {
+			openArgs = openArgs.focus !== undefined ? { focus: openArgs.focus } : {};
+		},
 		// A connection's sign-in: the return is published on the retained topic the Settings page reads
 		'host.settings.oauthStart': (p) => startProviderSignIn(typeof p.url === 'string' ? p.url : '', (tokens, state) => publishRetained(SETTINGS_SIGN_IN_TOPIC, { tokens, state })),
 
@@ -326,9 +347,24 @@ export function registerVscodeSettingsOps(bus: IOpBus, deps: ISettingsOpsDeps): 
 // CLOUD STATUS
 // =============================================================================
 
+/**
+ * Whether each connection was refused the credential it would present now.
+ *
+ * @returns The refusal per connection group.
+ */
+async function refusedCredentials(): Promise<CloudAuthStatus['rejected']> {
+	const deploy = DeployManager.getDeployInstance();
+	const [development, deployment] = await Promise.all([
+		getConnectionManager()?.isCredentialRefused() ?? false,
+		// A deployment that shares the development target has no connection of its own
+		deploy.isSharedMode() ? false : deploy.isCredentialRefused(),
+	]);
+	return { development, deployment };
+}
+
 async function buildCloudStatus(): Promise<CloudAuthStatus> {
 	const cloudAuth = CloudAuthProvider.getInstance();
-	const [signedIn, userName, signedInUrl] = await Promise.all([cloudAuth.isSignedIn(), cloudAuth.getUserName(), cloudAuth.getSignedInUrl()]);
+	const [signedIn, userName, signedInUrl, rejected] = await Promise.all([cloudAuth.isSignedIn(), cloudAuth.getUserName(), cloudAuth.getSignedInUrl(), refusedCredentials()]);
 	const waitlistedName = cloudAuth.getWaitlistedName();
 	const pending = cloudAuth.getPendingSession();
 	return {
@@ -341,6 +377,7 @@ async function buildCloudStatus(): Promise<CloudAuthStatus> {
 		pendingUserName: pending?.displayName ?? '',
 		pendingUrl: pending?.cloudUrl ?? '',
 		pendingSignOut: cloudAuth.hasPendingSignOut(),
+		rejected,
 	};
 }
 
@@ -348,19 +385,20 @@ async function buildCloudStatus(): Promise<CloudAuthStatus> {
 // SERVER PROBE
 // =============================================================================
 
+/** How long the probe's connection, and then its request, may take. */
+const SERVER_PROBE_TIMEOUT_MS = 5000;
+
 /**
  * Unauthenticated capability probe. Always probes fresh (panels ask on URL
- * change); the result answers the caller directly — no echo-routing.
+ * change); the result answers the caller directly — no echo-routing. A
+ * server that did not answer is `unreachable`; only a server that answered
+ * is ever reported as lacking cloud support (shared/util/serverProbe.ts).
+ *
+ * @param hostUrl - The address to probe.
+ * @returns What the server reported.
  */
-async function probeServerInfo(hostUrl: string): Promise<{ version: string; capabilities: string[]; platform?: string; unreachable?: boolean }> {
-	if (!hostUrl) return { version: '', capabilities: [], unreachable: true };
-	try {
-		return await RocketRideClient.getServerInfo(hostUrl, 5000);
-	} catch (error) {
-		// Transport-level failures are ConnectionExceptions; anything else
-		// means a socket opened — reachable, just not probe-capable (legacy/OSS).
-		return { version: '', capabilities: [], unreachable: error instanceof ConnectionException };
-	}
+function probeServerInfo(hostUrl: string): Promise<ServerProbeResult> {
+	return probeServer(hostUrl, (uri) => new RocketRideClient({ uri, persist: false }), SERVER_PROBE_TIMEOUT_MS);
 }
 
 // =============================================================================

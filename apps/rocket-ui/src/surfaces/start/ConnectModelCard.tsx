@@ -20,9 +20,10 @@ import { Button, commonStyles } from 'shell';
 import type { AgentStartModel, MediaSettingsStore } from 'shared/modules/agent/host';
 import type { ModelChoice } from 'shared/modules/agent/model';
 import type { ModelSetup } from 'shared/modules/agent/modelEngine';
-import { CONNECTING, codingStart, fixButtonText, focusFirstIn } from 'shared/tools/agent/ModelPanel';
+import { codingStart, fixButtonText, focusFirstIn } from 'shared/tools/agent/ModelPanel';
 import { ModelTray } from 'shared/tools/agent/ModelTray';
 import { modelTitle } from 'shared/tools/agent/PickerParts';
+import { CONNECTING } from 'shared/tools/agent/ProviderKeyRow';
 
 // =============================================================================
 // TEXT
@@ -69,8 +70,6 @@ const styles: Record<string, CSSProperties> = {
 	// a long step ("Open the Google API key connection…") or model title is cut, its whole text the chip's title
 	chipText: { ...commonStyles.textEllipsis, maxWidth: 260 },
 	chipIcon: { display: 'inline-flex' },
-	// the tray's band in the prompt box, above its bottom row, under the box's rule (the chat's composer draws the same)
-	trayRule: { paddingTop: 10, borderTop: '1px solid var(--rr-border)' },
 };
 
 
@@ -142,27 +141,26 @@ export interface ConnectTrayProps {
 
 
 /**
- * The connect tray: the shared model tray inside the prompt box, under the box's rule, on the model the first
- * turn would ask. Its ref is the tray itself (ModelTray), which the start screen focuses and reads the focus of.
+ * The connect tray: the shared model tray inside the prompt box, in the prompt's place (the start screen does not
+ * draw the prompt while the tray is open, so no rule sets the two apart), on the model the first turn would ask.
+ * Its ref is the tray itself (ModelTray), which the start screen focuses and reads the focus of.
  */
 export const ConnectTray = forwardRef<HTMLElement, ConnectTrayProps>(({ id, setup, model, mediaStore, disabled, narrow = false, onConnected, onMediaPicked, onBusy, onClose }, ref) => (
-	<div style={styles.trayRule}>
-		<ModelTray
-			ref={ref}
-			id={id}
-			label={CONNECT_TITLE}
-			onClose={onClose}
-			providers={setup.providers}
-			media={setup.media}
-			model={model.pick(setup.providers, setup.ready, setup.unread)}
-			setModel={(choice) => model.set(choice)}
-			mediaStore={mediaStore}
-			disabled={disabled}
-			narrow={narrow}
-			onOpenConnection={(type, name, service) => model.openConnection(type, name, service)}
-			onPicked={(kind, title) => (kind === 'coding' ? onConnected(title) : onMediaPicked())}
-			onBusy={onBusy}
-		/>
-	</div>
+	<ModelTray
+		ref={ref}
+		id={id}
+		label={CONNECT_TITLE}
+		onClose={onClose}
+		providers={setup.providers}
+		media={setup.media}
+		model={model.pick(setup.providers, setup.ready, setup.unread)}
+		setModel={(choice) => model.set(choice)}
+		mediaStore={mediaStore}
+		disabled={disabled}
+		narrow={narrow}
+		onOpenConnection={(type, name, service) => model.openConnection(type, name, service)}
+		onPicked={(kind, title) => (kind === 'coding' ? onConnected(title) : onMediaPicked())}
+		onBusy={onBusy}
+	/>
 ));
 ConnectTray.displayName = 'ConnectTray';

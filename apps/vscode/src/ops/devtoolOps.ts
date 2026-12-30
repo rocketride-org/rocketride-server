@@ -37,6 +37,12 @@ const APP_COOKIE = 'rr_apps_token';
  */
 interface DevToolReadmeOpMap extends ShellOpMap {
 	'host.devtools.readmeText': ShellOpSpec<{ url: string }, { markdown: string | null }>;
+	/** The connection's credential and the engine it belongs to, for the one
+	 *  request a webview must make itself: the engine's artifact-cookie route
+	 *  (see artifactCookie.ts). Only the engine can set that cookie, and only
+	 *  in the webview that asks, so the host cannot make the request for it.
+	 *  A null credential when there is no live connection. */
+	'host.devtools.artifactCredential': ShellOpSpec<Record<string, never>, { credential: string | null; engineHttpUrl: string }>;
 }
 
 /** What the registrations need from the host. */
@@ -89,8 +95,22 @@ export function registerVscodeDevToolOps(bus: IOpBus, deps: IDevToolOpsDeps): vo
 			clearTimeout(timer);
 		}
 	};
+	/**
+	 * The connection's credential, named with the engine it belongs to. The
+	 * engine is read before and after the credential: the connection can move
+	 * to another engine while the credential resolves, and a credential whose
+	 * engine is not known for certain is not handed out at all. The webview
+	 * sends it only to the engine named here (artifactCookie.ts).
+	 */
+	const artifactCredential = async (): Promise<{ credential: string | null; engineHttpUrl: string }> => {
+		const engineHttpUrl = engineBase();
+		const credential = (await authCredential()) ?? null;
+		if (!engineHttpUrl || engineBase() !== engineHttpUrl) return { credential: null, engineHttpUrl: '' };
+		return { credential, engineHttpUrl };
+	};
 	registerOpHandlers<DevToolReadmeOpMap>(bus, {
 		'host.devtools.readmeText': async (p) => ({ markdown: await fetchReadme(p.url) }),
+		'host.devtools.artifactCredential': artifactCredential,
 	});
 
 	const impls: OpImplTable<HostOpMap> = {

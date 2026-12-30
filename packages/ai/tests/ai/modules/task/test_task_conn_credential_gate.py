@@ -404,6 +404,8 @@ def _team_run(address, task_id):
         owner_kind='team',
         owner_id='team-1',
         owner='=team/team-1',
+        # Who the publication's run answers for (TaskControl.audience): every task event body says it
+        audience='=team/team-1',
         caller_id='owner-1',
         last_activity=0.0,
         pinned_version=None,

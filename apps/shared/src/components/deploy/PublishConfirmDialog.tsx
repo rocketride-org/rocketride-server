@@ -118,15 +118,18 @@ const S = {
 	section: {
 		marginTop: 12,
 	} as CSSProperties,
+	// The actions sit beside the sentence while it keeps a readable width, and under it when they would
+	// squeeze it (two buttons in a narrow dialog left it a few words wide)
 	line: {
 		display: 'flex',
+		flexWrap: 'wrap',
 		alignItems: 'center',
 		gap: 10,
 		padding: '8px 0',
 		borderTop: '1px solid var(--rr-border)',
 	} as CSSProperties,
 	lineText: {
-		flex: 1,
+		flex: '1 1 18em',
 		minWidth: 0,
 		fontSize: 12.5,
 		color: 'var(--rr-text-primary)',
@@ -143,7 +146,8 @@ const S = {
 		flexWrap: 'wrap',
 		justifyContent: 'flex-end',
 		gap: 6,
-		flexShrink: 0,
+		maxWidth: '100%',
+		marginLeft: 'auto',
 	} as CSSProperties,
 	note: {
 		fontSize: 12.5,

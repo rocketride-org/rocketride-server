@@ -546,6 +546,52 @@ def test_artifacts_session_refuses_an_invalid_token(monkeypatch):
     assert client.post('/artifacts/session').json() == {'ok': False}
 
 
+# A page inside a code editor's webview, as VS Code names it
+_WEBVIEW_ORIGIN = 'vscode-webview://1icn81kir51gm7t9mab2sps0q2uli4i4nnhheoi9il060evc706u'
+
+
+@pytest.mark.parametrize(
+    'origin',
+    [
+        None,  # a same-origin request the browser sent without the header
+        'http://testserver',  # the server's own origin
+        'https://app.example.com',  # another website
+        'vscode-webview://',  # the scheme with no webview id
+        'https://vscode-webview.example.com',  # a website that only looks like one
+        'vscode-webview://abc/path',  # an origin never carries a path
+    ],
+)
+def test_artifacts_session_keeps_the_cookie_lax_for_every_origin_but_an_editor_webview(monkeypatch, origin):
+    client = _client(monkeypatch)
+    monkeypatch.setattr(shell_mod, '_authenticated', AsyncMock(return_value=SimpleNamespace(userId='u1')))
+    headers = {'Authorization': 'Bearer tok-1', **({'Origin': origin} if origin is not None else {})}
+
+    cookie = client.post('/artifacts/session', headers=headers).headers['set-cookie']
+
+    # Exactly the cookie a browser session had before the webview case existed
+    assert cookie == f'{shell_mod._APP_COOKIE}=tok-1; HttpOnly; Path=/; SameSite=lax'
+
+
+def test_artifacts_session_mints_a_cross_site_cookie_for_an_editor_webview(monkeypatch):
+    client = _client(monkeypatch)
+    monkeypatch.setattr(shell_mod, '_authenticated', AsyncMock(return_value=SimpleNamespace(userId='u1')))
+
+    resp = client.post('/artifacts/session', headers={'Authorization': 'Bearer tok-1', 'Origin': _WEBVIEW_ORIGIN})
+
+    # SameSite=None so the webview's cross-site bundle fetches carry it, and Secure, without which a browser drops it
+    assert resp.status_code == 200 and resp.json() == {'ok': True}
+    assert resp.headers['set-cookie'] == f'{shell_mod._APP_COOKIE}=tok-1; HttpOnly; Path=/; SameSite=none; Secure'
+
+
+def test_artifacts_session_still_refuses_an_invalid_token_from_an_editor_webview(monkeypatch):
+    client = _client(monkeypatch)
+    monkeypatch.setattr(shell_mod, '_authenticated', AsyncMock(return_value=None))
+
+    resp = client.post('/artifacts/session', headers={'Authorization': 'Bearer bad', 'Origin': _WEBVIEW_ORIGIN})
+
+    assert resp.status_code == 401 and 'set-cookie' not in resp.headers
+
+
 def test_apps_session_is_gone(monkeypatch):
     """The old mint point no longer exists: a POST finds no handler (the GET
     catch-all owns the path, so the router answers 405) and a GET resolves
