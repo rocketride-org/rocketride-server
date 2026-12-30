@@ -518,7 +518,11 @@ export const BuilderStart: React.FC<AgentStartViewProps> = ({ sessionId, disable
 	// the setup the chip and the tray are drawn over: the card's while a model is to connect, the last read once one can answer
 	const slotSetup = readiness.kind === 'connect' ? readiness.setup : ready && typeof read === 'object' ? read : null;
 
+	const rootRef = useRef<HTMLDivElement>(null);
 	const focusBox = useRef(false);
+	// the box is to take the focus as soon as it is drawn: it is not drawn while the tray is open, and a box that
+	// is not drawn cannot be focused, so the focus is handed over by the effect that follows the tray's closing
+	const focusWanted = useRef(false);
 	// the chip showed since the model was last ready: a read of its own that makes it ready is announced too
 	const chipShown = useRef(false);
 	if (readiness.kind === 'connect') chipShown.current = true;
@@ -531,7 +535,8 @@ export const BuilderStart: React.FC<AgentStartViewProps> = ({ sessionId, disable
 		// takes the focus at once, as the chat's model popup does; before that, the ready effect below does both once the
 		// read says the model can answer
 		if (ready) {
-			if (!sent.current && mayMoveFocus(trayRef.current)) boxRef.current?.focus();
+			// whether the focus is the tray's to give is asked now, while the tray is still there to ask
+			if (!sent.current && mayMoveFocus(trayRef.current)) focusWanted.current = true;
 			setTrayOpen(false);
 			return;
 		}
@@ -554,12 +559,12 @@ export const BuilderStart: React.FC<AgentStartViewProps> = ({ sessionId, disable
 			if (!wasShown) return;
 			const provider = typeof lastRead.current === 'object' ? askedReady(lastRead.current.setup, turnModel.current) : undefined;
 			setAnnounce(provider ? connected(provider.title) : 'A model is connected.');
-			if (!boxRef.current || boxRef.current.getClientRects().length === 0) return;
+			// on view: the screen itself, not the box, which is not drawn while the tray is open and takes the focus when it closes
+			if (!rootRef.current || rootRef.current.getClientRects().length === 0) return;
 		}
-		if (!sent.current && boxRef.current && mayMoveFocus(trayRef.current)) boxRef.current.focus();
+		if (!sent.current && boxRef.current && mayMoveFocus(trayRef.current)) focusWanted.current = true;
 	}, [ready]);
 
-	const rootRef = useRef<HTMLDivElement>(null);
 	const width = useWidth(rootRef);
 	const narrow = width > 0 && width < 420;
 
@@ -596,6 +601,13 @@ export const BuilderStart: React.FC<AgentStartViewProps> = ({ sessionId, disable
 
 	// the tray is drawn only once the model setup has been read
 	const trayShown = Boolean(slotSetup) && trayOpen;
+	// the focus handed to the box (focusWanted) is taken once the box is drawn: at once when no tray is open, and
+	// after the tray has closed when one was. Declared after the effects that ask for it, so it runs after them
+	useEffect(() => {
+		if (!focusWanted.current || trayShown) return;
+		focusWanted.current = false;
+		if (!sent.current) boxRef.current?.focus();
+	}, [trayShown, ready]);
 
 	return (
 		<div ref={rootRef} style={styles.root} onFocus={onFocusIn}>
