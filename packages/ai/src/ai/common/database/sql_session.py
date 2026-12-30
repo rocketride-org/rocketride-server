@@ -54,7 +54,7 @@ from typing import Any, Dict, Iterable, Iterator, List, Optional, Set, Tuple
 
 from rocketlib import debug, error
 from rocketlib.credentials import CredentialRefused
-from sqlalchemy import MetaData, Table as SQLTable, insert, text
+from sqlalchemy import Integer, MetaData, Table as SQLTable, insert, text
 from sqlalchemy.exc import NoSuchTableError, SQLAlchemyError
 
 from .db_connection import (
@@ -568,11 +568,14 @@ def contiguous_runs(rows: List[Dict[str, Any]]) -> List[List[Dict[str, Any]]]:
     return runs
 
 
-#: Moves a key's sequence up to the highest id a batch bound itself, when it has one, may, and is below it
+#: Moves a key's sequence up to a batch's highest own id; pg_sequence_last_value is NULL until the first nextval,
+#: so nextval reads the real next id, and an id at or above the sequence's maximum leaves it alone
 _SEQUENCE_CATCH_UP = text(
-    'SELECT setval(CAST(s AS regclass), :top) FROM pg_get_serial_sequence(:tab, :col) AS s'
-    " WHERE s IS NOT NULL AND has_sequence_privilege(s, 'UPDATE') AND has_sequence_privilege(s, 'SELECT, USAGE')"
-    ' AND :top > COALESCE(pg_sequence_last_value(CAST(s AS regclass)), 0)'
+    'WITH own AS (SELECT CAST(pg_get_serial_sequence(quote_ident(:tab), :col) AS regclass) AS seq),'
+    ' moved AS (SELECT seq, nextval(seq) AS next FROM own JOIN pg_sequence ON seqrelid = seq'
+    " WHERE has_sequence_privilege(seq, 'UPDATE') AND has_sequence_privilege(seq, 'SELECT, USAGE')"
+    ' AND :top < seqmax AND :top > COALESCE(pg_sequence_last_value(seq), 0))'
+    ' SELECT setval(seq, :top) FROM moved WHERE next < :top'
 )
 
 
@@ -580,7 +583,7 @@ def catch_up_sequences(conn: Any, table: SQLTable, rows: List[Dict[str, Any]], g
     """On PostgreSQL, move each generated key's sequence past the ids the batch bound itself.
 
     PostgreSQL does not advance a sequence for an explicit value, so a later row left to it would get an id a row
-    already has. A sequence the role may not update is left as it was.
+    already has. A sequence the role may not update, or whose maximum the batch's id reaches, is left as it was.
 
     Args:
         conn: The batch's connection, inside its unit of work.
@@ -590,13 +593,13 @@ def catch_up_sequences(conn: Any, table: SQLTable, rows: List[Dict[str, Any]], g
     """
     if conn.dialect.name != 'postgresql':
         return
-    table_ref = conn.dialect.identifier_preparer.format_table(table)
     for column in table.primary_key.columns:
-        if column.name.lower() not in generated:
+        if column.name.lower() not in generated or not isinstance(column.type, Integer):
             continue
-        bound = [row[column.name] for row in rows if isinstance(row.get(column.name), int)]
+        # PostgreSQL casts an id sent as text ("7") to the key's integer, so it counts too
+        bound = [int(value) for value in (row.get(column.name) for row in rows) if str(value).strip().isdecimal()]
         if bound:
-            conn.execute(_SEQUENCE_CATCH_UP, {'top': max(bound), 'tab': table_ref, 'col': column.name})
+            conn.execute(_SEQUENCE_CATCH_UP, {'top': max(bound), 'tab': table.name, 'col': column.name})
 
 
 # ============================================================================

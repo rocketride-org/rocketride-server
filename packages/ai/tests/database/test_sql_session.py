@@ -486,13 +486,16 @@ def test_a_batch_that_binds_its_own_ids_moves_the_postgresql_sequence_to_the_hig
     )
     for dialect, generated, expected in cases:
         sent = []
-        quote = SimpleNamespace(format_table=lambda t: t.name)
-        conn = SimpleNamespace(
-            dialect=SimpleNamespace(name=dialect, identifier_preparer=quote),
-            execute=lambda statement, params: sent.append(params),
-        )
+        conn = SimpleNamespace(dialect=SimpleNamespace(name=dialect), execute=lambda s, params: sent.append(params))
         catch_up_sequences(conn, table, rows, generated)
         assert sent == expected
+    # An id sent as text counts; a text key with a long number never reaches setval
+    sent = []
+    conn = SimpleNamespace(dialect=SimpleNamespace(name='postgresql'), execute=lambda s, params: sent.append(params))
+    catch_up_sequences(conn, table, rows + [{'id': ' 12 ', 'name': 'd'}, {'id': True, 'name': 'e'}], {'id'})
+    text_key = Table('k', MetaData(), Column('id', String(30), primary_key=True))
+    catch_up_sequences(conn, text_key, [{'id': '99999999999999999999'}], {'id'})
+    assert sent == [{'top': 12, 'tab': 'n', 'col': 'id'}]
 
 
 def test_live_postgres_a_batch_without_ids_after_one_with_its_own_gets_free_ids(tmp_path):
@@ -517,6 +520,70 @@ def test_live_postgres_a_batch_without_ids_after_one_with_its_own_gets_free_ids(
         with glb.engine.begin() as conn:
             conn.exec_driver_sql(f'DROP TABLE IF EXISTS {table}')
         glb.engine.dispose()
+
+
+def _live_batches(tmp_path, setup, batches, name='rr_own_id'):
+    """Run ``setup`` on a fresh table, send each batch through the insert lane, and return the stored (id, name)."""
+    dsn = os.environ.get('RR_TEST_PG_DSN')
+    if not dsn:
+        pytest.skip('Set RR_TEST_PG_DSN to run against a live PostgreSQL server')
+    table = f'{name}_{uuid4().hex[:12]}'
+    engine = create_engine(dsn, poolclass=NullPool)
+    try:
+        with engine.begin() as conn:
+            for statement in setup:
+                conn.execute(text(statement.format(t=table)))
+        glb = SqliteGlobal(tmp_path / 'unused.db', url=dsn, table=table)
+        glb.beginGlobal()
+        pipe = _pipe(glb)
+        for rows in batches:
+            answer = Answer()
+            answer.setAnswer(json.dumps(rows))
+            pipe.writeAnswers(answer)
+        pipe.endInstance()
+        glb.engine.dispose()
+        with engine.connect() as conn:
+            return conn.execute(text(f'SELECT id, name FROM "{table}" ORDER BY id')).fetchall()
+    finally:
+        with engine.begin() as conn:
+            conn.execute(text(f'DROP TABLE IF EXISTS "{table}"'))
+        engine.dispose()
+
+
+def test_live_postgres_an_own_id_above_the_sequences_maximum_is_stored(tmp_path):
+    """A SERIAL key changed to BIGINT keeps an int sequence: id 3000000000 is stored (was: setval out of bounds)."""
+    setup = ['CREATE TABLE "{t}" (id SERIAL PRIMARY KEY, name TEXT)', 'ALTER TABLE "{t}" ALTER COLUMN id TYPE BIGINT']
+    got = _live_batches(tmp_path, setup, [[{'id': 3000000000, 'name': 'a'}], [{'name': 'b'}]])
+    assert got == [(1, 'b'), (3000000000, 'a')]
+
+
+def test_live_postgres_a_set_but_unused_sequence_is_not_moved_down(tmp_path):
+    """Ids 1, 2, 4, 5 and the sequence set to 6: id 3 leaves it there (was: moved down to 3, then a duplicate key)."""
+    setup = [
+        'CREATE TABLE "{t}" (id SERIAL PRIMARY KEY, name TEXT)',
+        "INSERT INTO \"{t}\" (id, name) VALUES (1, 'p'), (2, 'q'), (4, 'r'), (5, 's')",
+        "SELECT setval(pg_get_serial_sequence('\"{t}\"', 'id'), 6, false)",
+    ]
+    got = _live_batches(tmp_path, setup, [[{'id': 3, 'name': 'a'}], [{'name': 'b'}]])
+    assert [row[1] for row in got] == ['p', 'q', 'a', 'r', 's', 'b'] and got[-1][0] > 5
+
+
+def test_live_postgres_an_own_id_at_the_sequences_maximum_does_not_end_it(tmp_path):
+    """Id 2147483647 leaves an int sequence as it was (was: moved to its end, so every later nextval failed)."""
+    got = _live_batches(tmp_path, [], [[{'name': 'a'}], [{'id': 2147483647, 'name': 'b'}], [{'name': 'c'}]])
+    assert got == [(1, 'a'), (2, 'c'), (2147483647, 'b')]
+
+
+def test_live_postgres_an_own_id_sent_as_text_moves_the_sequence(tmp_path):
+    """PostgreSQL casts "2" to the key's integer, so the sequence skips it too (was: duplicate key)."""
+    got = _live_batches(tmp_path, [], [[{'name': 'a'}], [{'id': '2', 'name': 'b'}], [{'name': 'c'}]])
+    assert got == [(1, 'a'), (2, 'b'), (3, 'c')]
+
+
+def test_live_postgres_a_table_named_with_a_percent_and_capitals_moves_its_sequence(tmp_path):
+    """The table's name reaches pg_get_serial_sequence quoted, as it is (was: % doubled, lookup failed, batch lost)."""
+    got = _live_batches(tmp_path, [], [[{'name': 'a'}], [{'id': 2, 'name': 'b'}], [{'name': 'c'}]], name='RR_own%id')
+    assert got == [(1, 'a'), (2, 'b'), (3, 'c')]
 
 
 def test_the_engine_session_words_a_failure_as_the_node_does(glb, monkeypatch):
