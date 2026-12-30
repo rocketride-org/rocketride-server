@@ -35,9 +35,12 @@ from __future__ import annotations
 import asyncio
 from types import SimpleNamespace
 
+import pytest
+
 import ai.account
 import ai.account.app_deploy as app_deploy_mod
 import ai.modules.shell.shell as shell_mod
+from ai.account.store import Store
 
 
 class _Clock:
@@ -306,3 +309,35 @@ def test_the_refusal_is_the_one_404_and_is_never_stored(monkeypatch):
         assert refused.headers == {'Cache-Control': 'no-store'}
     else:
         raise AssertionError('a subscription app was served without the subscription')
+
+
+def test_a_withheld_apps_icon_is_never_a_page_and_its_other_files_are(monkeypatch):
+    """The route's own verdict decides: a non-subscriber gets the icon as a sandboxed download and nothing else.
+
+    A subscriber gets the pages of the app as pages, and the icon as everyone gets it.
+    """
+    account = _Account()
+    account.subscription_versions = (1,)
+    account.previews = ('icon.svg',)
+    _setup(monkeypatch, account)
+
+    async def read_bytes(path):
+        return b'x'
+
+    store = SimpleNamespace(_store=SimpleNamespace(read_bytes=read_bytes))
+    monkeypatch.setattr(Store, 'instance', classmethod(lambda cls: store))
+    request = SimpleNamespace(cookies={shell_mod._APP_COOKIE: 'tok'}, headers={}, method='GET')
+
+    def disposition(name):
+        response = asyncio.run(shell_mod._serve_versioned(request, 'app', 'app.x', 1, [name]))
+        sandboxed = response.headers.get('content-security-policy') == 'sandbox'
+        assert sandboxed == ('content-disposition' in response.headers)
+        return 'download' if sandboxed else 'page'
+
+    assert disposition('icon.svg') == 'download'
+    with pytest.raises(shell_mod.HTTPException):
+        disposition('page.html')
+
+    account.subscribed = True
+    assert disposition('icon.svg') == 'download'
+    assert disposition('page.html') == 'page'

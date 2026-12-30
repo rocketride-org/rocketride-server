@@ -495,13 +495,16 @@ _PIPE_CSP = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
 _PIPE_INLINE_TYPES = frozenset({'image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif'})
 
 # A version's serving tree is third-party content on the MAIN origin, for apps
-# and pipes alike. The shell loads only subresources from it (the inline types
-# below). A page-type file (HTML, SVG, XML, PDF) renders as a page when its URL
-# is opened, and an HTML, SVG or XML page can run the developer's script with
-# the shell's origin and the signed-in user's storage. A page-type file, and any
-# file whose extension the table below does not list, is served as a download
-# in an opaque-origin sandbox. It keeps its real type, so an <img> still shows
-# an SVG icon. The inline types get no sandbox: a worker takes its CSP from its
+# and pipes alike. A page-type file (HTML, SVG, XML, PDF) renders as a page when
+# its URL is opened, and an HTML, SVG or XML page can run the developer's script
+# with the shell's origin and the signed-in user's storage. An app's own script
+# runs there anyway once the app is opened, so its page-type files open as pages
+# for the people the app is served to (the home page shows some in frames). The
+# exception is a file shown to people the app is withheld from
+# (_shown_without_the_app). That one, a pipe's page-type file, and any file whose
+# extension the table below does not list are served as a download in an
+# opaque-origin sandbox. The file keeps its real type, so an <img> still shows an
+# SVG icon. The inline types get no sandbox: a worker takes its CSP from its
 # script's response. nosniff comes from the server's global middleware.
 _INLINE_BUNDLE_TYPES = frozenset(
     {
@@ -513,6 +516,15 @@ _INLINE_BUNDLE_TYPES = frozenset(
     }
 )
 _INLINE_BUNDLE_PREFIXES = ('font/', 'audio/', 'video/', 'image/')
+_PAGE_BUNDLE_TYPES = frozenset(
+    {
+        'text/html',
+        'image/svg+xml',
+        'application/xml',
+        'application/xhtml+xml',
+        'application/pdf',
+    }
+)
 _SANDBOXED_DOWNLOAD_HEADERS = {'Content-Security-Policy': 'sandbox', 'Content-Disposition': 'attachment'}
 
 # Each file's type, fixed here rather than read from the host's mimetypes
@@ -560,13 +572,13 @@ def _bundle_media_type(name: str) -> str:
     return known or 'application/octet-stream'
 
 
-def _bundle_headers(media_type: str) -> dict:
-    """Response headers for one serving-tree file of the given type (see above)."""
+def _bundle_headers(media_type: str, pages_open: bool = False) -> dict:
+    """Response headers for one serving-tree file of the given type (see above); ``pages_open`` leaves a page a page."""
     headers = {'Cache-Control': _BUNDLE_CACHE, 'Vary': 'Service-Worker'}
     inline = media_type in _INLINE_BUNDLE_TYPES or (
         media_type.startswith(_INLINE_BUNDLE_PREFIXES) and 'svg' not in media_type
     )
-    if not inline:
+    if not inline and not (pages_open and media_type in _PAGE_BUNDLE_TYPES):
         headers.update(_SANDBOXED_DOWNLOAD_HEADERS)
     return headers
 
@@ -757,6 +769,18 @@ async def _subscribed_dirs(
                 _subscription_allowed.pop(stale, None)
         _subscription_allowed[allow_key] = now
     return entry['dirs']
+
+
+def _shown_without_the_app(token: str, artifact_id: str, version: int, path: str) -> bool:
+    """Whether an app's file is also served to people the app itself is withheld from.
+
+    That is the icon and readme of a subscription version
+    (``ServingGrant.previews``), for a subscriber too: the answer is the
+    file's, not the caller's. True as well when no verdict is cached (the
+    token could not be checked), so the stricter headers stand.
+    """
+    entry = _version_dir_cache.get(hashlib.sha256(f'{token}.app.{artifact_id}'.encode('utf-8')).hexdigest())
+    return entry is None or path in (entry.get('previews') or {}).get(version, ())
 
 
 def invalidate_app_serving(artifact_id: str) -> None:
@@ -952,9 +976,10 @@ async def _serve_versioned(request: Request, kind: str, artifact_id: str, versio
     # requests after the version is revoked. Same oracle-free 404 as a miss.
     if 'service-worker' in request.headers:
         raise HTTPException(status_code=404, detail='Not found', headers={'Vary': 'Service-Worker'})
-    dirs = await _version_dirs_for(
-        request.cookies.get(_APP_COOKIE, ''), kind, artifact_id, want=version, path='/'.join(rest)
-    )
+    token, path = request.cookies.get(_APP_COOKIE, ''), '/'.join(rest)
+    dirs = await _version_dirs_for(token, kind, artifact_id, want=version, path=path)
+    # Asked here, beside the verdict it reads: a deploy change may drop that during the reads below
+    pages_open = kind == 'app' and not _shown_without_the_app(token, artifact_id, version, path)
     serving_dir = dirs.get(version)
     if not serving_dir:
         # Never stored: what refuses a caller now (no binding yet, no
@@ -967,7 +992,7 @@ async def _serve_versioned(request: Request, kind: str, artifact_id: str, versio
 
     # Each serving tree is read the way its one writer wrote it: a pipe's store/ files raw
     # (the file store's write), an app's dist/ through write_bytes, so through read_bytes
-    where = f'{serving_dir}/{"/".join(rest)}'
+    where = f'{serving_dir}/{path}'
     media_type = _bundle_media_type(rest[-1])
     # A browser keeps a partial answer only with a strong validator. A version's files never change, so the
     # version names them. Media only: other types are compressed on the way out, which is another representation.
@@ -987,7 +1012,7 @@ async def _serve_versioned(request: Request, kind: str, artifact_id: str, versio
         raise HTTPException(status_code=404, detail='Not found')
     if wanted is not None and chunks is None:
         return Response(status_code=416, headers={'Content-Range': f'bytes */{size}', 'Cache-Control': 'no-store'})
-    headers = {**_bundle_headers(media_type), 'Accept-Ranges': 'bytes'}
+    headers = {**_bundle_headers(media_type, pages_open), 'Accept-Ranges': 'bytes'}
     if etag:
         headers['ETag'] = etag
     if media_type == 'text/html':

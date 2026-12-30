@@ -384,7 +384,10 @@ def test_a_versioned_file_answers_one_byte_range(monkeypatch, headers, status, b
 def test_a_range_or_head_of_an_html_file_is_still_a_sandboxed_download(
     monkeypatch, url, key, method, headers, status, content_range
 ):
-    """The 206 and the HEAD answer carry the same protective headers as the whole file."""
+    """The 206 and the HEAD answer carry the same protective headers as the whole file.
+
+    The app's file gets them here because no verdict is cached: the resolver is a stand-in.
+    """
     client = _client(monkeypatch, files={key: b'<h1>hello</h1>\n'})
 
     resp = client.request(method, url, headers=headers)
