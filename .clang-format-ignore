@@ -1,0 +1,11 @@
+# Third-party C/C++ sources keep the formatting of their upstream
+packages/server/3rdparty/**
+packages/server/cmake/ports/**
+packages/server/core/src/util/flat/**
+packages/server/core/src/string/utf8/**
+packages/server/core/src/json/jsoncpp.h
+packages/server/core/src/json/jsoncpp.cpp
+packages/server/core/src/file/smb/*/samba_includes/**
+packages/server/core/src/util/bitmask.hpp
+packages/server/core/src/util/hash.c
+packages/server/core/src/util/hash.h
