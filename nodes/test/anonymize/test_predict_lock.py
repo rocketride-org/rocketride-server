@@ -73,6 +73,7 @@ class _StubGLiNER:
 
     on_predict = staticmethod(lambda: None)
     metadata = {'max_len': 384, 'words_splitter_type': 'whitespace'}
+    words_splitter = None
 
     def __init__(self, *_a: object, **_kw: object) -> None:
         pass

@@ -40,23 +40,18 @@ from .anonymize import (
 _GLINER_WORD = re.compile(r'\w+(?:[-_]\w+)*|\S')
 
 
-def _word_limit(metadata):
+def _word_limit(metadata, words_splitter=None):
     """Return the most words the model reads and a function giving each word's end in text[start:end]."""
     # 384 is the lowest max_len among the shipped profiles
     max_words = metadata.get('max_len') or 384
-    # A model server that does not report it predates this field: GLiNER's default is whitespace
-    splitter_type = metadata.get('words_splitter_type') or 'whitespace'
-    if splitter_type == 'whitespace':
+    if words_splitter is not None:
+        return max_words, lambda text, start, end: [start + e for _, _, e in words_splitter(text[start:end])]
+    # A model server older than the field reports no splitter: it may be MeCab, so it is not taken as whitespace
+    if metadata.get('words_splitter_type') == 'whitespace':
         return max_words, lambda text, start, end: [m.end() for m in _GLINER_WORD.finditer(text, start, end)]
-    try:
-        from gliner.data_processing import WordsSplitter
-
-        splitter = WordsSplitter(splitter_type)
-        return max_words, lambda text, start, end: [start + e for _, _, e in splitter(text[start:end])]
-    except Exception:
-        # No splitter here (e.g. a model server holds the model): every character counts as a word,
-        # since a splitter token (whitespace ones included) spans at least one character.
-        return max_words, lambda text, start, end: list(range(start + 1, end + 1))
+    # Any other splitter on a model server: every character counts as a word,
+    # since a splitter token (whitespace ones included) spans at least one character.
+    return max_words, lambda text, start, end: list(range(start + 1, end + 1))
 
 
 class GliNERRecognizer:
@@ -86,7 +81,7 @@ class GliNERRecognizer:
 
         # Use ai.common.models.GLiNER - auto-detects local vs model server mode
         self.model = GLiNER(self.model_name)
-        self._max_words, self._word_ends = _word_limit(self.model.metadata or {})
+        self._max_words, self._word_ends = _word_limit(self.model.metadata or {}, self.model.words_splitter)
 
         # In-process GLiNER wraps a single torch module, which cannot run concurrent
         # forward passes: doing so corrupts the CUDA heap and aborts the worker. With
@@ -155,6 +150,9 @@ class GliNERRecognizer:
 
     def predict(self, text, labels, batch_size=32):
         cleaned_labels = [self.normalize_label(label) for label in labels]
+        if not cleaned_labels:
+            # Nothing to ask the model, so its word limit cannot fail the call (classifier matches only)
+            return []
 
         # Use larger chunks with overlap to avoid missing entities at boundaries
         CHUNK_SIZE = 1024
@@ -162,10 +160,10 @@ class GliNERRecognizer:
         # GLiNER drops every word past the model's max_len, so a chunk also ends at
         # its max_len-th word, counted with the model's own splitter.
         MAX_WORDS = self._max_words
-        if MAX_WORDS <= OVERLAP:
-            # A chunk of MAX_WORDS one-character words would not reach past the overlap.
+        if MAX_WORDS < 2 * OVERLAP:
+            # Each chunk then moves at least OVERLAP characters, even when every word is one character.
             raise RuntimeError(
-                f'GLiNER model {self.model_name} reads {MAX_WORDS} words; anonymize needs more than {OVERLAP}'
+                f'GLiNER model {self.model_name} reads {MAX_WORDS} words; anonymize needs at least {2 * OVERLAP}'
             )
 
         # Create overlapping chunks; each starts OVERLAP before the previous one's end
