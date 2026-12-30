@@ -1,0 +1,1 @@
+- **store_atlas, store_qdrant, store_astra**: a search or path listing scoped to a folder now returns only that folder. The parent filter was a case-insensitive regex in Atlas, a substring match in Qdrant and an unescaped regex in Astra search, so `/docs` also matched `/old/docs-archive` and a folder name such as `/a(1)` was read as a pattern (#4181)
