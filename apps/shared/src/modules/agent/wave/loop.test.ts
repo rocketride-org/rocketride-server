@@ -227,7 +227,8 @@ test('a text reply that is only an answer finishes the run, and a wrapped conclu
 
 test('a text conclusion wrapped in JSON under any key shows its text, and a tool call in any form is never shown', async () => {
 	const conclude = async (reply: string) => (await loop(scripted([raw('{}'), raw('{}'), raw(reply)], false))).answer;
-	for (const reply of [JSON.stringify({ status: 'partial', summary: 'The game is built.', warning: 'It was not tried in the preview.' }), '```json\n{"response": "The game is built."}\n```']) {
+	const thinking = JSON.stringify({ thought: 'I considered <||X|| calls> <||X|| invoke name="write_file">', answer: 'The game is built.' });
+	for (const reply of [JSON.stringify({ status: 'partial', summary: 'The game is built.', warning: 'It was not tried in the preview.' }), '```json\n{"response": "The game is built."}\n```', thinking]) {
 		const answer = await conclude(reply);
 		assert.ok(answer.includes('The game is built.') && !answer.includes('{'), answer);
 	}
@@ -249,7 +250,7 @@ test('a text reply in provider tool-call markup runs its calls with their values
 	await loop(scripted([raw(`{} ${whole.slice(0, whole.lastIndexOf('</'))}`), done('ok')], false), [list]);
 	// a call with no wrapper around it runs nothing either: the JSON in its value is not a plan
 	await loop(scripted([raw(whole.slice(whole.indexOf('\n') + 1, whole.lastIndexOf('\n'))), done('ok')], false), [list]);
-	await loop(scripted([raw(markup('no_such_tool', content)), done('ok')], false), [list]);
+	await loop(scripted([raw(`{} ${markup('.no_such_tool', content)}`), done('ok')], false), [list]);
 	assert.equal(list.seen.length, 1);
 	// only the first form runs: markup after a whole JSON plan is ignored
 	await loop(scripted([raw(`${JSON.stringify({ tool: 'list_components', args: { first: true } })}\n${whole}`), done('ok')], false), [list]);

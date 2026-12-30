@@ -357,10 +357,12 @@ function bareCall(reply: Record<string, unknown>): Record<string, unknown> | und
  * conclusion. A tool call, where words were asked for, is none, so it reads as blank and the loop reports instead.
  */
 function plainConclusion(text: string): string {
-	const markup = MARKUP_OPEN.exec(text);
-	if (markup) return text.slice(0, markup.index).trim();
 	const parsed = tryParse((WHOLE_FENCE.exec(text)?.[1] ?? text).trim());
-	if (!parsed.ok || typeof parsed.value !== 'object' || parsed.value === null) return text;
+	if (!parsed.ok || typeof parsed.value !== 'object' || parsed.value === null) {
+		// markup is read only in text that is not JSON: inside a JSON wrapper it is a value, the `thought` say
+		const markup = MARKUP_OPEN.exec(text);
+		return markup ? text.slice(0, markup.index).trim() : text;
+	}
 	const answer = isJsonObject(parsed.value) ? asText(parsed.value.answer) : '';
 	return answer.trim() ? answer : allText(parsed.value);
 }
@@ -399,8 +401,11 @@ function unusable(problem: string): TextReply {
 const MARKUP_OPEN = /<([^\s<>/"'=]{0,24})\s*\w*calls\s*>(?=\s*<\1\s*invoke\s)/;
 const MARKUP_BLOCK = /<([^\s<>/"'=]{0,24})\s*(\w*calls)\s*>(\s*<\1\s*invoke\s[\s\S]*?)<\/\1\s*\2\s*>/g;
 const MARKUP_INVOKE = /<([^\s<>/"'=]{0,24})\s*invoke\s+name="([^"]+)"\s*>([\s\S]*?)<\/\1\s*invoke\s*>/g;
-/** An opened call. Valid JSON never holds a raw `="` and a letter (quotes inside its strings are escaped), so this is never a value in it. */
-const MARKUP_CALL = /<[^\s<>/"'=]{0,24}\s*invoke\s+\w+="\w/;
+/**
+ * An opened call, matching every call MARKUP_INVOKE reads. Quotes inside a JSON string are escaped, so valid
+ * JSON holds a raw `="` only where a string ends in `=`: a call quoted in a plan's value is not taken for one.
+ */
+const MARKUP_CALL = /<[^\s<>/"'=]{0,24}\s*invoke\s+\w+="[^"]/;
 const MARKUP_PARAMETER = /<([^\s<>/"'=]{0,24})\s*parameter\s+name="([^"]+)"\s+string="(true|false)"\s*>([\s\S]*?)<\/\1\s*parameter\s*>/g;
 
 /**
