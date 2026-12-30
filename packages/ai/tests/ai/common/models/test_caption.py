@@ -1,11 +1,22 @@
 """Unit tests for the caption loader + facade (no torch/transformers needed)."""
 
 import io
+import threading
+import types
+
+import pytest
 
 from PIL import Image
 
 import ai.common.models.vision.caption as capmod
 from ai.common.models.vision.caption import CaptionerLoader, Captioner
+
+# An exception escaping a caption worker thread (for example a second release of
+# the worker lock) fails the test instead of passing with a warning.
+pytestmark = pytest.mark.filterwarnings('error::pytest.PytestUnhandledThreadExceptionWarning')
+
+#: Seconds a wait lasts that only ends a hung test; no test decides on it.
+_HANG_GUARD = 60
 
 
 def test_postprocess_wraps_captions():
@@ -78,3 +89,127 @@ def test_facade_proxy_downscales_large_image(monkeypatch):
 
     sent = Image.open(io.BytesIO(captured['args']['data']))
     assert max(sent.size) <= 1024
+
+
+@pytest.fixture
+def local_captioner(monkeypatch):
+    monkeypatch.setattr(capmod, 'get_model_server_address', lambda: None)
+    monkeypatch.setattr(CaptionerLoader, 'load', staticmethod(lambda *a, **kw: ({}, {'device': 'cpu'}, -1)))
+    return Captioner(device='cpu')
+
+
+def test_timeout_does_not_admit_another_native_worker(monkeypatch, local_captioner):
+    monkeypatch.setattr(capmod, 'INFERENCE_TIMEOUT', 0)
+    release = threading.Event()
+    started = threading.Event()
+    calls = []
+
+    def infer(image, task):
+        calls.append(image)
+        started.set()
+        assert release.wait(_HANG_GUARD)
+        return 'done'
+
+    monkeypatch.setattr(local_captioner, '_infer_local', infer)
+    try:
+        with pytest.raises(TimeoutError, match='caption inference timed out after'):
+            local_captioner._caption_local(0, 'caption')
+        for i in (1, 2):
+            with pytest.raises(TimeoutError, match='caption inference still busy with a previous image after'):
+                local_captioner._caption_local(i, 'caption')
+        assert started.wait(_HANG_GUARD)
+        assert calls == [0]
+        assert not local_captioner._worker_lock.acquire(blocking=False)
+    finally:
+        release.set()
+    assert local_captioner._worker_lock.acquire(timeout=_HANG_GUARD)
+    local_captioner._worker_lock.release()
+    monkeypatch.setattr(capmod, 'INFERENCE_TIMEOUT', _HANG_GUARD)
+    monkeypatch.setattr(local_captioner, '_infer_local', lambda *a: 'recovered')
+    assert local_captioner._caption_local(None, 'caption') == 'recovered'
+
+
+def test_forward_exception_releases_the_worker_lock(monkeypatch, local_captioner):
+    def fail(*args):
+        raise RuntimeError('inference failed')
+
+    monkeypatch.setattr(local_captioner, '_infer_local', fail)
+    with pytest.raises(RuntimeError, match='inference failed'):
+        local_captioner._caption_local(None, 'caption')
+    monkeypatch.setattr(local_captioner, '_infer_local', lambda *a: 'ok')
+    assert local_captioner._caption_local(None, 'caption') == 'ok'
+
+
+def test_worker_start_failure_releases_the_worker_lock(monkeypatch, local_captioner):
+    """A worker thread that cannot start does not keep the lock."""
+
+    def fail_start(*args, **kwargs):
+        raise RuntimeError('cannot start thread')
+
+    # Only caption.py sees the failing Thread; the process keeps the real threading module.
+    caption_threading = types.SimpleNamespace(**{**vars(threading), 'Thread': fail_start})
+    with monkeypatch.context() as scoped:
+        scoped.setattr(capmod, 'threading', caption_threading)
+        with pytest.raises(RuntimeError, match='cannot start thread'):
+            local_captioner._caption_local(None, 'caption')
+    assert local_captioner._worker_lock.acquire(blocking=False)
+    local_captioner._worker_lock.release()
+
+
+def test_timed_out_worker_keeps_the_worker_lock_of_the_shared_copy(monkeypatch, local_captioner):
+    """Two captioners of one model share its weights, so a timed-out call of one also holds the other back.
+
+    It does so after its own captioner was disconnected as well: the worker still runs on the weights.
+    """
+    other = Captioner(device='cpu')
+    assert other._bundle is local_captioner._bundle
+    monkeypatch.setattr(capmod, 'INFERENCE_TIMEOUT', 0)
+    release = threading.Event()
+    other_calls = []
+    monkeypatch.setattr(local_captioner, '_infer_local', lambda *args: release.wait(_HANG_GUARD))
+    monkeypatch.setattr(other, '_infer_local', lambda *args: other_calls.append(args) or 'ok')
+    try:
+        with pytest.raises(TimeoutError, match='timed out after'):
+            local_captioner._caption_local(None, 'caption')
+        with pytest.raises(TimeoutError, match='still busy with a previous image after'):
+            other._caption_local(None, 'caption')
+        local_captioner.disconnect()
+        with pytest.raises(TimeoutError, match='still busy with a previous image after'):
+            other._caption_local(None, 'caption')
+        assert other_calls == []
+    finally:
+        release.set()
+    monkeypatch.setattr(capmod, 'INFERENCE_TIMEOUT', _HANG_GUARD)
+    assert other._caption_local(None, 'caption') == 'ok'
+
+
+def test_worker_lock_wait_does_not_consume_the_next_inference_budget(monkeypatch, local_captioner):
+    """The waits for the worker lock and for the model call each get the whole timeout, not a shared deadline."""
+    waits = []
+
+    class WorkerLock:
+        """The copy's worker lock, free at once, recording how long a caller would wait for it."""
+
+        def acquire(self, timeout):
+            """Record the wait."""
+            waits.append(('worker lock', timeout))
+            return True
+
+        def release(self):
+            """Nothing is held."""
+
+    class Worker(threading.Thread):
+        """The worker thread, recording how long its caller waits for it."""
+
+        def join(self, timeout=None):
+            """Record the wait, then wait."""
+            waits.append(('inference', timeout))
+            super().join(timeout)
+
+    caption_threading = types.SimpleNamespace(**{**vars(threading), 'Thread': Worker})
+    monkeypatch.setattr(capmod, 'threading', caption_threading)
+    monkeypatch.setattr(local_captioner, '_worker_lock', WorkerLock())
+    monkeypatch.setattr(local_captioner, '_infer_local', lambda *args: 'ok')
+
+    assert local_captioner._caption_local(None, 'caption') == 'ok'
+    assert waits == [('worker lock', capmod.INFERENCE_TIMEOUT), ('inference', capmod.INFERENCE_TIMEOUT)]

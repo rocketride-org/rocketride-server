@@ -10,6 +10,7 @@ fix and sweep the package for any thread or executor started without it.
 import ast
 import contextvars
 import pathlib
+import threading
 
 import ai.common.models
 from ai.common.models.vision.caption import Captioner
@@ -102,6 +103,7 @@ def test_the_caption_watchdog_runs_inference_in_the_callers_context(monkeypatch)
     """The watchdog thread sees the caller's request, so the GPU time ``_infer_local`` books lands on it."""
     seen = []
     captioner = Captioner.__new__(Captioner)
+    captioner._worker_lock = threading.BoundedSemaphore(1)
     monkeypatch.setattr(
         captioner, '_infer_local', lambda image, task: seen.append(metrics.current_trace()) or 'a cat', raising=False
     )
@@ -118,6 +120,7 @@ def test_the_caption_watchdog_books_to_the_step_in_a_context_captured_under_anot
     """Node code runs caption() in request B's captured context during A's step: the GPU time is A's, never B's."""
     seen = []
     captioner = Captioner.__new__(Captioner)
+    captioner._worker_lock = threading.BoundedSemaphore(1)
     monkeypatch.setattr(
         captioner, '_infer_local', lambda image, task: seen.append(metrics.current_trace()) or 'a cat', raising=False
     )

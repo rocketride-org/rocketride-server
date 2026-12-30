@@ -25,17 +25,19 @@ When nothing matches, ``arguments`` becomes ``{}`` and
 ``structured_tool.py`` validates that empty dict, reporting every required field
 as missing with ``input_value={}``.
 
-Our contribution was typing every field as ``Any``. CrewAI renders the generated
+Our contribution was typing every field as ``Any``. CrewAI rendered the generated
 schema into the ReAct prompt as the ``Tool Arguments:`` block, and an ``Any``
 field carries no ``"type"`` at all — so the model was shown argument names with
 no types, while a second, differently-shaped copy of the schema was appended to
-the description. These tests pin the generated schema: real types, no duplicated
-schema text, and the exact empty-dict regression.
+the description. These tests pin the generated schema (real types and the exact
+empty-dict regression) and the ``Tool Arguments:`` block, which now holds the
+tool's own schema once.
 """
 
 from __future__ import annotations
 
 import importlib
+import json
 import sys
 import types
 from collections.abc import Iterator
@@ -49,11 +51,22 @@ _NODES_DIR = Path(__file__).resolve().parents[2] / 'src' / 'nodes'
 if str(_NODES_DIR) not in sys.path:
     sys.path.insert(0, str(_NODES_DIR))
 
-_STUB_MODULE_NAMES = ('rocketlib', 'crewai', 'crewai.tools', 'ai', 'ai.common', 'ai.common.agent', 'ai.common.utils')
+_STUB_MODULE_NAMES = (
+    'rocketlib',
+    'crewai',
+    'crewai.tools',
+    'crewai.tools.structured_tool',
+    'crewai.utilities.string_utils',
+    'ai',
+    'ai.common',
+    'ai.common.agent',
+    'ai.common.utils',
+)
 
 
 def _build_stubs() -> dict:
     from pydantic import BaseModel as PydanticBaseModel
+    from pydantic import PrivateAttr
 
     mod_rocketlib = types.ModuleType('rocketlib')
     mod_rocketlib.ToolDescriptor = dict
@@ -68,6 +81,26 @@ def _build_stubs() -> dict:
 
     mod_crewai_tools = types.ModuleType('crewai.tools')
 
+    class CrewStructuredTool(PydanticBaseModel):
+        """Minimal stand-in: what CrewAI parses a tool into, with its two behaviours the bridge overrides."""
+
+        name: str = ''
+        description: str = ''
+        args_schema: Any = None
+        func: Any = None
+        _original_tool: Any = PrivateAttr(default=None)
+
+        @property
+        def formatted_description(self):
+            return f'Tool Arguments: {json.dumps(self.args_schema.model_json_schema())}'
+
+        def _parse_args(self, raw_args):
+            raw_args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+            return self.args_schema.model_validate(raw_args).model_dump()
+
+        def invoke(self, input):
+            return self.func(**self._parse_args(input))
+
     class BaseTool(PydanticBaseModel):
         """Minimal stand-in: real BaseTool is a pydantic model with these fields."""
 
@@ -75,8 +108,19 @@ def _build_stubs() -> dict:
         description: str = ''
         args_schema: Any = None
 
+        def to_structured_tool(self):
+            tool = CrewStructuredTool(
+                name=self.name, description=self.description, args_schema=self.args_schema, func=self._run
+            )
+            tool._original_tool = self
+            return tool
+
     mod_crewai_tools.BaseTool = BaseTool
     mod_crewai.tools = mod_crewai_tools
+    mod_structured_tool = types.ModuleType('crewai.tools.structured_tool')
+    mod_structured_tool.CrewStructuredTool = CrewStructuredTool
+    mod_string_utils = types.ModuleType('crewai.utilities.string_utils')
+    mod_string_utils.sanitize_tool_name = lambda name: name.replace('.', '_')
 
     mod_ai = types.ModuleType('ai')
     mod_ai_common = types.ModuleType('ai.common')
@@ -98,6 +142,8 @@ def _build_stubs() -> dict:
         'rocketlib': mod_rocketlib,
         'crewai': mod_crewai,
         'crewai.tools': mod_crewai_tools,
+        'crewai.tools.structured_tool': mod_structured_tool,
+        'crewai.utilities.string_utils': mod_string_utils,
         'ai': mod_ai,
         'ai.common': mod_ai_common,
         'ai.common.agent': mod_agent,
@@ -273,11 +319,64 @@ class TestMalformedSchemas:
 
 
 # ---------------------------------------------------------------------------
+# Description
+# ---------------------------------------------------------------------------
+
+
+class TestDescription:
+    def test_the_prompt_block_holds_the_tools_own_schema(self):
+        schema = {
+            'type': 'object',
+            'required': ['guest'],
+            'properties': {'guest': {'$ref': '#/$defs/Guest'}, 'floor': {'type': 'integer'}},
+            '$defs': {'Guest': {'type': 'object', 'properties': {'room': {'enum': ['STD', 'DLX']}}}},
+        }
+        tool = _tools({'name': 'book.create', 'description': 'Book a room.', 'inputSchema': schema})[0]
+        # CrewAI writes the prompt from the second form.
+        for shown in (tool, tool.to_structured_tool()):
+            name, arguments, description = shown.formatted_description.split('\n')
+            assert (name, description) == ('Tool Name: book_create', 'Tool Description: Book a room.')
+            assert json.loads(arguments.removeprefix('Tool Arguments: ')) == schema
+
+    @pytest.mark.parametrize('input_schema', [None, 'not a schema', {}])
+    def test_the_prompt_block_of_a_tool_without_a_schema(self, input_schema):
+        tool = _tools({'name': 'ping', 'description': 'Ping.', 'inputSchema': input_schema})[0]
+        assert tool.formatted_description == 'Tool Name: ping\nTool Arguments: {}\nTool Description: Ping.'
+
+    def test_a_schema_that_json_cannot_hold_does_not_fail_the_prompt(self):
+        tool = _tools({'name': 'ping', 'inputSchema': {'properties': {'a': {}}, 'required': {'a'}}})[0]
+        assert '"properties": {"a": {}}' in tool.formatted_description
+
+
+# ---------------------------------------------------------------------------
 # Forwarding
 # ---------------------------------------------------------------------------
 
 
 class TestForwarding:
+    @pytest.mark.parametrize('as_text', [False, True])
+    @pytest.mark.parametrize(
+        'sent,received',
+        [
+            ({'id': 'notes'}, {'id': 'notes', 'nights': 1}),
+            ({'id': 'BK-7', 'notes': None, 'nights': '3'}, {'id': 'BK-7', 'notes': None, 'nights': 3}),
+        ],
+        ids=['left out', 'sent as null'],
+    )
+    def test_an_argument_the_model_left_out_is_not_sent_as_null(self, as_text, sent, received):
+        schema = {
+            'required': ['id'],
+            'properties': {
+                'id': {'type': 'string'},
+                'notes': {'type': 'string'},
+                'nights': {'type': 'integer', 'default': 1},
+            },
+        }
+        recorder = _Recorder()
+        tool = recorder._build_crew_tools(None, [{'name': 'book', 'inputSchema': schema}])[0].to_structured_tool()
+        tool.invoke(json.dumps(sent) if as_text else sent)
+        assert [call['args'] for call in recorder.calls] == [received]
+
     def test_run_forwards_validated_args_to_the_host(self):
         recorder = _Recorder()
         tool = recorder._build_crew_tools(

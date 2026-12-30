@@ -349,28 +349,26 @@ class CrewBase(AgentBase):
         Convert host tool descriptors into CrewAI BaseTool instances.
 
         A dynamic Pydantic args_schema is built per tool to preserve real
-        parameter names through CrewAI's argument filter. The JSON Schema is not
-        copied into the description: CrewAI renders args_schema into the prompt
-        itself, so a second copy would give the model two contracts to reconcile.
+        parameter names through CrewAI's argument filter. The prompt's tool list
+        does not show that one: its "Tool Arguments:" block holds the tool's own
+        JSON Schema, once, as the LangChain and Deep Agent nodes send it.
 
         The inner `HostTool` subclass captures `self` and `context` via closure
         on this method so its `_run` / `_arun` methods can call
         `self.call_tool(context, name, args)`.
         """
         from crewai.tools import BaseTool
+        from crewai.tools.structured_tool import CrewStructuredTool
+        from crewai.utilities.string_utils import sanitize_tool_name
         from pydantic import BaseModel, ConfigDict, Field, create_model
 
         outer_self = self
         outer_context = context
 
-        # JSON Schema type -> Python annotation. CrewAI renders the generated model's
-        # JSON schema straight into the ReAct prompt as the "Tool Arguments:" block
-        # (crewai/tools/structured_tool.py format_description_for_llm), so an
-        # untyped model shows the LLM argument names with no types at all. Typing the
-        # fields also lets pydantic coerce "123" -> 123 instead of rejecting it.
-        # Nesting stays shallow on purpose: CrewAI only renders and filters the top
-        # level, and a deep model would reject payloads the host tool accepts through
-        # its own `extra` passthrough.
+        # JSON Schema type -> Python annotation. Typing the fields lets pydantic coerce
+        # "123" -> 123 instead of rejecting it. Nesting stays shallow on purpose: CrewAI
+        # only filters the top level, and a deep model would reject payloads the host
+        # tool accepts through its own `extra` passthrough.
         _JSON_TYPE_MAP: Dict[str, Any] = {
             'string': str,
             'integer': int,
@@ -447,10 +445,46 @@ class CrewBase(AgentBase):
             except Exception:
                 return _NoArgsInput
 
+        class HostStructuredTool(CrewStructuredTool):
+            """The form CrewAI turns a tool into before it writes the prompt."""
+
+            @property
+            def formatted_description(self) -> str:
+                return self._original_tool.formatted_description
+
+            def _parse_args(self, raw_args: Any) -> Dict[str, Any]:
+                # CrewAI fills every optional argument the model left out with None, which a
+                # tool whose schema does not allow null rejects. Declared defaults still go out.
+                args = super()._parse_args(raw_args)
+                sent = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+                return {key: value for key, value in args.items() if value is not None or key in sent}
+
         class HostTool(BaseTool):
             name: str
             description: str
             args_schema: type[BaseModel] = _NoArgsInput
+            input_schema: dict
+
+            @property
+            def formatted_description(self) -> str:
+                """CrewAI's prompt block for a tool, with the tool's own schema.
+
+                CrewAI would show args_schema, which has no nested fields or allowed
+                values, and rewrite it so that every argument is required.
+                """
+                schema = json.dumps(self.input_schema, ensure_ascii=False, default=str)
+                name = sanitize_tool_name(self.name)
+                return f'Tool Name: {name}\nTool Arguments: {schema}\nTool Description: {self.description}'
+
+            def _generate_description(self) -> None:
+                # CrewAI before 1.15.3 has no `formatted_description`: it keeps the block in `description`.
+                if not hasattr(BaseTool, 'formatted_description'):
+                    self.description = self.formatted_description
+
+            def to_structured_tool(self) -> CrewStructuredTool:
+                tool = HostStructuredTool(**dict(super().to_structured_tool()))
+                tool._original_tool = self
+                return tool
 
             def __repr__(self) -> str:
                 # Keep planning prompts to a clean one-liner, same as native CrewAI
@@ -490,12 +524,10 @@ class CrewBase(AgentBase):
                 continue
             if not desc:
                 desc = f'Invoke host tool: {name}'
-            # The schema is NOT appended to the description. CrewAI renders the
-            # args_schema into the prompt itself as a "Tool Arguments:" JSON Schema
-            # block, so a second copy here gives the model two contracts to reconcile
-            # for the same tool — and the two disagree, because CrewAI's copy is run
-            # through its strict-mode normaliser first.
+            # The schema is NOT appended to the description: `formatted_description`
+            # already shows it, and the model would read it twice.
             input_schema = td.get('inputSchema') if isinstance(td, dict) else None
             schema_cls = _make_args_schema(input_schema)
-            tools.append(HostTool(name=name, description=desc, args_schema=schema_cls))
+            shown = input_schema if isinstance(input_schema, dict) else {}
+            tools.append(HostTool(name=name, description=desc, args_schema=schema_cls, input_schema=shown))
         return tools

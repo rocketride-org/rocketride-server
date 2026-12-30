@@ -115,7 +115,10 @@ class SharedModel:
         model: The loaded weights, as the loader returned them (a model or a bundle).
         metadata: The loader's metadata for them.
         gpu_index: The GPU the loader placed them on, as it returned it.
-        lock: The model's one inference lock, shared by every user of the copy.
+        lock: The model's inference lock, shared by every user of the copy. The caller holds it for
+            one call, so forward passes run one at a time. A local caption copy has a second lock, the
+            worker lock (``vision/caption.py``): a caption that times out frees the inference lock while
+            its model call still runs, and the worker lock keeps the next call out until that one returns.
     """
 
     def __init__(self, key: Tuple[str, str, str], slot: _Slot) -> None:
