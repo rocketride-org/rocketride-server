@@ -8,6 +8,7 @@ import contextvars
 import errno
 import hashlib
 import os
+import re
 import shutil
 import stat
 import sys
@@ -15,7 +16,7 @@ import tempfile
 import threading
 import time
 import uuid
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, Callable, Optional
 import fnmatch
 from ...store import (
@@ -56,6 +57,12 @@ _KEPT_PREFIX = _CREATE_PREFIX + 'kept-'
 #: How old (by modification time) a temporary must be before the start-up sweep removes it: far longer than any
 #: write takes, and a write handle's temporary is touched by every chunk, so only a write a crash abandoned is this old.
 _STALE_TEMPORARY_SECONDS = 60 * 60
+
+#: How long the first resolve of the root waits for the construction-time look at it (``_witness_root``) before
+#: going on without it: that look is one ``stat`` of the root, so only a mount that does not answer takes this long.
+_ROOT_WITNESS_WAIT_SECONDS = 5.0
+
+_UNEXPANDED_ENV_RE = re.compile(r'\$\{[^}]+\}|%[^%]+%')
 
 #: The folder, directly under the store's root, holding the lock file of every path a locked operation names
 #: (``FilesystemStore._lock_path``). It is outside every user, team and org tree, so no client path resolves into
@@ -102,6 +109,31 @@ _A_READER_REFUSES_A_REPLACE = os.name == 'nt'
 _PASSING_DELETE_REFUSALS = frozenset({5, 32, 145})
 _DELETE_RETRIES = 20
 _DELETE_RETRY_SECONDS = 0.025
+
+
+def _anchor_root(raw: str, path=os.path, getcwd: Callable[[], str] = os.getcwd) -> str:
+    """Anchor a relative store root to the current directory now, without resolving it or collapsing ``..``.
+
+    A Windows drive-relative root (``C:store``) names the current directory of its own drive, which
+    ``os.path.join`` with the process's current directory keeps unanchored when that directory is on
+    another drive; the drive's current directory is taken here, at construction, so a later change of
+    that drive's directory cannot move the root before it is first resolved.
+
+    Args:
+        raw: The path after ``filesystem://``.
+        path: The path module (``os.path``; ``ntpath`` in tests).
+        getcwd: The process's current directory.
+
+    Returns:
+        str: The root, absolute (``..`` kept for the later symlink-aware resolve).
+    """
+    if path.isabs(raw):
+        return raw
+    drive, rest = path.splitdrive(raw)
+    if drive:
+        # abspath of a bare drive is that drive's current directory (GetFullPathName)
+        return path.join(path.abspath(drive), rest)
+    return path.join(getcwd(), raw)
 
 
 def _is_temporary(path: Path) -> bool:
@@ -902,6 +934,29 @@ def _os_path(path: Path) -> Path:
     return Path('\\\\?\\' + text)
 
 
+def _in_ntfs_deleted_space(path: Path) -> bool:
+    r"""Whether ``path`` names NTFS's hidden home for deleted items still held open (``<volume>\$Extend\$Deleted``)."""
+    parts = PureWindowsPath(str(path)).parts
+    return len(parts) > 2 and parts[1].lower() == '$extend' and parts[2].lower() == '$deleted'
+
+
+def _resolve_root(raw: Path) -> Path:
+    r"""
+    Resolve the store root to its canonical spelling (``_os_path``), never to where NTFS parks a deleted folder.
+
+    Windows deletes with POSIX semantics: a folder removed while a handle on it is open is moved to
+    ``\$Extend\$Deleted\<id>`` until the handle closes. ``resolve()`` opens the path and reads its final name from
+    the handle, so a resolve that races the delete (the start-up sweep resolves the root on its own thread) returns
+    that hidden path. A root cached there would call a file put in its place "missing", not "not a directory", and
+    would never see the folder again if it came back. The root's name is gone by then, so its parent is resolved
+    instead and the name kept as given.
+    """
+    resolved = raw.resolve()
+    if _in_ntfs_deleted_space(resolved) and raw.parent != raw:
+        resolved = _resolve_root(raw.parent) / raw.name
+    return _os_path(resolved)
+
+
 def _run_with_lock(lock_path: Path, shared: bool, fn, filename: str = ''):
     """Acquire ``lock_path``, run ``fn()``, and release/close in one blocking unit.
 
@@ -961,43 +1016,71 @@ class FilesystemStore(IStore):
         inside :func:`defer_startup_sweep`), the thread is created but not started until :meth:`start_sweep` is
         called (e.g. once the server has bound its listening sockets).
 
+        Whether the root is a folder is looked at once as the store is built, on another daemon thread
+        (``_witness_root``), so a root that existed then and is gone at the first call is refused, not recreated,
+        and construction still never waits on a hung mount.
+
         Args:
             url: ``filesystem://<root>``.
             secret_key: Passed to the base store.
             defer_sweep: Whether to defer starting ``_sweeper`` until :meth:`start_sweep`.
 
         Raises:
-            ValueError: If the URL is not a filesystem URL.
+            ValueError: If the URL is not a filesystem URL, is empty, contains NUL bytes, or has an unexpanded
+                environment variable placeholder.
         """
         super().__init__(url, secret_key)
 
-        if url.startswith('filesystem://'):
-            self._root_path = Path(url[len('filesystem://') :])
-        else:
+        if not url.startswith('filesystem://'):
             raise ValueError(f'Invalid filesystem URL: {store_display_url(url)}')
 
-        # The canonical (Windows: \\?\-prefixed) root — every path in this
-        # class derives from it by joining, so the whole store operates in
-        # one spelling with no per-call-site handling.
-        self._root_path = _os_path(self._root_path.resolve())
-        try:
-            self._root_established = self._root_path.is_dir()
-        except OSError:
-            self._root_established = False
+        raw = url[len('filesystem://') :]
+        if '\x00' in raw:
+            raise ValueError('Filesystem store URL path must not contain NUL bytes')
+        if not raw:
+            raise ValueError('Filesystem store URL requires a non-empty path')
+        if _UNEXPANDED_ENV_RE.search(raw):
+            raise ValueError(
+                f'Filesystem store URL contains an unexpanded environment variable: filesystem://{store_display_name(raw)}'
+            )
+
+        # Anchor relative paths to the working directory once without touching the
+        # store path on disk or collapsing '..' ahead of symlink resolution; defer
+        # Path.resolve() until first use (or probe() on its worker thread) so
+        # construction never blocks on a hung network mount.
+        self._raw_root = Path(_anchor_root(raw))
+        self._resolved_root: Optional[Path] = None
+        self._root_lock = threading.Lock()
+        self._sweep_needed = False
+
+        # Whether the root has been seen as a folder (``_ensure_root``). The first look is taken as the store is
+        # built, on a thread of its own (``_witness_root``) so construction never waits on a hung mount; the first
+        # resolve of the root waits for it, so a root that was there then and is gone at first use is refused, not
+        # recreated
+        self._root_established = False
         self._root_missing_logged = False
+        self._root_witness = threading.Thread(
+            target=self._witness_root,
+            name='FilesystemStore-root',
+            daemon=True,
+        )
+        self._root_witness.start()
 
         # The start-up sweep of stale temporaries, off the caller's thread
         self._sweep_lock = threading.Lock()
         self._sweep_started = False
-        self._sweeper = threading.Thread(
-            target=_sweep_stale_temporaries,
-            args=(self._root_path,),
-            name='FilesystemStore-sweep',
-            daemon=True,
-        )
+        self._sweeper = self._new_sweeper()
         should_defer = _DEFER_SWEEP.get() if defer_sweep is None else defer_sweep
         if not should_defer:
             self.start_sweep()
+
+    def _new_sweeper(self) -> threading.Thread:
+        """A (not yet started) daemon thread that resolves the root and sweeps its stale temporaries."""
+        return threading.Thread(
+            target=self._run_sweep,
+            name='FilesystemStore-sweep',
+            daemon=True,
+        )
 
     def start_sweep(self) -> None:
         """Start the background stale-temporary sweep if it has not been started yet."""
@@ -1006,6 +1089,53 @@ class FilesystemStore(IStore):
                 return
             self._sweeper.start()
             self._sweep_started = True
+
+    def _witness_root(self) -> None:
+        """Record whether the root is a folder as the store is built (``_root_established``), off the caller's thread."""
+        try:
+            if os.path.isdir(self._raw_root):
+                self._root_established = True
+        except (OSError, ValueError):
+            pass
+
+    @property
+    def _root_path(self) -> Path:
+        """The canonical (resolved, Windows ``\\\\?\\``-prefixed) store root, resolved once lazily."""
+        retry_sweep = False
+        if self._resolved_root is None:
+            with self._root_lock:
+                if self._resolved_root is None:
+                    # The construction-time look at the root first: a root seen then stays established even if it
+                    # is gone by now. Bounded, so a look that hangs leaves the decision to the check below
+                    self._root_witness.join(_ROOT_WITNESS_WAIT_SECONDS)
+                    resolved = _resolve_root(self._raw_root)
+                    try:
+                        self._root_established = self._root_established or resolved.is_dir()
+                    except OSError:
+                        pass
+                    self._resolved_root = resolved
+                    if self._sweep_needed:
+                        self._sweep_needed = False
+                        retry_sweep = True
+        if retry_sweep:
+            # The started sweep could not resolve the root and gave up; run it again now that the root is known
+            with self._sweep_lock:
+                self._sweeper = self._new_sweeper()
+                self._sweeper.start()
+                self._sweep_started = True
+        return self._resolved_root
+
+    def _run_sweep(self) -> None:
+        """Resolve the shared canonical root off the caller's thread, then sweep stale temporaries."""
+        try:
+            root = self._root_path
+        except (OSError, RuntimeError):
+            with self._root_lock:
+                if self._resolved_root is None:
+                    self._sweep_needed = True
+                    return
+                root = self._resolved_root
+        _sweep_stale_temporaries(root)
 
     # =========================================================================
     # Public Methods (IStore Interface Implementation)
@@ -1043,14 +1173,15 @@ class FilesystemStore(IStore):
             StoreUnavailable: The root is not a folder, could not be made, written, read or deleted in, or did not
                 answer in time.
         """
-        root = self._root_path
-        what = f'The store folder {store_display_name(str(root))}'
+        display_root = self._resolved_root if self._resolved_root is not None else self._raw_root
+        what = {'value': f'The store folder {store_display_name(str(display_root))}'}
         body = b'rocketride store probe'
-        established = self._root_established
+        # Whether the root was already seen as a folder, read once it is resolved (in ``check``)
+        established = {'value': False}
         # The step in progress once the root's kind is known, so a failure names it ('' while looking at the path)
         step = {'name': ''}
 
-        def nearest() -> str:
+        def nearest(root: Path) -> str:
             """What the root is: 'folder', 'file', 'missing' (a folder above it can hold it) or 'under-a-file'."""
             path = root
             while True:
@@ -1078,8 +1209,11 @@ class FilesystemStore(IStore):
                 OSError: The system refused a step (``step['name']`` names it).
                 StorageError: The test file read back other bytes than were written.
             """
-            found = nearest()
-            if found in ('file', 'under-a-file') or (established and found == 'missing'):
+            root = self._root_path
+            established['value'] = self._root_established
+            what['value'] = f'The store folder {store_display_name(str(root))}'
+            found = nearest(root)
+            if found in ('file', 'under-a-file') or (established['value'] and found == 'missing'):
                 return found
 
             # Make a missing root with its parents, as the store's first write would
@@ -1114,23 +1248,27 @@ class FilesystemStore(IStore):
             found = await call_within(check, PROBE_TIMEOUT_SECONDS)
         except asyncio.TimeoutError:
             raise StoreUnavailable(
-                what, missing=False, reason=f"no answer within {PROBE_TIMEOUT_SECONDS} s, the start-up check's limit"
+                what['value'],
+                missing=False,
+                reason=f"no answer within {PROBE_TIMEOUT_SECONDS} s, the start-up check's limit",
             ) from None
-        except (OSError, StorageError) as e:
+        except (OSError, RuntimeError, StorageError) as e:
             # The system's own reason, after the step it refused when there was one
             detail = getattr(e, 'strerror', None) or str(e) or type(e).__name__
             reason = f'{type(e).__name__}: {detail}'
             if step['name']:
                 reason = f'could not {step["name"]}: {reason}'
-            raise StoreUnavailable(what, missing=False, reason=reason) from None
+            raise StoreUnavailable(what['value'], missing=False, reason=reason) from None
         if found == 'file':
-            raise StoreUnavailable(what, missing=False, reason='that path is a file, not a folder')
+            raise StoreUnavailable(what['value'], missing=False, reason='that path is a file, not a folder')
         if found == 'under-a-file':
             raise StoreUnavailable(
-                what, missing=False, reason='a path above it is a file, so the folder can never be made'
+                what['value'], missing=False, reason='a path above it is a file, so the folder can never be made'
             )
-        if established and found == 'missing':
-            raise StoreUnavailable(what, missing=True, reason='the store root is missing; refusing to recreate it')
+        if established['value'] and found == 'missing':
+            raise StoreUnavailable(
+                what['value'], missing=True, reason='the store root is missing; refusing to recreate it'
+            )
         self._root_established = True
         self._root_missing_logged = False
 
@@ -2052,9 +2190,11 @@ class FilesystemStore(IStore):
         Verify the store root directory is still present once established.
 
         An unprobed store whose root has never existed yet still creates it on the first write
-        (matching ``probe()``). Once the root has been seen as a directory (at init, after
-        ``probe()``, or after the first write), it is never silently recreated if it disappears
-        or is replaced by a non-directory; calls fail with ``StorageError`` naming the store.
+        (matching ``probe()``). Once the root has been seen as a directory (as the store was built,
+        by ``_witness_root``; at the first resolve; after ``probe()``; or after the first write), it is
+        never silently recreated if it disappears or is replaced by a non-directory; calls fail with
+        ``StorageError`` naming the store. A root that existed when the store was built and is gone
+        by the first call is refused too.
         """
         try:
             mode = self._root_path.stat().st_mode

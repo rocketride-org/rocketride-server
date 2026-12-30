@@ -59,11 +59,12 @@ if TYPE_CHECKING:
 
 def _names(value: Sequence[str], argument: str) -> list[str]:
     """
-    A list of names from an argument that takes several, refusing one bare text.
+    A list of names from an argument that takes several, refusing one bare text or mapping.
 
     A text is itself a sequence of its characters, so ``list('sslkey')`` would
-    send ``s``, ``s``, ``l``, ``k``, ``e`` and ``y`` as six names. One name is
-    passed as a list of one.
+    send ``s``, ``s``, ``l``, ``k``, ``e`` and ``y`` as six names. A mapping
+    iterated as a list sends its keys and drops its values. One name is passed
+    as a list of one.
 
     Args:
         value: The names.
@@ -73,10 +74,13 @@ def _names(value: Sequence[str], argument: str) -> list[str]:
         The names, as a list.
 
     Raises:
-        TypeError: ``value`` is a ``str`` (or ``bytes``) rather than a sequence of names.
+        TypeError: ``value`` is a ``str``, ``bytes``, ``bytearray``, or ``Mapping``
+            rather than a sequence of names.
     """
-    if isinstance(value, (str, bytes)):
+    if isinstance(value, (str, bytes, bytearray)):
         raise TypeError(f'{argument} is a list of names, not one text: pass [{value!r}]')
+    if isinstance(value, Mapping):
+        raise TypeError(f'{argument} is a list of names, not a mapping')
     return list(value)
 
 

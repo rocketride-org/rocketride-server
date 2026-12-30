@@ -61,8 +61,8 @@ from rocketride.types.task import TASK_STATE
 from ai.account.audience import audience_fields
 from ai.account.models import AccountInfo
 from ai.common import node_config
-from ai.constants import CONST_DEFAULT_MAX_THREADS, CONST_ENGINE_IDLE_TTL
-from ai.modules.task import deploy_events, run_log, task_control, task_engine, task_server
+from ai.constants import CONST_DEFAULT_MAX_THREADS, CONST_ENGINE_IDLE_TTL, CONST_SPEND_ALLOW_MAX_SECONDS
+from ai.modules.task import credit_watch, deploy_events, run_log, task_control, task_engine, task_server
 from ai.modules.task.commands.cmd_data import DataCommands
 from ai.modules.task.commands.cmd_task import TaskCommands
 from ai.modules.task.task_control import RESOLVE_ATTACH, DeploymentRef, TaskControl
@@ -238,11 +238,11 @@ def members(monkeypatch):
 
 @pytest.fixture
 def clock(monkeypatch):
-    """Drive the idle clocks of controls, engines and the ttl pass by hand."""
+    """Drive the idle clocks of controls, engines and the ttl pass, and the credit watch's, by hand."""
     fake_clock = _Clock()
     fake_time = SimpleNamespace(**{name: getattr(time, name) for name in dir(time) if not name.startswith('_')})
     fake_time.monotonic = lambda: fake_clock.now
-    for module in (task_control, task_engine, task_server):
+    for module in (credit_watch, task_control, task_engine, task_server):
         monkeypatch.setattr(module, 'time', fake_time)
     return fake_clock
 
@@ -268,6 +268,9 @@ def _server() -> TaskServer:
     ts._pending_listener_restarts = set()
     ts._restart_tasks = set()
     ts._release_tasks = set()
+    ts._credit_stops = set()
+    # As the real server does at its start: an empty credit watch that tells this server when an org stops
+    credit_watch.credit_watch.reset(on_stop=ts._stop_spend)
     ts._ttl_stops = set()
     ts._start_stops = set()
     ts._connections = {}
@@ -650,6 +653,36 @@ async def test_threads_and_args_key_an_engine_of_their_own_only_when_isolated(ca
     assert ignored.task is stock.task
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('bad_threads', [0, -1, CONST_DEFAULT_MAX_THREADS + 1, 100, True, False, 4.5, '4'])
+async def test_threads_out_of_range_refused_before_launch(catalog, engines, bad_threads):
+    """An isolated run's invalid thread count is refused with TASK_INVALID_ARGUMENT (field='threads'), no engine started."""
+    ts = _server()
+    with pytest.raises(TaskError) as excinfo:
+        await _start(ts, _pipeline(), user='user-a', threads=bad_threads, args=['--isolated'])
+    assert excinfo.value.code == TaskError.INVALID_ARGUMENT
+    assert excinfo.value.field == 'threads'
+    assert not engines
+
+
+@pytest.mark.asyncio
+async def test_threads_out_of_range_refused_on_restart(catalog, engines):
+    """A restart asking for an out-of-range thread count is refused and leaves the running control untouched."""
+    ts = _server()
+    control = await _start(ts, _pipeline(), user='user-a', threads=4, args=['--isolated'])
+    engine = control.task
+    request = {
+        'command': 'restart',
+        'arguments': {'token': control.control_id, 'pipeline': _pipeline(), 'threads': 65, 'args': ['--isolated']},
+    }
+    conn = MagicMock(_account_info=_account('user-a'))
+    with pytest.raises(TaskError) as excinfo:
+        await ts.restart_task(request, conn)
+    assert excinfo.value.code == TaskError.INVALID_ARGUMENT
+    assert excinfo.value.field == 'threads'
+    assert control.task is engine and engine._threads == 4
+
+
 # =============================================================================
 # SHARED ENGINES ON THE PUBLISHED RUNGS (C.25)
 # =============================================================================
@@ -887,7 +920,9 @@ async def test_a_shared_engine_carries_no_user_identity_and_no_user_env(catalog,
 
 
 @pytest.mark.asyncio
-async def test_a_shared_engines_credit_check_asks_the_callers_org_and_refuses_no_caller(catalog, engines, monkeypatch):
+async def test_a_shared_engines_credit_check_asks_the_callers_org_and_refuses_no_caller(
+    catalog, engines, monkeypatch, clock
+):
     """The paying unit is the org of the binding's control, a caller's own; work with no binding on a shared engine has nobody to pay.
 
     The old expectation was wrong: it asked the credit of whatever org a
@@ -901,7 +936,8 @@ async def test_a_shared_engines_credit_check_asks_the_callers_org_and_refuses_no
     engine = (await _publish(ts, _pipeline(), user='user-a', org='org-a')).task
     b = await _publish(ts, _pipeline(project_id='docBeta'), user='user-b', org='org-b')
     assert b.task is engine and b.orgId == 'org-b'
-    # Asked from here on: each start above asked its own org already
+    # Asked from here on: each start above asked its own org already, and both orgs have come due since
+    clock.advance(CONST_SPEND_ALLOW_MAX_SECONDS)
     check = AsyncMock(return_value=None)
     monkeypatch.setattr(ai.account.account, 'check_spend', check, raising=False)
     caller = AccountInfo(userId='user-b', organization={'id': 'org-b', 'name': '', 'permissions': [], 'teams': []})
@@ -910,7 +946,7 @@ async def test_a_shared_engines_credit_check_asks_the_callers_org_and_refuses_no
     answered = await task_engine._check_spend(
         engine, {'caller': {'orgId': 'org-b', 'userId': 'user-b', 'correlationId': 'd' * 32}}, None
     )
-    assert answered.body == {'refusal': None}
+    assert answered.body['refusal'] is None
     check.assert_awaited_once_with('org-b')
 
     for arguments in ({}, {'caller': {'orgId': 'org-b', 'userId': 'user-b'}}):
@@ -3756,6 +3792,10 @@ class _Deployments:
     async def check_spend(self, org_id):
         """No balance in memory: the org may always open a pipe."""
         return None
+
+    async def spend_allow_seconds(self, org_id):
+        """No balance to run out of: the server looks at the org again after its longest wait."""
+        return CONST_SPEND_ALLOW_MAX_SECONDS
 
     async def concurrency_limit(self, org_id):
         """No plan in memory: no limit on the org's active controls."""

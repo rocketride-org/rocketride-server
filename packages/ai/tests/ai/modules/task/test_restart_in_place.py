@@ -63,7 +63,7 @@ from rocketride.types.task import TASK_STATE
 import ai.account
 from ai.account.base import OutOfCreditsError
 from ai.account.models import AccountInfo
-from ai.constants import CONST_ENGINE_IDLE_TTL
+from ai.constants import CONST_ENGINE_IDLE_TTL, CONST_SPEND_ALLOW_MAX_SECONDS
 from ai.modules.task import task_server as task_server_module
 from ai.modules.task.commands import cmd_submit
 from ai.modules.task.commands.cmd_data import DataCommands
@@ -2442,11 +2442,15 @@ async def test_another_person_restarting_a_persons_team_run_with_another_node_is
 
 
 @pytest.mark.asyncio
-async def test_a_restart_whose_org_may_not_spend_is_refused_and_leaves_the_run_as_it_was(catalog, engines, monkeypatch):
+async def test_a_restart_whose_org_may_not_spend_is_refused_and_leaves_the_run_as_it_was(
+    catalog, engines, monkeypatch, clock
+):
     """The person restarts their team run with another instruction: the run's paying org is asked, and refuses."""
     ts = _server()
     control = await _team_run(ts, _toned('dry'))
     before = _snapshot(control)
+    # The org ran out after the run started, and its verdict has come due
+    clock.advance(CONST_SPEND_ALLOW_MAX_SECONDS)
     check = AsyncMock(return_value='Out of credits')
     monkeypatch.setattr(ai.account.account, 'check_spend', check, raising=False)
 

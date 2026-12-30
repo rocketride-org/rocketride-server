@@ -38,7 +38,7 @@ import type { CredentialScopeChoice, CredentialScopes, CredentialScopeValue, Cre
 import { deleteAtPath, dottedNames, effectiveValue, flattenLeaves, getAtPath, isFlagged, isGroup, isReachable, isSelector, selectorBranches, setAtPath } from '../../components/node-config/model';
 import type { IConfigTree, ILeafEntry, ISelectorBranch } from '../../components/node-config/model';
 import { ALL, allows, isScopePattern, rangeOf, scopePatternProblem, textValueOk } from '../../components/node-config/scopes';
-import { SIGN_IN_ACCESSES } from '../../components/node-config/signIn';
+import { SIGN_IN_ACCESSES, allowedLevels } from '../../components/node-config/signIn';
 import type { SignInType } from '../../components/node-config/signIn';
 
 import { CREDENTIAL_MODE, buildCreateInput, modeSelectorOf, storedName } from './connectionForm';
@@ -125,6 +125,34 @@ export function signInPathOf(fields: readonly ServiceProperty[] | null | undefin
 	const byPath = new Map(leaves.map((entry) => [entry.path, entry]));
 	const dotted = dottedNames(fields ? [...fields] : undefined);
 	return leaves.find((entry) => entry.property.type === 'oauth2' && isReachable(config, entry, byPath, dotted))?.path ?? null;
+}
+
+/**
+ * What a connection allows once a sign-in finished: the map it allowed,
+ * narrowed only where the grant covers less than the sign-in asked for.
+ *
+ * An access setting the grant covers every asked level of is kept as it was,
+ * so `'*'` stays `'*'` (every level, including ones added later) and a list
+ * stays that list. One the person granted less of at the provider's consent
+ * screen becomes the levels the grant covers, `[]` when none. Every other
+ * setting (a model, a bucket name, a range) is kept as it was: the sign-in
+ * says nothing of it.
+ *
+ * @param type - The sign-in type.
+ * @param allowed - What the connection allowed when the sign-in finished.
+ * @param covered - The accesses the grant covers, by access setting (`ISignInResult.allowed`).
+ * @returns The map to keep, a copy.
+ */
+export function allowedAfterSignIn(type: SignInType, allowed: CredentialScopes, covered: Readonly<Record<string, readonly string[]>>): CredentialScopes {
+	const next = scopesCopy(allowed);
+	for (const [setting, entry] of Object.entries(allowed)) {
+		if (!(setting in SIGN_IN_ACCESSES[type])) continue;
+		if (entry !== ALL && !Array.isArray(entry)) continue;
+		const asked = allowedLevels(type, { [setting]: entry })[setting] ?? [];
+		const granted = covered[setting] ?? [];
+		if (!asked.every((level) => granted.includes(level))) next[setting] = asked.filter((level) => granted.includes(level));
+	}
+	return next;
 }
 
 /**

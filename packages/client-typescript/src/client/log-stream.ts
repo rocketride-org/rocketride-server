@@ -1834,18 +1834,32 @@ export class LogEventStream {
 		// Keys whose beginTime fell back to a frame's enterTime (an old keyframe without beginTime): no elapsed
 		const approxBegin = new Set<number | string>();
 
+		for (const trace of seg?.keyframe?.openTraces ?? []) {
+			if (!open.has(trace.id)) {
+				open.set(trace.id, {
+					id: trace.id,
+					...(typeof trace.beginSeq === 'number' ? { beginSeq: trace.beginSeq } : {}),
+					doc: trace.doc,
+					beginTime: trace.beginTime,
+					...(typeof trace.calls === 'number' ? { calls: trace.calls } : {}),
+					open: true,
+					touched: trace.touched ? [...trace.touched] : undefined,
+				});
+			}
+		}
 		for (const frame of seg?.keyframe?.openFrames ?? []) {
 			if (!open.has(frame.id)) {
 				// The trace's begin, which the writer keeps on each open frame; an old keyframe has only the frame's enter
-				const beginSeq = frame.beginSeq ?? frame.enterSeq;
+				const beginSeq = typeof frame.beginSeq === 'number' ? frame.beginSeq : frame.enterSeq;
 				const hasBeginTime = typeof frame.beginTime === 'number';
 				open.set(frame.id, {
 					id: frame.id,
 					...(typeof beginSeq === 'number' ? { beginSeq } : {}),
 					doc: frame.doc,
 					beginTime: hasBeginTime ? frame.beginTime : frame.enterTime,
+					...(typeof frame.calls === 'number' ? { calls: frame.calls } : {}),
 					open: true,
-					touched: frame.touched,
+					touched: frame.touched ? [...frame.touched] : undefined,
 				});
 				if (!hasBeginTime) approxBegin.add(frame.id);
 			}
@@ -1866,6 +1880,14 @@ export class LogEventStream {
 		for (const ev of this.eventsThrough(seg, pos)) {
 			if (!ev.body) continue;
 			const body = ev.body as Record<string, unknown>;
+			if (ev.event === 'apaevt_sse') {
+				const tracked = open.get(body.pipeId as number | string);
+				if (tracked && seg) {
+					if (!tracked.touched) tracked.touched = [];
+					if (!tracked.touched.includes(seg.id)) tracked.touched.push(seg.id);
+				}
+				continue;
+			}
 			if (ev.event === 'apaevt_log_lifecycle') {
 				const action = body.action;
 				if (action === 'run-begin') {

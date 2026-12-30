@@ -102,6 +102,10 @@ from ai.constants import (
     CONST_TASK_DATA_PATH,
     CONST_BILLING_UNAVAILABLE,
     CONST_CHANNEL_DATA_WAIT,
+    CONST_SPEND_ALLOW_MAX_SECONDS,
+    CONST_SPEND_ALLOW_SECONDS,
+    CONST_SPEND_STOP_COMMAND,
+    CONST_SPEND_STOP_TIMEOUT,
     CONST_ENGINE_CUT_CODE,
     CONST_CHANNEL_DIAL_LIMIT,
     CONST_CHANNEL_DIAL_WINDOW,
@@ -225,6 +229,17 @@ SHARED_EXIT_CRASHED = 'The shared engine stopped unexpectedly'
 SHARED_EXIT_START_FAILED = 'The shared engine failed to start'
 
 
+def _serialize_trace_json(value: Any) -> Tuple[str, int]:
+    """Serialize ``value`` as UTF-8 JSON (falling back to ASCII escapes on lone surrogates) and return ``(text, utf8_bytes)``."""
+    text = json.dumps(value, ensure_ascii=False)
+    try:
+        encoded = text.encode('utf-8')
+    except UnicodeEncodeError:
+        text = json.dumps(value, ensure_ascii=True)
+        encoded = text.encode('utf-8')
+    return text, len(encoded)
+
+
 def cap_trace_payload(trace: Any) -> Any:
     """Clamp one trace payload to ``CONST_TRACE_PAYLOAD_CAP`` serialized bytes.
 
@@ -246,28 +261,28 @@ def cap_trace_payload(trace: Any) -> Any:
     if not trace:
         return trace
     try:
-        raw = json.dumps(trace)
+        raw, raw_bytes = _serialize_trace_json(trace)
     except (TypeError, ValueError):
         # Unserializable payloads fail later anyway — leave them for the
         # transport's own error handling rather than masking the bug here.
         return trace
-    if len(raw) <= CONST_TRACE_PAYLOAD_CAP:
+    if raw_bytes <= CONST_TRACE_PAYLOAD_CAP:
         return trace
     # The bound must hold for the marker AS IT TRAVELS: `preview` holds
     # already-serialized JSON text, and re-serializing it escapes every
     # quote/backslash (control chars become 6-byte \uXXXX escapes), so an
     # object-heavy preview inflates well past its slice length. Size the
-    # serialized marker and trim proportionally until it fits.
+    # serialized UTF-8 marker and trim proportionally until it fits.
     preview = raw[:CONST_TRACE_PREVIEW_BYTES]
     while preview:
-        marker = {'truncated': True, 'originalBytes': len(raw), 'preview': preview}
-        size = len(json.dumps(marker))
+        marker = {'truncated': True, 'originalBytes': raw_bytes, 'preview': preview}
+        _, size = _serialize_trace_json(marker)
         if size <= CONST_TRACE_PAYLOAD_CAP:
             return marker
         # Proportional trim converges in a couple of passes; the -1 makes
         # progress even when the ratio rounds to no change.
         preview = preview[: max(0, len(preview) * CONST_TRACE_PAYLOAD_CAP // size - 1)]
-    return {'truncated': True, 'originalBytes': len(raw), 'preview': ''}
+    return {'truncated': True, 'originalBytes': raw_bytes, 'preview': ''}
 
 
 def cap_status_message(message: Any) -> Any:
@@ -1979,15 +1994,22 @@ async def _check_spend(task: 'TaskEngine', arguments: Dict[str, Any], data: Opti
     engine that carries none) is refused the same way: no limit is checked
     on nothing.
 
+    The org's credit is read from the server's credit watch
+    (``credit_watch``), which asks the account once per org as the org comes
+    due, never once per task. An allow says how long it stands
+    (``validFor``, seconds): ``CONST_SPEND_ALLOW_MAX_SECONDS``, because the
+    server watches the paying org itself and tells the task to forget its
+    allows when the org runs out (``TaskEngine.forget_credit``).
+
     The same answer carries the store gate (plan 8.4): a binding whose
     control serves a subscription-priced publication is refused when the
-    caller's org holds no subscription, with ``code`` naming that refusal.
+    caller's org holds no subscription, with ``code`` naming that refusal,
+    and its allow stands for ``CONST_SPEND_ALLOW_SECONDS`` only.
     The control is found through the server's own record of the binding
     (``binding_control``), never through what the subprocess says about it.
     """
-    from ai.account import account
-
     from . import store_gate
+    from .credit_watch import credit_watch
 
     caller = (arguments or {}).get('caller') or {}
     if not isinstance(caller, dict):
@@ -2025,13 +2047,24 @@ async def _check_spend(task: 'TaskEngine', arguments: Dict[str, Any], data: Opti
             unsubscribed = await store_gate.control_refusal(control)
             if unsubscribed is not None:
                 return ChannelReply(body={'refusal': str(unsubscribed), 'code': unsubscribed.code})
-        # Step 2: credit, on the unit the binding's usage is debited to
-        refusal = await account.check_spend(org_id)
+        # Step 2: credit, on the unit the binding's usage is debited to: the server's one record of
+        # the paying org (the credit watch), which asks the account only when the org is due
+        refusal = await credit_watch.verdict(org_id)
+        if refusal:
+            return ChannelReply(body={'refusal': refusal})
+        # Step 3: how long the task may trust this allow. The longest: the server watches the org
+        # itself and tells the task to forget its allows the moment the org runs out
+        # (TaskServer._stop_spend), so the task has no reason to ask again sooner. A binding that is
+        # asked for a subscription keeps the shortest, since the same answer carries that verdict,
+        # which the account is asked about once per that window
+        valid_for = CONST_SPEND_ALLOW_SECONDS
+        if control is None or not store_gate.asks_subscription(control):
+            valid_for = CONST_SPEND_ALLOW_MAX_SECONDS
     except Exception as e:
         # The ledger's error stays in the server log; the task gets a fixed one
         warning(f'Credit check failed for org {org_id}: {e}')
         raise ChannelRefused(CONST_BILLING_UNAVAILABLE) from None
-    return ChannelReply(body={'refusal': refusal})
+    return ChannelReply(body={'refusal': None, 'validFor': valid_for})
 
 
 register_channel_command('spend.check', _check_spend)
@@ -4078,6 +4111,43 @@ class TaskEngine(DAPBase):
                 continue
             await self.release_profiler(stale_id, force=True, retired_gen=retired_gen)
 
+    async def forget_credit(self) -> bool:
+        """
+        Tell this engine's task that the credit allows it holds no longer stand.
+
+        Sent when an org that pays for work on this engine runs out of credit
+        (``TaskServer._stop_spend``). The task forgets every allow, so the
+        next pipe any of its paying units opens asks ``spend.check`` again:
+        the org that ran out is refused there, and the others are allowed
+        again from the server's own record, without the account being asked.
+        The pipes already open run to their end.
+
+        Sent by the server itself on the engine's data channel; no client
+        command reaches it. An engine that is not running holds no allow.
+
+        The wait for the task's answer is bounded (``CONST_SPEND_STOP_TIMEOUT``):
+        the server holds this engine's stop until this call returns, so a task
+        that keeps its connection open and says nothing must not hold it for
+        good.
+
+        Returns:
+            True when the task answered, or the engine is not running (nothing
+            to forget); False when the frame could not be delivered or was not
+            answered in time, so the server sends it again.
+        """
+        if self.state is not EngineState.RUNNING:
+            return True
+        try:
+            await asyncio.wait_for(
+                self._send_data({'command': CONST_SPEND_STOP_COMMAND, 'arguments': {}}), CONST_SPEND_STOP_TIMEOUT
+            )
+        except Exception as e:  # noqa: BLE001 - reported to the caller, which sends it again
+            self.debug_message(
+                f'Could not tell engine "{self.engine_key}" to forget its credit allows: {type(e).__name__}: {e}'
+            )
+            return False
+        return True
+
     def trace_ref(self, trace_id: int) -> str:
         """
         The wire form of one of this launch's trace ids: ``{nodeId}.{engineId}.{traceId}``.
@@ -4553,9 +4623,32 @@ class TaskEngine(DAPBase):
                     self._process_killed = False
         return engine.returncode
 
-    def _last_output_reason(self) -> Optional[str]:
-        """The task's last refusal, error, warning, or C++ ``Fatal:`` console line (for abnormal exits)."""
-        said = abnormal_end_reason(self._status.errors, self._status.warnings)
+    def _refusal_exit_message(self) -> Optional[str]:
+        """Return the task's last self-refusal warning text, stripped of its Warning*...*file:line wrapper.
+
+        A node is named by its id (``rocketride.x``), not its folder, as the server log names it.
+        """
+        for entry in reversed(self._status.warnings):
+            text = str(entry)
+            if text.startswith('Warning*'):
+                text = text[len('Warning*') :]
+                body, sep, loc = text.rpartition('*')
+                if sep and ':' in loc:
+                    text = body
+            if text.startswith('Refusing to run: '):
+                return named_by_node(text, {*self.platform_nodes, *self.nodes})
+        return None
+
+    def _last_output_reason(self, *, was_running: bool = False) -> Optional[str]:
+        """The task's last refusal, error, warning, or C++ ``Fatal:`` console line (for abnormal exits).
+
+        A refusal is a start's: one a task said before it confirmed running is not why it ended later, so a
+        run that was running leaves its refusals out.
+        """
+        warnings = self._status.warnings
+        if was_running:
+            warnings = [w for w in warnings or [] if not (isinstance(w, str) and 'Refusing to run:' in w)]
+        said = abnormal_end_reason(self._status.errors, warnings)
         if said:
             return said
         for chunk in reversed(getattr(self, '_status_trace', ())):
@@ -4565,7 +4658,9 @@ class TaskEngine(DAPBase):
                     return text[:500]
         return None
 
-    async def _apply_process_exit_code(self, exit_code: Optional[int], stop_reason: Optional[str]) -> None:
+    async def _apply_process_exit_code(
+        self, exit_code: Optional[int], stop_reason: Optional[str], *, was_running: bool = False
+    ) -> None:
         """Record the subprocess exit code when the task sent no >EXIT event this run.
 
         ``stop_reason`` is the stop asked for before the run ended (read once
@@ -4594,7 +4689,14 @@ class TaskEngine(DAPBase):
         """
         if not self._exit_event_seen and stop_reason is None:
             self._status.exitCode = exit_code if exit_code is not None else 1
-            self._status.exitMessage = (self._last_output_reason() if self._status.exitCode != 0 else None) or 'Stopped'
+            if self._status.exitCode != 0:
+                # A refusal before running is said cleanly, its node by id; else what the run last said
+                said = (None if was_running else self._refusal_exit_message()) or self._last_output_reason(
+                    was_running=was_running
+                )
+            else:
+                said = None
+            self._status.exitMessage = said or 'Stopped'
             if exit_code == 0 and self._launcher.isolated:
                 self._crash = (
                     'the task ended without reporting its end, as it does when its connection to the engine drops'
@@ -4735,7 +4837,7 @@ class TaskEngine(DAPBase):
                 self._settling_stop = None
 
         reported = self._crash
-        await self._apply_process_exit_code(exit_code, stop_reason)
+        await self._apply_process_exit_code(exit_code, stop_reason, was_running=was_running)
 
         # The engine reported nothing: the console still shows the crash. It is
         # engine-level output, so it reaches the holders of a private engine

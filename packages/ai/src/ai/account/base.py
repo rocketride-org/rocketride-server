@@ -39,6 +39,8 @@ from typing import Any, Callable, Dict, Iterable, List, NamedTuple, Optional, Se
 
 from rocketlib import debug
 
+from ai.constants import CONST_SPEND_ALLOW_SECONDS
+
 # The answer to every account subcommand that read, wrote or listed a stored
 # environment variable (get_env, set_env, update_env, env_keys). Nothing
 # reads stored variables; a node takes its secret from its connection.
@@ -604,6 +606,29 @@ class AccountBase(ABC):
     async def check_spend(self, org_id: str) -> 'str | None':
         """Why the org may not open a pipe, or None if it may. OSS has no balance, so it always may."""
         return None
+
+    async def spend_allow_seconds(self, org_id: str) -> float:
+        """
+        How long an allow ``check_spend`` just gave the org may stand before the server asks about the org again.
+
+        The server keeps one record per paying org (its credit watch) and
+        reads the account again when this time has passed. An edition with a
+        balance answers with less time the nearer the org is to running out,
+        so an org about to be refused is looked at often and one with plenty
+        is left alone. The server keeps the answer between
+        ``CONST_SPEND_ALLOW_SECONDS`` and ``CONST_SPEND_ALLOW_MAX_SECONDS``
+        whatever is returned here.
+
+        Args:
+            org_id: The paying org ``check_spend`` just allowed.
+
+        Returns:
+            Seconds. An edition that does not say how long an allow may stand
+            gets the shortest: the org is asked about again that soon, as it
+            was before the server kept a record. OSS has no balance, so there
+            the read it costs is ``check_spend`` answering None.
+        """
+        return CONST_SPEND_ALLOW_SECONDS
 
     async def concurrency_limit(self, org_id: str) -> Optional[int]:
         """

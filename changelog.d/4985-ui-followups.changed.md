@@ -1,0 +1,2 @@
+- **settings (the agent's settings)**: the agent's approval settings moved from the Pipelines section to their own section, "Assistant". Stored values keep applying.
+- **monitor (load map labels)**: the labels of the load map are drawn without a halo.
