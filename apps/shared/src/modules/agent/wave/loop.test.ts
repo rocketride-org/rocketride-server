@@ -251,6 +251,9 @@ test('a text reply in provider tool-call markup runs its calls with their values
 	// a call with no wrapper around it runs nothing either: the JSON in its value is not a plan
 	await loop(scripted([raw(whole.slice(whole.indexOf('\n') + 1, whole.lastIndexOf('\n'))), done('ok')], false), [list]);
 	await loop(scripted([raw(`{} ${markup('.no_such_tool', content)}`), done('ok')], false), [list]);
+	// a call inside a string of JSON that did not parse is a value too: markup behind unescaped quotes, JSON behind single ones
+	await loop(scripted([raw(`{"tool": "write_file", "args": {"content": "${whole}"}}`), done('ok')], false), [list]);
+	await loop(scripted([raw(`{'tool': 'write_file', 'args': {'content': '{"tool": "list_components", "args": {}}'}}`), done('ok')], false), [list]);
 	assert.equal(list.seen.length, 1);
 	// only the first form runs: markup after a whole JSON plan is ignored
 	await loop(scripted([raw(`${JSON.stringify({ tool: 'list_components', args: { first: true } })}\n${whole}`), done('ok')], false), [list]);

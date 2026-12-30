@@ -205,8 +205,9 @@ const REPLY_KEYS = ['tool', 'tool_calls', 'answer', 'done'];
 /**
  * The first reply-shaped JSON object written inside prose, for a model that explains itself around
  * its call or writes several objects in one reply. Each `{` is tried to its matching `}` (quotes
- * and escapes respected); an object with none of the reply's keys is passed over. A `{"` opens a JSON
- * object, read whole or not at all: a call inside a plan that was cut short is never run alone.
+ * and escapes respected); an object with none of the reply's keys is passed over. Braces that close
+ * are read whole or not at all, so a call inside a plan that did not parse (single quotes, say) is a
+ * value there. So is a `{"` left open: a call inside a plan that was cut short is never run alone.
  */
 function embeddedReply(text: string): Found {
 	for (let open = text.indexOf('{'), next = 0; open !== -1; open = text.indexOf('{', next)) {
@@ -226,7 +227,7 @@ function embeddedReply(text: string): Found {
 			else if (ch === '}' && --depth === 0) {
 				const parsed = tryParse(text.slice(open, at + 1));
 				if (parsed.ok && isJsonObject(parsed.value) && REPLY_KEYS.some((key) => key in (parsed.value as Record<string, unknown>))) return { ...parsed, at: open };
-				if (json) next = at + 1;
+				next = at + 1;
 				break;
 			}
 		}
@@ -401,8 +402,8 @@ function unusable(problem: string): TextReply {
 const MARKUP_OPEN = /<([^\s<>/"'=]{0,24})\s*\w*calls\s*>(?=\s*<\1\s*invoke\s)/;
 const MARKUP_BLOCK = /<([^\s<>/"'=]{0,24})\s*(\w*calls)\s*>(\s*<\1\s*invoke\s[\s\S]*?)<\/\1\s*\2\s*>/g;
 const MARKUP_INVOKE = /<([^\s<>/"'=]{0,24})\s*invoke\s+name="([^"]+)"\s*>([\s\S]*?)<\/\1\s*invoke\s*>/g;
-/** An opened call, with or without the wrapper around it: every call MARKUP_INVOKE reads opens this way. */
-const MARKUP_CALL = /<[^\s<>/"'=]{0,24}\s*invoke\s+\w+="/;
+/** An opened call, with or without the wrapper around it, and wider than MARKUP_INVOKE reads: JSON after a call written loosely is still a value. */
+const MARKUP_CALL = /<[^\s<>/"'=]{0,24}\s*invoke\s/i;
 const MARKUP_PARAMETER = /<([^\s<>/"'=]{0,24})\s*parameter\s+name="([^"]+)"\s+string="(true|false)"\s*>([\s\S]*?)<\/\1\s*parameter\s*>/g;
 
 /**
@@ -429,8 +430,10 @@ function markupReply(text: string): TextReply | undefined {
 		if (besideCalls.trim()) whole = false;
 		return '';
 	});
-	if (!whole || toolCalls.length === 0 || MARKUP_OPEN.test(outside)) return undefined;
-	return { thought: text.slice(0, MARKUP_OPEN.exec(text)?.index).trim(), toolCalls, done: false, answer: '', problems: [] };
+	const before = text.slice(0, MARKUP_OPEN.exec(text)?.index);
+	// markup inside a brace left open is a value of JSON that did not parse (its quotes unescaped, say), not a call
+	if (!whole || toolCalls.length === 0 || MARKUP_OPEN.test(outside) || before.split('{').length > before.split('}').length) return undefined;
+	return { thought: before.trim(), toolCalls, done: false, answer: '', problems: [] };
 }
 
 // =============================================================================
