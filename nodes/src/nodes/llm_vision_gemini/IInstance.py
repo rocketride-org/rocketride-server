@@ -21,7 +21,10 @@
 # SOFTWARE.
 # =============================================================================
 
+import hashlib
+
 from .IGlobal import IGlobal
+from ai.common.egress_chat import sanitize_provider_message
 from ai.common.llm_base import LLMBase
 from rocketlib import AVI_ACTION, warning
 from ai.common.schema import Doc
@@ -37,12 +40,13 @@ class IInstance(LLMBase):
     image_data: bytearray = None
 
     # Cached answer text shared between the two lanes to avoid a second Gemini
-    # call when both lanes are active for the same frame.
+    # call when both lanes are active for the same frame, keyed on the sha256 of the frame's base64.
     # _cache_from_image distinguishes who set it: True = writeImage, False = writeDocuments.
     # writeDocuments must only consume the cache when writeImage set it, otherwise a
     # cached answer from doc[N] would bleed into doc[N+1] in a multi-doc batch.
     _cached_answer: str = None
     _cache_from_image: bool = False
+    _cached_frame: bytes | None = None
 
     def open(self, object):
         """Reset the per-object buffers so nothing from a previous caller's object carries over.
@@ -53,13 +57,12 @@ class IInstance(LLMBase):
         self.image_data = None
         self._cached_answer = None
         self._cache_from_image = False
+        self._cached_frame = None
 
     def writeImage(self, action: int, mimeType: str, buffer: bytes):
         """Handle AVI image protocol for streaming image frames."""
         if action == AVI_ACTION.BEGIN:
             self.image_data = bytearray()
-            self._cached_answer = None
-            self._cache_from_image = False
             return self.preventDefault()
         elif action == AVI_ACTION.WRITE:
             if self.image_data is None:
@@ -67,7 +70,12 @@ class IInstance(LLMBase):
             self.image_data += buffer
             return self.preventDefault()
         elif action == AVI_ACTION.END:
-            if self._cached_answer is not None:
+            import base64
+
+            # The frame as the documents lane carries it (base64): the cache answers only that frame
+            frame = base64.b64encode(bytes(self.image_data or b'')).decode('utf-8')
+            key = hashlib.sha256(frame.encode()).digest()
+            if self._cached_answer is not None and not self._cache_from_image and self._cached_frame == key:
                 # writeDocuments already called Gemini for this frame — reuse the result.
                 self.instance.writeText(self._cached_answer)
                 self._cached_answer = None
@@ -77,11 +85,9 @@ class IInstance(LLMBase):
             else:
                 # Only the image lane is connected; call Gemini directly.
                 from ai.common.schema import Question
-                import base64
 
                 question = Question()
-                image_base64 = base64.b64encode(bytes(self.image_data)).decode('utf-8')
-                image_data_url = f'data:{mimeType};base64,{image_base64}'
+                image_data_url = f'data:{mimeType};base64,{frame}'
                 question.addContext(image_data_url)
                 question.addQuestion(self.settings.prompt)
 
@@ -90,9 +96,13 @@ class IInstance(LLMBase):
                     answer_text = answer.getText()
                     self._cached_answer = answer_text
                     self._cache_from_image = True
-                    self.instance.writeText(answer_text)
+                    self._cached_frame = key
                 except Exception as e:
-                    warning(f'Gemini Vision: inference failed for image frame: {e}')
+                    # The error's text may be the SDK's own: sanitized, as every line a caller sees is
+                    warning(f'Gemini Vision: inference failed for image frame: {sanitize_provider_message(str(e))}')
+                else:
+                    # Outside the try: a failure of the next node reaches the engine as it was raised
+                    self.instance.writeText(answer_text)
 
             self.image_data = None
             return self.preventDefault()
@@ -115,7 +125,8 @@ class IInstance(LLMBase):
             question.addContext(f'data:image/png;base64,{doc.page_content}')
             question.addQuestion(self.settings.prompt)
 
-            if self._cached_answer is not None and self._cache_from_image:
+            key = hashlib.sha256(doc.page_content.encode()).digest()
+            if self._cached_answer is not None and self._cache_from_image and self._cached_frame == key:
                 # writeImage already called Gemini for this frame — reuse the result.
                 answer_text = self._cached_answer
                 self._cached_answer = None
@@ -129,10 +140,13 @@ class IInstance(LLMBase):
                     answer_text = answer.getText()
                 except Exception as e:
                     chunk_id = doc.metadata.chunkId if doc.metadata else 'unknown'
-                    warning(f'Gemini Vision: inference failed for chunk {chunk_id}: {e}')
+                    warning(
+                        f'Gemini Vision: inference failed for chunk {chunk_id}: {sanitize_provider_message(str(e))}'
+                    )
                     continue
                 # Cache so writeImage can reuse it if it fires after us.
                 self._cached_answer = answer_text
+                self._cached_frame = key
                 # _cache_from_image stays False — writeImage checks for this.
 
             self.instance.writeDocuments(
