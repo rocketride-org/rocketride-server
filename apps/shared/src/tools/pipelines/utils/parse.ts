@@ -97,6 +97,8 @@ export interface ParsedPipelineFile {
 export interface ServiceClassInfo {
 	classType?: string[];
 	title?: string;
+	/** The settings, on a full definition only (the catalog summary has none). */
+	properties?: unknown;
 }
 
 /**
@@ -183,21 +185,94 @@ function validatePipelineStructure(data: unknown): { isValid: boolean; errors: s
 }
 
 /**
- * Source components of a pipeline. A component is a source when its config
- * carries `mode: "Source"` (written by the engine at execution time), OR
- * its provider's catalog entry has `classType` containing 'source' — the
- * second check matters because canvas-saved files lack the mode flag.
+ * Whether the author marked a component a source: its config carries
+ * `mode: "Source"`, spelled exactly.
+ *
+ * @param component - The component (its config is read).
+ * @returns True when marked.
+ */
+export function isMarkedSource(component: { config?: unknown }): boolean {
+	const config = component.config as { mode?: unknown } | null | undefined;
+	return !!config && typeof config === 'object' && config.mode === 'Source';
+}
+
+/**
+ * Whether a component is a source: its config carries `mode: "Source"`, or its
+ * provider's catalog entry has `classType` containing 'source'. The second
+ * check matters because a saved file may lack the mode flag: the canvas writes
+ * it only from a node's full definition, which the catalog summary is not.
+ *
+ * @param component - The component (provider and config are read).
+ * @param services - Optional service catalog.
+ * @returns True for a source.
+ */
+export function isSourceComponent(component: { provider?: string; config?: unknown }, services?: Record<string, ServiceClassInfo | undefined>): boolean {
+	if (isMarkedSource(component)) return true;
+	const classType = component.provider ? services?.[component.provider]?.classType : undefined;
+	return Array.isArray(classType) && classType.includes('source');
+}
+
+/**
+ * Source components of a pipeline ({@link isSourceComponent}).
  *
  * @param pipeline - The parsed pipeline.
  * @param services - Optional service catalog.
  * @returns The source components.
  */
 export function getSourceComponents(pipeline: Pipeline, services?: Record<string, ServiceClassInfo>): PipelineComponent[] {
-	return pipeline.components.filter((c) => {
-		if (c.config && typeof c.config === 'object' && 'mode' in c.config && c.config.mode === 'Source') return true;
-		if (services && c.provider && services[c.provider]?.classType?.includes('source')) return true;
-		return false;
-	});
+	return pipeline.components.filter((c) => isSourceComponent(c, services));
+}
+
+/**
+ * The source a call that names none starts at, as the server picks it
+ * (`_artifact_source` in task_server.py, then `resolve_implied_source` in
+ * pipeline.py): the pipeline's `source`; else its one component marked
+ * `mode: "Source"`; else, when none is marked, its one component whose node is
+ * a source and declares no `mode` setting. A node that declares one (the
+ * webhook, chat, dropper) is a default only when marked.
+ *
+ * Only a node's full definition lists its settings, so an unmarked source
+ * whose definition has not been asked for yet can leave the answer unknown. A
+ * node whose definition was asked for and not served is no default, as the
+ * server counts a node it holds no definition of.
+ *
+ * @param pipeline - The pipeline (its `source` and components are read).
+ * @param services - The service catalog (summaries or full definitions).
+ * @param definitions - Full definitions fetched on demand, by provider (a
+ *   provider present with no value was asked for and not served).
+ * @returns The default source's id; null when a call without a source is
+ *   refused; undefined before any catalog, or while a definition that could
+ *   still decide it has not been asked for.
+ */
+export function defaultSourceOf(pipeline: { source?: string; components?: ReadonlyArray<{ id?: string; provider?: string; config?: unknown } | null | undefined> }, services?: Record<string, ServiceClassInfo | undefined>, definitions?: Record<string, { properties?: unknown } | undefined>): string | null | undefined {
+	const components = (pipeline.components ?? []).filter((c): c is NonNullable<typeof c> => !!c && typeof c === 'object');
+
+	// Step 1: the source the pipeline names, when it is one of its components
+	if (pipeline.source) return components.some((c) => c.id === pipeline.source) ? pipeline.source : null;
+
+	// Step 2: the one marked component; several leave none
+	const marked = components.filter(isMarkedSource);
+	if (marked.length > 0) return marked.length === 1 && typeof marked[0].id === 'string' ? marked[0].id : null;
+
+	// Step 3: the one source node that declares no mode setting, read from its full definition
+	if (!services || Object.keys(services).length === 0) return undefined;
+	const implied: Array<string | undefined> = [];
+	let unknown = false;
+	for (const c of components) {
+		if (!isSourceComponent(c, services)) continue;
+		const provider = c.provider ?? '';
+		const definition = Array.isArray(services[provider]?.properties) ? services[provider] : definitions?.[provider];
+		// A definition asked for and not served counts as no default, as on the server
+		if (!definition) {
+			if (!definitions || !(provider in definitions)) unknown = true;
+			continue;
+		}
+		const properties = Array.isArray(definition.properties) ? (definition.properties as Array<{ name?: unknown } | null>) : [];
+		if (!properties.some((property) => property?.name === 'mode')) implied.push(c.id);
+	}
+	if (implied.length > 1) return null;
+	if (unknown) return undefined;
+	return implied.length === 1 && typeof implied[0] === 'string' ? implied[0] : null;
 }
 
 /**

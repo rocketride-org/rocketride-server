@@ -15,6 +15,7 @@
 
 import type { Deployment, DeployArtifact, DeployHistoryEntry } from 'rocketride';
 import type { DeployTeamRefDTO, DeployVersionCardDTO, TeamDeploymentRowDTO, DeployHistoryRowDTO, DeployScheduleRowDTO, DeploymentInfoDTO } from './deployTypes';
+import { isSourceComponent, type ServiceClassInfo } from '../utils/parse';
 // Rows name their audience themselves (plan 2.5): the server composes each
 // row's `rung` and `handle` for its reader, so nothing here parses a
 // `teamId` — it is shown by its handle and passed back unchanged.
@@ -151,13 +152,14 @@ export function mapDeploymentInfo(deployment: Deployment, projectId: string): De
  *
  * @param pipeline - The immutable registry artifact (component list source).
  * @param deployment - The deployment record carrying the schedule map.
+ * @param services - The service catalog (which providers are sources).
  * @returns Schedule rows, one per source.
  */
-export function mapScheduleRows(pipeline: Record<string, unknown>, deployment: Deployment): DeployScheduleRowDTO[] {
+export function mapScheduleRows(pipeline: Record<string, unknown>, deployment: Deployment, services?: Record<string, unknown>): DeployScheduleRowDTO[] {
 	// One row per SOURCE component; non-sources never schedule.
-	const components = Array.isArray(pipeline.components) ? (pipeline.components as Array<{ id?: string; name?: string; config?: { mode?: string } }>) : [];
+	const components = Array.isArray(pipeline.components) ? (pipeline.components as Array<{ id?: string; name?: string; provider?: string; config?: unknown }>) : [];
 	return components
-		.filter((c) => c.config?.mode === 'Source' && c.id)
+		.filter((c) => isSourceComponent(c, services as Record<string, ServiceClassInfo | undefined> | undefined) && c.id)
 		.map((c) => {
 			const sched = deployment.schedules?.[c.id as string];
 			return {

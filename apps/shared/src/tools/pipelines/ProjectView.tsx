@@ -60,6 +60,7 @@ import { TASK_STATE } from './types';
 import { sourceKindOf } from './panels/deploy/sourceKind';
 import type { SourceKind } from './panels/deploy/sourceKind';
 import { sourceInputLanes } from './panels/params/callBody';
+import { isMarkedSource, isSourceComponent } from './utils/parse';
 import { paramTargetProviders, pipelineExampleParams } from './panels/params/callExamples';
 import { watchOpenNode } from './openNodeRequest';
 import type { ServiceParamDescriptor } from 'rocketride';
@@ -327,7 +328,7 @@ const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, serv
 	const sources: SourceInfo[] = useMemo(() => {
 		if (!components.length) return [];
 		return components
-			.filter((c) => c.config?.mode === 'Source')
+			.filter((c) => isSourceComponent(c, servicesJson))
 			.map((c) => {
 				// The source's service, from the catalog held, says how work
 				// reaches it and which lanes it accepts
@@ -439,14 +440,17 @@ const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, serv
 		return await getNodeSchemaRef.current(provider);
 	}, []);
 
-	// --- The Development page's endpoint dialog: the pipeline's parameters ----
-	// The summary catalog carries no parameter descriptors, so the providers
-	// the `parameters` map targets are read in full through getNodeSchema, once
-	// each (a failure is asked again when the catalog or the map changes). The
-	// values are the API Params page's own rule (pipelineExampleParams).
+	// --- Full definitions the summary catalog lacks ---------------------------
+	// The summary catalog carries no parameter descriptors and no settings, so
+	// two sets of providers are read in full through getNodeSchema, once each
+	// (a failure is asked again when the catalog or the pipeline changes): the
+	// ones the `parameters` map targets, for the Development page's endpoint
+	// dialog (the API Params page's own rule, pipelineExampleParams), and the
+	// unmarked sources, whose settings say which one a call without a source
+	// starts at (defaultSourceOf, for the PACKAGE page).
 
-	const [fetchedParams, setFetchedParams] = useState<Record<string, ServiceParamDescriptor[]>>({});
-	const askedParamsRef = useRef(new Set<string>());
+	const [fetchedDefinitions, setFetchedDefinitions] = useState<Record<string, Record<string, unknown> | undefined>>({});
+	const askedDefinitionsRef = useRef(new Set<string>());
 	// A definition that lands after the view is gone is dropped
 	const mountedRef = useRef(true);
 	useEffect(() => {
@@ -457,24 +461,26 @@ const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, serv
 	}, []);
 	const targetedProviders = useMemo(() => paramTargetProviders(project?.parameters, components), [project?.parameters, components]);
 	useEffect(() => {
-		// Step 1: the targeted providers the summary does not describe and nobody asked for yet
+		// Step 1: the providers the summary does not describe and nobody asked for yet
 		if (!getNodeSchema) return;
-		const missing = targetedProviders.filter((provider) => !servicesJson?.[provider]?.params && !askedParamsRef.current.has(provider));
+		const sourceProviders = components.filter((c) => c.provider && !isMarkedSource(c) && isSourceComponent(c, servicesJson)).map((c) => c.provider);
+		const wanted = [...targetedProviders.filter((provider) => !servicesJson?.[provider]?.params), ...sourceProviders.filter((provider) => !Array.isArray(servicesJson?.[provider]?.properties))];
+		const missing = [...new Set(wanted)].filter((provider) => !askedDefinitionsRef.current.has(provider));
 
-		// Step 2: each one's full definition; its descriptors are kept, a failure is forgotten so it is asked again
+		// Step 2: each one's full definition is kept, a failure is forgotten so it is asked again
 		for (const provider of missing) {
-			askedParamsRef.current.add(provider);
+			askedDefinitionsRef.current.add(provider);
 			handleGetNodeSchema(provider).then(
 				(definition) => {
-					if (mountedRef.current) setFetchedParams((prev) => ({ ...prev, [provider]: (definition?.params as ServiceParamDescriptor[] | undefined) ?? [] }));
+					if (mountedRef.current) setFetchedDefinitions((prev) => ({ ...prev, [provider]: definition }));
 				},
 				() => {
-					askedParamsRef.current.delete(provider);
+					askedDefinitionsRef.current.delete(provider);
 				}
 			);
 		}
-	}, [targetedProviders, servicesJson, getNodeSchema, handleGetNodeSchema]);
-	const exampleParams = useMemo(() => pipelineExampleParams(project?.parameters, components, (provider) => servicesJson?.[provider]?.params ?? fetchedParams[provider]), [project?.parameters, components, servicesJson, fetchedParams]);
+	}, [targetedProviders, components, servicesJson, getNodeSchema, handleGetNodeSchema]);
+	const exampleParams = useMemo(() => pipelineExampleParams(project?.parameters, components, (provider) => servicesJson?.[provider]?.params ?? (provider in fetchedDefinitions ? ((fetchedDefinitions[provider]?.params as ServiceParamDescriptor[] | undefined) ?? []) : undefined)), [project?.parameters, components, servicesJson, fetchedDefinitions]);
 
 	// --- Mode switch ---------------------------------------------------------
 
@@ -731,6 +737,7 @@ const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, serv
 						project={project}
 						sources={sources}
 						servicesJson={servicesJson}
+						definitions={fetchedDefinitions}
 						getNodeSchema={getNodeSchema ? handleGetNodeSchema : undefined}
 						onContentChanged={isReadonly ? undefined : handleContentChanged}
 						isDirty={isReadonly ? false : isDirty}
