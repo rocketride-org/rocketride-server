@@ -185,7 +185,7 @@ on both paths).
 | `custom.customModel` | `string` | **Model id**<br/>Model id exactly as the provider names it |  |
 | `custom.modelTotalTokens` | `number` | **Total Tokens**<br/>Maximum number of input + output tokens | `1114112` |
 | `custom.modelOutputTokens` | `integer` | **Output Tokens**<br/>Maximum number of output tokens | `65536` |
-| `thinking_level` | `string` | **Thinking Level**<br/>How long the model thinks before it replies: minimal, low, medium, high or xhigh. Every current model takes low and high; minimal and xhigh only some. Leave unset to use the model's own default. |  |
+| `thinking_level` | `string` | **Thinking Level**<br/>How long the model thinks before it replies: minimal, low, medium, high or xhigh. Every Gemini 3 model takes low and high; minimal and xhigh only some. It is not sent to Gemini 2 models, which do not take it. Leave unset to use the model's own default. |  |
 
 ## Dependencies
 

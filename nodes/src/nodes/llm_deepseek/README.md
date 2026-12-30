@@ -10,9 +10,8 @@ receive a generated answer out.
 
 Built on **LangChain's `ChatOpenAI`** client (DeepSeek exposes an OpenAI-compatible
 API), aimed at the DeepSeek API with the key of the node's connection (see
-Authentication). A text call is sent at temperature 0; a question with tools or an image carries no
-temperature, so DeepSeek's own default applies there. Either way
-`max_tokens` is capped at the selected model's output-token limit.
+Authentication). Requests are made with **temperature 0**, except a question with tools, which carries
+no temperature, so DeepSeek's own default applies there. Either way `max_tokens` is capped at the selected model's output-token limit.
 
 The node reaches only the DeepSeek API. To run a DeepSeek model on a server of your
 own (Ollama, vLLM or any other OpenAI-compatible server), use the OpenAI-compatible
