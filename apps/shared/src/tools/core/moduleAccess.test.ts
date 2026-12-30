@@ -13,7 +13,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { isModuleUsableOnPlan } from './moduleAccess';
+import { isModuleUsableOnPlan, mayChoosePlan } from './moduleAccess';
 import type { ModuleAccessAccount } from './moduleAccess';
 
 /** A sign-in reply's platformPlan with the given subscription status. */
@@ -79,4 +79,15 @@ test('a RocketRide dev tool tagged freeOnEveryPlan (exact case) is usable withou
 	assert.equal(isModuleUsableOnPlan(playground('freeOnEveryPlan'), account('')), true);
 	assert.equal(isModuleUsableOnPlan(playground('FreeOnEveryPlan'), account('')), false);
 	assert.equal(isModuleUsableOnPlan(playground('freeOnEveryPlan'), account('', { apps: [{ id: 'rocketride.playground', mode: 'free', appStatus: 'unsubscribed' }] })), false);
+});
+
+test('only an admin of the organization may choose its plan', () => {
+	assert.equal(mayChoosePlan({ organization: { permissions: ['org.admin', 'task.run'] } }), true);
+	assert.equal(mayChoosePlan({ organization: { permissions: ['task.run'] } }), false);
+	assert.equal(mayChoosePlan({ organization: { permissions: [] } }), false);
+	assert.equal(mayChoosePlan({ organization: {} }), false, 'no permissions listed');
+	assert.equal(mayChoosePlan({ organization: null }), false, 'no organization');
+	assert.equal(mayChoosePlan({}), false);
+	assert.equal(mayChoosePlan(null), false, 'no account');
+	assert.equal(mayChoosePlan(undefined), false);
 });

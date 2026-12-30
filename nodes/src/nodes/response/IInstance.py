@@ -100,8 +100,9 @@ def _stored_name(description: Any) -> Optional[str]:
 def _json_safe(value: Any) -> Any:
     """A value with every whole number the result object cannot hold replaced by None.
 
-    The result object takes a whole number up to the range of a double and raises past it, so a count such
-    as ``10**400`` in an answer's own ``tokens`` would fail the write of that answer.
+    The result object takes a whole number in the 64-bit ranges, or one outside them that a double holds exactly,
+    and raises for any other, so a count such as ``10**400`` in an answer's own ``tokens``, or an id such as
+    ``12345678901234567890123`` in a JSON item, would fail the write of that answer.
 
     Args:
         value: A value from an answer's dump.
@@ -113,10 +114,9 @@ def _json_safe(value: Any) -> Any:
         return value
     if isinstance(value, int):
         try:
-            float(value)
+            return value if -(2**63) <= value < 2**64 or float(value) == value else None
         except OverflowError:
             return None
-        return value
     if isinstance(value, dict):
         return {k: _json_safe(v) for k, v in value.items()}
     if isinstance(value, list):

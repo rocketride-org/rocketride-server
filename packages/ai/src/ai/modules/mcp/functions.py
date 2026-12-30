@@ -18,6 +18,8 @@ Some functions are ours rather than the SDK's, kept here under the same names (`
 - ``wait_for_app_build``, the SDK's wait with its time limit capped;
 - ``fs_list_dir``, the SDK's listing a page at a time, since a folder such as ``mcp-runs/`` grows
   without end;
+- ``get_services`` and ``credentials.types``, the SDK's catalogs a page at a time, since each is
+  longer than one result;
 - ``get_tasks``, the SDK's without each task's pipeline, whose node settings can hold secrets;
 - ``get_task_status``, the SDK's with its errors cleaned of credentials as ``monitor``'s are;
 - ``send_files``, which takes paths in the caller's store rather than on the engine's disk, and
@@ -1331,6 +1333,69 @@ async def list_components(
     return result
 
 
+# A catalog page stops before its rows pass this many characters (a longer row comes alone), so with its keys
+# it stays under handlers.RESULT_CHARS
+CATALOG_PAGE_CHARS = 30_000
+
+
+def _fitting(rows: List[Any], offset: int, limit: int) -> int:
+    """How many of ``rows`` from ``offset`` one page holds.
+
+    At most ``limit``, and as many as fit in ``CATALOG_PAGE_CHARS`` characters of JSON, measured as
+    the result is, but at least one.
+    """
+    count, chars = 0, 0
+    for row in rows[offset : offset + limit]:
+        chars += len(json.dumps(row, default=str))
+        if count and chars > CATALOG_PAGE_CHARS:
+            break
+        count += 1
+    return count
+
+
+async def get_services(
+    client: Any,
+    offset: Annotated[int, Field(ge=0)] = 0,
+    limit: Annotated[int, Field(ge=1, le=COMPONENTS_MAX)] = COMPONENTS_DEFAULT,
+) -> Dict[str, Any]:
+    """List every component served to you, whether or not its connection is set up, a page at a time.
+
+    Args:
+        offset: How many components to skip (default 0). Pass the last answer's ``next_offset`` to list on.
+        limit: Most components to return (default 50, at most 100). A page stops sooner at 30,000 characters.
+
+    Returns:
+        ``services`` (each component's summary by name, without ``icon``: the icon table it points
+        into is not sent), ``total``, ``offset`` and ``next_offset`` (null when this is the last page).
+    """
+    summaries = ((await client.get_services()) or {}).get('services') or {}
+    rows = [
+        (name, {key: value for key, value in summary.items() if key != 'icon'}) for name, summary in summaries.items()
+    ]
+    count = _fitting(rows, offset, limit)
+    return {'services': dict(rows[offset : offset + count]), **_page(rows, offset, count)}
+
+
+async def credentials_types(
+    client: Any,
+    offset: Annotated[int, Field(ge=0)] = 0,
+    limit: Annotated[int, Field(ge=1, le=COMPONENTS_MAX)] = COMPONENTS_DEFAULT,
+) -> Dict[str, Any]:
+    """List the kinds of connection there are, each with its standard name, a page at a time.
+
+    Args:
+        offset: How many kinds to skip (default 0). Pass the last answer's ``next_offset`` to list on.
+        limit: Most kinds to return (default 50, at most 100). A page stops sooner at 30,000 characters.
+
+    Returns:
+        ``types`` (each with its label, standard name, description and fields), ``total``, ``offset``
+        and ``next_offset`` (null when this is the last page).
+    """
+    types = await client.credentials.types()
+    count = _fitting(types, offset, limit)
+    return {'types': types[offset : offset + count], **_page(types, offset, count)}
+
+
 async def describe_component(client: Any, name: str) -> Dict[str, Any]:
     """Describe one component: its settings schema, lanes and whether its connection is ready.
 
@@ -1480,6 +1545,8 @@ HELPERS: Dict[str, Callable[..., Any]] = {
     'deploy.create_app': deploy_create_app,
     'deploy.verify_app': deploy_verify_app,
     'list_components': list_components,
+    'get_services': get_services,
+    'credentials.types': credentials_types,
     'describe_component': describe_component,
     'scaffold_node': scaffold_node,
     'log_traces': log_traces,

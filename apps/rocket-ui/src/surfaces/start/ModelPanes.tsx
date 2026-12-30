@@ -16,7 +16,8 @@ import { AlertCircle, TriangleAlert } from 'lucide-react';
 import { commonStyles, ConnectionManager } from 'shell';
 import { reducedMotion } from 'shared/components/catalog/catalogStyles';
 import { Icon, registerServiceIcons, type ServiceIconsSource } from 'shared/tools/pipelines/panels/design/canvas/util/Icon';
-import { FIRST, mayMoveFocus, type EntryState, type ModelKind, type PanelEntry, type PanelView } from 'shared/tools/agent/ModelPanel';
+import { mayMoveFocus, type EntryState, type ModelKind, type PanelEntry, type PanelView } from 'shared/tools/agent/ModelPanel';
+import { FIRST } from 'shared/tools/agent/ProviderKeyRow';
 import { FOLD, FOLD_MS, Fold } from './startMotion';
 
 // =============================================================================

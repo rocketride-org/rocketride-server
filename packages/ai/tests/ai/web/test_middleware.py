@@ -205,3 +205,105 @@ def test_the_router_serves_the_route_the_auth_check_was_asked_about():
     r = client.get('/api/api/public')
     assert r.status_code == 401 and r.json() == {'error': 'unauthorized'}
     server.authenticate_request.assert_awaited_once()
+
+
+# ---------------------------------------------------------------------------
+# ArtifactSessionCORS: an editor webview may ask the artifact-cookie route
+# ---------------------------------------------------------------------------
+
+ArtifactSessionCORS = middleware_mod.ArtifactSessionCORS
+is_editor_webview_origin = middleware_mod.is_editor_webview_origin
+
+_WEBVIEW = 'vscode-webview://1icn81kir51gm7t9mab2sps0q2uli4i4nnhheoi9il060evc706u'
+_PREFLIGHT = {'Access-Control-Request-Method': 'POST', 'Access-Control-Request-Headers': 'authorization'}
+
+
+def _cors_app() -> TestClient:
+    """The server's own CORS (the localhost rule) with ArtifactSessionCORS outside it, as WebServer adds them."""
+    from fastapi.middleware.cors import CORSMiddleware
+
+    app = FastAPI()
+
+    @app.post('/artifacts/session')
+    async def _session():
+        response = JSONResponse({'ok': True})
+        response.set_cookie('rr_apps_token', 'tok')
+        return response
+
+    @app.post('/other')
+    async def _other():
+        return JSONResponse({'ok': True})
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origin_regex=r'^https?://(localhost|127\.0\.0\.1)(:\d+)?$',
+        allow_credentials=True,
+        allow_methods=['*'],
+        allow_headers=['*'],
+    )
+    app.add_middleware(ArtifactSessionCORS)
+    return TestClient(app)
+
+
+@pytest.mark.parametrize(
+    ('origin', 'expected'),
+    [
+        (_WEBVIEW, True),
+        ('vscode-webview://abc-123', True),
+        ('', False),
+        ('vscode-webview://', False),
+        ('vscode-webview://abc/path', False),
+        ('vscode-webview://abc.example.com', False),
+        ('https://vscode-webview.example.com', False),
+        ('http://localhost:5565', False),
+        ('VSCODE-WEBVIEW://abc', False),
+    ],
+)
+def test_only_an_editor_webview_origin_is_one(origin, expected):
+    assert is_editor_webview_origin(origin) is expected
+
+
+def test_an_editor_webviews_preflight_for_the_artifact_cookie_is_answered():
+    resp = _cors_app().options('/artifacts/session', headers={'Origin': _WEBVIEW, **_PREFLIGHT})
+
+    assert resp.status_code == 204
+    assert resp.headers['access-control-allow-origin'] == _WEBVIEW
+    assert resp.headers['access-control-allow-credentials'] == 'true'
+    assert resp.headers['access-control-allow-methods'] == 'POST'
+    assert resp.headers['access-control-allow-headers'] == 'authorization'
+
+
+def test_an_editor_webviews_cookie_response_may_be_kept():
+    resp = _cors_app().post('/artifacts/session', headers={'Origin': _WEBVIEW, 'Authorization': 'Bearer tok'})
+
+    # A browser keeps a cookie from a cross-origin response only with both of these
+    assert resp.status_code == 200 and 'set-cookie' in resp.headers
+    assert resp.headers['access-control-allow-origin'] == _WEBVIEW
+    assert resp.headers['access-control-allow-credentials'] == 'true'
+
+
+def test_an_editor_webview_is_allowed_on_no_other_route():
+    client = _cors_app()
+
+    # The server's own CORS answers, and it does not know the origin
+    assert client.options('/other', headers={'Origin': _WEBVIEW, **_PREFLIGHT}).status_code == 400
+    assert 'access-control-allow-origin' not in client.post('/other', headers={'Origin': _WEBVIEW}).headers
+
+
+def test_another_website_is_not_allowed_on_the_artifact_cookie_route():
+    client = _cors_app()
+
+    for origin in ('https://app.example.com', 'https://vscode-webview.example.com', 'vscode-webview://abc/path'):
+        assert client.options('/artifacts/session', headers={'Origin': origin, **_PREFLIGHT}).status_code == 400, origin
+        assert (
+            'access-control-allow-origin' not in client.post('/artifacts/session', headers={'Origin': origin}).headers
+        ), origin
+
+
+def test_the_servers_own_cors_still_answers_its_own_origins_on_the_artifact_cookie_route():
+    client = _cors_app()
+
+    resp = client.options('/artifacts/session', headers={'Origin': 'http://localhost:5565', **_PREFLIGHT})
+    assert resp.status_code == 200 and resp.headers['access-control-allow-origin'] == 'http://localhost:5565'
+    # A same-origin request (no Origin header) is untouched
+    assert 'access-control-allow-origin' not in client.post('/artifacts/session').headers

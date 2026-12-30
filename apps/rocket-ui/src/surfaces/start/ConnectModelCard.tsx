@@ -23,9 +23,10 @@ import type { MediaKind, ModelChoice, ProviderOffer } from 'shared/modules/agent
 import type { ModelSetup } from 'shared/modules/agent/modelEngine';
 import type { ModelKind } from 'shared/tools/agent/ModelPanel';
 import { pastedKey } from 'shared/modules/agent/toolkits/common';
-import { CONNECTING, codingStart, fixButtonText, focusFirstIn } from 'shared/tools/agent/ModelPanel';
+import { codingStart, fixButtonText, focusFirstIn } from 'shared/tools/agent/ModelPanel';
 import { ModelTray } from 'shared/tools/agent/ModelTray';
 import { modelTitle } from 'shared/tools/agent/PickerParts';
+import { CONNECTING } from 'shared/tools/agent/ProviderKeyRow';
 import { STAGE_IN } from '../mode/stageMotion';
 import { ModelPanes } from './ModelPanes';
 import { START_ARROW } from './startMotion';

@@ -21,6 +21,7 @@ import type { CSSProperties } from 'react';
 import { ConnectionManager } from 'shell';
 import { ToolDetailsView } from 'shared/tools/core/chrome/ToolDetailsView';
 import { fetchDevToolCatalog } from 'shared/tools/core/devToolCatalog';
+import { isModuleUsableOnPlan, mayChoosePlan } from 'shared/tools/core/moduleAccess';
 import type { AppManifestEntry } from 'shell';
 
 const statusStyle: CSSProperties = {
@@ -54,10 +55,13 @@ const DevToolReadmeWebview: React.FC = () => {
 	const [catalog, setCatalog] = useState<AppManifestEntry[] | null>(null);
 	const [connected, setConnected] = useState(() => cm.isConnected());
 	const [installedIds, setInstalledIds] = useState<string[] | null>(null);
+	// The mirrored account: its plan and the viewer's permissions decide whether the page offers the plan
+	const [account, setAccount] = useState(() => cm.getAccountInfo() ?? null);
 
 	useEffect(() => {
 		const refresh = (): void => {
 			setConnected(cm.isConnected());
+			setAccount(cm.getAccountInfo() ?? null);
 			if (!cm.isConnected()) return;
 			void fetchDevToolCatalog(cm.getClient()).then(setCatalog, () => setCatalog((prev) => prev ?? []));
 		};
@@ -95,6 +99,8 @@ const DevToolReadmeWebview: React.FC = () => {
 	const base = (cm.getHttpUrl() || '').replace(/\/$/, '');
 	const iconUrl = row.icon ? (row.icon.startsWith('/') && base ? `${base}${row.icon}` : row.icon) : undefined;
 	const readmeUrl = row.readme ? (row.readme.startsWith('/') && base ? `${base}${row.readme}` : row.readme) : undefined;
+	// Every row of this catalog is a dev tool; the server serves RocketRide's own only on a plan
+	const needsPlan = !isModuleUsableOnPlan({ id: row.id, devTool: true, ...(row.categories ? { categories: row.categories } : {}) }, account);
 
 	return (
 		<ToolDetailsView
@@ -115,6 +121,10 @@ const DevToolReadmeWebview: React.FC = () => {
 			loadReadme={loadReadme}
 			onInstall={() => cm.emitOp('host.devtools.install', { appId })}
 			onRemove={() => cm.emitOp('host.devtools.remove', { appId })}
+			// A tool that needs a plan offers the plan to an admin. This
+			// realm has no checkout: Settings opens on Billing and opens
+			// the plan selector there.
+			{...(needsPlan && mayChoosePlan(account) ? { onSubscribe: () => cm.emitOp('host.openPage', { page: 'account', args: ['billing', 'subscribe'] }) } : {})}
 		/>
 	);
 };
