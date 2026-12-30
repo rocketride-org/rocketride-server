@@ -260,6 +260,20 @@ def test_a_failed_call_is_answered_with_the_nodes_sentence_and_nothing_of_the_pr
     assert shown == []
 
 
+def test_openai_tries_a_rate_limit_again(monkeypatch):
+    """A rate limit is retried by the shared loop, and the next attempt's answer is the one returned."""
+    driver = _driver(_load(monkeypatch, 'llm_openai', 'openai_client.py'))
+    attempts = []
+
+    def send():
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise _limited()
+        return 'answer'
+
+    assert driver._with_retries(send) == 'answer'
+
+
 def test_a_bedrock_failure_is_its_fixed_sentence(monkeypatch):
     """AWS's refusals are each one fixed sentence; AWS's own text stays on the cause."""
     pytest.importorskip('langchain_aws')

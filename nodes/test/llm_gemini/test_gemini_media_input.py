@@ -241,6 +241,14 @@ def test_a_tool_loop_sends_the_tools_and_each_call_back_under_its_signature():
     ]
 
 
+def test_a_2x_model_is_not_sent_the_thinking_level():
+    """The 2.x models take a thinking budget and refuse a request that carries a level."""
+    chat = _chat(_response('ok'))
+    settings = {**chat._control_call.settings, 'model': 'models/gemini-2.5-flash', 'thinking_level': 'low'}
+    chat._control_call = chat.resolve_call(settings)
+    assert 'thinking_config' not in chat._request_config()
+
+
 def test_the_documented_models_take_image_audio_and_video_and_the_others_text_only():
     definition = IJson.toDict(getServiceDefinition('rocketride.llm_gemini'))
     selector = next(p for p in definition['properties'] if isinstance(p, dict) and p.get('name') == 'model')
