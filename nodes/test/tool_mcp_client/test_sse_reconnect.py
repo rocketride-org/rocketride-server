@@ -48,6 +48,7 @@ class _SseServer:
         self.calls = []
         self.answer_calls = True
         self.fail_init = False
+        self.muted = set()  # sessions whose stream stays open and carries nothing more (a half-open connection)
         server = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -84,7 +85,7 @@ class _SseServer:
                 self.send_response(202)
                 self.send_header('Content-Length', '0')
                 self.end_headers()
-                if 'id' not in msg:
+                if 'id' not in msg or sid in server.muted:
                     return
                 frames = server.sessions[sid]
                 if msg['method'] == 'initialize':
@@ -316,3 +317,16 @@ def test_a_stop_during_a_reconnect_leaves_no_stream_open(server, http_client):
         client.call_tool(name='echo', arguments={})
     assert client._stream.closed.is_set()
     assert server.calls == []
+
+
+def test_a_call_that_times_out_on_an_open_stream_makes_the_next_call_reconnect(server, http_client):
+    client = McpSseClient(process=_Process(), sse_endpoint=server.url, http_client=http_client, timeout_s=0.5)
+    client.start()
+    try:
+        # The stream stays open but nothing more arrives on it, as on a connection whose peer is gone
+        server.muted.add('s-1')
+        with pytest.raises(TimeoutError):
+            client.call_tool(name='echo', arguments={})
+        assert client.call_tool(name='echo', arguments={})['content'][0]['text'] == 's-2'
+    finally:
+        client.stop()

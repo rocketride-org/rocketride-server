@@ -308,6 +308,10 @@ class McpSseClient:
                 return self._unwrap_result(req_id=req_id, msg=msg)
 
             if time.time() > deadline:
+                # The stream has no read timeout: one that stays silent may be half-open, so the next call reconnects
+                if stream is not None and stream is self._stream and not stream.closed.is_set():
+                    stream.error = f'no response to request {req_id} within {self._timeout_s:g}s'
+                    self._close_stream()
                 raise TimeoutError(f'MCP request {req_id} timed out waiting for response')
 
             try:
@@ -376,7 +380,7 @@ class McpSseClient:
             while not self._stop.is_set():
                 raw = lines.readline()
                 if not raw:
-                    stream.error = 'the server closed the stream'
+                    stream.error = stream.error or 'the server closed the stream'
                     break
                 # A stream the client gave up (a failed reconnect) must not hand its endpoint or answers on
                 if stream.closed.is_set():
