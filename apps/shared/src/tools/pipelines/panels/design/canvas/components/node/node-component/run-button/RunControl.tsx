@@ -29,7 +29,8 @@ import { useFlowGraph } from '../../../../context/FlowGraphContext';
 import { ITaskState } from '../../../../types';
 import { controlIdOf } from 'shared/tools/pipelines/servingRun';
 import { useRunSource } from './useRunSource';
-import { runControlOf } from './runControlState';
+import { NO_STOP, runControlOf, stopAnswered, stopFacts, stopObserved, stopPressed } from './runControlState';
+import type { IStopState } from './runControlState';
 import { pressOnce } from 'shared/tools/pipelines/components/pipeline-actions/openWhenReady';
 import type { IPressGate } from 'shared/tools/pipelines/components/pipeline-actions/openWhenReady';
 
@@ -55,7 +56,8 @@ interface IRunControlProps {
  * @returns The button, or null when the menu shows none.
  */
 export default function RunControl({ nodeId, hasStartButton }: IRunControlProps): ReactElement | null {
-	const [isStopping, setIsStopping] = useState(false);
+	// The Stops pressed here, each its own run's (runControlState.ts)
+	const [stop, setStop] = useState<IStopState>(NO_STOP);
 	const [isPending, setIsPending] = useState(false);
 
 	const { currentProject, taskStatuses, onStopPipeline, isConnected } = useFlowProject();
@@ -64,18 +66,17 @@ export default function RunControl({ nodeId, hasStartButton }: IRunControlProps)
 	// The run the node draws, by its control id (none on a status that names none)
 	const controlId = controlIdOf(taskStatuses?.[nodeId]);
 
-	// The control the server answered a Stop of: that run is over, also while its last status is on its way
-	const [stoppedControl, setStoppedControl] = useState<string | null>(null);
-
-	// The run is starting or running
-	const isRunning = useMemo(() => {
+	// Its status says it is starting or running
+	const isLive = useMemo(() => {
 		if (!currentProject?.project_id) return false;
 		const taskStatus = taskStatuses?.[nodeId];
 		if (!taskStatus) return false;
-		if (controlId && controlId === stoppedControl) return false;
 		const runningStates = [ITaskState.STARTING, ITaskState.INITIALIZING, ITaskState.RUNNING];
 		return runningStates.includes(taskStatus.state) && !taskStatus.completed;
-	}, [taskStatuses, currentProject, nodeId, controlId, stoppedControl]);
+	}, [taskStatuses, currentProject, nodeId]);
+
+	// Running unless the server answered its Stop; stopping while its own Stop is out
+	const { running: isRunning, stopping: isStopping } = stopFacts(stop, { controlId, live: isLive });
 
 	// One press at a time: while the save and run of a press are on their way,
 	// a second press sends nothing
@@ -88,28 +89,24 @@ export default function RunControl({ nodeId, hasStartButton }: IRunControlProps)
 
 	const handleStop = useCallback(() => {
 		if (isStopping || !onStopPipeline) return;
-		setIsStopping(true);
-		// The stop's own answer ends the wait: a run the server says it stopped is over, whenever its
-		// last status reaches the node, and a refusal leaves the run as it is, with the reason shown. A
-		// stop by source (a status that names no control) answers nothing: it is waited for on the
-		// run's status, below
+		setStop((pressed) => stopPressed(pressed, controlId));
+		// The stop's own answer ends that run's wait: a run the server says it stopped is over, whenever
+		// its last status reaches the node, and a refusal leaves the run as it is, with the reason shown.
+		// A stop by source (a status that names no control) answers nothing of the run: it is waited for
+		// on the run's status, below
 		void Promise.resolve(onStopPipeline(nodeId, controlId ?? undefined)).then(
-			() => {
-				if (controlId) setStoppedControl(controlId);
-			},
+			() => setStop((answered) => stopAnswered(answered, controlId, true)),
 			(error: unknown) => {
-				setIsStopping(false);
+				setStop((answered) => stopAnswered(answered, controlId, false));
 				setConfigSnackbar(`The run was not stopped: ${error instanceof Error ? error.message : String(error)}`);
 			}
 		);
 	}, [isStopping, onStopPipeline, nodeId, controlId, setConfigSnackbar]);
 
-	// A pressed Stop is also over once the run changes state
-	const prevIsRunning = useRef(isRunning);
+	// A pressed Stop is also over once the node no longer draws that run live
 	useEffect(() => {
-		if (prevIsRunning.current !== isRunning && isStopping) setIsStopping(false);
-		prevIsRunning.current = isRunning;
-	}, [isRunning, isStopping]);
+		setStop((pressed) => stopObserved(pressed, { controlId, live: isLive }));
+	}, [controlId, isLive]);
 
 	const control = runControlOf({ connected: !!isConnected, running: isRunning, stopping: isStopping, pending: isPending, hasStartButton });
 	if (!control) return null;

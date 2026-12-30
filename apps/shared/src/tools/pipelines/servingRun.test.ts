@@ -46,6 +46,16 @@ test("the person's published @me run is held by its source; a team's, another pr
 	assert.equal(foldPublishedRuns(new Map(), { event: 'apaevt_status_update', body: status({}) }, PROJECT), null);
 });
 
+test('a pinned run of an older version never takes the place of the version that serves the name', () => {
+	const pinned = publishedUpdate({ version: 1, pinned: true, controlId: '=control/pinned' });
+	assert.equal(foldPublishedRuns(new Map(), pinned, PROJECT), null);
+	// Beside the current publication's run, it changes nothing: the node goes on drawing, and stopping, that one
+	const held = foldAll(publishedUpdate({ version: 2 }));
+	assert.equal(foldPublishedRuns(held, pinned, PROJECT), null);
+	// Its end leaves the current one held
+	assert.equal(foldPublishedRuns(held, { event: 'apaevt_task', body: { action: 'end', controlId: '=control/pinned', runKind: 'deploy' } }, PROJECT), null);
+});
+
 test('a published run leaves when the task channel says it ended: no status update follows a stop', () => {
 	const held = foldAll(publishedUpdate());
 	const ended = foldPublishedRuns(held, { event: 'apaevt_task', body: { action: 'end', controlId: PUBLISHED, runKind: 'deploy', reason: 'user' } }, PROJECT);

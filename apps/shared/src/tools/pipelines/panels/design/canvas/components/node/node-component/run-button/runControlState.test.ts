@@ -10,8 +10,8 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { runControlOf } from './runControlState';
-import type { IRunControlFacts } from './runControlState';
+import { NO_STOP, runControlOf, stopAnswered, stopFacts, stopObserved, stopPressed } from './runControlState';
+import type { IDrawnRun, IRunControlFacts } from './runControlState';
 
 const idle: IRunControlFacts = { connected: true, running: false, stopping: false, pending: false, hasStartButton: false };
 
@@ -43,4 +43,57 @@ test('a source with its own start button shows no Run beside it', () => {
 test('nothing is offered without a server', () => {
 	assert.equal(runControlOf({ ...idle, connected: false }), null);
 	assert.equal(runControlOf({ ...idle, connected: false, running: true }), null);
+});
+
+// -----------------------------------------------------------------------------
+// The Stop: it belongs to the run it was pressed on
+// -----------------------------------------------------------------------------
+
+const PLAY: IDrawnRun = { controlId: '=control/play', live: true };
+const PUBLISHED: IDrawnRun = { controlId: '=control/published', live: true };
+
+test('a pressed Stop is out for the run it was pressed on, and over once the server answers it', () => {
+	const pressed = stopPressed(NO_STOP, PLAY.controlId);
+	assert.deepEqual(stopFacts(pressed, PLAY), { running: true, stopping: true });
+	// Answered: the run is over, also while its last status still says live
+	const answered = stopAnswered(pressed, PLAY.controlId, true);
+	assert.deepEqual(stopFacts(answered, PLAY), { running: false, stopping: false });
+});
+
+test('a refused Stop gives the button back and the run goes on', () => {
+	const refused = stopAnswered(stopPressed(NO_STOP, PLAY.controlId), PLAY.controlId, false);
+	assert.deepEqual(stopFacts(refused, PLAY), { running: true, stopping: false });
+});
+
+test("the Play run's Stop never disables the published run the node draws next", () => {
+	const pressed = stopPressed(NO_STOP, PLAY.controlId);
+	// The Play run ended before its Stop answered, and the node draws the live published run
+	assert.deepEqual(stopFacts(pressed, PUBLISHED), { running: true, stopping: false });
+	const observed = stopObserved(pressed, PUBLISHED);
+	assert.equal(observed.pending, null);
+	// The Play run's answer, arriving now, says nothing of the published run
+	assert.deepEqual(stopFacts(stopAnswered(observed, PLAY.controlId, true), PUBLISHED), { running: true, stopping: false });
+});
+
+test('an answer for one run leaves a Stop pressed since on another out', () => {
+	const second = stopPressed(stopObserved(stopPressed(NO_STOP, PLAY.controlId), PUBLISHED), PUBLISHED.controlId);
+	assert.deepEqual(stopFacts(stopAnswered(second, PLAY.controlId, true), PUBLISHED), { running: true, stopping: true });
+	assert.deepEqual(stopFacts(stopAnswered(second, PLAY.controlId, false), PUBLISHED), { running: true, stopping: true });
+});
+
+test('a stop by source waits for the status, and is over once the run is not live', () => {
+	const unnamed: IDrawnRun = { controlId: null, live: true };
+	const pressed = stopPressed(NO_STOP, null);
+	// Its answer says nothing of the run: the wait goes on
+	assert.deepEqual(stopFacts(stopAnswered(pressed, null, true), unnamed), { running: true, stopping: true });
+	const ended = stopObserved(pressed, { controlId: null, live: false });
+	assert.equal(ended.pending, null);
+	// The next run of the source starts with its own button
+	assert.deepEqual(stopFacts(ended, unnamed), { running: true, stopping: false });
+});
+
+test('observing the same run changes nothing', () => {
+	const pressed = stopPressed(NO_STOP, PLAY.controlId);
+	assert.equal(stopObserved(pressed, PLAY), pressed);
+	assert.equal(stopObserved(NO_STOP, PLAY), NO_STOP);
 });

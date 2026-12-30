@@ -40,6 +40,7 @@ import type { IPublishCheckHost } from '../../components/deploy';
 import { changesDeploymentRecord, parseServerEvent, isDevLiveEvent, isTeamLiveEvent } from './hostEvents';
 import { foldRunningControls } from './runningControls';
 import type { RunningBySource } from './runningControls';
+import { heldMonitors } from './heldMonitors';
 import { foldPublishedRuns } from './servingRun';
 import type { PublishedBySource } from './servingRun';
 import { registerServiceIcons } from './panels/design/canvas';
@@ -61,6 +62,10 @@ import { pipelineHasNode, requestOpenNode } from './openNodeRequest';
 import type { IReviewHost } from '../appdev/views/builder/panels/review/ReviewView';
 import type { DeployTeamRefDTO, TeamDeploymentRowDTO, DeploymentLoadPayload, SchedulePreviewResultDTO } from './deploy/deployTypes';
 import { defaultStoreBlock, registryIdOf } from 'rocketride';
+import type { RocketRideClient } from 'rocketride';
+
+/** A monitor key, exactly what the SDK's addMonitor takes. */
+type MonitorKey = Parameters<RocketRideClient['addMonitor']>[0];
 
 // =============================================================================
 // CONSTANTS
@@ -358,17 +363,18 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 		const publishedTypes = ['summary'];
 		const globalKey = { token: '*' };
 		const globalTypes = ['deploy', 'task'];
-		let added = false;
+		// Each is held by itself: one the server refused is asked for again at
+		// the next connection, and each one held is released (heldMonitors.ts)
+		const monitors = heldMonitors<MonitorKey>([
+			{ key: projectKey, types: projectTypes },
+			{ key: publishedKey, types: publishedTypes },
+			{ key: globalKey, types: globalTypes },
+		]);
 		let disposed = false;
 		const add = (): void => {
 			const client = cm.getClient();
-			if (added || disposed || !cm.isConnected() || !client) return;
-			added = true;
-			void client.addMonitor(projectKey, projectTypes).catch(() => {
-				added = false;
-			});
-			void client.addMonitor(publishedKey, publishedTypes).catch(() => {});
-			void client.addMonitor(globalKey, globalTypes).catch(() => {});
+			if (disposed || !cm.isConnected() || !client) return;
+			monitors.add(client);
 		};
 		add();
 		const off = cm.on('shell:connected', add);
@@ -376,11 +382,7 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 			disposed = true;
 			off();
 			const client = cm.getClient();
-			if (added && client) {
-				void client.removeMonitor(projectKey, projectTypes).catch(() => {});
-				void client.removeMonitor(publishedKey, publishedTypes).catch(() => {});
-				void client.removeMonitor(globalKey, globalTypes).catch(() => {});
-			}
+			if (client) monitors.release(client);
 		};
 	}, [projectId]);
 

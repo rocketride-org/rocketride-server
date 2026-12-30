@@ -34,6 +34,7 @@ interface IRunFields {
 	runKind?: unknown;
 	rung?: unknown;
 	version?: unknown;
+	pinned?: unknown;
 	controlId?: unknown;
 	project_id?: unknown;
 	source?: unknown;
@@ -90,6 +91,9 @@ export function foldPublishedRuns(published: PublishedBySource, event: unknown, 
 	// Step 1: the published run's own status
 	if (message.event === 'apaevt_status_update') {
 		if (body.project_id !== projectId || body.runKind !== 'deploy' || body.rung !== 'me' || typeof body.source !== 'string') return null;
+		// A pinned run answers calls that name its version (`:1`), never the bare name: it does not
+		// serve the source, and the project's subscription delivers its status beside the current one's
+		if (body.pinned === true) return null;
 		const next = new Map(published);
 		next.set(body.source, message.body as ITaskStatus);
 		return next;
