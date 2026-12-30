@@ -9,7 +9,7 @@ RocketRide is an open source AI meta-harness with an enterprise-grade runtime bu
 
 ## The key
 
-Hosted RocketRide Cloud needs an account. If your MCP client can open a browser, skip this section: the person signs in there, or creates the account there, and no key is needed. If it cannot, or in CI and scripts, use an `rr_` API key. An agent cannot create one. Ask the person to sign in at https://cloud.rocketride.ai, create a key on the **API Keys** page, and export it in the shell the agent runs in:
+Hosted RocketRide Cloud needs an account. If your MCP client can sign in through a browser, skip this section: the person signs in there, or creates the account there, and no key is needed. If it cannot, or in CI and scripts, use an `rr_` API key. An agent cannot create one. Ask the person to sign in at https://cloud.rocketride.ai, create a key on the **API Keys** page, and export it in the shell the agent runs in:
 
 ```bash
 export ROCKETRIDE_APIKEY=rr_...
@@ -32,7 +32,7 @@ claude mcp add --transport http rocketride https://api.rocketride.ai/mcp \
   --header "Authorization: Bearer $ROCKETRIDE_APIKEY"
 ```
 
-Verify: call `search`, then `execute_read` with the `list_components` function. It returns the components you can use. A 401 means nobody has signed in yet, or the key is missing or not valid.
+Verify: call `search`, then `execute_read` with the `list_components` function. It returns the components you can use. A 401 means there is no sign-in or key, or it was refused.
 
 ## Or run a local engine
 

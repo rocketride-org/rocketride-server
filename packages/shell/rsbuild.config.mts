@@ -84,7 +84,8 @@ export default defineConfig(({ command }) => {
 	// Helper: JSON.stringify a single env var for use in `define` substitution.
 	const e = (key: string) => JSON.stringify(env[key] ?? '');
 	// Identity provider ids mean something only to the Zitadel instance they came from.
-	const idp = (key: string) => (env.RR_ZITADEL_IDP_URL === env.RR_ZITADEL_URL ? e(key) : '""');
+	const instance = (key: string) => env[key]?.replace(/\/$/, '');
+	const idp = (key: string) => (instance('RR_ZITADEL_IDP_URL') === instance('RR_ZITADEL_URL') ? e(key) : '""');
 
 	return {
 		// The dev flavor deliberately defines process.env.NODE_ENV as
