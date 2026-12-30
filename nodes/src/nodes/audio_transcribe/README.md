@@ -54,7 +54,7 @@ by all models and stored once, so switching models leaves `language`,
 Pick a model with the **Model** selector; the model is the only thing that
 differs between profiles, and everything else comes from the field defaults,
 which reproduce the behavior this node had before the decoding and VAD fields
-were exposed. Most users only need the model and `language`. Models are
+were exposed, except `language`: it defaults to `auto` instead of `en`. Most users only need the model and `language`. Models are
 downloaded from HuggingFace on first use, and the GPU
 is used automatically when available. Before the first GPU load in a process,
 and on later loads until a check has given a clear answer, the node checks, in

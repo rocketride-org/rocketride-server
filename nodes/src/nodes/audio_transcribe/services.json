@@ -119,7 +119,8 @@
 	//		Local property definitions. The Whisper model is the selector (one
 	//		value per model size, no per-model settings); every other field is
 	//		shared by all models and stored flat. Defaults are what the node
-	//		ran with before the fields were declared (#1809, #2067).
+	//		ran with before the fields were declared (#1809, #2067), except
+	//		language, which detects it (auto) instead of assuming en.
 	//
 	"propertyDefinitions": {
 		"transcribe.model": {
