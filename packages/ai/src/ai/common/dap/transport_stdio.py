@@ -102,7 +102,7 @@ from ai.constants import CONST_EXIT_FRAME_WAIT_SECONDS, CONST_TRANSPORT_PROCESS_
 from . import TransportBase
 
 #: The frame the engine's output sink writes each piece of a node line it cut in: the sink ended the line itself, at
-#: its longest line or after its partial wait (infra/src/monitor/OutputSink.hpp). A '>' that starts a node line is
+#: its longest line or after its partial wait (infra/src/monitor/output_sink.hpp). A '>' that starts a node line is
 #: escaped by the sink, so no node text can write it
 CUT_TAG = '>CUT*'
 

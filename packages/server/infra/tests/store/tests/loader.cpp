@@ -62,7 +62,7 @@ void buildInstances(const ServiceEndpoint &endpoint) {
 // whole point. beginLoad builds the endpoint and its globals but NO instances:
 // a node's filter instances are built by getPipe, per slot. putPipe ends their
 // binding and leaves the instances with the slot ("The filter object itself
-// stays with the slot", python-instance.cpp), so the stacks are still there
+// stays with the slot", python_instance.cpp), so the stacks are still there
 // afterwards. Only the endpoint's own end clears them, which is what the
 // endpoint's own tests assert of a task's end (bindings.cpp: endEndpoint, then
 // the stacks are empty). So each case takes one pipe and gives it back - the
@@ -1037,12 +1037,12 @@ TEST_CASE("store::ILoader::assigning by index writes and leaves the array dense"
         // THE WORST OF WHAT THIS REFUSAL CLOSES, and it is data loss rather
         // than a confusing message. Every link is in the code:
         //
-        //   - getIndex returns `unsigned` (IJson.hpp), so std::stoi("-1")
+        //   - getIndex returns `unsigned` (ijson.hpp), so std::stoi("-1")
         //     comes back through that return type as 4294967295;
         //   - the old code then asked `index >= currentSize` and called
         //     resize(index + 1). ArrayIndex is `unsigned int`
-        //     (jsonCpp.h:329), so 4294967295 + 1 wraps to 0;
-        //   - and Value::resize(0) calls clear() (jsonCpp.cpp:3359).
+        //     (jsoncpp.h:329), so 4294967295 + 1 wraps to 0;
+        //   - and Value::resize(0) calls clear() (jsoncpp.cpp:3359).
         //
         // So `j["-1"] = x` EMPTIED the array, stored something at
         // 4294967295, and then raised "Invalid type" - and a caller that
@@ -1069,7 +1069,7 @@ TEST_CASE("store::ILoader::assigning by index writes and leaves the array dense"
 
     SECTION("a negative PYTHON index does not empty the array either") {
         // The int path goes through `py::cast<unsigned>` on a negative
-        // py::int_ (IJson.hpp, getIndex), and this case deliberately does
+        // py::int_ (ijson.hpp, getIndex), and this case deliberately does
         // NOT assert which exception that produces: the answer belongs to
         // pybind11's caster, and it is not worth guessing at. What is
         // certain from the signature is that it cannot yield a negative

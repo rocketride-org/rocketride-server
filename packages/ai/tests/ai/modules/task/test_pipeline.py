@@ -341,7 +341,7 @@ def test_the_source_the_request_names_is_checked():
 
 
 def test_a_source_mode_the_run_does_not_use_is_not_checked():
-    # The engine opens only the named source by its type (task/pipe/Pipeline.cpp beginTask); another component
+    # The engine opens only the named source by its type (task/pipe/pipeline.cpp beginTask); another component
     # whose mode is Source is never loaded by it in this run, and its own run checks it when it starts
     other = {'id': 'chat_1', 'provider': 'rocketride.chat', 'config': {'mode': 'Source', 'type': 'chat'}}
     pipeline = {**_two_sources('rocketride.webhook'), 'source': 'hook_1'}

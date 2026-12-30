@@ -25,7 +25,7 @@
 
 namespace ap::crypto {
 
-// Lowercase hex digits, matching the literal used in packNumber.hpp so encoded
+// Lowercase hex digits, matching the literal used in pack_number.hpp so encoded
 // output stays byte-for-byte identical to the previous string::format path.
 _const char HexLower[] = "0123456789abcdef";
 

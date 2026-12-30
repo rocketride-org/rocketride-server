@@ -9,7 +9,7 @@ Every engine refuses a pipeline holding the engine's ``$ENV[...]`` macro.
 The engine expands every string of a task's JSON with its macro table
 (infra/src/task/core/execute.cpp executeTask: value.expandTree), and a string that
 starts with ``$ENV[NAME]`` becomes the task process's value of NAME
-(core/src/util/Vars.hpp expandEnvInplace). On a hosted engine that is
+(core/src/util/vars.hpp expandEnvInplace). On a hosted engine that is
 whatever the platform left in a task's environment, on a self-hosted one the
 operator's, and a pipeline reads neither: the server refuses such a pipeline at
 every start and at validate, on every engine, naming the component and the
@@ -112,7 +112,7 @@ def test_a_pipeline_without_the_macro_passes(config):
     ],
 )
 def test_a_macro_completed_by_a_variable_with_a_value_is_refused(text, values):
-    """With the values substituted, as the engine does before it looks (Vars.hpp expandInplace), each text starts
+    """With the values substituted, as the engine does before it looks (vars.hpp expandInplace), each text starts
     with $ENV[: the check refuses the text as written, before any value is known.
     """
     expanded = text

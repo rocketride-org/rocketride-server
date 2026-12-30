@@ -46,7 +46,7 @@ using namespace core_tests::ap::test;
 // Basic includes
 //-----------------------------------------------------------------------------
 #include "test/util.hpp"
-#include "test/testStop.h"
+#include "test/test_stop.h"
 #include "test/words.h"
 #include "store/store.h"
 

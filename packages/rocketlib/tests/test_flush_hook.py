@@ -25,7 +25,7 @@
 
 The hook is ``flush``; ``closing`` is its older name, kept so nodes not yet renamed
 keep working. The engine probes a node class for each name, counting a name only
-when the class overrides the base's (python-instance.cpp), and calls one hook:
+when the class overrides the base's (python_instance.cpp), and calls one hook:
 ``flush`` first. Code that calls a node directly (a test, another node) may use
 either spelling, so the base runs the node's hook under the other name when only
 that one is defined, and never loops back.

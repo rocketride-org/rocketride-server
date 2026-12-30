@@ -25,7 +25,7 @@
 """Filesystem path helpers shared by the Python output nodes.
 
 These mirror, in Python, the long-path handling the C++ engine core already
-does in ``core/src/file/FilePath.hpp`` (``FilePath::plat(longForm)`` ->
+does in ``core/src/file/file_path.hpp`` (``FilePath::plat(longForm)`` ->
 ``WinPathApi`` ``\\\\?\\`` / ``\\\\?\\UNC\\`` prefixes). They exist because the
 Python output nodes (``local_text_output``, ``text_output``) auto-derive output
 filenames from source paths, which on Windows can push the total path past the

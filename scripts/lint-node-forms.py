@@ -588,7 +588,7 @@ def _engine_order(mode) -> str:
     A credential mode's name as the engine orders a selector's modes.
 
     The engine holds an object's members in a map ordered by key, compared with A-Z lowered and nothing
-    else (jsonCpp.cpp, CZString::operator<; apLib NoCase), and expands the branches in that order
+    else (jsoncpp.cpp, CZString::operator<; apLib NoCase), and expands the branches in that order
     (services.cpp, expandBranches), whatever order the file writes them in.
     """
     return ''.join(chr(ord(char) + 32) if 'A' <= char <= 'Z' else char for char in str(mode))

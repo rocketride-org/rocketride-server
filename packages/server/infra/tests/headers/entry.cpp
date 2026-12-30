@@ -104,10 +104,10 @@ TEST_CASE("entry::the declared content type is read from json, never written") {
 // A SYNC SCAN TYPE NOBODY DECLARED IS AN ERROR, NOT AN ABORT.
 //
 // Two readers take this field from outside the engine: the dict a Python
-// SOURCE node returns from its scan (python-endpoint.source.cpp) and an entry
+// SOURCE node returns from its scan (python_endpoint.source.cpp) and an entry
 // read from json, which is what `Entry.fromDict` calls (entry.hpp). Both used
 // `_fs`, which is fromString with Format::NOFAIL and a `.value()` on the end
-// (string/fromString.h), so its ASSERTD fires in release builds too: a node
+// (string/from_string.h), so its ASSERTD fires in release builds too: a node
 // answering `syncScanType: "oops"` ended the engine and every task in it.
 //
 // The case is at the CONVERSION rather than through either reader, and the

@@ -105,7 +105,7 @@ Error PipelineConfig::validate(bool sourceRequired) noexcept {
     // one .pipe file sent from the two SDKs must be one pipeline here. The
     // reader stores a literal written with a fraction or an exponent (2.0,
     // 2e0) as a realValue and a plain integer literal as an intValue or a
-    // uintValue (jsonCpp.cpp Reader::decodeNumber); an integer literal beyond
+    // uintValue (jsoncpp.cpp Reader::decodeNumber); an integer literal beyond
     // the uint64 range is decoded as a double too. Only the three NUMBER
     // types are admitted, a real when finite and whole. true (booleanValue),
     // "2" (stringValue) and null (nullValue) are refused by their type before
@@ -113,7 +113,7 @@ Error PipelineConfig::validate(bool sourceRequired) noexcept {
     // `true` as 1.
     //
     // AND THE VALUE IS COMPARED IN THE WIDEST TYPE, never through asInt().
-    // asInt() asserts for a uintValue above the int range (jsonCpp.cpp
+    // asInt() asserts for a uintValue above the int range (jsoncpp.cpp
     // Value::asInt, "LargestUInt out of Int range"), so `"schema":
     // 4294967298` would have reached that assertion instead of a verdict.
     // Comparing as the largest integer of each signedness cannot wrap and
@@ -122,7 +122,7 @@ Error PipelineConfig::validate(bool sourceRequired) noexcept {
     // AND THE MEMBER IS READ WITHOUT BEING CREATED. `pipeline` is a
     // non-const reference, so `pipeline["schema"]` took the non-const
     // operator[] - resolveReference, which INSERTS a null member when there
-    // is none (jsonCpp_Ext.ipp, jsonCpp.cpp). That wrote `"schema": null`
+    // is none (jsoncpp_ext.ipp, jsoncpp.cpp). That wrote `"schema": null`
     // into a pipeline this function was asked only to CHECK, and it made
     // the isMember test that followed unreachable, since the member always
     // existed by the time it was asked.
