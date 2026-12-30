@@ -61,8 +61,8 @@ def _run(replies: List[str], tool_result: Any = 'ok'):
     driver.call_tool = call_tool
     driver.sendSSE = lambda *a, **k: None
     context = SimpleNamespace(tools=SimpleNamespace(list=[{'name': 'search', 'description': 'Search the web'}]))
-    answer, stack = driver._run(context=context, question=_Question())
-    return answer, stack, prompts, tool_calls
+    answer, trace = driver._run(context=context, question=_Question())
+    return answer, trace['steps'], prompts, tool_calls
 
 
 _VALID_CALL = 'Thought: I need to search\nAction: search\nAction Input: {"q": "x"}'
