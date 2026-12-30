@@ -37,7 +37,7 @@ execute tool the result names. RocketRide has 120 functions in eight groups, lis
   (every component served to you, `{services: {<name>: <summary>}, ...}`, each summary without its
   `icon` id) and `credentials.types` (`{types: [...], ...}`, an object, not a bare list) return
   50 at a time (at most 100), and a page of either stops sooner, before 30,000 characters (a longer
-  row comes alone), so it is not cut unless one row alone is over 40,000 characters. Each answer has `total` and `next_offset`: pass it as `offset` to get the next page. It is
+  row comes alone), so a page is cut only when one row alone, with the page's own fields, is over 40,000 characters. Each answer has `total` and `next_offset`: pass it as `offset` to get the next page. It is
   null on the last page.
 - **Rate limits.** On RocketRide Cloud and any engine not bound to loopback, one account may make
   600 tool calls and 3,000 requests a minute, across all its keys and tokens. A call over the
