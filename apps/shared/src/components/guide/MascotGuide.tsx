@@ -232,7 +232,7 @@ const mascotTransform = (p: Point, scale: number): string => `translate(${(p.x -
  *
  * @param props - {@link MascotGuideProps}.
  */
-export const MascotGuide: React.FC<MascotGuideProps> = ({ stops, open, onClose, onStop, dock, replay = false, colour = false, label }) => {
+export const MascotGuide: React.FC<MascotGuideProps> = ({ stops, open, startAt, onClose, onStop, dock, replay = false, colour = false, label }) => {
 	const [phase, setPhase] = useState<Phase>('closed');
 	const [index, setIndex] = useState(-1);
 	const [place, setPlace] = useState<Placed | null>(null);
@@ -250,8 +250,8 @@ export const MascotGuide: React.FC<MascotGuideProps> = ({ stops, open, onClose, 
 	const mascotRef = useRef<HTMLDivElement>(null);
 
 	// The latest props and state, for the listeners and timers that outlive a render.
-	const now = useRef({ stops, onClose, onStop, dock, replay, phase, index, blocked });
-	now.current = { stops, onClose, onStop, dock, replay, phase, index, blocked };
+	const now = useRef({ stops, startAt, onClose, onStop, dock, replay, phase, index, blocked });
+	now.current = { stops, startAt, onClose, onStop, dock, replay, phase, index, blocked };
 
 	/** Where the mascot is drawn now, so a move starts from there. */
 	const mascotAt = useRef<{ p: Point; scale: number } | null>(null);
@@ -433,6 +433,8 @@ export const MascotGuide: React.FC<MascotGuideProps> = ({ stops, open, onClose, 
 				if (dir === 1) end('finished');
 				return;
 			}
+			// A button of the card that goes away with the move (Back, on the first stop) must not take focus with it
+			if (cardRef.current?.contains(document.activeElement)) focusNext.current = true;
 			clearTimers();
 			leaveGhost();
 			enter(to);
@@ -517,7 +519,8 @@ export const MascotGuide: React.FC<MascotGuideProps> = ({ stops, open, onClose, 
 		}
 
 		if (cur.phase === 'pending') {
-			const first = nextStop(cur.stops, -1, 1, (s) => !!resolve(s.target));
+			const from = cur.stops.findIndex((s) => s.id === cur.startAt);
+			const first = nextStop(cur.stops, Math.max(from, 0) - 1, 1, (s) => !!resolve(s.target));
 			if (first >= 0) enter(first);
 			else if (Date.now() - pendingSince.current > FIRST_WAIT_MS) end('skipped');
 			return;
@@ -650,8 +653,9 @@ export const MascotGuide: React.FC<MascotGuideProps> = ({ stops, open, onClose, 
 	useLayoutEffect(() => {
 		if (phase !== 'stop' || !placed || blocked || !focusNext.current) return;
 		focusNext.current = false;
-		if (mayTakeFocus(focusInfo(cardRef.current))) mainRef.current?.focus({ preventScroll: true });
-	}, [phase, placed, blocked]);
+		const focus = focusInfo(cardRef.current);
+		if (!focus.inCard && mayTakeFocus(focus)) mainRef.current?.focus({ preventScroll: true });
+	}, [phase, index, placed, blocked]);
 
 	// ------------------------------------------------------------------- keys
 

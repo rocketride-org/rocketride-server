@@ -26,6 +26,8 @@ export interface GuideStop {
 export interface MascotGuideProps {
 	stops: readonly GuideStop[];
 	open: boolean;
+	/** The id of the stop to open at, or the next one that applies after it. Default: the first. */
+	startAt?: string | null;
 	/** Called once when the person finishes the last stop, skips, or presses Escape. reason says which. */
 	onClose: (reason: 'finished' | 'skipped') => void;
 	/** Called when a stop comes on view (for reporting), with its id and index among the stops shown. */

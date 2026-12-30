@@ -466,11 +466,14 @@ export interface IStarterAddsNoticeProps {
  */
 export function StarterAddsNotice({ failed, late = NO_IDS, onDismiss, style }: IStarterAddsNoticeProps): React.ReactElement | null {
 	if (failed.length === 0 && late.length === 0) return null;
+	// an add that fails after its place was given up is named once, as failed
+	const waiting = late.filter((id) => !failed.includes(id));
+	const text = [failed.length > 0 ? starterAddsMessage(failed) : '', waiting.length > 0 ? starterLateMessage(waiting) : ''].filter(Boolean).join(' ');
 	return (
 		<div style={style ?? S.notice}>
 			<Banner variant="warning">
 				<div style={S.noticeRow}>
-					<span style={S.noticeText}>{failed.length > 0 ? starterAddsMessage(failed) : starterLateMessage(late)}</span>
+					<span style={S.noticeText}>{text}</span>
 					<Button variant="secondary" small onClick={onDismiss}>
 						Dismiss
 					</Button>

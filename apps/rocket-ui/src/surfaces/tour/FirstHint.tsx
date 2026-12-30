@@ -10,7 +10,7 @@
 // shell's first-use record, beside the tours' own. One at a time, and never
 // while a tour is open.
 
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { useFirstUse } from 'shell';
@@ -35,11 +35,18 @@ const EDGE = 8;
 
 // What is on view now: a tour, or one hint. Nothing else opens meanwhile.
 let showing: string | null = null;
+const listeners = new Set<() => void>();
+const subscribe = (listener: () => void): (() => void) => {
+	listeners.add(listener);
+	return () => void listeners.delete(listener);
+};
+const holder = (): string | null => showing;
 
-/** A tour takes the place (true) or gives it back (false): no hint opens while one is on view. */
+/** A tour takes the place (true) or gives it back (false): no hint opens while one is on view, and a hint on view leaves. */
 export function holdHints(by: string, on: boolean): void {
-	if (on) showing = by;
-	else if (showing === by) showing = null;
+	if (!on && showing !== by) return;
+	showing = on ? by : null;
+	listeners.forEach((listener) => listener());
 }
 
 const CSS = `
@@ -81,6 +88,7 @@ const FirstHintOn: React.FC<FirstHintProps> = ({ id, anchor, reached, side = 'bo
 	const [open, setOpen] = useState(false);
 	const [at, setAt] = useState<{ left: number; top: number } | null>(null);
 	const bubble = useRef<HTMLDivElement>(null);
+	const held = useSyncExternalStore(subscribe, holder, holder);
 
 	const close = useCallback(() => {
 		setOpen(false);
@@ -94,12 +102,12 @@ const FirstHintOn: React.FC<FirstHintProps> = ({ id, anchor, reached, side = 'bo
 		holdHints(key, true);
 		setOpen(true);
 		markUsed(key);
-	}, [due, open, key, anchor, markUsed]);
+	}, [due, open, held, key, anchor, markUsed]);
 
-	// step: gone when the mode changes, and the place is given back when this goes
+	// step: gone when the mode changes or a tour takes the place, and the place is given back when this goes
 	useEffect(() => {
-		if (open && mode !== 'builder') close();
-	}, [open, mode, close]);
+		if (open && (mode !== 'builder' || held !== key)) close();
+	}, [open, mode, held, key, close]);
 	useEffect(() => () => holdHints(key, false), [key]);
 
 	// step: it leaves by itself after a while, and at once when its thing is pressed

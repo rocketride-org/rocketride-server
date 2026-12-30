@@ -381,6 +381,7 @@ export function FirstUseDialog({ steps, givenName = '', setup, onStep, onName, o
 	const [swapping, setSwapping] = useState(false);
 	const meetTimer = useRef<number | undefined>(undefined);
 	const gladTimer = useRef<number | undefined>(undefined);
+	const swapTimer = useRef<number | undefined>(undefined);
 	/** True once the box has travelled into another layout: its opening pop must not play again. */
 	const [glided, setGlided] = useState(false);
 	const ready = nameReady(name, given);
@@ -406,6 +407,7 @@ export function FirstUseDialog({ steps, givenName = '', setup, onStep, onName, o
 			timers.current.forEach((t) => window.clearTimeout(t));
 			window.clearTimeout(meetTimer.current);
 			window.clearTimeout(gladTimer.current);
+			window.clearTimeout(swapTimer.current);
 		},
 		[]
 	);
@@ -625,6 +627,9 @@ export function FirstUseDialog({ steps, givenName = '', setup, onStep, onName, o
 	 * @param who - The name to answer with, or '' for the calm line.
 	 */
 	const say = (who: string): void => {
+		// a swap still on its way would bring back the line this call replaces
+		window.clearTimeout(swapTimer.current);
+		setSwapping(false);
 		if (who === met) return;
 		if (who) setLive(`Good to meet you, ${who}.`);
 		if (stillness()) {
@@ -632,7 +637,7 @@ export function FirstUseDialog({ steps, givenName = '', setup, onStep, onName, o
 			return;
 		}
 		setSwapping(true);
-		later(() => {
+		swapTimer.current = window.setTimeout(() => {
 			setMet(who);
 			setSwapping(false);
 		}, 150);

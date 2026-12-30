@@ -1,0 +1,3 @@
+- **rocket-ui (first-time hints)**: in Builder, one line appears the first time you reach the mode switch and the first time Publish can be pressed. Each is shown once.
+- **shared (guide)**: `MascotGuide` in `shared/components/guide` is a tour with no overlay that any app can show: stops with a target, a title and a body, an optional action, and a dock the mascot goes home to.
+- **Desktop, rocket-ui (trying the first visit again)**: in the browser console, `rrFirstUse()` on the Desktop and `rrTour()` in RocketRide play the first visit again without a reload.

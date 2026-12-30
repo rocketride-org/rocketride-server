@@ -252,7 +252,7 @@ function BuilderTourOn(): React.ReactElement | null {
 	if (tour?.mode === 'coder') return <GuidedTour stops={tour.tour.stops} welcome={tour.tour.welcome} finish={tour.tour.finish} onStop={onCoderStop} onClose={end} />;
 	// kept mounted after it closes (while Builder is on screen), so the mascot can go to rest
 	if (!guide || mode !== 'builder') return null;
-	return <MascotGuide stops={guide.stops} open={builderTour && !aside} onClose={onGuideClose} onStop={onGuideStop} dock={builderDock} replay={guide.replay} colour label="Tour of RocketRide" />;
+	return <MascotGuide stops={guide.stops} open={builderTour && !aside} startAt={lastStop.current} onClose={onGuideClose} onStop={onGuideStop} dock={builderDock} replay={guide.replay} colour label="Tour of RocketRide" />;
 }
 
 /** The tour and the mode switch's one-time hint. */

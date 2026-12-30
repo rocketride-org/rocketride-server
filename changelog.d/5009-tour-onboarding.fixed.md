@@ -1,0 +1,3 @@
+- **Desktop (Tour in the account menu)**: for an invited person, or an account older than the first-visit question, Tour no longer brings back the name step and the starter apps.
+- **Desktop (first visit)**: a name that could not be saved says so, with a way to try again. A starter app that has not arrived gets a notice instead of a tour that points at nothing.
+- **Desktop (greeting)**: a long name with no space wraps instead of running under the plan box.
