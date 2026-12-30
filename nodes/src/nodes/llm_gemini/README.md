@@ -122,8 +122,9 @@ limits of the model you select. A custom model takes text only.
 
 **Thinking Level** (`thinking_level`) sets how long the model thinks before it replies:
 `minimal`, `low`, `medium`, `high` or `xhigh`. Left unset, the model uses its own default
-(high for Gemini Helium). `low` and `high` work on every current model; Google refuses
-`minimal` and `xhigh` on the models that lack them.
+(high for Gemini Helium). `low` and `high` work on every Gemini 3 model; Google refuses
+`minimal` and `xhigh` on the models that lack them. The level is not sent to Gemini 2
+models, which do not take it.
 
 ### Tools
 

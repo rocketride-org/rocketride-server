@@ -16,7 +16,7 @@ The quickest start installs nothing. RocketRide Cloud serves MCP at:
 https://api.rocketride.ai/mcp
 ```
 
-Add that URL to your MCP client and sign in through your browser when it prompts you. No key is needed. In Claude Code, run this command, then run `/mcp` to sign in ([Connect a Client](/connect/mcp/http/connect) covers other clients):
+Add that URL to your MCP client and sign in through your browser when it prompts you. No key is needed. In Claude Code, run `/mcp` first: if your claude.ai account already has the RocketRide connector, it is listed there, so use it. Otherwise run this command, then run `/mcp` to sign in ([Connect a Client](/connect/mcp/http/connect) covers other clients):
 
 ```bash
 claude mcp add --transport http rocketride --scope user https://api.rocketride.ai/mcp

@@ -19,7 +19,7 @@ Never print the key, commit it, or paste it into a chat log. A local engine need
 
 ## Connect to RocketRide Cloud
 
-Install nothing. Add the hosted MCP server (`https://api.rocketride.ai/mcp`) to Claude Code, then ask the person to run `/mcp` and sign in through the browser:
+Install nothing. In Claude Code, ask the person to run `/mcp` first: if their claude.ai account already has the RocketRide connector, it is listed there, so use it and skip the command below. Otherwise add the hosted MCP server (`https://api.rocketride.ai/mcp`), then ask the person to run `/mcp` and sign in through the browser:
 
 ```bash
 claude mcp add --transport http rocketride --scope user https://api.rocketride.ai/mcp

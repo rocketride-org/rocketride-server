@@ -188,7 +188,8 @@ export const TopUpModal: React.FC<TopUpModalProps> = ({ plans, onPurchase, onClo
 					<PlanPicker
 						plans={topupPlans}
 						selectedPlan={selectedPlan}
-						onSelectPlan={setSelectedPlan}
+						// The receipt reads the selection: it stays the pack being bought (the keyboard can still reach the cards)
+						onSelectPlan={(plan) => { if (!purchasing) setSelectedPlan(plan); }}
 					/>
 
 					{/* Tokens already used past the balance come off this purchase first. */}

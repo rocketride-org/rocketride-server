@@ -1393,7 +1393,8 @@ For the App Builder loop, see [App Builder](/guides/apps/app-builder).
 
 `ConnectionManager.startOAuth(register, context)` and `shell:loginRequest` accept optional
 `signupProperties` analytics metadata. `context.idp` and `context.createAccount` are the
-fields described under `shell:loginRequest` above. The shell validates `signupProperties`, carries it across the identity
+fields described under `shell:loginRequest` above. `signupProperties` is kept only when `register` is true;
+`createAccount` alone does not keep it. The shell validates `signupProperties`, carries it across the identity
 provider redirect in one of two ways below, consumes it once on the OAuth callback, and passes it in
 the PKCE credential through a resolver that rechecks consent, privacy signals and expiry immediately
 before the SDK sends authentication. The encoded `cd_` credential uses the wire key
