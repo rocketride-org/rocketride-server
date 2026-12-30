@@ -32,7 +32,7 @@
 // =============================================================================
 
 import React, { useCallback, useMemo } from 'react';
-import { LayoutGrid, LogOut, Palette, Plug, Settings } from 'lucide-react';
+import { Compass, LayoutGrid, LogOut, Palette, Plug, Settings } from 'lucide-react';
 import {
 	BxBookOpen, BxCog, BxPalette, BxExport, BxGridAlt, BxHome, BxPointer, BxUser,
 } from '../BoxIcon';
@@ -113,8 +113,8 @@ export interface ISidebarFooterMenuOptions {
 	onOverlay: (overlay: 'account' | 'settings') => void;
 	/** Server-probed edition flag — gates SaaS-only items (Account overlay). */
 	isSaas?: boolean;
-	/** The app asked for the plan at its sidebar's foot: Home takes the word
-	 *  and icon the Desktop and the Catalog use for it. */
+	/** The app asked for the plan at its sidebar's foot: Home and Tour take the
+	 *  words and icons the Desktop and the Catalog use for them. */
 	desktopWords?: boolean;
 	/** Opens the documentation, for a frame whose foot has no Documentation row: the menu lists it instead. */
 	onOpenDocs?: () => void;
@@ -179,7 +179,7 @@ export function useSidebarFooterMenu({ account, hideAppSwitcher, onOverlay, isSa
 				? { id: 'settings', label: 'Settings', icon: BxCog, dividerBefore: !hideAppSwitcher, count: waiting, statusText: waitingConsentLine(waiting), onClick: () => ConnectionManager.getInstance().emit('shell:openOverlay', { id: 'settings', section: CONNECTIONS_LANDING_SECTION }) }
 				: { id: 'settings', label: 'Settings', icon: BxCog, dividerBefore: !hideAppSwitcher, onClick: () => onOverlay('settings') },
 			// Every app that has a guided tour gets this entry, with no code of its own (useAppTour).
-			...(tour.available ? [{ id: 'tour', label: 'Tour', icon: BxPointer, onClick: tour.replay } as SidebarFooterMenuItem] : []),
+			...(tour.available ? [{ id: 'tour', label: 'Tour', icon: desktopWords ? Compass : BxPointer, onClick: tour.replay } as SidebarFooterMenuItem] : []),
 			...(onOpenDocs ? [{ id: 'docs', label: 'Documentation', icon: BxBookOpen, onClick: onOpenDocs } as SidebarFooterMenuItem] : []),
 			{
 				id: 'theme', label: 'Theme', icon: BxPalette, dividerBefore: true,
@@ -235,7 +235,7 @@ export function useSidebarFooterMenu({ account, hideAppSwitcher, onOverlay, isSa
 		if (!desktopWords) return items;
 
 		// Where the menu sits beside the Desktop (the plan foot), it reads as the Desktop's own
-		// account menu does: the two ways out first, then Settings, Connections and Appearance
+		// account menu does: the two ways out first, then Settings, Connections, Tour and Appearance
 		// in that order and under those icons, then Sign out. Any other row keeps the
 		// place it has in the plain menu.
 		const openSection = (section: string) => ConnectionManager.getInstance().emit('shell:openOverlay', { id: 'settings', section });
@@ -248,8 +248,8 @@ export function useSidebarFooterMenu({ account, hideAppSwitcher, onOverlay, isSa
 		const mirrored = [
 			...exits,
 			...(settings ? [{ ...settings, icon: Settings, dividerBefore: exits.length > 0 }] : []),
-			...(tourItem ? [tourItem] : []),
 			{ id: 'connections', label: 'Connections', icon: Plug, onClick: () => openSection(CONNECTIONS_LANDING_SECTION) },
+			...(tourItem ? [tourItem] : []),
 			...(docs ? [docs] : []),
 			{ id: 'appearance', label: 'Appearance', icon: Palette, onClick: () => openSection('account:appearance') },
 			...(session ? [session.id === 'logout' ? { ...session, label: 'Sign out', icon: LogOut } : session] : []),

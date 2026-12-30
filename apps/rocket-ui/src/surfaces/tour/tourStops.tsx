@@ -4,16 +4,16 @@
 // =============================================================================
 
 // What each mode's tour shows. Stops point at elements marked `data-rr-tour`.
-// The Coder list is fixed, and the tour passes over a stop whose element is
-// not on the screen. The Builder list is cut to what is on the screen when the
-// tour opens, so its step count is true. Both leave out the stops inside the
-// closed compact sidebar drawer, which keeps its size but is hidden.
+// Coder's tour is the shell's tour card over a fixed list, and passes over a
+// stop whose element is not on the screen. Builder's is the mascot guide
+// (shared/components/guide): three stops at most, each shown only while the
+// thing it is about is on view, so a replay during a chat shows what is there.
 
-import { useSyncExternalStore } from 'react';
-import { AppWindow, ArrowLeftRight, BookOpen, Check, CircleUser, FolderTree, Home, Lightbulb, MessagesSquare, PanelsTopLeft, PenLine, Plug, Settings, SquareStack, Wifi } from 'lucide-react';
+import React, { useEffect, useState, useSyncExternalStore } from 'react';
+import { BookOpen, Check, CircleUser, FolderTree, Home, PanelsTopLeft, SquareStack, Wifi } from 'lucide-react';
 import { RocketRideMark } from 'shell';
 import type { IGuidedTourCard, IGuidedTourStop } from 'shell';
-import type { RocketMode } from '../mode/rocketMode';
+import type { GuideStop } from 'shared/components/guide';
 
 const ICON = 22;
 
@@ -25,21 +25,30 @@ const ICON = 22;
 export const BUILDER_PROMPT = '[data-rr-tour="builder-prompt"]';
 /**
  * The start screen's connect chip, while no model is ready. The same chip names the model once one is
- * (ConnectChip marks it so), and then the connect stop and the connect finish do not apply.
+ * (ConnectChip marks it so), and then the connect stop does not apply.
  */
 export const BUILDER_CONNECT = '[data-rr-tour="builder-connect"]:not([data-rr-model-ready])';
-/** The start screen's starting points. */
-export const BUILDER_IDEAS = '[data-rr-tour="builder-ideas"]';
-/** The start screen's "Your apps" list (only once the user has an app). */
-export const BUILDER_APPS = '[data-rr-tour="builder-apps"]';
+/** The start screen's model chip with its tray (or, once a model is ready, its menu) open, or with a key being saved. */
+export const BUILDER_TRAY_OPEN = '[data-rr-tour="builder-connect"][aria-expanded="true"], [data-rr-tour="builder-connect"][aria-disabled="true"]';
+/** The start screen's question and its box together: what the "say what you want" stop points at. */
+const BUILDER_ASK = '[data-rr-tour="builder-ask"]';
+/** The start screen's own mascot: where the guide's goes to rest. */
+const BUILDER_MASCOT ='[data-rr-tour="builder-hero"] svg';
+/** Builder's menu in the sidebar: Chats, Apps and the rest, as rows or, collapsed, as icons. */
+export const BUILDER_NAV = '#rr-shell-sidebar [data-rr-tour="builder-menu"]';
 /** The sessions list in the open sidebar panel. */
 export const BUILDER_SESSIONS = '#rr-shell-sidebar [data-rr-tour="sessions"]';
+/** The account row at the foot of the sidebar. */
+const BUILDER_ACCOUNT ='#rr-shell-sidebar [data-rr-tour="account"]';
+/** The narrow layout's menu button: below 1024 px the sidebar is a drawer behind it. */
+export const COMPACT_MENU = '[aria-label="Open navigation"]';
+/** The same button while its drawer is open. */
+export const COMPACT_MENU_OPEN = `${COMPACT_MENU}[aria-expanded="true"]`;
 /**
- * What opens the sessions list while the panel is closed; the first on screen counts: the rail's Agent
- * tab, the Sessions entry of Builder's menu, the menu itself (the sidebar is open on another list), or
- * the sidebar's expand button.
+ * Where chats and apps are kept, the first on screen counts: Builder's menu, the sessions list, the
+ * sidebar's expand button, and on a narrow window the menu button the drawer is behind.
  */
-export const BUILDER_SESSIONS_CLOSED = ['#rr-shell-sidebar [role="tab"][aria-label="Agent"]', '#rr-shell-sidebar [data-rr-tour="builder-menu"] [aria-label="Sessions"]', '#rr-shell-sidebar [data-rr-tour="builder-menu"]', '#rr-shell-sidebar [aria-label="Expand sidebar"]'] as const;
+export const BUILDER_KEPT = [BUILDER_NAV, BUILDER_SESSIONS, '#rr-shell-sidebar [aria-label="Expand sidebar"]', COMPACT_MENU] as const;
 /**
  * A shell overlay (Settings, Account) or a modal dialog that is not the tour's
  * own: a tour waits until none is on view. The compact sidebar is a dialog
@@ -119,125 +128,105 @@ export const CODER_FINISH: IGuidedTourCard = {
 	action: 'Get started',
 };
 
-// =============================================================================
-// BUILDER MODE
-// =============================================================================
-
-const PROMPT_STOP: IGuidedTourStop = {
-	id: 'builder-prompt',
-	selector: BUILDER_PROMPT,
-	title: 'Describe your app',
-	text: 'Type what you want here and press Enter to start.',
-	icon: <PenLine size={ICON} />,
-};
-
-const CONNECT_STOP: IGuidedTourStop = {
-	id: 'builder-connect',
-	selector: BUILDER_CONNECT,
-	title: 'Connect a model',
-	text: 'The agent needs a model. Press here to add a key or use a connection you have.',
-	icon: <Plug size={ICON} />,
-};
-
-const IDEAS_STOP: IGuidedTourStop = {
-	id: 'builder-ideas',
-	selector: BUILDER_IDEAS,
-	title: 'Starting points',
-	text: 'Pick one to start a sentence in the box, then finish it in your own words.',
-	icon: <Lightbulb size={ICON} />,
-};
-
-/** The starting points stop once "Your apps" is on screen: one spotlight over both. */
-const IDEAS_AND_APPS_STOP: IGuidedTourStop = {
-	id: 'builder-ideas',
-	selector: `${BUILDER_IDEAS}, ${BUILDER_APPS}`,
-	title: 'Starting points and your apps',
-	text: 'Start a sentence here, or open an app you have already made.',
-	icon: <AppWindow size={ICON} />,
-};
-
-const SESSIONS_STOP: IGuidedTourStop = {
-	id: 'sessions',
-	selector: BUILDER_SESSIONS,
-	title: 'Your sessions',
-	text: 'Each chat is a session. Start a new one here, or go back to an earlier one.',
-	icon: <MessagesSquare size={ICON} />,
-};
-
-/** The sessions stop while the panel is closed (the app opens with it closed): it lights what opens the panel. */
-const SESSIONS_CLOSED_STOP: IGuidedTourStop = {
-	id: 'sessions',
-	selector: BUILDER_SESSIONS_CLOSED[0],
-	title: 'Your sessions',
-	text: 'Each chat is a session. Open the list here to start a new one, or to go back to an earlier one.',
-	icon: <MessagesSquare size={ICON} />,
-};
-
-const MODE_STOP: IGuidedTourStop = {
-	id: 'mode-switch',
-	selector: '[data-rr-tour="mode-switch"]',
-	title: 'Builder and Coder modes',
-	text: 'Switch to Coder for access to workspace files, pipeline canvas, dev tools, and code editor.',
-	icon: <ArrowLeftRight size={ICON} />,
-};
-
-const SETTINGS_STOP: IGuidedTourStop = {
-	id: 'account',
-	selector: '#rr-shell-sidebar [data-rr-tour="account"]',
-	title: 'Settings',
-	text: 'Keys and connections live in Settings, in this menu.',
-	icon: <Settings size={ICON} />,
-};
-
-export const BUILDER_WELCOME: IGuidedTourCard = {
-	title: 'Welcome to RocketRide',
-	text: 'A quick look around before you build your first app.',
-	icon: <RocketRideMark size={46} />,
-	action: 'Show me around',
-	dismiss: 'Skip the tour',
-};
-
-export const BUILDER_FINISH: IGuidedTourCard = {
-	title: 'Ready when you are',
-	text: 'Describe your first app in the box and press Enter.',
-	icon: <Check size={40} color="var(--rr-brand)" />,
-	action: 'Start building',
-};
-
-/** The finish card while no model is connected: its button leads to the connect card's key field. */
-export const BUILDER_FINISH_CONNECT: IGuidedTourCard = {
-	title: 'Ready when you are',
-	text: 'Connect a model first. Then describe your first app in the box and press Enter.',
-	icon: <Check size={40} color="var(--rr-brand)" />,
-	action: 'Connect a model',
-};
-
-/** The Builder tour's stops for the screen as it is: those on view, with the ideas and sessions variants it shows. */
-export function builderStops(onScreen: (selector: string) => boolean): IGuidedTourStop[] {
-	const ideas = onScreen(BUILDER_APPS) ? IDEAS_AND_APPS_STOP : IDEAS_STOP;
-	const sessions = onScreen(BUILDER_SESSIONS) ? SESSIONS_STOP : { ...SESSIONS_CLOSED_STOP, selector: BUILDER_SESSIONS_CLOSED.find(onScreen) ?? SESSIONS_CLOSED_STOP.selector };
-	return [PROMPT_STOP, CONNECT_STOP, ideas, sessions, MODE_STOP, SETTINGS_STOP].filter((stop) => (stop === ideas ? onScreen(BUILDER_IDEAS) : onScreen(stop.selector)));
-}
-
-/** One mode's tour: its stops and its two cards. */
+/** Coder's tour: its stops and its two cards. */
 export interface ModeTour {
 	stops: readonly IGuidedTourStop[];
 	welcome: IGuidedTourCard;
 	finish: IGuidedTourCard;
 }
 
-/** The Builder finish card: it leads to the connect chip while that is on view, else to the prompt box. */
-function builderFinish(onScreen: (selector: string) => boolean): IGuidedTourCard {
-	return onScreen(BUILDER_CONNECT) ? BUILDER_FINISH_CONNECT : BUILDER_FINISH;
+/** Coder's tour. It leaves out a stop whose elements are all hidden, but keeps one with no element yet (the tour waits for it). */
+export function coderTour(): ModeTour {
+	return { stops: CODER_STOPS.filter((stop) => !isPutAway(stop.selector)), welcome: CODER_WELCOME, finish: CODER_FINISH };
+}
+
+// =============================================================================
+// BUILDER MODE
+// =============================================================================
+
+/** The words of the last stop: where things are kept, or on a narrow window, which button they are behind. */
+const KEPT_TEXT ='Come back to a chat, or open an app you built. Settings are under your name.';
+const KEPT_TEXT_MENU ='Open this menu to come back to a chat or to open an app you built. Settings are in it too.';
+
+/** What is on screen now of where chats and apps are kept; null when none of it is. */
+export function keptTarget(shown: (selector: string) => Element | null = firstOnScreen): Element | null {
+	for (const selector of BUILDER_KEPT) {
+		const el = shown(selector);
+		if (el) return el;
+	}
+	return null;
+}
+
+/** The last stop's words for the screen as it is now: a window made narrow mid-tour changes them with the target. */
+const KeptText: React.FC = () => {
+	const [, redraw] = useState(0);
+	useEffect(() => {
+		const onResize = (): void => redraw((n) => n + 1);
+		window.addEventListener('resize', onResize);
+		return () => window.removeEventListener('resize', onResize);
+	}, []);
+	return <>{keptTarget()?.matches(COMPACT_MENU) ? KEPT_TEXT_MENU : KEPT_TEXT}</>;
+};
+
+/**
+ * The connect stop's card stays right under the chip, its pointer on it. Left to itself the guide stands a card
+ * up to 280 px further out to cover less, and under the chip are the apps and ideas, so with apps on the screen
+ * the card ended far from the button it is about. `near` is the guide's word for "do not stand off"; it is
+ * spread in, so a guide from before it knew the word still takes the stop (and places it as before).
+ */
+const BESIDE = { near: true } as const;
+
+/**
+ * Builder's tour, for the mascot guide. No welcome and no finish: each stop is read where it stands, and only
+ * while what it is about is on view, so with a chat on view (a replay from the menu) only the last one shows.
+ *
+ * @param connect - Opens the connect tray from the first stop's button. It returns false: the guide does not
+ *   move on by itself, it steps aside while the tray is open and comes back to the stop that then applies.
+ */
+export function builderStops(connect: () => false): GuideStop[] {
+	return [
+		{
+			id: 'builder-connect',
+			target: () => firstOnScreen(BUILDER_CONNECT),
+			title: 'Connect a model',
+			body: 'The agent needs a model to build with. Add a key, or use a connection you already have.',
+			action: { label: 'Connect a model', run: connect },
+			when: () => isOnScreen(BUILDER_CONNECT),
+			side: 'bottom',
+			...BESIDE,
+		},
+		{
+			// the box and the ideas under it are one thing: the card sits above the question, clear of both
+			id: 'builder-prompt',
+			target: () => firstOnScreen(BUILDER_ASK) ?? firstOnScreen(BUILDER_PROMPT),
+			title: 'Say what you want to build',
+			// short on purpose: a taller card no longer fits above the question in an 800 px window
+			body: 'Describe your app and press Enter. Or pick an idea below.',
+			when: () => isOnScreen(BUILDER_PROMPT),
+			side: 'top',
+		},
+		{
+			id: 'builder-kept',
+			target: () => keptTarget(),
+			title: 'Your chats and apps are kept here',
+			body: <KeptText />,
+			when: () => keptTarget() !== null,
+		},
+	];
+}
+
+/** Where the guide's mascot goes when the tour ends: the start screen's own mascot, or with a chat on view, the account row the Tour lives under. */
+export function builderDock(): Element | null {
+	return firstOnScreen(BUILDER_MASCOT) ?? firstOnScreen(BUILDER_ACCOUNT) ?? firstOnScreen(COMPACT_MENU);
 }
 
 /**
- * The tour for a mode. Coder leaves out a stop whose elements are all hidden,
- * but keeps one with no element yet (the tour waits for it). Either can be skipped.
+ * The start screen is on view and nobody is using it: the box is empty, and neither the model tray nor the
+ * model menu is open. What a first Builder tour waits for, so it never opens over what the person is typing.
  */
-export function tourFor(mode: RocketMode, onScreen: (selector: string) => boolean): ModeTour {
-	if (mode === 'coder') return { stops: CODER_STOPS.filter((stop) => !isPutAway(stop.selector)), welcome: CODER_WELCOME, finish: CODER_FINISH };
-	return { stops: builderStops(onScreen), welcome: BUILDER_WELCOME, finish: builderFinish(onScreen) };
+export function startIsIdle(): boolean {
+	const box = firstOnScreen(`${BUILDER_PROMPT} textarea`) as HTMLTextAreaElement | null;
+	return !!box && box.value === '' && !isOnScreen(BUILDER_TRAY_OPEN);
 }
 
 // =============================================================================
@@ -278,13 +267,21 @@ function isHidden(el: Element): boolean {
 	return getComputedStyle(el).visibility === 'hidden';
 }
 
-/** Some match takes space (a tab kept mounted behind another takes none), is not hidden and not wholly off to the left (the drawer sliding shut). */
+/** Takes space (a tab kept mounted behind another takes none), is not hidden and not wholly off to the left (the drawer sliding shut). */
+function isShown(el: Element): boolean {
+	const r = el.getBoundingClientRect();
+	return r.width > 0 && r.height > 0 && r.right > 0 && !isHidden(el);
+}
+
+/** The first match that is on screen; null when none is. */
+export function firstOnScreen(selector: string): Element | null {
+	if (typeof document === 'undefined') return null;
+	return (Array.prototype.find.call(document.querySelectorAll(selector), isShown) as Element | undefined) ?? null;
+}
+
+/** Some match is on screen. */
 export function isOnScreen(selector: string): boolean {
-	if (typeof document === 'undefined') return false;
-	return Array.prototype.some.call(document.querySelectorAll(selector), (el: Element) => {
-		const r = el.getBoundingClientRect();
-		return r.width > 0 && r.height > 0 && r.right > 0 && !isHidden(el);
-	});
+	return firstOnScreen(selector) !== null;
 }
 
 /** Something matches and all of it is hidden; false while nothing matches yet. */

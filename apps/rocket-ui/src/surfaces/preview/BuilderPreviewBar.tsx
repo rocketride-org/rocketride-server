@@ -9,7 +9,7 @@
  * build shows its reason here, with one press that asks the agent to fix it.
  */
 
-import React, { useEffect, useState, useSyncExternalStore } from 'react';
+import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { CSSProperties } from 'react';
 import { ArrowLeft, Monitor, RefreshCw, Rocket, Smartphone } from 'lucide-react';
 import { Button, commonStyles, Disclosure } from 'shell';
@@ -20,6 +20,7 @@ import { ExpandButton, StageClose, StageTabs, useStageHasChat } from '../mode/bu
 import { sessionBeside } from '../mode/stagePlace';
 import { chatAbout } from '../start/chatAbout';
 import { BUILD_FAILED } from './firstBuild';
+import { FirstHint } from '../tour/FirstHint';
 
 /** The two frames Builder offers. */
 export type PreviewFrame = 'fill' | 'phone';
@@ -143,6 +144,7 @@ export const BuilderPreviewBar: React.FC<BuilderPreviewBarProps> = ({ host, appI
 		return () => clearTimeout(timer);
 	}, [refreshing]);
 	const [details, setDetails] = useState(false);
+	const publishRef = useRef<HTMLSpanElement>(null);
 	const hasChat = useStageHasChat();
 	// publishing packs the files as they are now, which until the build is up are not what the person sees
 	const pending = unbuilt || watch?.state === 'held';
@@ -188,7 +190,9 @@ export const BuilderPreviewBar: React.FC<BuilderPreviewBarProps> = ({ host, appI
 								{runs && refreshLabel}
 							</Button>
 						)}
-						<span className="rr-bar-publish" style={styles.publish}>
+						<span ref={publishRef} className="rr-bar-publish" style={styles.publish}>
+							{/* the first time Publish can be pressed, a one-time hint says what it gives */}
+							<FirstHint id="publish" anchor={publishRef} reached={!notShown && !offline} />
 							<Button variant="primary" disabled={notShown || offline} title={pending ? 'Run the latest changes first' : notShown ? 'Publish once the app is running' : undefined} onClick={() => onPublishing(true)}>
 								<span key="publish" className="rr-bar-swap">
 									<Rocket size={15} className="rr-bar-rocket" />

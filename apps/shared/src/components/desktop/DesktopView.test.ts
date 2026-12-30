@@ -34,7 +34,7 @@ import type { FirstUseMode } from 'shell';
 import { createShellDesktopAdapter } from './adapter';
 import { DesktopAppCard } from './DesktopAppCard';
 import { DesktopGroup } from './DesktopGroup';
-import { DesktopView, StarterAddsNotice, startDesktop, starterAddsMessage } from './DesktopView';
+import { DesktopView, StarterAddsNotice, startDesktop, starterAddsMessage, tourWaits, withKeptPlaces } from './DesktopView';
 import { SIGNUP_DESKTOP, START_APP_NAMES, START_APPS } from './firstUseApps';
 import type { DesktopAdapter, DesktopViewProps } from './types';
 
@@ -208,13 +208,39 @@ test('with no connection, the shell adapter fails every starter add and the bann
 
 	const tree = StarterAddsNotice({ failed, onDismiss: () => {} });
 	assert.ok(tree, 'no notice for adds that were never sent');
-	assert.equal(noticeText(tree), 'RocketRide and Playground could not be added to your desktop. You can add them from the Catalog.');
+	assert.equal(noticeText(tree), 'RocketRide and Playground could not be added to your Desktop. You can add them from the Catalog.');
+});
+
+test('a place kept for a starter app is where its tile will land', () => {
+	const rocket = { id: 'rocketride.pipeBuilder', name: 'RocketRide' };
+	const playground = { id: 'rocketride.playground', name: 'Playground' };
+	// Nothing arranged: the server orders the Desktop A to Z, so Playground lands before RocketRide
+	assert.deepEqual(
+		withKeptPlaces([rocket], [playground], true).map((a) => a.name),
+		['Playground', 'RocketRide'],
+	);
+	// Arranged by the person: a new tile goes to the end
+	assert.deepEqual(
+		withKeptPlaces([rocket], [playground], false).map((a) => a.name),
+		['RocketRide', 'Playground'],
+	);
+});
+
+test('the tour waits until the starter tiles are on the Desktop and have been set down', () => {
+	const wait = { ids: ['rocketride.playground'], settled: true };
+	// The add settled but the tile is not there yet
+	assert.equal(tourWaits({ window: false, wait, onDesktop: ['rocketride.pipeBuilder'], landing: false }), true);
+	// There, but still being set down
+	assert.equal(tourWaits({ window: false, wait, onDesktop: ['rocketride.pipeBuilder', 'rocketride.playground'], landing: true }), true);
+	assert.equal(tourWaits({ window: false, wait, onDesktop: ['rocketride.pipeBuilder', 'rocketride.playground'], landing: false }), false);
+	// The wait ran out (a tile that never comes): the tour is not kept away for good
+	assert.equal(tourWaits({ window: false, wait: null, onDesktop: ['rocketride.pipeBuilder'], landing: false }), false);
 });
 
 test('every start app has a name for the banner', () => {
 	for (const id of [...START_APPS.builder, ...START_APPS.user]) assert.ok(START_APP_NAMES[id], `no name for ${id}`);
 	// one the list does not know is shown by its id rather than dropped
-	assert.equal(starterAddsMessage(['acme.finance']), 'acme.finance could not be added to your desktop. You can add it from the Catalog.');
+	assert.equal(starterAddsMessage(['acme.finance']), 'acme.finance could not be added to your Desktop. You can add it from the Catalog.');
 });
 
 /** What a host passes above the cards, found in the tree by its type. */

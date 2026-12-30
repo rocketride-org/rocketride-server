@@ -512,7 +512,7 @@ export const AccountFooter: React.FC<SidebarFooterProps & { onOpenSettings?: () 
 
 	// ── The gear, when it opens Settings by itself ──────────────────────────
 	// It sits beside the trigger, not in it (a button cannot hold a button), and
-	// the pair takes the row's place for the menu's size and the row's anchor. The
+	// the pair takes the row's place for the menu's size and the guided tour. The
 	// trigger keeps the avatar's width (32 and its padding), so while the sidebar
 	// opens the gear comes in at its edge, not over the avatar.
 	const rowProps = { ref: triggerRef, 'data-rr-tour': 'account' };

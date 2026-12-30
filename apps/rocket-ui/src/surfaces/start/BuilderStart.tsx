@@ -747,10 +747,10 @@ export const BuilderStart: React.FC<AgentStartViewProps> = ({ sessionId, disable
 		<div ref={rootRef} style={styles.root} onFocus={onFocusIn}>
 			<style>{START_CSS + SHELF_CSS}</style>
 			<div style={slotSetup && trayOpen ? styles.columnLifted : styles.column}>
-				{/* the question and the box that answers it, laid out as the column lays them out */}
-				<div style={styles.ask}>
+				{/* the question and the box that answers it, as one thing for the tour to point at; laid out as the column lays them out */}
+				<div data-rr-tour="builder-ask" style={styles.ask}>
 				<div style={{ ...styles.folds, ...styles.text }}>
-					<div style={styles.hero}>
+					<div data-rr-tour="builder-hero" style={styles.hero}>
 						<p role="status" style={commonStyles.srOnly}>
 							{readiness.kind === 'failed' ? CHECK_FAILED : announce}
 						</p>
