@@ -2106,9 +2106,13 @@ export class RocketRideClient extends DAPClient {
 		++this._lifecycleGeneration;
 		this._lifecycleOperation = undefined;
 		const notification = shouldNotify ? this._invokeDisconnected('Disconnected by request', false) : Promise.resolve();
+		// Both discards begin before anything is awaited. A discard takes the socket out of the client's hands at
+		// once and only then waits for its close, so a connect() made while this disconnect is still closing finds
+		// no socket to reuse and opens its own; waiting for the login's socket first left the bound one in place
+		// for that connect to log in on, and it was then closed under it.
 		const loginTransport = operation?.transport;
-		if (loginTransport && loginTransport !== bound) await this._discardTransport(loginTransport, 'Detached');
-		if (bound) await this._discardTransport(bound, 'Detached');
+		const discards = [bound ? this._discardTransport(bound, 'Detached') : Promise.resolve(), loginTransport && loginTransport !== bound ? this._discardTransport(loginTransport, 'Detached') : Promise.resolve()];
+		await Promise.all(discards);
 		await notification;
 	}
 

@@ -200,6 +200,35 @@ describe('disconnect() leaves no socket open', () => {
 		expect(client.isConnected()).toBe(false);
 	});
 
+	it('a connect() made while disconnect() is still closing opens its own socket', async () => {
+		const client = await refusedClient(true);
+		jest.advanceTimersByTime(250);
+		await flushLifecycleMicrotasks();
+		const reopened = LifecycleBrowserWebSocket.instances[1];
+		reopened.open();
+		await flushLifecycleMicrotasks();
+		expect(client.isConnected()).toBe(true);
+
+		// Not awaited: the connect starts while the disconnect is still closing its sockets
+		const disconnecting = client.disconnect();
+		const login = loginOutcome(client.connect('good-key'));
+		await disconnecting;
+		await flushLifecycleMicrotasks(50);
+
+		// The login never went into the socket the disconnect was closing
+		expect(lifecycleRequests('auth', reopened)).toHaveLength(0);
+		expect(reopened.readyState).toBe(LifecycleBrowserWebSocket.CLOSED);
+		expect(LifecycleBrowserWebSocket.instances).toHaveLength(3);
+		const fresh = LifecycleBrowserWebSocket.instances[2];
+		fresh.open();
+		await flushLifecycleMicrotasks();
+		const auth = lifecycleRequests('auth', fresh);
+		expect(auth.map((entry) => entry.message.arguments?.auth)).toEqual(['good-key']);
+		fresh.respond(auth[0].message, connectResult('good'));
+		await expect(login).resolves.toMatchObject({ status: 'resolved', value: { userToken: 'rr_good' } });
+		expect(openSockets()).toEqual([fresh]);
+	});
+
 	it('connects again on a new socket when asked to after disconnect()', async () => {
 		const client = await refusedClient(true);
 		jest.advanceTimersByTime(250);
