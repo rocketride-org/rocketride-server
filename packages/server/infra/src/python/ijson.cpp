@@ -68,8 +68,7 @@ py::object getPythonValue(const json::Value &val) noexcept(false) {
     else if (val.isString()) {
         auto s = val.asString();
         ret = py::str(s.data(), s.size());
-    }
-    else if (val.isBool())
+    } else if (val.isBool())
         ret = py::cast(val.asBool());
     // STORED AS AN INTEGER: at any width, which is what R569 was for.
     // Before it, the tests ran isInt() then isDouble() and every integer
@@ -117,8 +116,7 @@ py::object getPythonValue(const json::Value &val) noexcept(false) {
 ///         }
 ///     works as you would expect
 //-------------------------------------------------------------
-static void setJsonValueDepth(json::Value &target, const py::object &value,
-                              size_t depth) noexcept(false) {
+static void setJsonValueDepth(json::Value &target, const py::object &value, size_t depth) noexcept(false) {
     if (value.is(py::none()))
         target = json::Value();
     else if (py::isinstance<py::str>(value))
@@ -129,8 +127,7 @@ static void setJsonValueDepth(json::Value &target, const py::object &value,
         // Fit into int64, then uint64, then double (matching JsonCpp's parser
         // and pyjson::dictToJson), raising Python's OverflowError past double.
         target = pyIntToJson(value);
-    }
-    else if (py::isinstance<py::float_>(value))
+    } else if (py::isinstance<py::float_>(value))
         target = value.cast<double>();
     else if (py::isinstance<json::Value>(value))
         target = value.cast<json::Value>();
@@ -189,8 +186,5 @@ static void setJsonValueDepth(json::Value &target, const py::object &value,
         throw std::invalid_argument("Unsupported value type");
 }
 
-void setJsonValue(json::Value &target,
-                  const py::object &value) noexcept(false) {
-    setJsonValueDepth(target, value, 0);
-}
+void setJsonValue(json::Value &target, const py::object &value) noexcept(false) { setJsonValueDepth(target, value, 0); }
 }  // namespace rocketride::python

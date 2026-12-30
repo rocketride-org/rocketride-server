@@ -27,8 +27,7 @@
 
 namespace rocketride::store::filter::pipe {
 IFilterInstance::IFilterInstance(const FactoryArgs &args) noexcept
-    : Parent(args),
-      global(std::dynamic_pointer_cast<IFilterGlobal>(Parent::global)) {}
+    : Parent(args), global(std::dynamic_pointer_cast<IFilterGlobal>(Parent::global)) {}
 
 IFilterInstance::~IFilterInstance() noexcept {
     // The caller handle is a Python object: drop it under the GIL, through
@@ -46,8 +45,7 @@ IFilterInstance::~IFilterInstance() noexcept {
 ///		Gated on the BINDING's trace level, so a NONE binding sharing the
 ///		engine with a FULL one emits nothing.
 //-------------------------------------------------------------------------
-void IFilterInstance::emitTrace(TextView kind, TextView componentId,
-                                const json::Value &trace) noexcept {
+void IFilterInstance::emitTrace(TextView kind, TextView componentId, const json::Value &trace) noexcept {
     if (traceLevel < PIPELINE_TRACE_LEVEL::METADATA) return;
     if (!::rocketride::config::monitor()->isAppMonitor()) return;
 
@@ -61,13 +59,11 @@ void IFilterInstance::emitTrace(TextView kind, TextView componentId,
     // it - the trace id included - shifts, so strip it, as the Python
     // tool-trace emitter does
     std::string component(componentId.data(), componentId.length());
-    component.erase(std::remove(component.begin(), component.end(), '*'),
-                    component.end());
+    component.erase(std::remove(component.begin(), component.end(), '*'), component.end());
 
     // Format it - ints render as hex, fields are '*'-separated
     StackText msg;
-    _tsbo(msg, {Format::HEX, {}, '*'}, kind, this->pipeId, component,
-          this->traceId, payload);
+    _tsbo(msg, {Format::HEX, {}, '*'}, kind, this->pipeId, component, this->traceId, payload);
 
     ::rocketride::config::monitor()->other("DBG", msg);
 }
@@ -81,9 +77,7 @@ void IFilterInstance::emitTrace(TextView kind, TextView componentId,
 ///		does not name (the pipe head, an endpoint's own filters) has no
 ///		index and is named by its type, which is never all digits
 //-------------------------------------------------------------------------
-void IFilterInstance::emitTrace(TextView kind,
-                                IServiceFilterInstance *pInstance,
-                                const json::Value &trace) noexcept {
+void IFilterInstance::emitTrace(TextView kind, IServiceFilterInstance *pInstance, const json::Value &trace) noexcept {
     if (pInstance->pipeType.stackIndex < 0) {
         emitTrace(kind, pInstance->pipeType.id, trace);
         return;
@@ -104,17 +98,14 @@ Error IFilterInstance::open(Entry &entry) noexcept {
     LOGPIPE(entry.url());
 
     // If we already have an object open, error
-    if (currentEntry)
-        return APERR(Ec::InvalidCommand, "Object is already open on pipe",
-                     pipeId);
+    if (currentEntry) return APERR(Ec::InvalidCommand, "Object is already open on pipe", pipeId);
 
     // Trace the object begin for this binding
     emitTrace("BEGIN", entry.url().fileName(), json::Value());
 
     if (m_openMode == OPEN_MODE::PIPELINE) {
         // Get our pipe id and call it
-        if (auto ccode = global->beginObjectMetrics(pipeId, entry))
-            return ccode;
+        if (auto ccode = global->beginObjectMetrics(pipeId, entry)) return ccode;
     }
 
     // Call down, if it fails, clear it.
@@ -148,8 +139,7 @@ bool IFilterInstance::requestCancel() noexcept {
         // Neither: set the bit, unless the close pass began since the read
         // (the exchange then fails, reloads the word and the loop decides
         // again on what it now holds)
-        if (requestState.compare_exchange_weak(state, state | REQUEST_CANCELLED,
-                                               std::memory_order_acq_rel,
+        if (requestState.compare_exchange_weak(state, state | REQUEST_CANCELLED, std::memory_order_acq_rel,
                                                std::memory_order_acquire))
             return true;
     }
@@ -174,8 +164,7 @@ bool IFilterInstance::isCancelled() const noexcept {
 ///		true when a cancel was accepted before the close pass began
 //-------------------------------------------------------------------------
 bool IFilterInstance::beginClosePass() noexcept {
-    return requestState.fetch_or(REQUEST_CLOSING, std::memory_order_acq_rel) &
-           REQUEST_CANCELLED;
+    return requestState.fetch_or(REQUEST_CLOSING, std::memory_order_acq_rel) & REQUEST_CANCELLED;
 }
 
 //-------------------------------------------------------------------------
@@ -183,17 +172,14 @@ bool IFilterInstance::beginClosePass() noexcept {
 ///		Clear the cancel state: a cancel belongs to the request that asked
 ///		for it, never to the next holder of the slot
 //-------------------------------------------------------------------------
-void IFilterInstance::resetRequestState() noexcept {
-    requestState.store(0, std::memory_order_release);
-}
+void IFilterInstance::resetRequestState() noexcept { requestState.store(0, std::memory_order_release); }
 
 //-------------------------------------------------------------------------
 /// @details
 ///		Record a binding putPipe()'s pass could not end, and whether any is
 ///		recorded (third round, item 2)
 //-------------------------------------------------------------------------
-void IFilterInstance::deferEnd(const ServiceInstance &heldInstance,
-                               uint64_t heldGeneration,
+void IFilterInstance::deferEnd(const ServiceInstance &heldInstance, uint64_t heldGeneration,
                                std::shared_ptr<const Text> heldBinding) noexcept {
     std::lock_guard guard(unendedLock);
     unended.push_back(Unended{heldInstance, heldGeneration, std::move(heldBinding)});
@@ -233,9 +219,7 @@ Error IFilterInstance::endUnended() noexcept {
         // own handle is the end's own call, admitted though the pipe is
         // marked closing by now (store::EndingScope)
         rocketride::store::EndingScope ending{this, held.generation};
-        if (auto rc = held.instance->releaseBindingOf(held.generation);
-            rc && !ccode)
-            ccode = rc;
+        if (auto rc = held.instance->releaseBindingOf(held.generation); rc && !ccode) ccode = rc;
     }
     return ccode;
 }
@@ -293,8 +277,7 @@ Error IFilterInstance::close() noexcept {
     // boundary that would have refused it. An error the object already
     // carries is kept (the first error stands)
     if (beginClosePass()) {
-        auto cancelled =
-            APERR(Ec::Cancelled, "Pipeline request cancelled", "close");
+        auto cancelled = APERR(Ec::Cancelled, "Pipeline request cancelled", "close");
         if (!object->objectFailed()) object->completionCode(cancelled);
         ccode |= cancelled;
     }
@@ -315,15 +298,13 @@ Error IFilterInstance::close() noexcept {
         json::Value trace;
         const bool closeFailed = ccode && ccode.code() != Ec::PreventDefault;
         if (object->objectFailed() || closeFailed) {
-            Error err =
-                object->objectFailed() ? object->completionCode() : ccode;
+            Error err = object->objectFailed() ? object->completionCode() : ccode;
             trace["result"] = err.code() == Ec::Cancelled ? "cancelled"
                               : err.code() == Ec::Skipped ? "skipped"
                                                           : "error";
             trace["error"] = err.message();
             trace["code"] = err.code().message().c_str();
-        } else if (traceLevel >= PIPELINE_TRACE_LEVEL::SUMMARY
-                   && object->response)
+        } else if (traceLevel >= PIPELINE_TRACE_LEVEL::SUMMARY && object->response)
             trace = object->response();
         emitTrace("END", name, trace);
     }

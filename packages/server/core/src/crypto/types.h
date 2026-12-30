@@ -28,8 +28,7 @@ namespace rocketride::crypto {
 // Cipher, key, and embedded key ID used by the engine to encrypt data in
 // configs
 inline constexpr auto EngineCipherName = "aes-256-ctr";
-inline constexpr auto EngineKey{
-    "e52a3bf99769820527ea38fb9880ebba1d3a166f9211dcbda424b5cf04da33db"_tv};
+inline constexpr auto EngineKey{"e52a3bf99769820527ea38fb9880ebba1d3a166f9211dcbda424b5cf04da33db"_tv};
 inline constexpr auto EngineKeyId{"4e82323e8486424dac076330fa9de387"_tv};
 
 }  // namespace rocketride::crypto

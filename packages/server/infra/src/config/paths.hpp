@@ -42,9 +42,7 @@ struct Paths {
         dev::fatality(_location, "Invalid path", name);
     }
 
-    explicit operator bool() const noexcept {
-        return control && log && cache && data;
-    }
+    explicit operator bool() const noexcept { return control && log && cache && data; }
 
     decltype(auto) operator=(const file::Path &base) noexcept {
         control = base / "control";
@@ -56,19 +54,15 @@ struct Paths {
     }
 
     auto makePaths() const noexcept {
-        if (!control || !log || !cache || !data)
-            dev::fatality(_location, "Paths not defined");
+        if (!control || !log || !cache || !data) dev::fatality(_location, "Paths not defined");
 
-        return file::mkdir(data) || file::mkdir(control) || file::mkdir(log) ||
-               file::mkdir(cache);
+        return file::mkdir(data) || file::mkdir(control) || file::mkdir(log) || file::mkdir(cache);
     }
 
     static auto __fromJson(Paths &paths, const json::Value &val) noexcept {
         file::Path base;
-        auto ccode = val.lookupAssign("base", base) ||
-                     val.lookupAssign("data", paths.data) ||
-                     val.lookupAssign("control", paths.control) ||
-                     val.lookupAssign("cache", paths.cache) ||
+        auto ccode = val.lookupAssign("base", base) || val.lookupAssign("data", paths.data) ||
+                     val.lookupAssign("control", paths.control) || val.lookupAssign("cache", paths.cache) ||
                      val.lookupAssign("log", paths.log);
 
         if (!ccode && base) paths = base;

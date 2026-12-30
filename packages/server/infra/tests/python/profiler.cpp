@@ -88,8 +88,7 @@ public:
     /// Wait for @p expected arrivals; false on timeout
     bool wait(int expected) noexcept {
         std::unique_lock<std::mutex> guard(m_mutex);
-        return m_cv.wait_for(guard, kWaitTimeout,
-                             [&] { return m_count >= expected; });
+        return m_cv.wait_for(guard, kWaitTimeout, [&] { return m_count >= expected; });
     }
 
 private:
@@ -128,14 +127,10 @@ def rr_profiler_other_threads():
 }
 
 /// The shared profiler singleton
-py::object profilerObject() {
-    return py::module_::import("ai.common.cprofile_manager").attr("profiler");
-}
+py::object profilerObject() { return py::module_::import("ai.common.cprofile_manager").attr("profiler"); }
 
 /// One of the helpers defined by definePythonHelpers()
-py::object helper(const char *name) {
-    return py::module_::import("__main__").attr(name);
-}
+py::object helper(const char *name) { return py::module_::import("__main__").attr(name); }
 
 /// Call the marker once; GIL must be held
 void callMarker() { helper("rr_profiler_marker")(); }
@@ -160,9 +155,7 @@ int stopSessionAndCount() {
 }
 
 /// Thread ids other than the caller currently executing Python; GIL must be held
-int otherPythonThreads() {
-    return static_cast<int>(py::len(helper("rr_profiler_other_threads")()));
-}
+int otherPythonThreads() { return static_cast<int>(py::len(helper("rr_profiler_other_threads")())); }
 
 //---------------------------------------------------------------------
 /// @details
@@ -180,8 +173,7 @@ Preconditions readPreconditions() {
     Preconditions pre;
     REQUIRE_NO_ERROR(callPython(localfcn()->Error {
         definePythonHelpers();
-        pre.hasRegister =
-            py::hasattr(profilerObject(), "register_current_thread");
+        pre.hasRegister = py::hasattr(profilerObject(), "register_current_thread");
         pre.otherThreads = otherPythonThreads();
         return {};
     }));
@@ -210,9 +202,8 @@ TEST_CASE("python::profiler::control") {
         "./builder ai:sync before infra_tests");
     REQUIRE(pre.hasRegister);
 
-    INFO("another Python thread is running ("
-         << pre.otherThreads
-         << "); this lane's determinism assumes infra_tests is quiet");
+    INFO("another Python thread is running (" << pre.otherThreads
+                                              << "); this lane's determinism assumes infra_tests is quiet");
     REQUIRE(pre.otherThreads == 0);
 
     REQUIRE_NO_ERROR(callPython(localfcn()->Error {
@@ -247,9 +238,7 @@ TEST_CASE("python::profiler::control") {
         return {};
     }));
 
-    INFO("control captured " << captured << " of "
-                             << kThreads * kCallsPerThread
-                             << " marker calls, expected 0");
+    INFO("control captured " << captured << " of " << kThreads * kCallsPerThread << " marker calls, expected 0");
     REQUIRE(captured == 0);
 }
 
@@ -300,8 +289,7 @@ TEST_CASE("python::profiler::cold_threads") {
 
     REQUIRE(callFailures.load() == 0);
 
-    INFO("cold_threads captured " << captured << " marker calls, expected "
-                                  << kThreads * kCallsPerThread);
+    INFO("cold_threads captured " << captured << " marker calls, expected " << kThreads * kCallsPerThread);
     REQUIRE(captured == kThreads * kCallsPerThread);
 }
 
@@ -337,8 +325,7 @@ TEST_CASE("python::profiler::pinned_across_sessions") {
         entered.signal();
 
         // Park natively while the session is swapped underneath
-        if (!proceed.wait(1))
-            return;
+        if (!proceed.wait(1)) return;
 
         for (int c = 0; c < kCallsPerThread; ++c)
             if (callPython(localfcn()->Error {

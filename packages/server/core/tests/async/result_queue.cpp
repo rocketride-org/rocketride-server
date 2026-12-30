@@ -26,14 +26,12 @@
 namespace rocketride::async {
 
 TEST_CASE("async::ResultQueue") {
-    SECTION(
-        "ResultQueue returns results in order of submission with start/stop") {
+    SECTION("ResultQueue returns results in order of submission with start/stop") {
         ResultQueue<int> queue("TestQueue", 1);
         for (auto i = 0; i < 10; i++) {
             LOG(Test, "Submitting waiter", i);
             queue.submit([i] {
-                LOG(Test, "Waiter {} waiting for {}", i,
-                    time::microseconds(10 - i));
+                LOG(Test, "Waiter {} waiting for {}", i, time::microseconds(10 - i));
                 async::sleep(time::microseconds(10 - i));
                 LOG(Test, "Waiter {} completed", i);
                 return i;
@@ -42,8 +40,7 @@ TEST_CASE("async::ResultQueue") {
 
         int expectedIndex = 0;
         LOG(Test, "Waiting on results");
-        for (auto completedIndex : queue.results())
-            REQUIRE(completedIndex == expectedIndex++);
+        for (auto completedIndex : queue.results()) REQUIRE(completedIndex == expectedIndex++);
         queue.stop();
     }
 
@@ -54,8 +51,7 @@ TEST_CASE("async::ResultQueue") {
         for (auto i = 0; i < 10; i++) {
             LOG(Test, "Submitting waiter", i);
             queue.submit([i] {
-                LOG(Test, "Waiter {} waiting for {}", i,
-                    time::microseconds(10 - i));
+                LOG(Test, "Waiter {} waiting for {}", i, time::microseconds(10 - i));
                 async::sleep(time::microseconds(10 - i));
                 LOG(Test, "Waiter {} completed", i);
                 return i;
@@ -66,8 +62,7 @@ TEST_CASE("async::ResultQueue") {
         queue.flush();
         auto results = queue.results();
         LOG(Test, "Results: {}", results);
-        for (auto completedIndex : results)
-            REQUIRE(completedIndex == expectedIndex++);
+        for (auto completedIndex : results) REQUIRE(completedIndex == expectedIndex++);
     }
 }
 

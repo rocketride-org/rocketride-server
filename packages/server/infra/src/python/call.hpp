@@ -51,32 +51,23 @@ int excLineno = 0;
 template <typename Call, typename... Args>
 inline auto __call(Location location, Call &&call, Args &&...args) noexcept {
     auto processResult = [&](auto ccode) noexcept {
-        if constexpr (std::is_void_v<
-                          typename std::invoke_result_t<Call, Args...>>)
+        if constexpr (std::is_void_v<typename std::invoke_result_t<Call, Args...>>)
             return ErrorOr<void>{std::move(ccode)};
-        else if constexpr (traits::IsSameTypeV<
-                               typename std::invoke_result_t<Call, Args...>,
-                               Error>)
+        else if constexpr (traits::IsSameTypeV<typename std::invoke_result_t<Call, Args...>, Error>)
             return ErrorOr<void>{std::move(ccode)};
         else
-            return ErrorOr<typename std::invoke_result_t<Call, Args...>>{
-                std::move(ccode)};
+            return ErrorOr<typename std::invoke_result_t<Call, Args...>>{std::move(ccode)};
     };
 
     try {
-        if constexpr (std::is_void_v<
-                          typename std::invoke_result_t<Call, Args...>>) {
+        if constexpr (std::is_void_v<typename std::invoke_result_t<Call, Args...>>) {
             std::invoke(std::forward<Call>(call), std::forward<Args>(args)...);
             return ErrorOr<void>{};
-        } else if constexpr (traits::IsSameTypeV<
-                                 typename std::invoke_result_t<Call, Args...>,
-                                 Error>)
-            return ErrorOr<void>{std::invoke(std::forward<Call>(call),
-                                             std::forward<Args>(args)...)};
+        } else if constexpr (traits::IsSameTypeV<typename std::invoke_result_t<Call, Args...>, Error>)
+            return ErrorOr<void>{std::invoke(std::forward<Call>(call), std::forward<Args>(args)...)};
         else
             return ErrorOr<typename std::invoke_result_t<Call, Args...>>{
-                std::invoke(std::forward<Call>(call),
-                            std::forward<Args>(args)...)};
+                std::invoke(std::forward<Call>(call), std::forward<Args>(args)...)};
     } catch (const Error &e) {
         // Create the error and return it
         return processResult(e);
@@ -92,16 +83,12 @@ inline auto __call(Location location, Call &&call, Args &&...args) noexcept {
         try {
             // Get the exception type
             std::string exception_type =
-                py::hasattr(e.type(), "__name__")
-                    ? std::string(py::str(e.type().attr("__name__")))
-                    : "<Unknown>";
+                py::hasattr(e.type(), "__name__") ? std::string(py::str(e.type().attr("__name__"))) : "<Unknown>";
 
             // An int outside Ec reads past EcNames when the error is printed
             auto toEc = [](const py::object &value) {
                 const int code = py::cast<int>(value);
-                return code >= 0 && code < static_cast<int>(Ec::_end)
-                           ? static_cast<Ec>(code)
-                           : Ec::Exception;
+                return code >= 0 && code < static_cast<int>(Ec::_end) ? static_cast<Ec>(code) : Ec::Exception;
             };
 
             // Has it already been formatted?
@@ -123,8 +110,7 @@ inline auto __call(Location location, Call &&call, Args &&...args) noexcept {
                     }
 
                     if (py::hasattr(e.value(), "msg")) {
-                        errorMessage =
-                            std::string(py::str(e.value().attr("msg")));
+                        errorMessage = std::string(py::str(e.value().attr("msg")));
                     } else {
                         errorMessage = "Unknown APERR exception";
                     }
@@ -140,10 +126,8 @@ inline auto __call(Location location, Call &&call, Args &&...args) noexcept {
             // tp_name is a C string, reading it runs no Python code
             auto type = (PyTypeObject *)e.type().ptr();
             errorCode = Ec::Exception;
-            errorMessage =
-                std::string("The Python exception ") +
-                (type && type->tp_name ? type->tp_name : "<Unknown>") +
-                " could not be read";
+            errorMessage = std::string("The Python exception ") +
+                           (type && type->tp_name ? type->tp_name : "<Unknown>") + " could not be read";
             formatted = false;
         }
 
@@ -165,8 +149,7 @@ inline auto __call(Location location, Call &&call, Args &&...args) noexcept {
                     auto traceback_module = py::module::import("traceback");
 
                     // Get the list of stack frames
-                    py::list traceback_list =
-                        traceback_module.attr("extract_tb")(trace);
+                    py::list traceback_list = traceback_module.attr("extract_tb")(trace);
 
                     // Try to get the last valid one
                     for (auto traceback_item : traceback_list) {
@@ -191,8 +174,7 @@ inline auto __call(Location location, Call &&call, Args &&...args) noexcept {
         // the full path. Location holds string_views and excPath/excFunction
         // are overwritten by the next exception, so view interned copies that
         // live for the process instead
-        Location pyloc{internLocationText(excPath), excLineno,
-                       internLocationText(excFunction), true};
+        Location pyloc{internLocationText(excPath), excLineno, internLocationText(excFunction), true};
 
         // Create the error and return it
         auto result = Error{errorCode, pyloc, errorMessage};
@@ -205,8 +187,7 @@ inline auto __call(Location location, Call &&call, Args &&...args) noexcept {
 }
 
 template <typename Call, typename... Args>
-inline Error __callPython(Location location, Call &&cb,
-                          Args &&...args) noexcept {
+inline Error __callPython(Location location, Call &&cb, Args &&...args) noexcept {
     // Lock the python code
     LockPython lock;
 
@@ -218,9 +199,7 @@ inline Error __callPython(Location location, Call &&cb,
     python::setupProfiler();
 
     // Call it
-    if (auto res = python::__call(location, std::forward<Call>(cb),
-                                          std::forward<Args>(args)...);
-        res.hasCcode())
+    if (auto res = python::__call(location, std::forward<Call>(cb), std::forward<Args>(args)...); res.hasCcode())
         return std::move(res).ccode();
     return {};
 }

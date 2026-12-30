@@ -34,9 +34,8 @@ namespace rocketride::dev {
 // to DebugBreak, posix systems we self signal SIGINT.
 template <typename... DebugInfo>
 inline void enterDebugger(Location location, DebugInfo &&...info) noexcept {
-    auto message = _tsd<' ', Format::ERROROROK>(
-        Color::Red, "!!!Assertion!!! ", location,
-        std::forward<DebugInfo>(info)..., Backtrace(), Color::Reset);
+    auto message = _tsd<' ', Format::ERROROROK>(Color::Red, "!!!Assertion!!! ", location,
+                                                std::forward<DebugInfo>(info)..., Backtrace(), Color::Reset);
     log::write(_location, message);
     ::fflush(stdout);
 
@@ -49,30 +48,23 @@ inline void enterDebugger(Location location, DebugInfo &&...info) noexcept {
 
 // End of the line
 template <typename... DebugInfo>
-[[noreturn]] inline void fatality(Location location,
-                                  DebugInfo &&...info) noexcept {
+[[noreturn]] inline void fatality(Location location, DebugInfo &&...info) noexcept {
     // Whether this ends in abort() on Linux and macOS: not for a start-up
     // error before any handler (the monitor's, or on Linux with --dumps
     // Crashpad's); a crash or a second fatality keeps it
     [[maybe_unused]] bool keepAbort = true;
     if (!std::exchange(fatalityExecuting(), true)) {
         drainOutputForCrash();
-        log::write(location, Color::Red,
-                   "Fatal:", std::forward<DebugInfo>(info)..., '\n',
-                   Backtrace());
+        log::write(location, Color::Red, "Fatal:", std::forward<DebugInfo>(info)..., '\n', Backtrace());
         ::fflush(stdout);
 
         // A lone Error keeps its own code, e.g. Ec::Crash
-        if constexpr (sizeof...(DebugInfo) == 1 &&
-                      (traits::IsErrorV<DebugInfo> && ...)) {
+        if constexpr (sizeof...(DebugInfo) == 1 && (traits::IsErrorV<DebugInfo> && ...)) {
             onFatality(location, info...);
-            keepAbort = fatalityHandlerEverRegistered() ||
-                        ((info == Ec::Crash) && ...);
+            keepAbort = fatalityHandlerEverRegistered() || ((info == Ec::Crash) && ...);
         } else {
-            onFatality(location,
-                       error::makeError(Ec::Fatality, location,
-                                        _tsd<' ', Format::ERROROROK>(
-                                            std::forward<DebugInfo>(info)...)));
+            onFatality(location, error::makeError(Ec::Fatality, location,
+                                                  _tsd<' ', Format::ERROROROK>(std::forward<DebugInfo>(info)...)));
             keepAbort = fatalityHandlerEverRegistered();
         }
     }
@@ -91,8 +83,7 @@ template <typename... DebugInfo>
     // fatalities, suppressed when we're already cancelling or for a
     // start-up error before any handler (exit without a signal via the
     // existing platform-safe quickExit).
-    if (async::cancelled(location, true) || !keepAbort)
-        app::quickExit(1);
+    if (async::cancelled(location, true) || !keepAbort) app::quickExit(1);
     fatalityFinished().store(true, std::memory_order_release);
     std::abort();
 #else

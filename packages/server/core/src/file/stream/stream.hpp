@@ -58,8 +58,7 @@ public:
 
     template <typename ChrT, typename AllocT>
     Error open(FilePath<ChrT, AllocT> path, Mode mode) noexcept {
-        if (m_mode != Mode::NONE)
-            return APERRT(Ec::InvalidState, "File already open", path);
+        if (m_mode != Mode::NONE) return APERRT(Ec::InvalidState, "File already open", path);
 
         if (isCreateMode(mode) && !file::exists(path.parent())) {
             if (auto ccode = file::mkdir(path.parent())) return ccode;
@@ -83,9 +82,8 @@ public:
 
     // Self allocated result apis
     template <typename AllocT = std::allocator<uint8_t>>
-    ErrorOr<memory::Data<uint8_t, AllocT>> read(
-        size_t length, std::optional<uint64_t> offset = {},
-        const AllocT &allocator = {}) const noexcept {
+    ErrorOr<memory::Data<uint8_t, AllocT>> read(size_t length, std::optional<uint64_t> offset = {},
+                                                const AllocT &allocator = {}) const noexcept {
         m_offset = offset.value_or(m_offset);
         memory::Data<uint8_t, AllocT> data(length, allocator);
         auto lengthRead = chunkedRead(data);
@@ -96,8 +94,7 @@ public:
     }
 
     // View based apis
-    [[nodiscard]] ErrorOr<size_t> read(
-        OutputData data, std::optional<uint64_t> offset = {}) const noexcept {
+    [[nodiscard]] ErrorOr<size_t> read(OutputData data, std::optional<uint64_t> offset = {}) const noexcept {
         m_offset = offset.value_or(m_offset);
 
         auto lengthRead = chunkedRead(data);
@@ -141,44 +138,35 @@ public:
     explicit operator bool() const noexcept { return openMode(); }
 
     ErrorOr<StatInfo> stat() const noexcept {
-        if (isClosedMode(m_mode))
-            return APERRT(Ec::InvalidParam, "Cannot init mapping not opened");
+        if (isClosedMode(m_mode)) return APERRT(Ec::InvalidParam, "Cannot init mapping not opened");
         auto platStat = m_stream.stat();
         if (!platStat) return platStat.ccode();
         return _tr<StatInfo>(*platStat, m_path);
     }
 
     Error mapInit(uint64_t size) noexcept {
-        if (isClosedMode(m_mode))
-            return APERRT(Ec::InvalidParam, "Cannot init mapping not opened");
+        if (isClosedMode(m_mode)) return APERRT(Ec::InvalidParam, "Cannot init mapping not opened");
         return m_stream.mapInit(m_mode, size);
     }
 
-    ErrorOr<InputData> mapInputRange(std::optional<uint64_t> offset = {},
-                                     std::optional<uint64_t> size = {}) noexcept {
-        if (isClosedMode(m_mode))
-            return APERRT(Ec::InvalidParam,
-                          "Cannot create input range on an un-opened file");
+    ErrorOr<InputData> mapInputRange(std::optional<uint64_t> offset = {}, std::optional<uint64_t> size = {}) noexcept {
+        if (isClosedMode(m_mode)) return APERRT(Ec::InvalidParam, "Cannot create input range on an un-opened file");
         auto ctx = mapRange(offset, size);
         if (!ctx) return ctx.ccode();
-        return InputData{reinterpret_cast<const uint8_t *>(ctx->get().data),
-                         ctx->get().size};
+        return InputData{reinterpret_cast<const uint8_t *>(ctx->get().data), ctx->get().size};
     }
 
     ErrorOr<OutputData> mapOutputRange(std::optional<uint64_t> offset = {},
                                        std::optional<uint64_t> size = {}) noexcept {
         if (!isWriteMode(m_mode))
-            return APERRT(
-                Ec::InvalidParam,
-                "Attempt to map output range when file is opened for read");
+            return APERRT(Ec::InvalidParam, "Attempt to map output range when file is opened for read");
         auto ctx = mapRange(offset, size);
         if (!ctx) return ctx.ccode();
         return OutputData{reinterpret_cast<uint8_t *>(ctx->get().data), ctx->get().size};
     }
 
     template <Mode ModeT>
-    auto mapRangeMode(std::optional<uint64_t> offset = {},
-                      std::optional<uint64_t> size = {}) noexcept {
+    auto mapRangeMode(std::optional<uint64_t> offset = {}, std::optional<uint64_t> size = {}) noexcept {
         if constexpr (isWriteMode(ModeT))
             return mapOutputRange(offset, size);
         else
@@ -233,7 +221,7 @@ private:
     }
 
     ErrorOr<std::reference_wrapper<MappedCtx>> mapRange(std::optional<uint64_t> offset = {},
-                                     std::optional<uint64_t> size = {}) noexcept {
+                                                        std::optional<uint64_t> size = {}) noexcept {
         // Normalize their requests
         auto requestedOffset = offset.value_or(m_offset);
         auto availableSize = sizeAt(requestedOffset);
@@ -245,10 +233,8 @@ private:
         // If we're in read mode, our current file size is not negotiable
         if (isReadMode(m_mode)) {
             if (*availableSize < requestedSize)
-                return APERRT(Ec::InvalidParam,
-                              "Cannot create file mapping of size",
-                              requestedSize, "only", availableSize,
-                              "available at offset", requestedOffset);
+                return APERRT(Ec::InvalidParam, "Cannot create file mapping of size", requestedSize, "only",
+                              availableSize, "available at offset", requestedOffset);
         }
 
         // Ok this should work, make a map

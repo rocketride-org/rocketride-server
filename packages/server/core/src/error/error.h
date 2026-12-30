@@ -31,29 +31,28 @@ public:
     Error() = default;
     ~Error() = default;
 
-    Error(const Error& src) = default;
-    Error(Error&& src) = default;
-    Error& operator=(const Error&) = default;
-    Error& operator=(Error&&) = default;
+    Error(const Error &src) = default;
+    Error(Error &&src) = default;
+    Error &operator=(const Error &) = default;
+    Error &operator=(Error &&) = default;
 
     template <typename Code, typename... Msg>
-    Error(Code errorCode, Location location, Msg&&... msg) noexcept;
+    Error(Code errorCode, Location location, Msg &&...msg) noexcept;
 
     template <typename Code>
     Error(Code errorCode, Location location) noexcept;
 
-    Error(const Error& errorCode, Location location) noexcept
-        : Error(errorCode.m_code, location) {
+    Error(const Error &errorCode, Location location) noexcept : Error(errorCode.m_code, location) {
         makeChain(std::move(errorCode));
     }
 
     template <typename... Msg>
-    Error(const Error& errorCode, Location location, Msg&&... msg) noexcept
+    Error(const Error &errorCode, Location location, Msg &&...msg) noexcept
         : Error(errorCode.m_code, location, std::forward<Msg>(msg)...) {
         makeChain(errorCode);
     }
 
-    Error(Error&& errorCode, Location location) noexcept
+    Error(Error &&errorCode, Location location) noexcept
         : m_code(errorCode.m_code),
           m_message(std::move(errorCode.m_message)),
           m_trace(std::move(errorCode.m_trace)),
@@ -62,7 +61,7 @@ public:
           m_location(location ? location : errorCode.m_location) {}
 
     template <typename... Msg>
-    Error(Error&& errorCode, Location location, Msg&&... msg) noexcept
+    Error(Error &&errorCode, Location location, Msg &&...msg) noexcept
         : Error(errorCode.m_code, location, std::forward<Msg>(msg)...) {
         makeChain(std::move(errorCode));
     }
@@ -96,26 +95,18 @@ public:
         return m_code != make_error_code(errc);
     }
 
-    bool operator==(const Error& ccode) const noexcept {
-        return m_code == ccode.m_code;
-    }
-    bool operator!=(const Error& ccode) const noexcept {
-        return m_code != ccode.m_code;
-    }
+    bool operator==(const Error &ccode) const noexcept { return m_code == ccode.m_code; }
+    bool operator!=(const Error &ccode) const noexcept { return m_code != ccode.m_code; }
 
-    bool operator==(const std::error_code& code) const noexcept {
-        return m_code == code;
-    }
-    bool operator!=(const std::error_code& code) const noexcept {
-        return m_code != code;
-    }
+    bool operator==(const std::error_code &code) const noexcept { return m_code == code; }
+    bool operator!=(const std::error_code &code) const noexcept { return m_code != code; }
 
-    const Error& operator||(const Error& ccode) const noexcept {
+    const Error &operator||(const Error &ccode) const noexcept {
         if (m_code) return *this;
         return ccode;
     }
 
-    Error& operator|=(const Error& ccode) noexcept {
+    Error &operator|=(const Error &ccode) noexcept {
         if (!m_code && ccode) *this = ccode;
         return *this;
     }
@@ -144,13 +135,13 @@ public:
 
     // String render method, picked up by the convert apis
     template <typename Buffer>
-    void __toString(Buffer& buff, FormatOptions opts) const noexcept;
+    void __toString(Buffer &buff, FormatOptions opts) const noexcept;
 
     template <typename Json>
-    void __toJson(Json& val) const noexcept;
+    void __toJson(Json &val) const noexcept;
 
     // Adhere to std::exception api
-    const char* what() const noexcept override {
+    const char *what() const noexcept override {
         if (!m_cachedWhat) m_cachedWhat = _ts(*this);
         return m_cachedWhat->c_str();
     }
@@ -165,7 +156,7 @@ public:
 
     // Access the root error in the chain (this is the one that started all the
     // trouble)
-    const auto& root() const noexcept {
+    const auto &root() const noexcept {
         if (!m_chain) return *this;
         auto next = m_chain;
         for (; next && next->m_chain; next = next->m_chain) {
@@ -174,12 +165,11 @@ public:
     }
 
 protected:
-    void makeChain(const Error& chain) noexcept;
-    void makeChain(Error&& chain) noexcept;
+    void makeChain(const Error &chain) noexcept;
+    void makeChain(Error &&chain) noexcept;
 
     template <typename Buffer>
-    static void toString(const Error& ccode, Buffer& buff, FormatOptions opts,
-                         uint32_t index = 0) noexcept;
+    static void toString(const Error &ccode, Buffer &buff, FormatOptions opts, uint32_t index = 0) noexcept;
 
     std::error_code m_code;
     mutable std::optional<Text> m_message;
@@ -195,6 +185,6 @@ protected:
 
 namespace std {
 
-inline auto make_error_code(const error_code& error) noexcept { return error; }
+inline auto make_error_code(const error_code &error) noexcept { return error; }
 
 }  // namespace std

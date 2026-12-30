@@ -52,16 +52,11 @@ TEST_CASE("file::Timestamps") {
 
         auto afterCreateTime = time::nowSystem();
 
-        std::time_t t_beforeCreateTime =
-            std::chrono::system_clock::to_time_t(beforeCreateTime);
-        std::time_t t_afterCreateTime =
-            std::chrono::system_clock::to_time_t(afterCreateTime);
-        std::time_t t_createTime =
-            std::chrono::system_clock::to_time_t(createTime);
-        std::time_t t_modifyTime =
-            std::chrono::system_clock::to_time_t(info->modifyTime);
-        std::time_t t_accessTime =
-            std::chrono::system_clock::to_time_t(info->accessTime);
+        std::time_t t_beforeCreateTime = std::chrono::system_clock::to_time_t(beforeCreateTime);
+        std::time_t t_afterCreateTime = std::chrono::system_clock::to_time_t(afterCreateTime);
+        std::time_t t_createTime = std::chrono::system_clock::to_time_t(createTime);
+        std::time_t t_modifyTime = std::chrono::system_clock::to_time_t(info->modifyTime);
+        std::time_t t_accessTime = std::chrono::system_clock::to_time_t(info->accessTime);
 
         REQUIRE(t_beforeCreateTime - clockSlack <= t_createTime);
 
@@ -76,8 +71,7 @@ TEST_CASE("file::Timestamps") {
 #ifdef ROCKETRIDE_PLAT_UNX
 #ifndef ROCKETRIDE_PLAT_MAC
         REQUIRE(info->changeTime.has_value());
-        std::time_t t_changeTime =
-            std::chrono::system_clock::to_time_t(*info->changeTime);
+        std::time_t t_changeTime = std::chrono::system_clock::to_time_t(*info->changeTime);
 
         REQUIRE(t_changeTime >= t_createTime);
         REQUIRE(t_changeTime - t_createTime <= clockSlack);

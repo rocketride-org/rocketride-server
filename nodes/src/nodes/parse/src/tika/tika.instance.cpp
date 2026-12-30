@@ -51,8 +51,7 @@ Error TikaInstance::begin(IServiceConfig &config) noexcept { return {}; }
 ///		Error
 //-----------------------------------------------------------------
 [[deprecated]]
-Error TikaInstance::extractTextFromPath(const file::Path &path, long flags,
-                                        TikaContext &ctx) noexcept {
+Error TikaInstance::extractTextFromPath(const file::Path &path, long flags, TikaContext &ctx) noexcept {
     // Get the API methods
     auto methods = getMethods();
 
@@ -63,9 +62,8 @@ Error TikaInstance::extractTextFromPath(const file::Path &path, long flags,
         auto javaPath = methods.m_jni.createString(path.plat(false));
 
         // Call it
-        if (!methods.m_jni.invokeStaticMethod<jboolean>(
-                methods.m_class, methods.m_extractTextFromPathMethodId,
-                javaPath, static_cast<jlong>(flags), userData))
+        if (!methods.m_jni.invokeStaticMethod<jboolean>(methods.m_class, methods.m_extractTextFromPathMethodId,
+                                                        javaPath, static_cast<jlong>(flags), userData))
             return APERR(Ec::Failed, "Failed to parse");
         return {};
     };
@@ -100,9 +98,7 @@ Error TikaInstance::extractTextFromPath(const file::Path &path, long flags,
 ///	@returns
 ///		Error
 //-----------------------------------------------------------------
-Error TikaInstance::extractTextFromBuffer(const file::Path &path,
-                                          const Text &contentType,
-                                          IBuffer &buffer, long flags,
+Error TikaInstance::extractTextFromBuffer(const file::Path &path, const Text &contentType, IBuffer &buffer, long flags,
                                           TikaContext &ctx) noexcept {
     // Get the API methods
     auto methods = getMethods();
@@ -121,12 +117,10 @@ Error TikaInstance::extractTextFromBuffer(const file::Path &path,
         auto javaContentType = methods.m_jni.createString(contentType);
 
         // And invoke it
-        LOG(Parse, "extractTextFromStream", path.fileName(), contentType, size,
-            "...");
-        if (!methods.m_jni.invokeStaticMethod<jboolean>(
-                methods.m_class, methods.m_extractTextFromStreamMethodId,
-                javaStream.stream(), javaPath, javaContentType,
-                static_cast<jlong>(size), static_cast<jlong>(flags), userData))
+        LOG(Parse, "extractTextFromStream", path.fileName(), contentType, size, "...");
+        if (!methods.m_jni.invokeStaticMethod<jboolean>(methods.m_class, methods.m_extractTextFromStreamMethodId,
+                                                        javaStream.stream(), javaPath, javaContentType,
+                                                        static_cast<jlong>(size), static_cast<jlong>(flags), userData))
             return APERR(Ec::Failed, "Failed to parse");
         LOG(Parse, "extractTextFromStream", path.fileName(), size, "done");
         return {};

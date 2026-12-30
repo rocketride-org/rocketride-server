@@ -52,8 +52,7 @@ Error ITask::beginTask() noexcept {
 //-------------------------------------------------------------------------
 Error ITask::execute() noexcept {
     // Start/stop the counters
-    util::Guard countScope{[&] { MONITOR(startCounters); },
-                           [&] { MONITOR(stopCounters); }};
+    util::Guard countScope{[&] { MONITOR(startCounters); }, [&] { MONITOR(stopCounters); }};
 
     // Ouput to the log
     LOGT("Job {} starting", type());
@@ -67,8 +66,7 @@ Error ITask::execute() noexcept {
     LOGT("Config:", egress::redacted(m_args.cmd));
 
     // Get the crash and skip flags
-    if (auto ccode = taskConfig().lookupAssign("crash", m_crash) ||
-                     taskConfig().lookupAssign("skip", m_skip)) {
+    if (auto ccode = taskConfig().lookupAssign("crash", m_crash) || taskConfig().lookupAssign("skip", m_skip)) {
         return ccode;
     }
 
@@ -96,8 +94,7 @@ Error ITask::execute() noexcept {
     // endpoint construction (and the python nodes' global initialization)
     // happens inside it — and cleared by the guard on EVERY exit path, so
     // an errored task never leaves a stale publication behind.
-    util::Guard taskScope{[&] { setCurrentTask(m_args.cmd); },
-                          [&] { setCurrentTask({}); }};
+    util::Guard taskScope{[&] { setCurrentTask(m_args.cmd); }, [&] { setCurrentTask({}); }};
 
     // Allow the task to read any configuration it needs
     if (auto ccode = beginTask()) return ccode;
@@ -134,9 +131,7 @@ json::Value ITask::currentTask() noexcept { return g_currentTask; }
 ///		Publish (or, with a null value, clear) the currently-executing
 ///		task for currentTask() readers
 //-------------------------------------------------------------------------
-void ITask::setCurrentTask(const json::Value &task) noexcept {
-    g_currentTask = task;
-}
+void ITask::setCurrentTask(const json::Value &task) noexcept { g_currentTask = task; }
 
 //-------------------------------------------------------------------------
 /// @details
@@ -144,9 +139,7 @@ void ITask::setCurrentTask(const json::Value &task) noexcept {
 //-------------------------------------------------------------------------
 json::Value &ITask::taskConfig() noexcept { return m_args.cmd["config"]; }
 
-store::pipeline::PipelineConfig &ITask::pipelineConfig() noexcept {
-    return m_pipelineConfig;
-}
+store::pipeline::PipelineConfig &ITask::pipelineConfig() noexcept { return m_pipelineConfig; }
 
 //-------------------------------------------------------------------------
 /// @details

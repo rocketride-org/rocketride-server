@@ -33,16 +33,12 @@ struct RocketRideErrorCategory : std::error_category {
 
 const char *RocketRideErrorCategory::name() const noexcept { return "ap"; }
 
-std::string RocketRideErrorCategory::message(int ev) const {
-    return _ts(EnumFrom<Ec>(ev));
-}
+std::string RocketRideErrorCategory::message(int ev) const { return _ts(EnumFrom<Ec>(ev)); }
 
 // Instantiate the global error category instance
 static const RocketRideErrorCategory g_rocketride{};
 
 // Make an rocketride error code
-std::error_code make_error_code(Ec code) noexcept {
-    return std::error_code{static_cast<int>(code), g_rocketride};
-}
+std::error_code make_error_code(Ec code) noexcept { return std::error_code{static_cast<int>(code), g_rocketride}; }
 
 }  // namespace rocketride

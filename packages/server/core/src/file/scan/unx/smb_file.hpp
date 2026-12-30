@@ -26,8 +26,7 @@
 namespace rocketride::file::scan {
 
 // Scanner for SMB
-template <typename ChrT = Utf8Chr, typename AllocT = std::allocator<ChrT>,
-          Lvl LevelT = Lvl::File>
+template <typename ChrT = Utf8Chr, typename AllocT = std::allocator<ChrT>, Lvl LevelT = Lvl::File>
 struct SmbFile final {
     using EntryType = StatInfo;
     using PathType = FilePath<ChrT, AllocT>;
@@ -55,9 +54,7 @@ struct SmbFile final {
 
     // Read another directory entry from the open scan
     Error read(StrType &name, EntryType &entry) noexcept {
-        return smb::client().hasReadplus2Directory()
-                   ? readplus2Impl(name, entry)
-                   : readImpl(name, entry);
+        return smb::client().hasReadplus2Directory() ? readplus2Impl(name, entry) : readImpl(name, entry);
     }
     // Read using read / stat
     Error readImpl(StrType &name, EntryType &entry) noexcept {
@@ -68,10 +65,7 @@ struct SmbFile final {
 
             name = *nameOr;
             if (name[0] == '.' && (!name[1] || name[1] == '.')) continue;
-            if (!glob::template glob<string::Case,
-                                        glob::GlobFlags::LEADING_DIR>(
-                    m_path.fileName(), name))
-                continue;
+            if (!glob::template glob<string::Case, glob::GlobFlags::LEADING_DIR>(m_path.fileName(), name)) continue;
 
             auto info = stat(pathOf(name));
             if (!info) continue;
@@ -87,17 +81,13 @@ struct SmbFile final {
 
         while (true) {
             // Behold, the Sub-Mariner
-            auto nameOr =
-                smb::client().readplus2Directory(m_handle, platStatInfo);
+            auto nameOr = smb::client().readplus2Directory(m_handle, platStatInfo);
             if (!nameOr) return nameOr.ccode();
 
             name = *nameOr;
             if (name == "." || name == "..") continue;
 
-            if (!glob::template glob<string::Case,
-                                        glob::GlobFlags::LEADING_DIR>(
-                    m_path.fileName(), name))
-                continue;
+            if (!glob::template glob<string::Case, glob::GlobFlags::LEADING_DIR>(m_path.fileName(), name)) continue;
 
             if (m_dirOnly && !(platStatInfo.st_mode & S_IFDIR)) continue;
 
@@ -106,9 +96,7 @@ struct SmbFile final {
         }
     }
 
-    PathType pathOf(const StrType &name) const noexcept {
-        return m_parentPath / name;
-    }
+    PathType pathOf(const StrType &name) const noexcept { return m_parentPath / name; }
 
     // Close a directory scan
     void close() noexcept {
@@ -131,8 +119,7 @@ private:
     bool m_dirOnly = false;
 };
 
-template <typename ChrT, typename AllocT = std::allocator<ChrT>,
-          Lvl LevelT = Lvl::File>
+template <typename ChrT, typename AllocT = std::allocator<ChrT>, Lvl LevelT = Lvl::File>
 using SmbFileScanner = Scanner<ChrT, AllocT, LevelT, SmbFile>;
 
 }  // namespace rocketride::file::scan

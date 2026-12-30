@@ -17,17 +17,13 @@ void engine() {
     LOGOUTPUT("------------------------------");
     LOGOUTPUT("  engine [options] [taskFile|taskDir [...taskFile|taskDir]]");
     LOGOUTPUT("\n");
-    LOGOUTPUT(
-        "  Executes the given task file, or if a directory is specified,");
+    LOGOUTPUT("  Executes the given task file, or if a directory is specified,");
     LOGOUTPUT("  all task files within that directory and all subdirectories");
     LOGOUTPUT("\n");
     LOGOUTPUT("  Options:");
-    LOGOUTPUT(
-        "    --stream     Sends task instructions via stdin. If not specified");
-    LOGOUTPUT(
-        "                 tasks must be specified as taskFile or taskDir");
-    LOGOUTPUT(
-        "    --dumps      Write a crash dump (minidump) if the engine crashes");
+    LOGOUTPUT("    --stream     Sends task instructions via stdin. If not specified");
+    LOGOUTPUT("                 tasks must be specified as taskFile or taskDir");
+    LOGOUTPUT("    --dumps      Write a crash dump (minidump) if the engine crashes");
     LOGOUTPUT("                 Off by default: dumps hold process memory");
     LOGOUTPUT("\n");
 }
@@ -40,21 +36,16 @@ void python() {
     LOGOUTPUT("  Executes a python module or script");
     LOGOUTPUT("\n");
     LOGOUTPUT("  Options:");
-    LOGOUTPUT(
-        "    --python     By default, the engine recognizes python (via ");
-    LOGOUTPUT(
-        "                 the -m option or the first file specified ending ");
-    LOGOUTPUT(
-        "                 with .py). If the engine does not recognize that ");
-    LOGOUTPUT(
-        "                 the command is a python command, you can specify");
+    LOGOUTPUT("    --python     By default, the engine recognizes python (via ");
+    LOGOUTPUT("                 the -m option or the first file specified ending ");
+    LOGOUTPUT("                 with .py). If the engine does not recognize that ");
+    LOGOUTPUT("                 the command is a python command, you can specify");
     LOGOUTPUT("                 this option to force into python mode");
     LOGOUTPUT("    [options]    Any python option you normally pass to the ");
     LOGOUTPUT("                 python interpreter");
     LOGOUTPUT("    [-m module]  A python module path to execute");
     LOGOUTPUT("    [file]       A python file to execute");
-    LOGOUTPUT(
-        "    [args]       Arguments passed to the python module or file ");
+    LOGOUTPUT("    [args]       Arguments passed to the python module or file ");
     LOGOUTPUT("                 when executed");
     LOGOUTPUT("\n");
 }
@@ -62,27 +53,21 @@ void python() {
 void java() {
     LOGOUTPUT("Java");
     LOGOUTPUT("------------------------------");
-    LOGOUTPUT(
-        "  engine [--java] [options] [-cp class [-cp class]] mainClass [args]");
+    LOGOUTPUT("  engine [--java] [options] [-cp class [-cp class]] mainClass [args]");
     LOGOUTPUT("\n");
     LOGOUTPUT("  Executes a java class");
     LOGOUTPUT("\n");
     LOGOUTPUT("  Options:");
-    LOGOUTPUT(
-        "    --java       By default, the engine recognizes java (via the -cp");
-    LOGOUTPUT(
-        "                 option). If the engine does not recognize that the");
-    LOGOUTPUT(
-        "                 command is a python command, you can specify this");
+    LOGOUTPUT("    --java       By default, the engine recognizes java (via the -cp");
+    LOGOUTPUT("                 option). If the engine does not recognize that the");
+    LOGOUTPUT("                 command is a python command, you can specify this");
     LOGOUTPUT("                 option to force into java mode");
     LOGOUTPUT("    [options]    Any java option you normally pass to the java");
     LOGOUTPUT("                 interpreter");
     LOGOUTPUT("    [-cp class]  Any number of classes to load");
-    LOGOUTPUT(
-        "    mainClass    The name of the main class which contains the Main");
+    LOGOUTPUT("    mainClass    The name of the main class which contains the Main");
     LOGOUTPUT("                 function to execute");
-    LOGOUTPUT(
-        "    [args]       Arguments passed to the java Main when executed");
+    LOGOUTPUT("    [args]       Arguments passed to the java Main when executed");
     LOGOUTPUT("\n");
 }
 
@@ -95,11 +80,9 @@ void tika() {
     LOGOUTPUT("    document     File/path of the document to parse");
     LOGOUTPUT("    --debug      Output additional debug information from the");
     LOGOUTPUT("                 parsing process");
-    LOGOUTPUT(
-        "    --enableOCR  Enable OCR to read the document if an image file");
+    LOGOUTPUT("    --enableOCR  Enable OCR to read the document if an image file");
     LOGOUTPUT("                 or embedded image is encountered");
-    LOGOUTPUT(
-        "    --markup     Output embedded HTML markup information obtained");
+    LOGOUTPUT("    --markup     Output embedded HTML markup information obtained");
     LOGOUTPUT("                 while parsing the document");
     LOGOUTPUT("\n");
 }
@@ -109,8 +92,7 @@ Error init() noexcept {
     // plat::init(), which names the minidump database after it. The failure
     // is returned at the end, so deinit() never undoes a step that did not run
     Error ccode;
-    if (auto err = detectExecPath())
-        ccode = APERR(err, "Failed to determine app path");
+    if (auto err = detectExecPath()) ccode = APERR(err, "Failed to determine app path");
 
 #if ROCKETRIDE_PLAT_WIN
     installCrashHandlers();
@@ -129,8 +111,7 @@ Error init() noexcept {
     }
 
     if (cmdline().option("--version", true)) {
-        LOGOUTPUT("Version: {} hash: {} stamp: {}", projectVersion(),
-                  buildHash(), buildStamp());
+        LOGOUTPUT("Version: {} hash: {} stamp: {}", projectVersion(), buildHash(), buildStamp());
         quickExit();
     }
 

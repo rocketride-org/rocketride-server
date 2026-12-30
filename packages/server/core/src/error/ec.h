@@ -25,24 +25,19 @@
 
 namespace rocketride {
 // Define the error code enum
-APUTIL_DEFINE_ENUM(
-    Ec, 0, 94, NoErr = _begin, AccessDenied, AlreadyOpened, BatchExceeded,
-    BatchThreshold, BlobImmutable, Bug, Cancelled, Cipher, Classify,
-    ClassifyContent, ClrError, ClrInit, CoInit, Completed, ElevationRequired,
-    Empty, End, Error, Exception, Excluded, Exists, ExpiredAuthentication,
-    FactoryNotFound, Failed, Fatality, FileChanged, FileNotChanged, Fuse, Icu,
-    InvalidAuthentication, InvalidCipher, InvalidCommand, InvalidDocument,
-    InvalidFormat, InvalidJson, InvalidKeyStore, InvalidKeyToken, InvalidModule,
-    InvalidName, InvalidParam, InvalidRpc, InvalidSchema, InvalidSelection,
-    InvalidState, InvalidSyntax, InvalidUrl, InvalidXml, Java, Json, Locked,
-    MaxWords, NoMatch, NoPermissions, NotFound, NotOpen, NotSupported,
-    OutOfMemory, OutOfRange, Overflow, Python, Read, Recursion, RemoteException,
-    RequestFailed, ResultBufferTooSmall, Retry, SQLite, ShortRead, Skipped,
-    PreventDefault, StringParse, TestFailure, Timeout, Unexpected, Warning,
-    Write, HandleInvalid, HandleInvalidSeq, HandleInvalidState,
-    HandleOutOfSlots, TagInvalidClass, TagInvalidFileSig, TagInvalidHdr,
-    TagInvalidSig, TagInvalidSize, TagInvalidType, PackInvalidSig, PackInvalid,
-    Lz4Inflate, Lz4Deflate, LicenseLimit, InvalidFilename, Crash);
+APUTIL_DEFINE_ENUM(Ec, 0, 94, NoErr = _begin, AccessDenied, AlreadyOpened, BatchExceeded, BatchThreshold, BlobImmutable,
+                   Bug, Cancelled, Cipher, Classify, ClassifyContent, ClrError, ClrInit, CoInit, Completed,
+                   ElevationRequired, Empty, End, Error, Exception, Excluded, Exists, ExpiredAuthentication,
+                   FactoryNotFound, Failed, Fatality, FileChanged, FileNotChanged, Fuse, Icu, InvalidAuthentication,
+                   InvalidCipher, InvalidCommand, InvalidDocument, InvalidFormat, InvalidJson, InvalidKeyStore,
+                   InvalidKeyToken, InvalidModule, InvalidName, InvalidParam, InvalidRpc, InvalidSchema,
+                   InvalidSelection, InvalidState, InvalidSyntax, InvalidUrl, InvalidXml, Java, Json, Locked, MaxWords,
+                   NoMatch, NoPermissions, NotFound, NotOpen, NotSupported, OutOfMemory, OutOfRange, Overflow, Python,
+                   Read, Recursion, RemoteException, RequestFailed, ResultBufferTooSmall, Retry, SQLite, ShortRead,
+                   Skipped, PreventDefault, StringParse, TestFailure, Timeout, Unexpected, Warning, Write,
+                   HandleInvalid, HandleInvalidSeq, HandleInvalidState, HandleOutOfSlots, TagInvalidClass,
+                   TagInvalidFileSig, TagInvalidHdr, TagInvalidSig, TagInvalidSize, TagInvalidType, PackInvalidSig,
+                   PackInvalid, Lz4Inflate, Lz4Deflate, LicenseLimit, InvalidFilename, Crash);
 
 ROCKETRIDE_CORE_API std::error_code make_error_code(Ec code) noexcept;
 

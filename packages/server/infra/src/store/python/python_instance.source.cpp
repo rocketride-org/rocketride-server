@@ -32,8 +32,7 @@ namespace rocketride::store::python_base {
 /// @returns uint32_t
 ///		Returns the thread count to be used for processing.
 //-------------------------------------------------------------------------
-uint32_t IPythonInstanceBase::getThreadCount(
-    uint32_t currentThreadCount) const noexcept {
+uint32_t IPythonInstanceBase::getThreadCount(uint32_t currentThreadCount) const noexcept {
     uint32_t value = currentThreadCount;
 
     // Get permissions in bulk
@@ -49,9 +48,7 @@ uint32_t IPythonInstanceBase::getThreadCount(
         auto pythonObject = py::cast(currentThreadCount);
 
         // Call it
-        auto res = const_cast<IPythonInstanceBase *>(this)
-                       ->boundInstance()
-                       .attr("getThreadCount")(pythonObject);
+        auto res = const_cast<IPythonInstanceBase *>(this)->boundInstance().attr("getThreadCount")(pythonObject);
         if (res.is_none()) return {};
 
         value = res.cast<uint32_t>();
@@ -91,8 +88,7 @@ Error IPythonInstanceBase::checkChanged(Entry &object) noexcept {
     const auto python = localfcn()->Error {
         // If we don't have a check changed
         if (!(m_pyMethods & PythonMethod::CheckChanged)) {
-            object.markChanged(Lvl::DebugOut,
-                               "No checkChanged, defaulting to changed");
+            object.markChanged(Lvl::DebugOut, "No checkChanged, defaulting to changed");
             return {};
         }
 
@@ -129,8 +125,7 @@ Error IPythonInstanceBase::removeObject(Entry &object) noexcept {
     const auto python = localfcn()->Error {
         // Check it first
         if (!py::hasattr(m_pyInstanceClass, "removeObject"))
-            return APERR(Ec::InvalidCommand,
-                         "The node does not support the removeObject");
+            return APERR(Ec::InvalidCommand, "The node does not support the removeObject");
 
         // Bind the object
         auto pythonObject = py::cast(&object);
@@ -170,8 +165,7 @@ ErrorOr<bool> IPythonInstanceBase::stat(Entry &object) noexcept {
     const auto python = localfcn()->Error {
         // Check it first
         if (!py::hasattr(m_pyInstanceClass, "stat"))
-            return APERR(Ec::InvalidCommand,
-                         "The node does not support the stat interface");
+            return APERR(Ec::InvalidCommand, "The node does not support the stat interface");
 
         // Bind the object
         auto pythonObject = py::cast(&object);
@@ -199,8 +193,7 @@ ErrorOr<bool> IPythonInstanceBase::stat(Entry &object) noexcept {
 ///	@returns
 ///		Error
 //-----------------------------------------------------------------------------
-Error IPythonInstanceBase::renderObject(ServicePipe &target,
-                                        Entry &object) noexcept {
+Error IPythonInstanceBase::renderObject(ServicePipe &target, Entry &object) noexcept {
     Error ccode;
 
     LOGPIPE();
@@ -214,22 +207,17 @@ Error IPythonInstanceBase::renderObject(ServicePipe &target,
 
     // The object is required for python callbacks. Perhaps, it makes sense
     // to store current object on the top level for other streams and tasks.
-    if (currentEntry != nullptr)
-        return APERRT(Ec::InvalidCommand, "Object is already open on pipe",
-                      pipeId);
+    if (currentEntry != nullptr) return APERRT(Ec::InvalidCommand, "Object is already open on pipe", pipeId);
 
     auto currentEntryGuardFcnPre = localfcn() { currentEntry = &object; };
     auto currentEntryGuardFcnPost = localfcn() { currentEntry = nullptr; };
-    util::Guard currentEntryGuard{std::move(currentEntryGuardFcnPre),
-                                  std::move(currentEntryGuardFcnPost)};
+    util::Guard currentEntryGuard{std::move(currentEntryGuardFcnPre), std::move(currentEntryGuardFcnPost)};
 
     // Check if the entry has changed
     const auto python = localfcn()->Error {
         // Check it
         if (!py::hasattr(m_pyInstanceClass, "renderObject"))
-            return APERR(
-                Ec::InvalidCommand,
-                "The node does not support the renderObject interface");
+            return APERR(Ec::InvalidCommand, "The node does not support the renderObject interface");
 
         // Bind the object
         auto pythonObject = py::cast(&object);

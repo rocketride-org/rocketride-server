@@ -28,37 +28,32 @@ namespace rocketride::store::python_base {
 /// @details
 ///		Notify the filter to process the classification rules
 //-------------------------------------------------------------------------
-Error IPythonInstanceBase::writeClassifications(
-    const json::Value &classifications, const json::Value &classificationPolicy,
-    const json::Value &classificationRules) noexcept {
+Error IPythonInstanceBase::writeClassifications(const json::Value &classifications,
+                                                const json::Value &classificationPolicy,
+                                                const json::Value &classificationRules) noexcept {
     Error ccode;
 
     LOGPIPE();
 
     // If the method is not supported, push it down
     if (!(m_pyMethods & PythonMethod::WriteClassifications))
-        return Parent::writeClassifications(
-            classifications, classificationPolicy, classificationRules);
+        return Parent::writeClassifications(classifications, classificationPolicy, classificationRules);
 
     auto python = localfcn()->Error {
-        auto pyClassifications =
-            python::pyjson::jsonToDict(classifications);
-        auto pyClassificationsPolicy =
-            python::pyjson::jsonToDict(classificationPolicy);
-        auto pyClassificationsRules =
-            python::pyjson::jsonToDict(classificationRules);
+        auto pyClassifications = python::pyjson::jsonToDict(classifications);
+        auto pyClassificationsPolicy = python::pyjson::jsonToDict(classificationPolicy);
+        auto pyClassificationsRules = python::pyjson::jsonToDict(classificationRules);
 
         // Call it
-        boundInstance().attr("writeClassifications")(
-            pyClassifications, pyClassificationsPolicy, pyClassificationsRules);
+        boundInstance().attr("writeClassifications")(pyClassifications, pyClassificationsPolicy,
+                                                     pyClassificationsRules);
         return {};
     };
 
     ccode = callPython(python);
 
     if (checkCallParent(ccode))
-        return Parent::writeClassifications(
-            classifications, classificationPolicy, classificationRules);
+        return Parent::writeClassifications(classifications, classificationPolicy, classificationRules);
 
     return ccode;
 }
@@ -67,8 +62,7 @@ Error IPythonInstanceBase::writeClassifications(
 /// @details
 ///		Notify the filter to process the classification context
 //-------------------------------------------------------------------------
-Error IPythonInstanceBase::writeClassificationContext(
-    const json::Value &classifications) noexcept {
+Error IPythonInstanceBase::writeClassificationContext(const json::Value &classifications) noexcept {
     Error ccode;
 
     LOGPIPE();
@@ -78,8 +72,7 @@ Error IPythonInstanceBase::writeClassificationContext(
         return Parent::writeClassificationContext(classifications);
 
     auto python = localfcn()->Error {
-        auto pyClassifications =
-            python::pyjson::jsonToDict(classifications);
+        auto pyClassifications = python::pyjson::jsonToDict(classifications);
 
         // Call it
         boundInstance().attr("writeClassificationContext")(pyClassifications);
@@ -88,8 +81,7 @@ Error IPythonInstanceBase::writeClassificationContext(
 
     ccode = callPython(python);
 
-    if (checkCallParent(ccode))
-        return Parent::writeClassificationContext(classifications);
+    if (checkCallParent(ccode)) return Parent::writeClassificationContext(classifications);
 
     return ccode;
 }

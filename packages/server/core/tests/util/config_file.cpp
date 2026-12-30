@@ -32,13 +32,11 @@ TEST_CASE("util::ConfigFile") {
         auto cfg = ConfigFile::open(path);
         REQUIRE(cfg);
         REQUIRE(cfg->lookup("[global] workgroup") == "SMITH");
-        REQUIRE(cfg->lookup("[global] server string") ==
-                "%h server (Samba, Ubuntu)");
+        REQUIRE(cfg->lookup("[global] server string") == "%h server (Samba, Ubuntu)");
         REQUIRE(cfg->lookup("[global] log file") == "/var/log/samba/log.%m");
         REQUIRE(cfg->lookup<Size>("[global] max log size") == 1000);
         REQUIRE(cfg->lookup("[global] logging") == "file");
-        REQUIRE(cfg->lookup("[global] panic action") ==
-                "/usr/share/samba/panic-action %d");
+        REQUIRE(cfg->lookup("[global] panic action") == "/usr/share/samba/panic-action %d");
 
         REQUIRE(cfg->lookup("[Stuff] comment") == "Stuff... lots of stuff...");
         REQUIRE(cfg->lookup("[Stuff] path") == "/stuff");

@@ -39,8 +39,7 @@ struct WordIndex {
 
         template <typename Buffer>
         auto __toString(Buffer &buff) const noexcept {
-            buff << "Offset: " << Size(offset).toString(true)
-                 << " Count: " << Count(count)
+            buff << "Offset: " << Size(offset).toString(true) << " Count: " << Count(count)
                  << " Size: " << Size(size).toString(true);
         }
     };
@@ -83,13 +82,9 @@ struct WordIndex {
 
     auto __validate() const noexcept(false) { hdr.__validate(); }
 
-    operator InputData() const noexcept {
-        return {reinterpret_cast<const uint8_t *>(this), sizeof(WordIndex)};
-    }
+    operator InputData() const noexcept { return {reinterpret_cast<const uint8_t *>(this), sizeof(WordIndex)}; }
 
-    operator OutputData() noexcept {
-        return {reinterpret_cast<uint8_t *>(this), sizeof(WordIndex)};
-    }
+    operator OutputData() noexcept { return {reinterpret_cast<uint8_t *>(this), sizeof(WordIndex)}; }
 
     template <typename Buffer>
     auto __toString(Buffer &buff) const noexcept {

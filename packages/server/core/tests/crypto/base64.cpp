@@ -28,20 +28,13 @@ namespace rocketride::crypto {
 TEST_CASE("crypto::base64") {
     // RFC 4648 section 10 test vectors.
     SUBSECTION("Encodes the RFC 4648 vectors") {
-        REQUIRE(crypto::base64Encode(memory::viewCast<uint8_t>(""_tv)) ==
-                ""_tv);
-        REQUIRE(crypto::base64Encode(memory::viewCast<uint8_t>("f"_tv)) ==
-                "Zg=="_tv);
-        REQUIRE(crypto::base64Encode(memory::viewCast<uint8_t>("fo"_tv)) ==
-                "Zm8="_tv);
-        REQUIRE(crypto::base64Encode(memory::viewCast<uint8_t>("foo"_tv)) ==
-                "Zm9v"_tv);
-        REQUIRE(crypto::base64Encode(memory::viewCast<uint8_t>("foob"_tv)) ==
-                "Zm9vYg=="_tv);
-        REQUIRE(crypto::base64Encode(memory::viewCast<uint8_t>("fooba"_tv)) ==
-                "Zm9vYmE="_tv);
-        REQUIRE(crypto::base64Encode(memory::viewCast<uint8_t>("foobar"_tv)) ==
-                "Zm9vYmFy"_tv);
+        REQUIRE(crypto::base64Encode(memory::viewCast<uint8_t>(""_tv)) == ""_tv);
+        REQUIRE(crypto::base64Encode(memory::viewCast<uint8_t>("f"_tv)) == "Zg=="_tv);
+        REQUIRE(crypto::base64Encode(memory::viewCast<uint8_t>("fo"_tv)) == "Zm8="_tv);
+        REQUIRE(crypto::base64Encode(memory::viewCast<uint8_t>("foo"_tv)) == "Zm9v"_tv);
+        REQUIRE(crypto::base64Encode(memory::viewCast<uint8_t>("foob"_tv)) == "Zm9vYg=="_tv);
+        REQUIRE(crypto::base64Encode(memory::viewCast<uint8_t>("fooba"_tv)) == "Zm9vYmE="_tv);
+        REQUIRE(crypto::base64Encode(memory::viewCast<uint8_t>("foobar"_tv)) == "Zm9vYmFy"_tv);
     }
 
     SUBSECTION("Decodes the RFC 4648 vectors") {
@@ -56,8 +49,7 @@ TEST_CASE("crypto::base64") {
 
     SUBSECTION("Round trips a longer payload") {
         const auto original = "The quick brown fox jumps over the lazy dog."_tv;
-        auto encoded =
-            crypto::base64Encode(memory::viewCast<uint8_t>(original));
+        auto encoded = crypto::base64Encode(memory::viewCast<uint8_t>(original));
         REQUIRE_VALUE(crypto::base64Decode(encoded), original);
     }
 

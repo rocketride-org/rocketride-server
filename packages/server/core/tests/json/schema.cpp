@@ -33,13 +33,11 @@ struct MyThing {
     inline static bool valid = true;
 
     bool operator==(const MyThing &other) const noexcept {
-        return params == other.params && val1 == other.val1 &&
-               val2 == other.val2 && val3 == other.val3;
+        return params == other.params && val1 == other.val1 && val2 == other.val2 && val3 == other.val3;
     }
 
     auto __jsonSchema() const noexcept {
-        return json::makeSchema(val1, "val1", val2, "val2", val3, "val3",
-                                params, "params");
+        return json::makeSchema(val1, "val1", val2, "val2", val3, "val3", params, "params");
     }
 
     Error __jsonValidate() noexcept {

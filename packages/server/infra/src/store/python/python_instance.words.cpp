@@ -36,13 +36,11 @@ Error IPythonInstanceBase::writeWords(const WordVector &textWords) noexcept {
     Error ccode;
 
     // If WORDS API is not implemented, push it down
-    if (!(m_pyMethods & PythonMethod::WriteWords))
-        return Parent::writeWords(textWords);
+    if (!(m_pyMethods & PythonMethod::WriteWords)) return Parent::writeWords(textWords);
 
     auto python = localfcn()->Error {
         py::list pyTextWords;
-        for (const auto &word : textWords)
-            pyTextWords.append(py::str(word.data(), word.size()));
+        for (const auto &word : textWords) pyTextWords.append(py::str(word.data(), word.size()));
 
         // Call it
         boundInstance().attr("writeWords")(pyTextWords);

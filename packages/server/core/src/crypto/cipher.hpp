@@ -33,8 +33,7 @@ public:
     Cipher(TextView name) noexcept(false) : m_name(name) {
         ASSERTD(m_name);
         m_hCipher = EVP_get_cipherbyname(m_name);
-        if (!m_hCipher)
-            APERRT_THROW(Ec::InvalidCipher, "Invalid cipher algorithm", m_name);
+        if (!m_hCipher) APERRT_THROW(Ec::InvalidCipher, "Invalid cipher algorithm", m_name);
     }
 
     Cipher(const Cipher &) = default;
@@ -42,16 +41,13 @@ public:
 
     iTextView name() const noexcept { return m_name; }
 
-    size_t keyLength() const noexcept {
-        return EVP_CIPHER_key_length(m_hCipher);
-    }
+    size_t keyLength() const noexcept { return EVP_CIPHER_key_length(m_hCipher); }
 
     size_t ivLength() const noexcept { return EVP_CIPHER_iv_length(m_hCipher); }
 
     ErrorOr<Buffer> createIv() const noexcept {
         const auto length = ivLength();
-        if (!length)
-            return APERRT(Ec::InvalidState, "Cipher has no IV", m_name);
+        if (!length) return APERRT(Ec::InvalidState, "Cipher has no IV", m_name);
         return randomBytes(length);
     }
 
@@ -64,9 +60,7 @@ public:
         return minBlockSize();
     }
 
-    size_t minBlockSize() const noexcept {
-        return EVP_CIPHER_block_size(m_hCipher);
-    }
+    size_t minBlockSize() const noexcept { return EVP_CIPHER_block_size(m_hCipher); }
 
     template <typename Buffer>
     auto __toString(Buffer &buff) const noexcept {
@@ -77,16 +71,10 @@ public:
     operator const EVP_CIPHER *() const noexcept { return m_hCipher; }
 
     // @@TODO Replace with defaulted operator = when we update Clang
-    bool equals(const Cipher &compare) const noexcept {
-        return name() == compare.name();
-    }
+    bool equals(const Cipher &compare) const noexcept { return name() == compare.name(); }
 
-    bool operator==(const Cipher &compare) const noexcept {
-        return equals(compare);
-    }
-    bool operator!=(const Cipher &compare) const noexcept {
-        return !equals(compare);
-    }
+    bool operator==(const Cipher &compare) const noexcept { return equals(compare); }
+    bool operator!=(const Cipher &compare) const noexcept { return !equals(compare); }
 
 protected:
     const iText m_name;

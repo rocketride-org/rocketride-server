@@ -47,34 +47,28 @@ Error Task::search(const index::search::CompiledOps &ops) noexcept {
 
         // Spawn the task now it'll increment the object count when it finds
         // something
-        auto task = async::work::submitRef(
-            m_executor, _location, _ts("Search doc", docId),
-            [this, docId, &ops] {
-                // Abort early if object count has been exceeded
-                if (m_objectCount >= m_searchOpts.objectLimit) return;
+        auto task = async::work::submitRef(m_executor, _location, _ts("Search doc", docId), [this, docId, &ops] {
+            // Abort early if object count has been exceeded
+            if (m_objectCount >= m_searchOpts.objectLimit) return;
 
-                LOGT("Searching doc: {}", docId);
+            LOGT("Searching doc: {}", docId);
 
-                Error ccode;
-                index::search::QueryCtx ctx(m_wordDb, docId,
-                                                    m_searchOpts);
-                if (index::searchWords(ctx, ops, ccode)) {
-                    if (auto docHash = m_wordDb.lookupDocHash(docId)) {
-                        json::Value match;
-                        match["docHash"] = _ts(docHash);
-                        if (ctx.contexts())
-                            match["context"] = std::move(ctx.contexts());
-                        MONITOR(info, match);
+            Error ccode;
+            index::search::QueryCtx ctx(m_wordDb, docId, m_searchOpts);
+            if (index::searchWords(ctx, ops, ccode)) {
+                if (auto docHash = m_wordDb.lookupDocHash(docId)) {
+                    json::Value match;
+                    match["docHash"] = _ts(docHash);
+                    if (ctx.contexts()) match["context"] = std::move(ctx.contexts());
+                    MONITOR(info, match);
 
-                        // Now we can increment this, we logged the info
-                        m_objectCount++;
-                    } else
-                        MONERR(error, Ec::Unexpected,
-                               "Failed to lookup doc hash from ID", docId);
-                } else if (ccode)
-                    MONERR(warning, ccode,
-                           "Failed to perform search for document", docId);
-            });
+                    // Now we can increment this, we logged the info
+                    m_objectCount++;
+                } else
+                    MONERR(error, Ec::Unexpected, "Failed to lookup doc hash from ID", docId);
+            } else if (ccode)
+                MONERR(warning, ccode, "Failed to perform search for document", docId);
+        });
 
         if (!task) {
             m_executor.deinit();
@@ -94,8 +88,7 @@ Error Task::search(const index::search::CompiledOps &ops) noexcept {
     }
     if (auto ccode = tasks.join()) return ccode;
 
-    LOGT("Search completed in {} with {,c} results", time::now() - start,
-         m_objectCount);
+    LOGT("Search completed in {} with {,c} results", time::now() - start, m_objectCount);
     return {};
 }
 
@@ -107,20 +100,17 @@ Error Task::exec() noexcept {
     // Setup the parameters
     if (auto ccode = taskConfig().lookupAssign("threadCount", m_threadCount) ||
                      taskConfig().lookupAssign("indexInput", m_indexInput) ||
-                     taskConfig().lookupAssign("opCodes", m_opCodes) ||
-                     _fja(taskConfig(), m_searchOpts))
+                     taskConfig().lookupAssign("opCodes", m_opCodes) || _fja(taskConfig(), m_searchOpts))
         return ccode;
 
     // Check them
-    if (!m_indexInput)
-        return APERR(Ec::InvalidJson, "Missing required key indexInput");
+    if (!m_indexInput) return APERR(Ec::InvalidJson, "Missing required key indexInput");
     if (m_threadCount == 0) m_threadCount = 1;
     if (m_opCodes.empty()) return APERR(Ec::InvalidJson, "Empty opCodes");
 
     // Setup the work queue
     if (auto ccode = m_executor.init(m_threadCount, std::numeric_limits<size_t>::max()))
-        return MONERR(error, ccode, "Failed to initialize", m_threadCount,
-                      "search thread(s)");
+        return MONERR(error, ccode, "Failed to initialize", m_threadCount, "search thread(s)");
 
     // Open it up
     auto start = time::now();
@@ -128,9 +118,7 @@ Error Task::exec() noexcept {
 
     // Open the word stream
     auto wordDbStream = stream::openStream(m_indexInput, stream::Mode::READ);
-    if (!wordDbStream)
-        return MONERR(error, wordDbStream.ccode(),
-                      "Failed to open word database stream");
+    if (!wordDbStream) return MONERR(error, wordDbStream.ccode(), "Failed to open word database stream");
 
     // Open the word db
     if (auto ccode = m_wordDb.open(std::move(*wordDbStream)))
@@ -140,14 +128,11 @@ Error Task::exec() noexcept {
 
     // Validate and compile the ops
     LOGT("Selecting documents to search");
-    auto ops = _call([&] {
-        return index::search::compileOps(m_wordDb, std::move(m_opCodes));
-    });
+    auto ops = _call([&] { return index::search::compileOps(m_wordDb, std::move(m_opCodes)); });
     if (!ops) return ops.ccode();
 
     // Select only the docs containing the words
-    auto docs =
-        _call([&] { return index::selectDocs(m_wordDb, *ops); });
+    auto docs = _call([&] { return index::selectDocs(m_wordDb, *ops); });
     if (!docs) return docs.ccode();
 
     m_docs = std::move(docs);
@@ -162,8 +147,7 @@ Error Task::exec() noexcept {
 
     LOGT("Performing search on {,c} selected docs", m_docs.size());
     if (auto ccode = search(*ops)) {
-        if (ccode != Ec::Cancelled)
-            return MONERR(error, ccode, "Search tasks reported failure");
+        if (ccode != Ec::Cancelled) return MONERR(error, ccode, "Search tasks reported failure");
         return ccode;
     }
 

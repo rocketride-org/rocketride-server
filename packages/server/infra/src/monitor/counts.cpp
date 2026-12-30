@@ -111,9 +111,7 @@ void Counts::beginObject(TextView path, uint64_t size) noexcept {
 ///	@param[in]	object
 ///		Object we are starting
 //-------------------------------------------------------------------------
-void Counts::beginObject(Entry &object) noexcept {
-    beginObject(static_cast<TextView>(object.url()), object.size());
-}
+void Counts::beginObject(Entry &object) noexcept { beginObject(static_cast<TextView>(object.url()), object.size()); }
 
 //-------------------------------------------------------------------------
 /// @details

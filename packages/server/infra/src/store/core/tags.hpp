@@ -26,9 +26,9 @@
 // Four-character codes packed into a uint32_t
 #define STR_CHARVAL(c) (0 + c)
 #define STR_CHARSHIFT(c, n) (STR_CHARVAL(c) << n)
-#define STR_DEFINE(str)                                                \
-    ((uint32_t)((STR_CHARSHIFT(str[0], 0) | STR_CHARSHIFT(str[1], 8) | \
-                 STR_CHARSHIFT(str[2], 16) | STR_CHARSHIFT(str[3], 24))))
+#define STR_DEFINE(str)                                                                            \
+    ((uint32_t)((STR_CHARSHIFT(str[0], 0) | STR_CHARSHIFT(str[1], 8) | STR_CHARSHIFT(str[2], 16) | \
+                 STR_CHARSHIFT(str[3], 24))))
 
 namespace rocketride::store {
 
@@ -63,6 +63,7 @@ inline constexpr uint32_t MAX_TAGSIZE = MAX_IOSIZE + MAX_TAGOVERHEAD;
 ///		we can also see the tag without casting to binary again to see the
 ///		text.
 //-----------------------------------------------------------------------------
+// clang-format off
 APUTIL_DEFINE_ENUM(
     TAG_ID, 0, 20, INVALID = 0,
     OBEG =
@@ -89,6 +90,7 @@ APUTIL_DEFINE_ENUM(
         TAG_DEFINE("CMPR"),    //	TAG_COMPRESSED					Compressed tag
     HASH = TAG_DEFINE("HASH")  //	TAG_HASH						Hash tag
 );
+// clang-format on
 
 //-----------------------------------------------------------------------------
 /// @details
@@ -119,8 +121,7 @@ enum TAG_ATTRIBUTES : Dword {
 #include "./tags/tag_hash.hpp"
 
 namespace rocketride::store {
-static_assert(sizeof(TAG_ID) == sizeof(Dword),
-              "TAG_ID must be same size as Dword");
+static_assert(sizeof(TAG_ID) == sizeof(Dword), "TAG_ID must be same size as Dword");
 static_assert(sizeof(TAG) == 16, "TAG header is not 16 bytes");
 
 //-----------------------------------------------------------------------------
@@ -191,8 +192,7 @@ constexpr TextView getTagName(TAG_ID tagId) noexcept {
 ///	@returns
 ///		A constant literal view display name of the tag
 //-----------------------------------------------------------------------------
-constexpr TextView
-getTagStreamDataType(TAG_OBJECT_STREAM_BEGIN::STREAM_TYPE type) noexcept {
+constexpr TextView getTagStreamDataType(TAG_OBJECT_STREAM_BEGIN::STREAM_TYPE type) noexcept {
     switch (type) {
         case TAG_OBJECT_STREAM_BEGIN::STREAM_TYPE::STREAM_DATA:
             return "Stream data";

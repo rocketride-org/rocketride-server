@@ -45,8 +45,7 @@
 extern "C" ROCKETRIDE_NODE_API bool initializeNode() noexcept {
     using namespace rocketride::store::filter::hash;
 
-    if (auto ccode = rocketride::Factory::registerFactory(IFilterInstance::Factory,
-                                                  IFilterGlobal::Factory)) {
+    if (auto ccode = rocketride::Factory::registerFactory(IFilterInstance::Factory, IFilterGlobal::Factory)) {
         LOG(Services, "Failed to register the hash factories:", ccode);
         return false;
     }
@@ -62,6 +61,5 @@ extern "C" ROCKETRIDE_NODE_API bool initializeNode() noexcept {
 extern "C" ROCKETRIDE_NODE_API void deinitializeNode() noexcept {
     using namespace rocketride::store::filter::hash;
 
-    rocketride::Factory::deregisterFactory(IFilterInstance::Factory,
-                                   IFilterGlobal::Factory);
+    rocketride::Factory::deregisterFactory(IFilterInstance::Factory, IFilterGlobal::Factory);
 }

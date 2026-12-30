@@ -33,18 +33,15 @@ Error Value::parse(TextView jsonString) noexcept {
     // Setup a read to parse it
     return _callChk([&]() noexcept(false) -> Error {
         Reader reader;
-        if (!reader.parse(jsonString.data(),
-                          jsonString.data() + jsonString.size(), *this, true))
-            return APERRL(Json, Ec::InvalidJson,
-                          reader.getFormatedErrorMessages());
+        if (!reader.parse(jsonString.data(), jsonString.data() + jsonString.size(), *this, true))
+            return APERRL(Json, Ec::InvalidJson, reader.getFormatedErrorMessages());
         return {};
     });
 }
 
 // Access an array index from a text view key
 const Value &Value::operator[](TextView key) const noexcept(false) {
-    if (auto *found = find(&key.front(), &key.front() + key.size()))
-        return *found;
+    if (auto *found = find(&key.front(), &key.front() + key.size())) return *found;
     return nullSingleton();
 }
 
@@ -57,9 +54,7 @@ Value &Value::operator[](TextView key) noexcept(false) {
 }
 
 // Access an array index from a text view key
-bool Value::isMember(TextView key) const noexcept {
-    return isMember(&key.front(), &key.front() + key.size());
-}
+bool Value::isMember(TextView key) const noexcept { return isMember(&key.front(), &key.front() + key.size()); }
 
 // Converts a Json structure to a text string
 Text Value::stringify(bool bPrettyPrint) const noexcept {
@@ -75,8 +70,7 @@ Text Value::stringify(bool bPrettyPrint) const noexcept {
 }
 
 // Get the Json value given the path
-bool Value::getKey(TextView path, Value **ppValue,
-                   ValueType defaultValueType) noexcept {
+bool Value::getKey(TextView path, Value **ppValue, ValueType defaultValueType) noexcept {
     // Split the path so we can walk it
     auto fields = string::split(path, ".");
 
@@ -119,8 +113,7 @@ bool Value::getKey(TextView path, Value **ppValue,
     auto &finalKey = fields.back();
 
     // If this value is not present
-    if (pComponent->type() != ValueType::objectValue ||
-        !pComponent->isMember(finalKey)) {
+    if (pComponent->type() != ValueType::objectValue || !pComponent->isMember(finalKey)) {
         // Does not exist, are we supposed to create it?
         if (defaultValueType != ValueType::nullValue) {
             // Create the key
@@ -154,25 +147,19 @@ bool Value::getStr(TextView path, Text &str) noexcept(false) {
 }
 
 // Walks the entire json tree and expands any variables
-void Value::expandTree(const util::Vars &vars) noexcept(false) {
-    expandTreeStrings(vars, true);
-}
+void Value::expandTree(const util::Vars &vars) noexcept(false) { expandTreeStrings(vars, true); }
 
 // The same walk with the environment step left out
-void Value::expandVarsTree(const util::Vars &vars) noexcept(false) {
-    expandTreeStrings(vars, false);
-}
+void Value::expandVarsTree(const util::Vars &vars) noexcept(false) { expandTreeStrings(vars, false); }
 
-void Value::expandTreeStrings(const util::Vars &vars,
-                              bool environment) noexcept(false) {
+void Value::expandTreeStrings(const util::Vars &vars, bool environment) noexcept(false) {
     // STRING VALUES ONLY, and member NAMES are not touched - which is worth
     // knowing for a caller reasoning about what a pass can produce: no
     // substitution can ever build text into a key
     auto expandVal = [&](auto &val) noexcept {
         if (val.isString()) {
             Text str = val.asString();
-            val = environment ? vars.expandInplace(str)
-                              : vars.expandVarsInplace(str);
+            val = environment ? vars.expandInplace(str) : vars.expandVarsInplace(str);
         }
     };
 
@@ -183,8 +170,7 @@ void Value::expandTreeStrings(const util::Vars &vars,
 }
 
 // Get a text vector from the Json
-TextVector Value::textVector(TextView path, TextVector defaultValue) const
-    noexcept(false) {
+TextVector Value::textVector(TextView path, TextVector defaultValue) const noexcept(false) {
     // Map the key, return the default if not found
     auto val = getKey(path);
     if (!val) return defaultValue;

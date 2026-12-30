@@ -29,8 +29,7 @@
 #endif
 namespace rocketride::file {
 
-inline void __transform(StatInfo &info, const PlatStatInfo &platInfo,
-                        const Path &) noexcept {
+inline void __transform(StatInfo &info, const PlatStatInfo &platInfo, const Path &) noexcept {
     info.plat = platInfo;
 
     info.createTime = {};
@@ -48,12 +47,9 @@ inline void __transform(StatInfo &info, const PlatStatInfo &platInfo,
     info.accessTime = timespec_to_system_time_point(platInfo.st_atimespec);
     info.modifyTime = timespec_to_system_time_point(platInfo.st_mtimespec);
 #else
-    info.changeTime = time::fromTimeT<decltype(info.changeTime)::value_type>(
-        platInfo.st_ctime);
-    info.accessTime =
-        time::fromTimeT<decltype(info.accessTime)>(platInfo.st_atime);
-    info.modifyTime =
-        time::fromTimeT<decltype(info.modifyTime)>(platInfo.st_mtime);
+    info.changeTime = time::fromTimeT<decltype(info.changeTime)::value_type>(platInfo.st_ctime);
+    info.accessTime = time::fromTimeT<decltype(info.accessTime)>(platInfo.st_atime);
+    info.modifyTime = time::fromTimeT<decltype(info.modifyTime)>(platInfo.st_mtime);
 #endif
     info.size = platInfo.st_size;
 
@@ -106,31 +102,25 @@ inline void __toJson(const PlatStatInfo &info, json::Value &val) noexcept {
 // Mac doesnt have statx
 #ifndef ROCKETRIDE_PLAT_MAC
 
-inline void __transform(StatInfo &info, const PlatStatInfoEx &platInfoEx,
-                        const Path &path) noexcept {
+inline void __transform(StatInfo &info, const PlatStatInfoEx &platInfoEx, const Path &path) noexcept {
     auto platInfo = _tr<PlatStatInfo>(platInfoEx);
     info = _tr<StatInfo>(platInfo, path);
-    info.createTime =
-        time::fromTimeT<decltype(info.createTime)>(platInfoEx.stx_btime.tv_sec);
+    info.createTime = time::fromTimeT<decltype(info.createTime)>(platInfoEx.stx_btime.tv_sec);
 }
 
-inline void __fromJson(const json::Value &val,
-                       struct ::statx_timestamp &stamp) {
+inline void __fromJson(const json::Value &val, struct ::statx_timestamp &stamp) {
     stamp.tv_sec = _fj<decltype(stamp.tv_sec)>(val["tv_sec"]);
     stamp.tv_nsec = _fj<decltype(stamp.tv_nsec)>(val["tv_nsec"]);
 }
 
-inline void __transform(const PlatStatInfoEx &platInfoEx,
-                        PlatStatInfo &platInfo) noexcept {
-    platInfo.st_dev =
-        makedev(platInfoEx.stx_dev_major, platInfoEx.stx_dev_minor);
+inline void __transform(const PlatStatInfoEx &platInfoEx, PlatStatInfo &platInfo) noexcept {
+    platInfo.st_dev = makedev(platInfoEx.stx_dev_major, platInfoEx.stx_dev_minor);
     platInfo.st_ino = platInfoEx.stx_ino;
     platInfo.st_mode = platInfoEx.stx_mode;
     platInfo.st_nlink = platInfoEx.stx_nlink;
     platInfo.st_uid = platInfoEx.stx_uid;
     platInfo.st_gid = platInfoEx.stx_gid;
-    platInfo.st_rdev =
-        makedev(platInfoEx.stx_rdev_major, platInfoEx.stx_rdev_minor);
+    platInfo.st_rdev = makedev(platInfoEx.stx_rdev_major, platInfoEx.stx_rdev_minor);
     platInfo.st_size = platInfoEx.stx_size;
 
     platInfo.st_ctime = platInfoEx.stx_ctime.tv_sec;
@@ -151,19 +141,15 @@ inline void __transform(const PlatStatInfoEx &platInfoEx,
 }
 
 inline void __fromJson(const json::Value &val, PlatStatInfoEx &info) noexcept {
-    info.stx_dev_major =
-        _fj<decltype(info.stx_dev_major)>(val["stx_dev_major"]);
-    info.stx_dev_minor =
-        _fj<decltype(info.stx_dev_minor)>(val["stx_dev_minor"]);
+    info.stx_dev_major = _fj<decltype(info.stx_dev_major)>(val["stx_dev_major"]);
+    info.stx_dev_minor = _fj<decltype(info.stx_dev_minor)>(val["stx_dev_minor"]);
     info.stx_ino = _fj<decltype(info.stx_ino)>(val["stx_ino"]);
     info.stx_mode = _fj<decltype(info.stx_mode)>(val["stx_mode"]);
     info.stx_nlink = _fj<decltype(info.stx_nlink)>(val["stx_nlink"]);
     info.stx_uid = _fj<decltype(info.stx_uid)>(val["stx_uid"]);
     info.stx_gid = _fj<decltype(info.stx_gid)>(val["stx_gid"]);
-    info.stx_rdev_major =
-        _fj<decltype(info.stx_rdev_major)>(val["stx_rdev_major"]);
-    info.stx_rdev_minor =
-        _fj<decltype(info.stx_rdev_minor)>(val["stx_rdev_minor"]);
+    info.stx_rdev_major = _fj<decltype(info.stx_rdev_major)>(val["stx_rdev_major"]);
+    info.stx_rdev_minor = _fj<decltype(info.stx_rdev_minor)>(val["stx_rdev_minor"]);
     info.stx_size = _fj<decltype(info.stx_size)>(val["stx_size"]);
 #if !defined(ROCKETRIDE_PLAT_MAC)
     info.stx_atime = _fj<decltype(info.stx_atime)>(val["stx_atime"]);
@@ -175,8 +161,7 @@ inline void __fromJson(const json::Value &val, PlatStatInfoEx &info) noexcept {
     info.stx_blocks = _fj<decltype(info.stx_blocks)>(val["stx_blocks"]);
 }
 
-inline void __fromJson(const struct ::statx_timestamp &stamp,
-                       json::Value &val) {
+inline void __fromJson(const struct ::statx_timestamp &stamp, json::Value &val) {
     val["tv_sec"] = _tj(stamp.tv_sec);
     val["tv_nsec"] = _tj(stamp.tv_nsec);
 }

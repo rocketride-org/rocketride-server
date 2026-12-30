@@ -34,9 +34,7 @@ template <typename Buffer>
 inline Error __fromString(Lvl &lvl, const Buffer &buff) noexcept {
     // Its either a numeric value or a level name...
     iText str = buff.toString();
-    if (util::allOf(str, [](const auto &chr) noexcept {
-            return chr >= '0' && chr <= '9';
-        })) {
+    if (util::allOf(str, [](const auto &chr) noexcept { return chr >= '0' && chr <= '9'; })) {
         // Numeric, look it up by its id
         auto id = _fs<uint32_t>(str);
         if (id >= EnumIndex(Lvl::_begin) && id < EnumIndex(Lvl::_end)) {
@@ -45,9 +43,7 @@ inline Error __fromString(Lvl &lvl, const Buffer &buff) noexcept {
         }
     } else {
         // Non numeric, look it up by its name
-        auto iter = util::findIf(LvlNames, [&](const auto &levelName) noexcept {
-            return levelName == str;
-        });
+        auto iter = util::findIf(LvlNames, [&](const auto &levelName) noexcept { return levelName == str; });
         if (iter != LvlNames.end()) {
             lvl = EnumFrom<Lvl>(std::distance(LvlNames.begin(), iter));
             return {};

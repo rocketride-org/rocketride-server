@@ -36,14 +36,11 @@ ErrorOr<Stats> stats() noexcept {
     stats.virtualMemoryTotal = memInfo.ullTotalPageFile;
 
     // Load virtual memory used by the system
-    stats.virtualMemoryUsed =
-        memInfo.ullTotalPageFile - memInfo.ullAvailPageFile;
+    stats.virtualMemoryUsed = memInfo.ullTotalPageFile - memInfo.ullAvailPageFile;
 
     // Load virtual memory used by this process
     PROCESS_MEMORY_COUNTERS_EX pmc;
-    GetProcessMemoryInfo(GetCurrentProcess(),
-                         reinterpret_cast<PPROCESS_MEMORY_COUNTERS>(&pmc),
-                         sizeof(pmc));
+    GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PPROCESS_MEMORY_COUNTERS>(&pmc), sizeof(pmc));
     stats.virtualMemoryUsedByProcess = pmc.PrivateUsage;
 
     // Load total physical memory

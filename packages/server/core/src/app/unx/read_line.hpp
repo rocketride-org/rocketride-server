@@ -139,8 +139,7 @@ inline void readMonitor() noexcept {
 
         // poll() does not wait on a stdin that is always ready (/dev/null, a
         // file, unread input): without a pause the loop takes a whole core
-        if (ret != 0)
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        if (ret != 0) std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
 }
 

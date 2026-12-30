@@ -48,8 +48,8 @@ public:
     }
 
     // Starts the thread count requested, assigns each a queue
-    Error start(Location location, TextView namePrefix, uint32_t threadCount,
-                size_t queueDepth, CallbackType &&callback) noexcept {
+    Error start(Location location, TextView namePrefix, uint32_t threadCount, size_t queueDepth,
+                CallbackType &&callback) noexcept {
         // Stop if we are already started
         stop();
 
@@ -59,8 +59,7 @@ public:
         // First setup the queues so we can hand the threads references to them
         for (unsigned i = 0; i < threadCount; i++) {
             auto &queue = m_queues.emplace_back(queueDepth);
-            m_threads.emplace_back(location, _ts(namePrefix, "-", i), callback,
-                                   queue);
+            m_threads.emplace_back(location, _ts(namePrefix, "-", i), callback, queue);
         }
 
         // Now start them. Each thread serves a queue of its own, so all must
@@ -69,9 +68,8 @@ public:
         for (auto &thread : m_threads) {
             index++;
             if (auto ccode = thread.start())
-                return APERRT(ccode, _ts("Failed to start thread ", index, " of ",
-                                         threadCount, " for ", namePrefix, ": ",
-                                         ccode.message()));
+                return APERRT(ccode, _ts("Failed to start thread ", index, " of ", threadCount, " for ", namePrefix,
+                                         ": ", ccode.message()));
         }
 
         // Abort the fail safe
@@ -112,9 +110,7 @@ public:
             // If this is the end, join on the threads
             for (auto &thread : m_threads) {
                 if (auto joinCode = thread.join())
-                    ccode = APERRT(joinCode, "Failed to join on thread",
-                                   thread.name()) ||
-                            ccode;
+                    ccode = APERRT(joinCode, "Failed to join on thread", thread.name()) || ccode;
             }
             m_threads.clear();
 
@@ -130,8 +126,7 @@ public:
                     return thread.join();
                 }
 
-                if (auto ccode = async::sleepCheck(_location, .5s))
-                    return ccode;
+                if (auto ccode = async::sleepCheck(_location, .5s)) return ccode;
             }
         }
 

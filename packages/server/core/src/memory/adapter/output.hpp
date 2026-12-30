@@ -43,8 +43,7 @@ public:
         : m_backing(backing), m_path(std::move(path)) {}
 
     void setOffset(uint64_t offset) const noexcept(false) {
-        if (size() < offset)
-            APERR_THROW(Ec::OutOfRange, "Offset", offset, " < size", size());
+        if (size() < offset) APERR_THROW(Ec::OutOfRange, "Offset", offset, " < size", size());
         m_offset = offset;
     }
 
@@ -54,15 +53,12 @@ public:
         ASSERT(size() >= offset());
         auto avail = size() - offset();
         if constexpr (HasResize) {
-            if (avail < data.size())
-                m_backing.get().resize(size() + (data.size() - avail));
+            if (avail < data.size()) m_backing.get().resize(size() + (data.size() - avail));
         } else {
-            if (avail < data.size())
-                APERR_THROW(Ec::InvalidParam, "No room to copy", data.size());
+            if (avail < data.size()) APERR_THROW(Ec::InvalidParam, "No room to copy", data.size());
         }
 
-        auto outData =
-            memory::DataView{&m_backing.get().at(offset()), data.size()};
+        auto outData = memory::DataView{&m_backing.get().at(offset()), data.size()};
         std::memcpy(outData, data, data.size());
         m_offset += data.size();
     }
@@ -71,8 +67,7 @@ public:
 
     template <typename Buffer>
     auto __toString(Buffer &buff) const noexcept {
-        return _tsb(buff, "[Output offset:", string::toHumanSize(offset()),
-                    "]");
+        return _tsb(buff, "[Output offset:", string::toHumanSize(offset()), "]");
     }
 
     file::Path path() const noexcept {

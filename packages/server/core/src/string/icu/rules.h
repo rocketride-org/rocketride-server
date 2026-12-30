@@ -130,10 +130,8 @@ private:
 protected:
     // Render this base rule as a complete rule string with the callers
     // custom chains and forwards to be layered into this base definition
-    static Text render(TextView userChains = {},
-                       TextView userForwards = {}) noexcept {
-        return _ts(Chains, userChains, QuotedLiterals, Forwards, userForwards,
-                   SafeReverse);
+    static Text render(TextView userChains = {}, TextView userForwards = {}) noexcept {
+        return _ts(Chains, userChains, QuotedLiterals, Forwards, userForwards, SafeReverse);
     }
 
 public:
@@ -152,23 +150,18 @@ public:
 
     // Renders a status integer to its string name, used for logging
     static TextView renderStatus(int status) noexcept {
-        if (status >= STATUS_NONE && status < STATUS_NONE_MAX)
-            return "STATUS_NONE";
-        if (status >= STATUS_NUMBER && status < STATUS_NUMBER_MAX)
-            return "STATUS_NUMBER";
-        if (status >= STATUS_LETTER && status < STATUS_LETTER_MAX)
-            return "STATUS_LETTER";
-        if (status >= STATUS_KANA && status < STATUS_KANA_MAX)
-            return "STATUS_KANA";
-        if (status >= STATUS_IDEO && status < STATUS_IDEO_MAX)
-            return "STATUS_IDEO";
+        if (status >= STATUS_NONE && status < STATUS_NONE_MAX) return "STATUS_NONE";
+        if (status >= STATUS_NUMBER && status < STATUS_NUMBER_MAX) return "STATUS_NUMBER";
+        if (status >= STATUS_LETTER && status < STATUS_LETTER_MAX) return "STATUS_LETTER";
+        if (status >= STATUS_KANA && status < STATUS_KANA_MAX) return "STATUS_KANA";
+        if (status >= STATUS_IDEO && status < STATUS_IDEO_MAX) return "STATUS_IDEO";
         return "STATUS_INVALID";
     }
 
     // Pack hook for _ts macros to convert this rule to a string for
     // passing to the icu break iterator
     template <typename Buffer>
-    static void __toString(Buffer& buff) noexcept {
+    static void __toString(Buffer &buff) noexcept {
         buff << render();
     }
 };

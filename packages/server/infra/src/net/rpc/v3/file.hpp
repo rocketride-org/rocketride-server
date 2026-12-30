@@ -36,17 +36,14 @@ struct OpenParam {
         Text nodeId = config::nodeId();
 
         auto __jsonSchema() const noexcept {
-            return json::makeSchema(directory, "directory", filename,
-                                    "filename", mode, "mode", nodeId, "nodeId");
+            return json::makeSchema(directory, "directory", filename, "filename", mode, "mode", nodeId, "nodeId");
         }
     };
 
     struct Reply {
         Text hFile;
 
-        auto __jsonSchema() const noexcept {
-            return json::makeSchema(hFile, "hFile");
-        }
+        auto __jsonSchema() const noexcept { return json::makeSchema(hFile, "hFile"); }
     };
 };
 
@@ -62,8 +59,7 @@ struct WriteParam {
         uint64_t position;
 
         auto __jsonSchema() const noexcept {
-            return json::makeSchema(hFile, "hFile", length, "length", position,
-                                    "position");
+            return json::makeSchema(hFile, "hFile", length, "length", position, "position");
         }
     };
 
@@ -71,9 +67,7 @@ struct WriteParam {
         size_t length;
         uint64_t position;
 
-        auto __jsonSchema() const noexcept {
-            return json::makeSchema(length, "length", position, "position");
-        }
+        auto __jsonSchema() const noexcept { return json::makeSchema(length, "length", position, "position"); }
     };
 };
 
@@ -86,17 +80,13 @@ struct LengthParam {
     struct Request {
         Text hFile;
 
-        auto __jsonSchema() const noexcept {
-            return json::makeSchema(hFile, "hFile");
-        }
+        auto __jsonSchema() const noexcept { return json::makeSchema(hFile, "hFile"); }
     };
 
     struct Reply {
         uint64_t size;
 
-        auto __jsonSchema() const noexcept {
-            return json::makeSchema(size, "size");
-        }
+        auto __jsonSchema() const noexcept { return json::makeSchema(size, "size"); }
     };
 };
 
@@ -112,15 +102,12 @@ struct RemoveParam {
         Text nodeId = config::nodeId();
 
         auto __jsonSchema() const noexcept {
-            return json::makeSchema(directory, "directory", filename,
-                                    "filename", nodeId, "nodeId");
+            return json::makeSchema(directory, "directory", filename, "filename", nodeId, "nodeId");
         }
     };
 
     struct Reply {
-        auto __toJson(json::Value &val) const noexcept {
-            val = json::ValueType::objectValue;
-        }
+        auto __toJson(json::Value &val) const noexcept { val = json::ValueType::objectValue; }
         static auto __fromJson(Reply &, const json::Value &) noexcept {}
     };
 };
@@ -137,8 +124,7 @@ struct ReadParam {
         uint64_t position;
 
         auto __jsonSchema() const noexcept {
-            return json::makeSchema(hFile, "hFile", length, "length", position,
-                                    "position");
+            return json::makeSchema(hFile, "hFile", length, "length", position, "position");
         }
     };
 
@@ -146,9 +132,7 @@ struct ReadParam {
         size_t length;
         uint64_t position;
 
-        auto __jsonSchema() const noexcept {
-            return json::makeSchema(length, "length", position, "position");
-        }
+        auto __jsonSchema() const noexcept { return json::makeSchema(length, "length", position, "position"); }
     };
 };
 
@@ -161,15 +145,11 @@ struct CloseParam {
     struct Request {
         Text hFile;
 
-        auto __jsonSchema() const noexcept {
-            return json::makeSchema(hFile, "hFile");
-        }
+        auto __jsonSchema() const noexcept { return json::makeSchema(hFile, "hFile"); }
     };
 
     struct Reply {
-        auto __toJson(json::Value &val) const noexcept {
-            val = json::ValueType::objectValue;
-        }
+        auto __toJson(json::Value &val) const noexcept { val = json::ValueType::objectValue; }
         static auto __fromJson(Reply &, const json::Value &) noexcept {}
     };
 };

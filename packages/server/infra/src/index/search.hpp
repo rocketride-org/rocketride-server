@@ -30,8 +30,7 @@ inline ErrorOr<std::vector<Text>> tokenize(TextView text) noexcept {
     return Error{};
 }
 
-inline bool searchWords(search::QueryCtx &ctx,
-                        const search::CompiledOps &ops) noexcept(false) {
+inline bool searchWords(search::QueryCtx &ctx, const search::CompiledOps &ops) noexcept(false) {
     using namespace rocketride::index::search;
 
     // Cache results per thread, to improve responsiveness as the result heap
@@ -45,8 +44,7 @@ inline bool searchWords(search::QueryCtx &ctx,
     // optimization isn't possible if match context is requested, though-- we
     // need doc words for that.
     if (ctx.opts().documentsFiltered && !ctx.wantsContext() &&
-        _allOf(ops,
-               [](auto &op) { return !doesOpEvaluationRequireDocWords(op); }))
+        _allOf(ops, [](auto &op) { return !doesOpEvaluationRequireDocWords(op); }))
         return true;
 
     // Run through the compiled opcodes
@@ -89,8 +87,7 @@ inline bool searchWords(search::QueryCtx &ctx,
 
             default:
                 // Unhandled opcode (shouldn't be possible with compiled ops)
-                APERRL_THROW(Search, Ec::Bug, "Unhandled opcode",
-                             static_cast<int>(op.opCode));
+                APERRL_THROW(Search, Ec::Bug, "Unhandled opcode", static_cast<int>(op.opCode));
                 break;
         }
 
@@ -102,8 +99,7 @@ inline bool searchWords(search::QueryCtx &ctx,
     const bool result = results->popResult();
 
     // Is this possible?  It probably means something's borked
-    if (!results->empty())
-        LOG(Search, "Result stack not empty after operator evaluation");
+    if (!results->empty()) LOG(Search, "Result stack not empty after operator evaluation");
 
     // If the document didn't match the whole query, but some criteria did match
     // and we collected some match contexts, discard them
@@ -112,8 +108,7 @@ inline bool searchWords(search::QueryCtx &ctx,
     return result;
 }
 
-inline bool searchWords(search::QueryCtx &ctx, const search::CompiledOps &ops,
-                        Error &ccode) noexcept {
+inline bool searchWords(search::QueryCtx &ctx, const search::CompiledOps &ops, Error &ccode) noexcept {
     auto res = _call([&] { return searchWords(ctx, ops); });
     if (res.check()) {
         ccode = std::move(res.ccode());
@@ -122,15 +117,11 @@ inline bool searchWords(search::QueryCtx &ctx, const search::CompiledOps &ops,
     return res.value();
 }
 
-inline DocIdSet selectDocsContainingAllWords(
-    const WordDbRead &db, const WordVariationList &variations) noexcept {
+inline DocIdSet selectDocsContainingAllWords(const WordDbRead &db, const WordVariationList &variations) noexcept {
     using namespace rocketride::index::search;
 
     // Empty set or any word missing variations; done
-    if (variations.empty() || _anyOf(variations, [](const WordIdList &wordIds) {
-            return wordIds.empty();
-        }))
-        return {};
+    if (variations.empty() || _anyOf(variations, [](const WordIdList &wordIds) { return wordIds.empty(); })) return {};
 
     // Find the ID's of all the documents that contain at least one of each of
     // the variations
@@ -138,8 +129,7 @@ inline DocIdSet selectDocsContainingAllWords(
     for (auto &wordIds : variations) {
         // Build a set of all documents that contain any variation of this word
         DocIdSet docsContainingThisWord;
-        for (auto wordId : wordIds)
-            db.lookupDocIds(wordId, docsContainingThisWord);
+        for (auto wordId : wordIds) db.lookupDocIds(wordId, docsContainingThisWord);
         if (docsContainingThisWord.empty()) {
             // Shouldn't be possible
             LOG(Search, "Word found in db but no documents contain the word");
@@ -150,10 +140,9 @@ inline DocIdSet selectDocsContainingAllWords(
             // Intersect the sets, giving us the set of documents that match all
             // previous words and this word
             DocIdSet merged;
-            std::set_intersection(
-                docsContainingAllWords.begin(), docsContainingAllWords.end(),
-                docsContainingThisWord.begin(), docsContainingThisWord.end(),
-                std::inserter(merged, merged.end()));
+            std::set_intersection(docsContainingAllWords.begin(), docsContainingAllWords.end(),
+                                  docsContainingThisWord.begin(), docsContainingThisWord.end(),
+                                  std::inserter(merged, merged.end()));
             docsContainingAllWords = std::move(merged);
 
             // If no docs contained all of the words, done
@@ -166,16 +155,14 @@ inline DocIdSet selectDocsContainingAllWords(
 }
 
 template <typename ContainerT>
-inline DocIdSet selectDocsContainingAnyWordId(
-    const WordDbRead &db, const ContainerT &wordIds) noexcept {
+inline DocIdSet selectDocsContainingAnyWordId(const WordDbRead &db, const ContainerT &wordIds) noexcept {
     // Find the ID's of all the documents that contain any of the words
     DocIdSet matchingDocs;
     for (auto &wordId : wordIds) db.lookupDocIds(wordId, matchingDocs);
     return matchingDocs;
 }
 
-inline DocIdSet selectDocsContainingGlobMatch(
-    const WordDbRead &db, const glob::Glob &glob) noexcept {
+inline DocIdSet selectDocsContainingGlobMatch(const WordDbRead &db, const glob::Glob &glob) noexcept {
     using namespace rocketride::glob;
 
     WordIdList matchingWordIds;
@@ -184,8 +171,7 @@ inline DocIdSet selectDocsContainingGlobMatch(
             auto &prefix = glob.rule(0).value;
             ASSERT(!prefix.empty());
 
-            for (auto it = db.wordNoCaseIndex().lower_bound(prefix);
-                 it != db.wordNoCaseIndex().end(); ++it) {
+            for (auto it = db.wordNoCaseIndex().lower_bound(prefix); it != db.wordNoCaseIndex().end(); ++it) {
                 auto word = db.lookupWord(it->first);
                 if (word.startsWith(prefix, false))
                     matchingWordIds.push_back(it->second);
@@ -218,8 +204,7 @@ inline DocIdSet selectDocsContainingGlobMatch(
         }
 
         default:
-            LOG(Search, "Found unexpected glob mode", glob.mode(),
-                glob.pattern());
+            LOG(Search, "Found unexpected glob mode", glob.mode(), glob.pattern());
             break;
     }
 
@@ -227,8 +212,7 @@ inline DocIdSet selectDocsContainingGlobMatch(
     return selectDocsContainingAnyWordId(db, matchingWordIds);
 }
 
-inline DocIdSet selectDocsContainingRegexMatch(const WordDbRead &db,
-                                               const std::regex &regex,
+inline DocIdSet selectDocsContainingRegexMatch(const WordDbRead &db, const std::regex &regex,
                                                TextView regexSource) noexcept {
     // std::regex doesn't store a copy of the original expression, so we need
     // both the compiled expression and its original source Determine how much
@@ -250,14 +234,12 @@ inline DocIdSet selectDocsContainingRegexMatch(const WordDbRead &db,
         // use the literal portion as a prefix
         if (literalExtent != regexSource.size()) {
             auto prefix = regexSource.substr(0, literalExtent);
-            for (auto it = db.wordNoCaseIndex().lower_bound(prefix);
-                 it != db.wordNoCaseIndex().end(); ++it) {
+            for (auto it = db.wordNoCaseIndex().lower_bound(prefix); it != db.wordNoCaseIndex().end(); ++it) {
                 auto word = db.lookupWord(it->first);
                 if (word.startsWith(prefix, false)) {
                     // Found a word that has a matching prefix; evaluate the
                     // regex
-                    if (std::regex_match(word.begin(), word.end(), regex))
-                        matchingWordIds.push_back(it->second);
+                    if (std::regex_match(word.begin(), word.end(), regex)) matchingWordIds.push_back(it->second);
                 } else
                     break;
             }
@@ -270,8 +252,7 @@ inline DocIdSet selectDocsContainingRegexMatch(const WordDbRead &db,
         // regex against every word in the DB
         for (auto &[wordId, proxy] : db.wordIdIndex()) {
             auto word = db.lookupWord(proxy);
-            if (std::regex_match(word.begin(), word.end(), regex))
-                matchingWordIds.push_back(wordId);
+            if (std::regex_match(word.begin(), word.end(), regex)) matchingWordIds.push_back(wordId);
         }
     }
 
@@ -279,15 +260,13 @@ inline DocIdSet selectDocsContainingRegexMatch(const WordDbRead &db,
     return selectDocsContainingAnyWordId(db, matchingWordIds);
 }
 
-inline DocIdSet selectDocs(const WordDbRead &db,
-                           const search::CompiledOps &ops) noexcept(false) {
+inline DocIdSet selectDocs(const WordDbRead &db, const search::CompiledOps &ops) noexcept(false) {
     using namespace rocketride::index::search;
 
     // Stack of sets of doc ID's
     std::stack<DocIdSet> docIdStack;
     auto popDocIds = [&]() noexcept(false) {
-        if (docIdStack.empty())
-            APERRL_THROW(Search, Ec::InvalidParam, "Malformed search", ops);
+        if (docIdStack.empty()) APERRL_THROW(Search, Ec::InvalidParam, "Malformed search", ops);
 
         auto docIds = std::move(docIdStack.top());
         docIdStack.pop();
@@ -316,24 +295,20 @@ inline DocIdSet selectDocs(const WordDbRead &db,
                 break;
 
             case OpCode::Regexp:
-                docIds = selectDocsContainingRegexMatch(db, op.regex,
-                                                        op.regexSource);
+                docIds = selectDocsContainingRegexMatch(db, op.regex, op.regexSource);
                 break;
 
             case OpCode::And: {
                 auto v1 = popDocIds();
                 auto v2 = popDocIds();
-                std::set_intersection(v1.begin(), v1.end(), v2.begin(),
-                                      v2.end(),
-                                      std::inserter(docIds, docIds.end()));
+                std::set_intersection(v1.begin(), v1.end(), v2.begin(), v2.end(), std::inserter(docIds, docIds.end()));
                 break;
             }
 
             case OpCode::Or: {
                 auto v1 = popDocIds();
                 auto v2 = popDocIds();
-                std::set_union(v1.begin(), v1.end(), v2.begin(), v2.end(),
-                               std::inserter(docIds, docIds.end()));
+                std::set_union(v1.begin(), v1.end(), v2.begin(), v2.end(), std::inserter(docIds, docIds.end()));
                 break;
             }
 
@@ -352,19 +327,15 @@ inline DocIdSet selectDocs(const WordDbRead &db,
                 //      on the negation step.
                 // Everything would be filtered out, when a `search` is called
                 popDocIds();
-                std::transform(db.docIdIndex().begin(), db.docIdIndex().end(),
-                               std::inserter(docIds, docIds.begin()),
-                               [](const std::pair<DocId, DocHash> &item) -> DocId {
-                                   return item.first;
-                               });
+                std::transform(db.docIdIndex().begin(), db.docIdIndex().end(), std::inserter(docIds, docIds.begin()),
+                               [](const std::pair<DocId, DocHash> &item) -> DocId { return item.first; });
 
                 break;
             }
 
             default:
                 // Shouldn't be possible with compiled ops
-                APERRL_THROW(Search, Ec::InvalidParam, "Invalid opcode",
-                             static_cast<int>(op.opCode));
+                APERRL_THROW(Search, Ec::InvalidParam, "Invalid opcode", static_cast<int>(op.opCode));
                 break;
         }
 
@@ -373,8 +344,7 @@ inline DocIdSet selectDocs(const WordDbRead &db,
 
     // Is this possible?
     if (docIdStack.empty()) {
-        LOG(Search, "Nothing on stack after evaluating operations",
-            _tsd<'\n'>(ops));
+        LOG(Search, "Nothing on stack after evaluating operations", _tsd<'\n'>(ops));
         return {};
     }
 
@@ -383,8 +353,7 @@ inline DocIdSet selectDocs(const WordDbRead &db,
     return docs;
 }
 
-inline constexpr bool doesOpEvaluationRequireDocWords(
-    const search::CompiledOp &op) noexcept {
+inline constexpr bool doesOpEvaluationRequireDocWords(const search::CompiledOp &op) noexcept {
     switch (op.opCode) {
         // These ops are all evaluated by the indicated functions during
         // filtering

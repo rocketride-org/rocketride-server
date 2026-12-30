@@ -29,20 +29,15 @@ Error init() noexcept {
     // Register our job factories
     auto ccode = Factory::registerFactory(
         // Pipe oriented tasks
-        task::action::copy::Task::Factory, task::action::export_::Task::Factory,
-        task::action::remove::Task::Factory, task::action::verify::Task::Factory,
-        task::stat::Task::Factory, task::transform::Task::Factory,
-        task::update_objects::Task::Factory, task::permissions::Task::Factory,
-        task::pipeline::Task::Factory,
+        task::action::copy::Task::Factory, task::action::export_::Task::Factory, task::action::remove::Task::Factory,
+        task::action::verify::Task::Factory, task::stat::Task::Factory, task::transform::Task::Factory,
+        task::update_objects::Task::Factory, task::permissions::Task::Factory, task::pipeline::Task::Factory,
 
         // Non-pipe oriented tasks
-        task::classify_files::Task::Factory,
-        task::configure_service::Task::Factory, task::exec::Task::Factory,
-        task::generate_key::Task::Factory, task::monitor_test::Task::Factory,
-        task::scan::catalog::Task::Factory, task::scan::console::Task::Factory,
-        task::commit_scan::Task::Factory, task::search_batch::Task::Factory,
-        task::sysinfo::Task::Factory,
-        task::tokenize::Task::Factory, task::validate_regex::Task::Factory);
+        task::classify_files::Task::Factory, task::configure_service::Task::Factory, task::exec::Task::Factory,
+        task::generate_key::Task::Factory, task::monitor_test::Task::Factory, task::scan::catalog::Task::Factory,
+        task::scan::console::Task::Factory, task::commit_scan::Task::Factory, task::search_batch::Task::Factory,
+        task::sysinfo::Task::Factory, task::tokenize::Task::Factory, task::validate_regex::Task::Factory);
 
     if (ccode) {
         deinit();
@@ -56,20 +51,15 @@ void deinit() noexcept {
     // Register our job factories
     Factory::deregisterFactory(
         // Pipe oriented tasks
-        task::action::copy::Task::Factory, task::action::export_::Task::Factory,
-        task::action::remove::Task::Factory, task::action::verify::Task::Factory,
-        task::stat::Task::Factory, task::transform::Task::Factory,
-        task::update_objects::Task::Factory, task::permissions::Task::Factory,
-        task::pipeline::Task::Factory,
+        task::action::copy::Task::Factory, task::action::export_::Task::Factory, task::action::remove::Task::Factory,
+        task::action::verify::Task::Factory, task::stat::Task::Factory, task::transform::Task::Factory,
+        task::update_objects::Task::Factory, task::permissions::Task::Factory, task::pipeline::Task::Factory,
 
         // Non-pipe oriented tasks
-        task::classify_files::Task::Factory,
-        task::configure_service::Task::Factory, task::exec::Task::Factory,
-        task::generate_key::Task::Factory, task::monitor_test::Task::Factory,
-        task::scan::catalog::Task::Factory, task::scan::console::Task::Factory,
-        task::commit_scan::Task::Factory, task::search_batch::Task::Factory,
-        task::sysinfo::Task::Factory,
-        task::tokenize::Task::Factory, task::validate_regex::Task::Factory);
+        task::classify_files::Task::Factory, task::configure_service::Task::Factory, task::exec::Task::Factory,
+        task::generate_key::Task::Factory, task::monitor_test::Task::Factory, task::scan::catalog::Task::Factory,
+        task::scan::console::Task::Factory, task::commit_scan::Task::Factory, task::search_batch::Task::Factory,
+        task::sysinfo::Task::Factory, task::tokenize::Task::Factory, task::validate_regex::Task::Factory);
 }
 
 }  // namespace rocketride::task

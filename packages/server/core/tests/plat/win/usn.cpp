@@ -40,8 +40,7 @@ TEST_CASE("usn::UsnWalker::full", "[.]") {
         using namespace rocketride::file;
 
         if (!app::elevated()) {
-            LOG(Test,
-                "Skipping USN tests (requires administrative privileges)");
+            LOG(Test, "Skipping USN tests (requires administrative privileges)");
             return;
         }
 
@@ -75,11 +74,9 @@ TEST_CASE("usn::UsnWalker::full", "[.]") {
                 break;
             }
 
-            if (recheckEntries.size() < TOTAL_ENTRIES_TO_RECHECK)
-                recheckEntries.push_back((*entry)->path);
+            if (recheckEntries.size() < TOTAL_ENTRIES_TO_RECHECK) recheckEntries.push_back((*entry)->path);
 
-            LOG(Test, "Read entry, path:", (*entry)->path,
-                "reason:", (*entry)->reason, "skipped:", (*entry)->skipped,
+            LOG(Test, "Read entry, path:", (*entry)->path, "reason:", (*entry)->reason, "skipped:", (*entry)->skipped,
                 "token:", walker.token());
             ++count;
             skipped += (*entry)->skipped;
@@ -87,8 +84,7 @@ TEST_CASE("usn::UsnWalker::full", "[.]") {
 
         auto lastToken = walker.token();
 
-        LOG(Test, "count:", count, "skipped:", skipped,
-            "starting token:", token, "ending token:", lastToken);
+        LOG(Test, "count:", count, "skipped:", skipped, "starting token:", token, "ending token:", lastToken);
 
         REQUIRE(lastToken);
         REQUIRE(token != lastToken);
@@ -108,9 +104,8 @@ TEST_CASE("usn::UsnWalker::full", "[.]") {
             }
 
             ++count;
-            LOG(Test, "Post scan found additional entry, path:", (*entry)->path,
-                "reason:", (*entry)->reason, "skipped:", (*entry)->skipped,
-                "token:", walker.token());
+            LOG(Test, "Post scan found additional entry, path:", (*entry)->path, "reason:", (*entry)->reason,
+                "skipped:", (*entry)->skipped, "token:", walker.token());
         }
         REQUIRE(count < MAX_NEW_ENTRIES_SINCE_FULL_SCAN);
     }
@@ -122,8 +117,7 @@ TEST_CASE("usn::UsnWalker", "[.]") {
         using namespace rocketride::file;
 
         if (!app::elevated()) {
-            LOG(Test,
-                "Skipping USN tests (requires administrative privileges)");
+            LOG(Test, "Skipping USN tests (requires administrative privileges)");
             return;
         }
 
@@ -142,23 +136,20 @@ TEST_CASE("usn::UsnWalker", "[.]") {
             REQUIRE(*entry);
 
             recheckEntries.push_back((*entry)->path);
-            LOG(Test, "Capturing path:", (*entry)->path,
-                "reason:", (*entry)->reason, "skipped:", (*entry)->skipped,
+            LOG(Test, "Capturing path:", (*entry)->path, "reason:", (*entry)->reason, "skipped:", (*entry)->skipped,
                 "token:", walker.token());
         }
 
         walker.seekFirst();
 
         count = 0;
-        for (size_t index = 0; index < recheckEntries.size();
-             ++index, ++count) {
+        for (size_t index = 0; index < recheckEntries.size(); ++index, ++count) {
             auto entry = walker.next();
             REQUIRE(entry);
             REQUIRE(*entry);
 
             REQUIRE(recheckEntries[index] == (*entry)->path);
-            LOG(Test, "Verifying path:", (*entry)->path,
-                "reason:", (*entry)->reason, "skipped:", (*entry)->skipped,
+            LOG(Test, "Verifying path:", (*entry)->path, "reason:", (*entry)->reason, "skipped:", (*entry)->skipped,
                 "token:", walker.token());
         }
 
@@ -170,8 +161,7 @@ TEST_CASE("usn::UsnWalker", "[.]") {
         using namespace rocketride::file;
 
         if (!app::elevated()) {
-            LOG(Test,
-                "Skipping USN tests (requires administrative privileges)");
+            LOG(Test, "Skipping USN tests (requires administrative privileges)");
             return;
         }
 
@@ -228,29 +218,22 @@ TEST_CASE("usn::UsnWalker", "[.]") {
                 REQUIRE(entry);
                 if (!(*entry)) break;
 
-                LOG(Test, "Found new path:", (*entry)->path,
-                    "reason:", (*entry)->reason, "skipped:", (*entry)->skipped,
-                    "token:", walker.token(),
-                    "file id:", crypto::hexEncode(entry->fileDescriptorId()));
+                LOG(Test, "Found new path:", (*entry)->path, "reason:", (*entry)->reason, "skipped:", (*entry)->skipped,
+                    "token:", walker.token(), "file id:", crypto::hexEncode(entry->fileDescriptorId()));
 
                 auto foundName = (*entry)->path.fileName(true);
 
                 auto found = std::find_if(
                     begin(uniqueFiles), end(uniqueFiles),
-                    [&foundName](const UniqueRecord &comp) noexcept -> bool {
-                        return foundName == comp.fileId;
-                    });
+                    [&foundName](const UniqueRecord &comp) noexcept -> bool { return foundName == comp.fileId; });
 
                 if (found != end(uniqueFiles)) {
                     auto &record = *found;
                     if (!record.foundNewFile) {
-                        REQUIRE((*entry)->reason ==
-                                UsnWalker::Reason::ContentsAdded);
+                        REQUIRE((*entry)->reason == UsnWalker::Reason::ContentsAdded);
                         record.foundNewFile = true;
 
-                        fileIdToUniqueFiles.insert_or_assign(
-                            crypto::hexEncode(entry->fileDescriptorId()),
-                            record);
+                        fileIdToUniqueFiles.insert_or_assign(crypto::hexEncode(entry->fileDescriptorId()), record);
                         ++totalFound;
                     }
                 }
@@ -274,21 +257,16 @@ TEST_CASE("usn::UsnWalker", "[.]") {
                 if (!(*entry)) break;
 
                 Text key;
-                if ((*entry)->path.empty())
-                    key = crypto::hexEncode(entry->fileDescriptorId());
+                if ((*entry)->path.empty()) key = crypto::hexEncode(entry->fileDescriptorId());
 
-                LOG(Test, "Found entry:",
-                    (*entry)->path.empty() ? key : Text{(*entry)->path},
-                    "reason:", (*entry)->reason, "skipped:", (*entry)->skipped,
-                    "token:", walker.token());
+                LOG(Test, "Found entry:", (*entry)->path.empty() ? key : Text{(*entry)->path},
+                    "reason:", (*entry)->reason, "skipped:", (*entry)->skipped, "token:", walker.token());
                 if ((*entry)->reason == UsnWalker::Reason::ContentsRemoved) {
                     auto found = fileIdToUniqueFiles.find(key);
                     if (found != end(fileIdToUniqueFiles)) {
                         auto &record = (*found).second;
-                        LOG(Test, "Found removed path:", record.path,
-                            "reason:", (*entry)->reason,
-                            "skipped:", (*entry)->skipped,
-                            "token:", walker.token());
+                        LOG(Test, "Found removed path:", record.path, "reason:", (*entry)->reason,
+                            "skipped:", (*entry)->skipped, "token:", walker.token());
                         if (!record.foundDeletedFile) {
                             record.foundDeletedFile = true;
                             ++totalFound;

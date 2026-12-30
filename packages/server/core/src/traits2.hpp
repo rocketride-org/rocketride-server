@@ -31,17 +31,15 @@ APTRAIT_DEF(Data, memory::Data);
 // IsContiguousContainer
 template <typename T>
 struct IsContiguousContainer {
-    static constexpr bool value =
-        IsVectorV<T> || IsArrayV<T> || IsStrV<T> || IsStrViewV<T> ||
-        IsStdStringV<T> || IsStdStringViewV<T> || IsDataViewV<T> || IsDataV<T>;
+    static constexpr bool value = IsVectorV<T> || IsArrayV<T> || IsStrV<T> || IsStrViewV<T> || IsStdStringV<T> ||
+                                  IsStdStringViewV<T> || IsDataViewV<T> || IsDataV<T>;
 };
 
 template <typename T>
 constexpr bool IsContiguousContainerV = IsContiguousContainer<T>::value;
 
 template <typename T>
-using IfContiguousContainer =
-    std::enable_if_t<traits::IsContiguousContainerV<T>>;
+using IfContiguousContainer = std::enable_if_t<traits::IsContiguousContainerV<T>>;
 
 // IsContiguousPodContainer
 template <typename T>
@@ -61,8 +59,7 @@ constexpr bool IsContiguousPodContainer() {
 }
 
 template <typename T>
-using IfContiguousPodContainer =
-    std::enable_if_t<IsContiguousPodContainer<T>()>;
+using IfContiguousPodContainer = std::enable_if_t<IsContiguousPodContainer<T>()>;
 
 template <typename T, typename Y>
 using IfSameType = std::enable_if_t<IsSameTypeV<T, Y>>;

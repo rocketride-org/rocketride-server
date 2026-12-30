@@ -26,11 +26,8 @@
 namespace rocketride::string::detail {
 
 template <typename T, typename B>
-inline Error unpack(T &arg, const FormatOptions &opts, const B &buff,
-                    PackTag::String) noexcept {
-    static_assert(
-        std::is_assignable_v<T, Utf8> || std::is_assignable_v<T, Utf16>,
-        "Invalid argument for unpack");
+inline Error unpack(T &arg, const FormatOptions &opts, const B &buff, PackTag::String) noexcept {
+    static_assert(std::is_assignable_v<T, Utf8> || std::is_assignable_v<T, Utf16>, "Invalid argument for unpack");
 
     if constexpr (traits::IsSameTypeV<typename B::ElemType, Utf16Chr>) {
         if constexpr (std::is_assignable_v<T, Utf16>) {

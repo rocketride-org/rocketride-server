@@ -37,9 +37,7 @@ namespace rocketride::store::filter::filesys::base {
 ///		Error
 //-------------------------------------------------------------------------
 template <log::Lvl LvlT>
-Error IBaseSysInstance<LvlT>::sendTagMetadata(ServicePipe &target,
-                                              const Text &osPath,
-                                              const file::StatInfo &stat,
+Error IBaseSysInstance<LvlT>::sendTagMetadata(ServicePipe &target, const Text &osPath, const file::StatInfo &stat,
                                               Entry &object) noexcept {
     Error ccode;
 
@@ -57,11 +55,9 @@ Error IBaseSysInstance<LvlT>::sendTagMetadata(ServicePipe &target,
     }
 
 #ifdef ROCKETRIDE_PLAT_MAC
-    linuxData["changeTime"] = static_cast<unsigned long>(
-        time::toTimeT(_tr<time::SystemStamp>(*stat.changeTime)));
+    linuxData["changeTime"] = static_cast<unsigned long>(time::toTimeT(_tr<time::SystemStamp>(*stat.changeTime)));
 #else
-    linuxData["changeTime"] =
-        time::toTimeT(_tr<time::SystemStamp>(*stat.changeTime));
+    linuxData["changeTime"] = time::toTimeT(_tr<time::SystemStamp>(*stat.changeTime));
 #endif
     linuxData["ownerId"] = (Dword)(stat.plat.st_uid);
     linuxData["groupId"] = (Dword)(stat.plat.st_gid);
@@ -87,10 +83,8 @@ Error IBaseSysInstance<LvlT>::sendTagMetadata(ServicePipe &target,
     data["isLink"] = stat.isLink;
     data["size"] = stat.size;
 #ifdef ROCKETRIDE_PLAT_MAC
-    data["accessTime"] = static_cast<unsigned long>(
-        time::toTimeT(_tr<time::SystemStamp>(stat.accessTime)));
-    data["modifyTime"] = static_cast<unsigned long>(
-        time::toTimeT(_tr<time::SystemStamp>(stat.modifyTime)));
+    data["accessTime"] = static_cast<unsigned long>(time::toTimeT(_tr<time::SystemStamp>(stat.accessTime)));
+    data["modifyTime"] = static_cast<unsigned long>(time::toTimeT(_tr<time::SystemStamp>(stat.modifyTime)));
 #else
     data["accessTime"] = time::toTimeT(_tr<time::SystemStamp>(stat.accessTime));
     data["modifyTime"] = time::toTimeT(_tr<time::SystemStamp>(stat.modifyTime));
@@ -103,8 +97,7 @@ Error IBaseSysInstance<LvlT>::sendTagMetadata(ServicePipe &target,
 
     // Build the tag
     const auto pMetadata =
-        TAG_OBJECT_METADATA::build(pTagBuffer, &metadataString)
-            ->setAttributes(TAG_ATTRIBUTES::INSTANCE_DATA);
+        TAG_OBJECT_METADATA::build(pTagBuffer, &metadataString)->setAttributes(TAG_ATTRIBUTES::INSTANCE_DATA);
 
     // Write it out
     return pDown->sendTag(target, pMetadata);
@@ -125,9 +118,7 @@ Error IBaseSysInstance<LvlT>::sendTagMetadata(ServicePipe &target,
 ///		Error
 //-------------------------------------------------------------------------
 template <log::Lvl LvlT>
-Error IBaseSysInstance<LvlT>::sendTagBeginStream(FileStream &fileStream,
-                                                 ServicePipe &target,
-                                                 TAG *pTagBuffer,
+Error IBaseSysInstance<LvlT>::sendTagBeginStream(FileStream &fileStream, ServicePipe &target, TAG *pTagBuffer,
                                                  Entry &object) noexcept {
     // Setup
     auto type = TAG_OBJECT_STREAM_BEGIN::STREAM_TYPE::STREAM_DATA;
@@ -204,9 +195,7 @@ Error IBaseSysInstance<LvlT>::sendTagEndStream(ServicePipe &target) noexcept {
 ///		Error
 //-------------------------------------------------------------------------
 template <log::Lvl LvlT>
-Error IBaseSysInstance<LvlT>::renderStandardFile(ServicePipe &target,
-                                                 const Text &osPath,
-                                                 Entry &object) noexcept {
+Error IBaseSysInstance<LvlT>::renderStandardFile(ServicePipe &target, const Text &osPath, Entry &object) noexcept {
     Error ccode;
 
     // Get the internal tag buffer
@@ -239,9 +228,7 @@ Error IBaseSysInstance<LvlT>::renderStandardFile(ServicePipe &target,
     FileStream fileStream;
 
     // Store file metadata
-    if ((ccode = sendTagMetadata(target, osPath, stat, object)) ||
-        object.objectFailed())
-        goto done;
+    if ((ccode = sendTagMetadata(target, osPath, stat, object)) || object.objectFailed()) goto done;
 
     // Dealing with links if fully about passing the metadata
     // and it is all done in sendTagMetadata() few lines higher
@@ -249,12 +236,9 @@ Error IBaseSysInstance<LvlT>::renderStandardFile(ServicePipe &target,
         return {};
     }
 
-    if (ccode = fileStream.open(Path(osPath), file::Mode::READ))
-        return object.completionCode(ccode);
+    if (ccode = fileStream.open(Path(osPath), file::Mode::READ)) return object.completionCode(ccode);
 
-    if ((ccode = sendTagBeginStream(fileStream, target, pTagBuffer, object)) ||
-        object.objectFailed())
-        goto done;
+    if ((ccode = sendTagBeginStream(fileStream, target, pTagBuffer, object)) || object.objectFailed()) goto done;
 
     // While we have bytes to retrieve
     while (size > 0) {
@@ -278,8 +262,7 @@ Error IBaseSysInstance<LvlT>::renderStandardFile(ServicePipe &target,
         pDataTag->setDataSize(sizeRead);
 
         // Write the data stream
-        if ((ccode = pDown->sendTag(target, pDataTag)) || object.objectFailed())
-            break;
+        if ((ccode = pDown->sendTag(target, pDataTag)) || object.objectFailed()) break;
 
         // Move on
         size -= sizeRead;
@@ -308,8 +291,7 @@ done:
 ///		Error
 //-------------------------------------------------------------------------
 template <log::Lvl LvlT>
-Error IBaseSysInstance<LvlT>::renderObject(ServicePipe &target,
-                                           Entry &object) noexcept {
+Error IBaseSysInstance<LvlT>::renderObject(ServicePipe &target, Entry &object) noexcept {
     Error ccode;
 
     // Get the os path
@@ -317,12 +299,9 @@ Error IBaseSysInstance<LvlT>::renderObject(ServicePipe &target,
     if (ccode = Url::osPath(object.url(), osPath)) return ccode;
 
     // Output the begin tag
-    if ((ccode = sendTagBeginObject(target)) || object.objectFailed())
-        goto done;
+    if ((ccode = sendTagBeginObject(target)) || object.objectFailed()) goto done;
 
-    if ((ccode = renderStandardFile(target, osPath, object)) ||
-        object.objectFailed())
-        goto done;
+    if ((ccode = renderStandardFile(target, osPath, object)) || object.objectFailed()) goto done;
 
     // Output the end tag
     ccode = sendTagEndObject(target, ccode);

@@ -28,9 +28,7 @@ namespace rocketride::store {
 /**
  * @brief Returns true if we are running a pipeline task
  */
-bool Binder::isPipeline() noexcept {
-    return m_pInstance->endpoint->isPipeline();
-}
+bool Binder::isPipeline() noexcept { return m_pInstance->endpoint->isPipeline(); }
 
 /**
  * @brief Binder constructor that initializes the method map with valid method
@@ -58,8 +56,7 @@ Binder::Binder(IServiceFilterInstance *pThis) {
  * @param methodName The name of the method to bind.
  * @param pInstance A pointer to the IServiceFilterInstance to bind.
  */
-Error Binder::bind(const std::string &methodName,
-                   IServiceFilterInstance *pInstance) noexcept {
+Error Binder::bind(const std::string &methodName, IServiceFilterInstance *pInstance) noexcept {
     auto it = methodMap.find(methodName);
     if (it == methodMap.end()) {
         return APERR(Ec::InvalidParam, "Invalid method name", methodName);
@@ -85,16 +82,13 @@ Error Binder::bind(const std::string &methodName,
  */
 class BindDepthGuard {
 public:
-    explicit BindDepthGuard(std::atomic<int> &depth) noexcept
-        : m_depth(depth), m_level(++depth) {}
+    explicit BindDepthGuard(std::atomic<int> &depth) noexcept : m_depth(depth), m_level(++depth) {}
     ~BindDepthGuard() noexcept { --m_depth; }
 
     BindDepthGuard(const BindDepthGuard &) = delete;
     BindDepthGuard &operator=(const BindDepthGuard &) = delete;
 
-    bool exceeded() const noexcept {
-        return m_level > filter::pipe::CONST_MAX_BIND_DEPTH;
-    }
+    bool exceeded() const noexcept { return m_level > filter::pipe::CONST_MAX_BIND_DEPTH; }
 
 private:
     std::atomic<int> &m_depth;
@@ -111,9 +105,7 @@ static thread_local InChain *t_innermostChain = nullptr;
 static thread_local uint64_t t_pipeScopeSeq = 0;
 
 InChain::InChain(const ServicePipe &pipe, Kind kind) noexcept
-    : m_pipe(pipe.get()),
-      m_outer(t_innermostChain),
-      m_seq(++t_pipeScopeSeq) {
+    : m_pipe(pipe.get()), m_outer(t_innermostChain), m_seq(++t_pipeScopeSeq) {
     // A driver counts the thread in on the pipe only as its outermost mark
     // of it: nested in a call through a handle, the call is counted
     // in flight already; nested in another driver's mark, the thread is in
@@ -179,19 +171,14 @@ Error InChain::refused() const noexcept {
 //-------------------------------------------------------------------------
 static thread_local EndingScope *t_innermostEnding = nullptr;
 
-EndingScope::EndingScope(const IServiceFilterInstancePipe *pipe,
-                         uint64_t generation) noexcept
-    : m_pipe(pipe),
-      m_generation(generation),
-      m_outer(t_innermostEnding),
-      m_seq(++t_pipeScopeSeq) {
+EndingScope::EndingScope(const IServiceFilterInstancePipe *pipe, uint64_t generation) noexcept
+    : m_pipe(pipe), m_generation(generation), m_outer(t_innermostEnding), m_seq(++t_pipeScopeSeq) {
     t_innermostEnding = this;
 }
 
 EndingScope::~EndingScope() noexcept { t_innermostEnding = m_outer; }
 
-bool EndingScope::endingHere(const IServiceFilterInstancePipe *pipe,
-                             uint64_t generation) noexcept {
+bool EndingScope::endingHere(const IServiceFilterInstancePipe *pipe, uint64_t generation) noexcept {
     if (!pipe || !generation) return false;
     // Only an end in progress on this thread: putPipe() and the endpoint's
     // teardown and a deferred end each hold a scope while they run. The
@@ -199,18 +186,14 @@ bool EndingScope::endingHere(const IServiceFilterInstancePipe *pipe,
     // them, until the slot's next get, so a handle used on this thread after
     // its put returned would pass
     for (auto *scope = t_innermostEnding; scope; scope = scope->m_outer)
-        if (scope->m_pipe == pipe && scope->m_generation == generation)
-            return true;
+        if (scope->m_pipe == pipe && scope->m_generation == generation) return true;
     return false;
 }
 
 const IServiceFilterInstancePipe *innermostPipeScope() noexcept {
-    if (!t_innermostChain)
-        return t_innermostEnding ? t_innermostEnding->m_pipe : nullptr;
+    if (!t_innermostChain) return t_innermostEnding ? t_innermostEnding->m_pipe : nullptr;
     if (!t_innermostEnding) return t_innermostChain->m_pipe;
-    return t_innermostEnding->m_seq > t_innermostChain->m_seq
-               ? t_innermostEnding->m_pipe
-               : t_innermostChain->m_pipe;
+    return t_innermostEnding->m_seq > t_innermostChain->m_seq ? t_innermostEnding->m_pipe : t_innermostChain->m_pipe;
 }
 
 /**
@@ -225,18 +208,14 @@ const IServiceFilterInstancePipe *innermostPipeScope() noexcept {
  * @param callback A function to execute for each bound IServiceFilterInstance.
  * @return Error Returns an error code if any instance fails, otherwise success.
  */
-Error Binder::callMethods(
-    Binder *pThis, const std::string &methodName,
-    std::function<Error(IServiceFilterInstance *)> callback,
-    std::function<void(PIPELINE_TRACE_LEVEL, json::Value &)>
-        serializeTrace) noexcept {
+Error Binder::callMethods(Binder *pThis, const std::string &methodName,
+                          std::function<Error(IServiceFilterInstance *)> callback,
+                          std::function<void(PIPELINE_TRACE_LEVEL, json::Value &)> serializeTrace) noexcept {
     Error ccode;
 
     // Ensure the instance is operating in target mode
-    if (pThis->m_pInstance->endpoint->config.endpointMode !=
-        ENDPOINT_MODE::TARGET)
-        return APERR(Ec::InvalidParam,
-                     "This function may only be called when in target mode");
+    if (pThis->m_pInstance->endpoint->config.endpointMode != ENDPOINT_MODE::TARGET)
+        return APERR(Ec::InvalidParam, "This function may only be called when in target mode");
 
     // The pipe this call runs on - carries the binding's identity and trace
     // level
@@ -264,10 +243,8 @@ Error Binder::callMethods(
     if (auto rc = inChain.refused()) return rc;
 
     if (depth.exceeded()) {
-        ccode = APERR(Ec::Recursion, "Pipeline binding depth exceeded",
-                      filter::pipe::CONST_MAX_BIND_DEPTH, methodName);
-        if (pThis->m_pInstance->currentEntry
-            && !pThis->m_pInstance->currentEntry->objectFailed())
+        ccode = APERR(Ec::Recursion, "Pipeline binding depth exceeded", filter::pipe::CONST_MAX_BIND_DEPTH, methodName);
+        if (pThis->m_pInstance->currentEntry && !pThis->m_pInstance->currentEntry->objectFailed())
             pThis->m_pInstance->currentEntry->completionCode(ccode);
         return ccode;
     }
@@ -282,10 +259,8 @@ Error Binder::callMethods(
     // cancel can land without node support
     const bool releasing = methodName == "close";
     auto cancelledError = [&]() -> Error {
-        auto ccode =
-            APERR(Ec::Cancelled, "Pipeline request cancelled", methodName);
-        if (pThis->m_pInstance->currentEntry
-            && !pThis->m_pInstance->currentEntry->objectFailed())
+        auto ccode = APERR(Ec::Cancelled, "Pipeline request cancelled", methodName);
+        if (pThis->m_pInstance->currentEntry && !pThis->m_pInstance->currentEntry->objectFailed())
             pThis->m_pInstance->currentEntry->completionCode(ccode);
         return ccode;
     };
@@ -300,8 +275,7 @@ Error Binder::callMethods(
 
     // Locate the method in the method map
     auto it = pThis->methodMap.find(methodName);
-    if (it == pThis->methodMap.end() || !it->second)
-        return {};  // No bound instances, return success
+    if (it == pThis->methodMap.end() || !it->second) return {};  // No bound instances, return success
 
     // Get the trace level of this binding
     auto traceLevel = pipe->traceLevel;
@@ -312,9 +286,7 @@ Error Binder::callMethods(
     // over a skip (PreventDefault) that came before it
     Error firstError;
     auto keepFirst = [&firstError](const Error &code) {
-        if (!firstError
-            || (firstError.code() == Ec::PreventDefault
-                && code.code() != Ec::PreventDefault))
+        if (!firstError || (firstError.code() == Ec::PreventDefault && code.code() != Ec::PreventDefault))
             firstError = code;
     };
 
@@ -329,8 +301,7 @@ Error Binder::callMethods(
         // its per-binding state (plan 4.1 rule 2). A failure is a node
         // error on the entry, exactly like a failing callback below
         if (ccode = pInstance->bindToGeneration()) {
-            if (pInstance->currentEntry
-                && !pInstance->currentEntry->objectFailed())
+            if (pInstance->currentEntry && !pInstance->currentEntry->objectFailed())
                 pInstance->currentEntry->completionCode(ccode);
             if (!releasing) return ccode;
             // The close lane goes on to the next node
@@ -355,9 +326,8 @@ Error Binder::callMethods(
             // Skip PreventDefault — that's a "skip" signal, not an error.
             // Only set if not already failed — preserves the first (root)
             // error when cascading failures occur.
-            if (ccode.code() != Ec::PreventDefault
-                && pInstance->currentEntry
-                && !pInstance->currentEntry->objectFailed())
+            if (ccode.code() != Ec::PreventDefault && pInstance->currentEntry &&
+                !pInstance->currentEntry->objectFailed())
                 pInstance->currentEntry->completionCode(ccode);
 
             // Build leave trace with error/skip result
@@ -455,9 +425,7 @@ bool Binder::hasListener(const std::string &methodName) noexcept {
  * @return Error Returns an error code if any instance fails, otherwise success.
  */
 Error Binder::open(Entry &entry) noexcept {
-    auto call = localfcn(auto pInstance)->Error {
-        return pInstance->open(entry);
-    };
+    auto call = localfcn(auto pInstance)->Error { return pInstance->open(entry); };
 
     auto serializeTrace = [](PIPELINE_TRACE_LEVEL, json::Value &) {};
 
@@ -471,9 +439,7 @@ Error Binder::open(Entry &entry) noexcept {
  * @return Error Returns an error code if any instance fails, otherwise success.
  */
 Error Binder::writeTag(const TAG *pTag) noexcept {
-    auto call = localfcn(auto pInstance)->Error {
-        return pInstance->writeTag(pTag);
-    };
+    auto call = localfcn(auto pInstance)->Error { return pInstance->writeTag(pTag); };
 
     auto serializeTrace = [](PIPELINE_TRACE_LEVEL, json::Value &) {};
 
@@ -487,15 +453,11 @@ Error Binder::writeTag(const TAG *pTag) noexcept {
  * @return Error Returns an error code if any instance fails, otherwise success.
  */
 Error Binder::writeText(const Utf16View &text) noexcept {
-    auto call = localfcn(auto pInstance)->Error {
-        return pInstance->writeText(text);
-    };
+    auto call = localfcn(auto pInstance)->Error { return pInstance->writeText(text); };
 
     auto serializeTrace = [&](PIPELINE_TRACE_LEVEL level, json::Value &out) {
-        if (level >= PIPELINE_TRACE_LEVEL::METADATA)
-            out["length"] = (int)text.length();
-        if (level >= PIPELINE_TRACE_LEVEL::FULL)
-            out["text"] = _tr<Text>(text).substr(0, 2000);
+        if (level >= PIPELINE_TRACE_LEVEL::METADATA) out["length"] = (int)text.length();
+        if (level >= PIPELINE_TRACE_LEVEL::FULL) out["text"] = _tr<Text>(text).substr(0, 2000);
     };
 
     return callMethods(this, "text", call, serializeTrace);
@@ -508,15 +470,11 @@ Error Binder::writeText(const Utf16View &text) noexcept {
  * @return Error Returns an error code if any instance fails, otherwise success.
  */
 Error Binder::writeTable(const Utf16View &text) noexcept {
-    auto call = localfcn(auto pInstance)->Error {
-        return pInstance->writeTable(text);
-    };
+    auto call = localfcn(auto pInstance)->Error { return pInstance->writeTable(text); };
 
     auto serializeTrace = [&](PIPELINE_TRACE_LEVEL level, json::Value &out) {
-        if (level >= PIPELINE_TRACE_LEVEL::METADATA)
-            out["length"] = (int)text.length();
-        if (level >= PIPELINE_TRACE_LEVEL::FULL)
-            out["table"] = _tr<Text>(text).substr(0, 2000);
+        if (level >= PIPELINE_TRACE_LEVEL::METADATA) out["length"] = (int)text.length();
+        if (level >= PIPELINE_TRACE_LEVEL::FULL) out["table"] = _tr<Text>(text).substr(0, 2000);
     };
 
     return callMethods(this, "table", call, serializeTrace);
@@ -529,9 +487,7 @@ Error Binder::writeTable(const Utf16View &text) noexcept {
  * @return Error Returns an error code if any instance fails, otherwise success.
  */
 Error Binder::writeWords(const WordVector &textWords) noexcept {
-    auto call = localfcn(auto pInstance)->Error {
-        return pInstance->writeWords(textWords);
-    };
+    auto call = localfcn(auto pInstance)->Error { return pInstance->writeWords(textWords); };
 
     auto serializeTrace = [](PIPELINE_TRACE_LEVEL, json::Value &) {};
 
@@ -545,15 +501,11 @@ Error Binder::writeWords(const WordVector &textWords) noexcept {
  * @return Error Returns an error code if any instance fails, otherwise success.
  */
 Error Binder::writeJson(const json::Value &jsonData) noexcept {
-    auto call = localfcn(auto pInstance)->Error {
-        return pInstance->writeJson(jsonData);
-    };
+    auto call = localfcn(auto pInstance)->Error { return pInstance->writeJson(jsonData); };
 
     auto serializeTrace = [&](PIPELINE_TRACE_LEVEL level, json::Value &out) {
-        if (level >= PIPELINE_TRACE_LEVEL::SUMMARY)
-            out["size"] = (int)jsonData.size();
-        if (level >= PIPELINE_TRACE_LEVEL::FULL)
-            out["json"] = jsonData;
+        if (level >= PIPELINE_TRACE_LEVEL::SUMMARY) out["size"] = (int)jsonData.size();
+        if (level >= PIPELINE_TRACE_LEVEL::FULL) out["json"] = jsonData;
     };
 
     return callMethods(this, "json", call, serializeTrace);
@@ -567,8 +519,7 @@ Error Binder::writeJson(const json::Value &jsonData) noexcept {
  * @param streamData The audio stream data.
  * @return Error Returns an error code if any instance fails, otherwise success.
  */
-Error Binder::writeAudio(const AVI_ACTION action, Text &mimeType,
-                         const pybind11::bytes &streamData) noexcept {
+Error Binder::writeAudio(const AVI_ACTION action, Text &mimeType, const pybind11::bytes &streamData) noexcept {
     // Forward streamData untouched, BEGIN included. The producer describes its own
     // stream there - ai.common.avi.descriptor for a Python node, the parse node's
     // Java extractor for embedded media - and the engine is the pipe that carries it.
@@ -579,9 +530,7 @@ Error Binder::writeAudio(const AVI_ACTION action, Text &mimeType,
     // object, and the number is the producer's to give, so none of it is the engine's
     // to say. Nothing here holds the GIL any more: there is no py::bytes of ours to
     // build on BEGIN and none to free before returning.
-    auto call = localfcn(auto pInstance)->Error {
-        return pInstance->writeAudio(action, mimeType, streamData);
-    };
+    auto call = localfcn(auto pInstance)->Error { return pInstance->writeAudio(action, mimeType, streamData); };
 
     auto serializeTrace = [&](PIPELINE_TRACE_LEVEL level, json::Value &out) {
         if (level >= PIPELINE_TRACE_LEVEL::METADATA) {
@@ -606,8 +555,7 @@ Error Binder::writeAudio(const AVI_ACTION action, Text &mimeType,
  * @param streamData The video stream data.
  * @return Error Returns an error code if any instance fails, otherwise success.
  */
-Error Binder::writeVideo(const AVI_ACTION action, Text &mimeType,
-                         const pybind11::bytes &streamData) noexcept {
+Error Binder::writeVideo(const AVI_ACTION action, Text &mimeType, const pybind11::bytes &streamData) noexcept {
     // Forward streamData untouched, BEGIN included. The producer describes its own
     // stream there - ai.common.avi.descriptor for a Python node, the parse node's
     // Java extractor for embedded media - and the engine is the pipe that carries it.
@@ -618,9 +566,7 @@ Error Binder::writeVideo(const AVI_ACTION action, Text &mimeType,
     // object, and the number is the producer's to give, so none of it is the engine's
     // to say. Nothing here holds the GIL any more: there is no py::bytes of ours to
     // build on BEGIN and none to free before returning.
-    auto call = localfcn(auto pInstance)->Error {
-        return pInstance->writeVideo(action, mimeType, streamData);
-    };
+    auto call = localfcn(auto pInstance)->Error { return pInstance->writeVideo(action, mimeType, streamData); };
 
     auto serializeTrace = [&](PIPELINE_TRACE_LEVEL level, json::Value &out) {
         if (level >= PIPELINE_TRACE_LEVEL::METADATA) {
@@ -645,8 +591,7 @@ Error Binder::writeVideo(const AVI_ACTION action, Text &mimeType,
  * @param streamData The image stream data.
  * @return Error Returns an error code if any instance fails, otherwise success.
  */
-Error Binder::writeImage(const AVI_ACTION action, Text &mimeType,
-                         const pybind11::bytes &streamData) noexcept {
+Error Binder::writeImage(const AVI_ACTION action, Text &mimeType, const pybind11::bytes &streamData) noexcept {
     // Forward streamData untouched, BEGIN included. The producer describes its own
     // stream there - ai.common.avi.descriptor for a Python node, the parse node's
     // Java extractor for embedded media - and the engine is the pipe that carries it.
@@ -657,9 +602,7 @@ Error Binder::writeImage(const AVI_ACTION action, Text &mimeType,
     // object, and the number is the producer's to give, so none of it is the engine's
     // to say. Nothing here holds the GIL any more: there is no py::bytes of ours to
     // build on BEGIN and none to free before returning.
-    auto call = localfcn(auto pInstance)->Error {
-        return pInstance->writeImage(action, mimeType, streamData);
-    };
+    auto call = localfcn(auto pInstance)->Error { return pInstance->writeImage(action, mimeType, streamData); };
 
     auto serializeTrace = [&](PIPELINE_TRACE_LEVEL level, json::Value &out) {
         if (level >= PIPELINE_TRACE_LEVEL::METADATA) {
@@ -683,9 +626,7 @@ Error Binder::writeImage(const AVI_ACTION action, Text &mimeType,
  * @return Error Returns an error code if any instance fails, otherwise success.
  */
 Error Binder::writeQuestions(const pybind11::object &question) noexcept {
-    auto call = localfcn(auto pInstance)->Error {
-        return pInstance->writeQuestions(question);
-    };
+    auto call = localfcn(auto pInstance)->Error { return pInstance->writeQuestions(question); };
 
     // callMethods is noexcept: a question the trace cannot serialize (such
     // as an integer outside the IEEE-754 double range) leaves an error in the
@@ -694,8 +635,7 @@ Error Binder::writeQuestions(const pybind11::object &question) noexcept {
         if (level >= PIPELINE_TRACE_LEVEL::FULL) {
             try {
                 rocketride::python::LockPython lock;
-                out["questions"] = rocketride::python::pyjson::dictToJson(
-                    question.attr("model_dump")());
+                out["questions"] = rocketride::python::pyjson::dictToJson(question.attr("model_dump")());
             } catch (...) {
                 out["error"] = "The questions could not be serialized";
             }
@@ -712,17 +652,14 @@ Error Binder::writeQuestions(const pybind11::object &question) noexcept {
  * @return Error Returns an error code if any instance fails, otherwise success.
  */
 Error Binder::writeAnswers(const pybind11::object &answers) noexcept {
-    auto call = localfcn(auto pInstance)->Error {
-        return pInstance->writeAnswers(answers);
-    };
+    auto call = localfcn(auto pInstance)->Error { return pInstance->writeAnswers(answers); };
 
     // As in writeQuestions: an error in the trace, never the engine's end
     auto serializeTrace = [&](PIPELINE_TRACE_LEVEL level, json::Value &out) {
         if (level >= PIPELINE_TRACE_LEVEL::FULL) {
             try {
                 rocketride::python::LockPython lock;
-                out["answers"] = rocketride::python::pyjson::dictToJson(
-                    answers.attr("model_dump")());
+                out["answers"] = rocketride::python::pyjson::dictToJson(answers.attr("model_dump")());
             } catch (...) {
                 out["error"] = "The answers could not be serialized";
             }
@@ -738,17 +675,14 @@ Error Binder::writeAnswers(const pybind11::object &answers) noexcept {
  * @param classifications A JSON value containing the classifications.
  * @return Error Returns an error code if any instance fails, otherwise success.
  */
-Error Binder::writeClassifications(
-    const json::Value &classifications, const json::Value &classificationPolicy,
-    const json::Value &classificationRules) noexcept {
+Error Binder::writeClassifications(const json::Value &classifications, const json::Value &classificationPolicy,
+                                   const json::Value &classificationRules) noexcept {
     auto call = localfcn(auto pInstance)->Error {
-        return pInstance->writeClassifications(
-            classifications, classificationPolicy, classificationRules);
+        return pInstance->writeClassifications(classifications, classificationPolicy, classificationRules);
     };
 
     auto serializeTrace = [&](PIPELINE_TRACE_LEVEL level, json::Value &out) {
-        if (level >= PIPELINE_TRACE_LEVEL::SUMMARY)
-            out["count"] = (int)classifications.size();
+        if (level >= PIPELINE_TRACE_LEVEL::SUMMARY) out["count"] = (int)classifications.size();
     };
 
     return callMethods(this, "classifications", call, serializeTrace);
@@ -760,15 +694,11 @@ Error Binder::writeClassifications(
  * @param classifications A JSON value containing the classification context.
  * @return Error Returns an error code if any instance fails, otherwise success.
  */
-Error Binder::writeClassificationContext(
-    const json::Value &classifications) noexcept {
-    auto call = localfcn(auto pInstance)->Error {
-        return pInstance->writeClassificationContext(classifications);
-    };
+Error Binder::writeClassificationContext(const json::Value &classifications) noexcept {
+    auto call = localfcn(auto pInstance)->Error { return pInstance->writeClassificationContext(classifications); };
 
     auto serializeTrace = [&](PIPELINE_TRACE_LEVEL level, json::Value &out) {
-        if (level >= PIPELINE_TRACE_LEVEL::SUMMARY)
-            out["count"] = (int)classifications.size();
+        if (level >= PIPELINE_TRACE_LEVEL::SUMMARY) out["count"] = (int)classifications.size();
     };
 
     return callMethods(this, "classificationContext", call, serializeTrace);
@@ -781,9 +711,7 @@ Error Binder::writeClassificationContext(
  * @return Error Returns an error code if any instance fails, otherwise success.
  */
 Error Binder::writeDocuments(const pybind11::object &documents) noexcept {
-    auto call = localfcn(auto pInstance)->Error {
-        return pInstance->writeDocuments(documents);
-    };
+    auto call = localfcn(auto pInstance)->Error { return pInstance->writeDocuments(documents); };
 
     auto serializeTrace = [&](PIPELINE_TRACE_LEVEL level, json::Value &out) {
         if (level >= PIPELINE_TRACE_LEVEL::METADATA) {
@@ -792,10 +720,8 @@ Error Binder::writeDocuments(const pybind11::object &documents) noexcept {
                 out["count"] = (int)py::len(documents);
                 if (level >= PIPELINE_TRACE_LEVEL::FULL) {
                     py::list docDicts;
-                    for (auto doc : documents)
-                        docDicts.append(doc.attr("toDict")());
-                    out["documents"] =
-                        python::pyjson::dictToJson(docDicts);
+                    for (auto doc : documents) docDicts.append(doc.attr("toDict")());
+                    out["documents"] = python::pyjson::dictToJson(docDicts);
                 }
             } catch (...) {
             }
@@ -814,9 +740,7 @@ Error Binder::writeDocuments(const pybind11::object &documents) noexcept {
  * @return Error Returns an error code if any instance fails, otherwise success.
  */
 Error Binder::closing() noexcept {
-    auto call = localfcn(auto pInstance)->Error {
-        return pInstance->closing();
-    };
+    auto call = localfcn(auto pInstance)->Error { return pInstance->closing(); };
 
     auto serializeTrace = [](PIPELINE_TRACE_LEVEL, json::Value &) {};
 
@@ -829,9 +753,7 @@ Error Binder::closing() noexcept {
  * @return Error Returns an error code if any instance fails, otherwise success.
  */
 Error Binder::close() noexcept {
-    auto call = localfcn(auto pInstance)->Error {
-        return pInstance->close();
-    };
+    auto call = localfcn(auto pInstance)->Error { return pInstance->close(); };
 
     auto serializeTrace = [](PIPELINE_TRACE_LEVEL, json::Value &) {};
 

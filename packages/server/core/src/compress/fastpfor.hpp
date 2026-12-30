@@ -34,9 +34,8 @@ struct CompApi<Type::FASTPFOR> {
     static size_t deflateBound(size_t len) noexcept { return len + 1024; }
 
     template <typename Allocator = std::allocator<uint32_t>>
-    static ErrorOr<size_t> deflate(
-        memory::DataView<const uint32_t> in,
-        std::vector<uint32_t, Allocator> &out) noexcept {
+    static ErrorOr<size_t> deflate(memory::DataView<const uint32_t> in,
+                                   std::vector<uint32_t, Allocator> &out) noexcept {
         out.resize(deflateBound(in.size()));
 
         auto compressedSize = out.size();
@@ -47,9 +46,8 @@ struct CompApi<Type::FASTPFOR> {
     }
 
     template <typename Allocator = std::allocator<uint32_t>>
-    static ErrorOr<size_t> deflate(
-        memory::DataView<const uint32_t> in,
-        memory::Data<uint32_t, Allocator> &out) noexcept {
+    static ErrorOr<size_t> deflate(memory::DataView<const uint32_t> in,
+                                   memory::Data<uint32_t, Allocator> &out) noexcept {
         out.resize(deflateBound(in.size()));
 
         auto compressedSize = out.size();
@@ -59,12 +57,10 @@ struct CompApi<Type::FASTPFOR> {
         return in.size();
     }
 
-    static Error inflate(memory::DataView<const uint32_t> in,
-                         memory::DataView<uint32_t> out) noexcept {
+    static Error inflate(memory::DataView<const uint32_t> in, memory::DataView<uint32_t> out) noexcept {
         if (in.empty()) return {};
 
-        if (out.empty())
-            return APERRL(Compress, Ec::InvalidParam, "Output buffer is empty");
+        if (out.empty()) return APERRL(Compress, Ec::InvalidParam, "Output buffer is empty");
 
         auto recoveredSize = out.size();
         FastPFor::decode(in, in.size(), out, recoveredSize);

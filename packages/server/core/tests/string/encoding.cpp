@@ -80,22 +80,19 @@ TEST_CASE("string::encoding") {
         const char *const smile = reinterpret_cast<const char *>(smileBytes);
 
         const Utf16Chr lastIsLead[] = {0x0078, 0xD800, 0};
-        REQUIRE(_tr<Text, Utf16View>(Utf16View{lastIsLead, 2})
-                == _ts("x", fffd));
+        REQUIRE(_tr<Text, Utf16View>(Utf16View{lastIsLead, 2}) == _ts("x", fffd));
 
         // A lead whose neighbour is not a trail: the neighbour is left to be
         // read on its own, as the replacement rule says, rather than being
         // eaten to make a code point out of
         const Utf16Chr leadThenPlain[] = {0xD800, 0x0079, 0};
-        REQUIRE(_tr<Text, Utf16View>(Utf16View{leadThenPlain, 2})
-                == _ts(fffd, "y"));
+        REQUIRE(_tr<Text, Utf16View>(Utf16View{leadThenPlain, 2}) == _ts(fffd, "y"));
 
         // A trail with no lead ahead of it was encoded as though it were a
         // code point, which writes three bytes that are not valid UTF-8 at
         // all - a reader downstream would meet those instead of this unit
         const Utf16Chr trailAlone[] = {0xDC00, 0x007A, 0};
-        REQUIRE(_tr<Text, Utf16View>(Utf16View{trailAlone, 2})
-                == _ts(fffd, "z"));
+        REQUIRE(_tr<Text, Utf16View>(Utf16View{trailAlone, 2}) == _ts(fffd, "z"));
 
         // THE CONTROL: a real pair still converts, so the bound did not
         // cost the thing the surrogate mechanism is for (U+1F600)

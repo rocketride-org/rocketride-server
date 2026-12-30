@@ -48,17 +48,15 @@ TEST_CASE("net::Tls") {
             if (i) async::sleep(1s * (2 * i + 1));
 
             InternetConnection connection{type};
-            if (auto error = connection.connect(
-                    HOST_NAME, connection.isSecure() ? HOST_PORT_SECURE
-                                                     : HOST_PORT_INSECURE)) {
-                LOG(Test, "Connection failure... will retry connection max",
-                    i + 1, "of", maxAttempts, "times...", error);
+            if (auto error =
+                    connection.connect(HOST_NAME, connection.isSecure() ? HOST_PORT_SECURE : HOST_PORT_INSECURE)) {
+                LOG(Test, "Connection failure... will retry connection max", i + 1, "of", maxAttempts, "times...",
+                    error);
                 continue;
             }
 
-            static constexpr TextView rawData{"GET " HOST_RESOURCE
-                                    " HTTP/1.1\r\nHost: " HOST_NAME
-                                    "\r\nConnection: close\r\n\r\n"};
+            static constexpr TextView rawData{"GET " HOST_RESOURCE " HTTP/1.1\r\nHost: " HOST_NAME
+                                              "\r\nConnection: close\r\n\r\n"};
             *connection.write(memory::viewCast(rawData));
 
             Buffer recvData(256_kb);

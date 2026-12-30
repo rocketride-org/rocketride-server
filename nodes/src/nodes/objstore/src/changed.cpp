@@ -53,12 +53,10 @@ Error IBaseInstance::checkChanged(Entry &object) noexcept {
     if (ccode = Url::toPath(object.url(), path)) return ccode;
 
     Text bucket, key;
-    if (auto refused = endpoint.extractBucketAndKeyFromPath(path, bucket, key))
-        return refused;
+    if (auto refused = endpoint.extractBucketAndKeyFromPath(path, bucket, key)) return refused;
 
     // Define a request to read the object header metadata
-    const auto objectReq =
-        Aws::S3::Model::HeadObjectRequest().WithBucket(bucket).WithKey(key);
+    const auto objectReq = Aws::S3::Model::HeadObjectRequest().WithBucket(bucket).WithKey(key);
 
     // get the object header from the bucket, on a client made again if an
     // error dropped it. A failure is mapped as every other call's is: the
@@ -66,9 +64,7 @@ Error IBaseInstance::checkChanged(Entry &object) noexcept {
     // next call makes it again
     if (ccode = ensureClient()) return ccode;
     auto objectResp = m_streamClient->HeadObject(objectReq);
-    if (!objectResp.IsSuccess())
-        return errorFromS3Error(m_streamClient, _location,
-                                objectResp.GetError(), bucket);
+    if (!objectResp.IsSuccess()) return errorFromS3Error(m_streamClient, _location, objectResp.GetError(), bucket);
 
     // The result taken once: a second GetResultWithOwnership reads what the
     // first moved out
@@ -79,8 +75,7 @@ Error IBaseInstance::checkChanged(Entry &object) noexcept {
         object.size(size);
     }
 
-    auto modifyTime =
-        time::toTimeT(head.GetLastModified().UnderlyingTimestamp());
+    auto modifyTime = time::toTimeT(head.GetLastModified().UnderlyingTimestamp());
     if (object.modifyTime() != modifyTime) {
         object.markChanged(LogLevel, "Modification time is different");
         object.modifyTime(modifyTime);

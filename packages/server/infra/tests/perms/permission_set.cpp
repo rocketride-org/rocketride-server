@@ -56,9 +56,8 @@ TEST_CASE("perms::rights") {
 //-----------------------------------------------------------------------------
 TEST_CASE("perms::a stored rights value that cannot be read is an error") {
     const auto stored = [](TextView rights) {
-        return _ts(R"({"ownerId": "owner-1", "index": 0, "perms": [)",
-                   R"({"principalId": "u:1000", "rights": ")", rights,
-                   R"("}]})");
+        return _ts(R"({"ownerId": "owner-1", "index": 0, "perms": [)", R"({"principalId": "u:1000", "rights": ")",
+                   rights, R"("}]})");
     };
 
     SECTION("a rights value nobody defined") {
@@ -122,9 +121,7 @@ TEST_CASE("perms::permissionSet") {
 
     // Duplicate permissions
     _using(PermissionSetBuilder psb) {
-        psb.add("A", {{"A", _fs<Rights>("+rw")},
-                      {"A", _fs<Rights>("+rw")},
-                      {"A", _fs<Rights>("+rw")}});
+        psb.add("A", {{"A", _fs<Rights>("+rw")}, {"A", _fs<Rights>("+rw")}, {"A", _fs<Rights>("+rw")}});
         auto psl = psb.build();
         REQUIRE(psl.size() == 1);
         auto &ps = *psl.begin();

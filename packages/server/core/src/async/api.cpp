@@ -39,19 +39,15 @@ ThreadCtx *ThreadApi::thisCtx(TextView name, bool markReady) noexcept {
                    // No context was set by a spawning thread, implicitly
                    // instantiate one
                    // using the variant to hold it
-                   [&](std::monostate) noexcept {
-                       return &g_thisCtx.emplace<ThreadCtx>(_location, name,
-                                                            markReady);
-                   }},
+                   [&](std::monostate) noexcept { return &g_thisCtx.emplace<ThreadCtx>(_location, name, markReady); }},
         g_thisCtx);
 }
 
 bool ThreadApi::hasCtx() noexcept {
-    return std::visit(
-        overloaded{[](ThreadCtx *ctx) noexcept { return ctx->isReady(); },
-                   [](ThreadCtx &ctx) noexcept { return ctx.isReady(); },
-                   [&](std::monostate) noexcept { return false; }},
-        g_thisCtx);
+    return std::visit(overloaded{[](ThreadCtx *ctx) noexcept { return ctx->isReady(); },
+                                 [](ThreadCtx &ctx) noexcept { return ctx.isReady(); },
+                                 [&](std::monostate) noexcept { return false; }},
+                      g_thisCtx);
 }
 
 void ThreadApi::setThisCtx(std::variant<std::monostate, ThreadCtx *> ctx) noexcept {
@@ -84,8 +80,7 @@ void globalCancel() noexcept {
 
     // Ok guarantee an exit within 10 seconds
     g_failsafe.emplace(_location, "Failsafe exit handler", [] {
-        LOG(Always, Color::Red, "Cancel request, fail safe in",
-            globalCancelFailsafe());
+        LOG(Always, Color::Red, "Cancel request, fail safe in", globalCancelFailsafe());
 
         // Sleep until this thread is cancelled (do not check for global
         // cancel as well, we just set it to true)

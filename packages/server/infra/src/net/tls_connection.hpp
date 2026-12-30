@@ -37,8 +37,7 @@ protected:
 
 public:
     static constexpr auto LogLevel = Lvl::Tls;
-    static constexpr const char *const PreferredCiphers{
-        "TLS_AES_256_GCM_SHA384:TLS_AES_128_GCM_SHA256"};
+    static constexpr const char *const PreferredCiphers{"TLS_AES_256_GCM_SHA384:TLS_AES_128_GCM_SHA256"};
 
     struct Options {
         file::Path caFile;
@@ -46,8 +45,7 @@ public:
         file::Path keyFile;
 
         auto __jsonSchema() const noexcept {
-            return json::makeSchema(caFile, "tlsCaFile", certFile,
-                                    "tlsCertFile", keyFile, "tlsKeyFile");
+            return json::makeSchema(caFile, "tlsCaFile", certFile, "tlsCertFile", keyFile, "tlsKeyFile");
         }
     };
 
@@ -56,8 +54,7 @@ public:
     ~TlsConnection() noexcept { close(); }
 
     // open a TLs socket
-    Error connect(const Text &address, uint16_t port,
-                  const Options opts = {}) const noexcept {
+    Error connect(const Text &address, uint16_t port, const Options opts = {}) const noexcept {
         LOGT("TLS connecting to: {}:{}", address, port);
 
         ASSERT(!m_method);
@@ -83,20 +80,17 @@ public:
         SSL_CTX_set_verify_depth(m_ctx, 5);
 
         if (opts.caFile) {
-            if (!SSL_CTX_load_verify_locations(m_ctx, opts.caFile.gen(),
-                                               nullptr))
+            if (!SSL_CTX_load_verify_locations(m_ctx, opts.caFile.gen(), nullptr))
                 return fromLastError("SSL_CTX_load_verify_locations");
         }
 
         if (opts.certFile) {
-            if (SSL_CTX_use_certificate_file(m_ctx, opts.certFile.gen(),
-                                             SSL_FILETYPE_PEM) != 1) {
+            if (SSL_CTX_use_certificate_file(m_ctx, opts.certFile.gen(), SSL_FILETYPE_PEM) != 1) {
                 return fromLastError("SSL_CTX_use_certificate_file");
             }
         }
         if (opts.keyFile) {
-            if (SSL_CTX_use_PrivateKey_file(m_ctx, opts.keyFile.gen(),
-                                            SSL_FILETYPE_PEM) != 1) {
+            if (SSL_CTX_use_PrivateKey_file(m_ctx, opts.keyFile.gen(), SSL_FILETYPE_PEM) != 1) {
                 return fromLastError("SSL_CTX_use_PrivateKey_file");
             }
             if (opts.certFile) {
@@ -110,10 +104,8 @@ public:
         // removed, a TLSv1.3 handshake is used. The client accepts TLSv1.3
         // and above. An added benefit of TLS 1.3 and above are TLS
         // extensions like Server Name Indicator (SNI).
-        const auto flags = SSL_OP_ALL | SSL_OP_NO_SSLv2 | SSL_OP_NO_SSLv3 |
-                           SSL_OP_NO_COMPRESSION | SSL_OP_NO_TLSv1 |
-                           SSL_OP_NO_DTLSv1 | SSL_OP_NO_TLSv1_1 |
-                           SSL_OP_NO_TLSv1_2 | SSL_OP_NO_DTLSv1_2;
+        const auto flags = SSL_OP_ALL | SSL_OP_NO_SSLv2 | SSL_OP_NO_SSLv3 | SSL_OP_NO_COMPRESSION | SSL_OP_NO_TLSv1 |
+                           SSL_OP_NO_DTLSv1 | SSL_OP_NO_TLSv1_1 | SSL_OP_NO_TLSv1_2 | SSL_OP_NO_DTLSv1_2;
         SSL_CTX_set_options(m_ctx, flags);
 
         if (!SSL_CTX_set_default_verify_paths(m_ctx)) {
@@ -129,8 +121,7 @@ public:
         BIO_get_ssl(m_bio, &m_ssl);
         if (!m_ssl) return fromLastError("BIO_get_ssl");
 
-        if (!SSL_set_ciphersuites(m_ssl, PreferredCiphers))
-            return fromLastError("SSL_set_ciphersuites");
+        if (!SSL_set_ciphersuites(m_ssl, PreferredCiphers)) return fromLastError("SSL_set_ciphersuites");
 
         if (!SSL_set_tlsext_host_name(m_ssl, address.c_str()))
             LOGT(
@@ -140,8 +131,7 @@ public:
 
         if (BIO_do_connect(m_bio) != 1) return fromLastError("BIO_do_connect");
 
-        if (BIO_do_handshake(m_bio) != 1)
-            return fromLastError("BIO_do_handshake");
+        if (BIO_do_handshake(m_bio) != 1) return fromLastError("BIO_do_handshake");
 
         // Perform X509 verification here. There are two documents that provide
         // guidance on the gyrations. First is RFC 5280, and second is RFC 6125.
@@ -184,9 +174,7 @@ public:
         }};
 
         ASSERT(cert);
-        if (!cert)
-            return toError(X509_V_ERR_APPLICATION_VERIFICATION,
-                           "SSL_get_peer_certificate");
+        if (!cert) return toError(X509_V_ERR_APPLICATION_VERIFICATION, "SSL_get_peer_certificate");
 
         // Step 2: verify the result of chain verification
         // http://www.openssl.org/docs/ssl/m_sslget_verify_result.html
@@ -202,8 +190,7 @@ public:
     Error read(OutputData data) const noexcept {
         while (data) {
             // Receive as much as we can
-            auto recvSize =
-                BIO_read(m_bio, data.cast<unsigned char>(), data.sizeAs<int>());
+            auto recvSize = BIO_read(m_bio, data.cast<unsigned char>(), data.sizeAs<int>());
             if (recvSize < 0) {
                 if (BIO_should_retry(m_bio) && !async::cancelled()) {
                     LOGT(
@@ -229,8 +216,7 @@ public:
             LOGT("Write", data);
 
             // Send it
-            auto sentSize = BIO_write(m_bio, data.cast<unsigned char>(),
-                                      data.sizeAs<int>());
+            auto sentSize = BIO_write(m_bio, data.cast<unsigned char>(), data.sizeAs<int>());
             if (sentSize < 0) {
                 if (BIO_should_retry(m_bio) && !async::cancelled()) {
                     LOGT(
@@ -279,14 +265,12 @@ protected:
         const char *name() const noexcept override { return "tls"; }
         std::string message(int code) const override {
             char buffer[256]{};
-            ERR_error_string_n(static_cast<unsigned long>(code), buffer,
-                               sizeof(buffer) / sizeof(char));
+            ERR_error_string_n(static_cast<unsigned long>(code), buffer, sizeof(buffer) / sizeof(char));
             return std::string{buffer};
         }
     };
 
-    static int verifyCallback(int preverify,
-                              X509_STORE_CTX *x509_ctx) noexcept {
+    static int verifyCallback(int preverify, X509_STORE_CTX *x509_ctx) noexcept {
         int depth = X509_STORE_CTX_get_error_depth(x509_ctx);
         int err = X509_STORE_CTX_get_error(x509_ctx);
 
@@ -294,8 +278,7 @@ protected:
         X509_NAME *iname = cert ? X509_get_issuer_name(cert) : nullptr;
         X509_NAME *sname = cert ? X509_get_subject_name(cert) : nullptr;
 
-        LOG(Tls, "TLS verify callback: depth={}, pre-verify={}", depth,
-            preverify);
+        LOG(Tls, "TLS verify callback: depth={}, pre-verify={}", depth, preverify);
 
         logCnName("Issuer (cn)", iname);
         logCnName("Subject (cn)", sname);
@@ -343,8 +326,7 @@ protected:
         }};
         auto guardOutput = util::Scope{[&]() noexcept {
             if (success) {
-                LOG(Tls, "TLS {} is {}", label,
-                    _ts(reinterpret_cast<const char *>(utf8)));
+                LOG(Tls, "TLS {} is {}", label, _ts(reinterpret_cast<const char *>(utf8)));
                 return;
             }
             LOG(Tls, "TLS {} is not available", label);
@@ -377,8 +359,7 @@ protected:
 
         if (!cert) return;
 
-        auto names = static_cast<GENERAL_NAMES *>(
-            X509_get_ext_d2i(cert, NID_subject_alt_name, 0, 0));
+        auto names = static_cast<GENERAL_NAMES *>(X509_get_ext_d2i(cert, NID_subject_alt_name, 0, 0));
         auto guardNames = util::Scope{[&]() noexcept {
             if (names) GENERAL_NAMES_free(names);
         }};
@@ -405,8 +386,7 @@ protected:
             int len1{ASN1_STRING_to_UTF8(&utf8, entry->d.dNSName)};
             if (!utf8) continue;
 
-            auto len2 =
-                static_cast<decltype(len1)>(strlen(reinterpret_cast<const char *>(utf8)));
+            auto len2 = static_cast<decltype(len1)>(strlen(reinterpret_cast<const char *>(utf8)));
             if (len1 != len2) {
                 LOG(Tls,
                     "strlen(...) and ASN1_STRING size do not match (embedded "
@@ -424,20 +404,15 @@ protected:
         }
     }
 
-    static Error fromLastError(const char *const label) noexcept {
-        return toError(ERR_get_error(), label);
-    }
+    static Error fromLastError(const char *const label) noexcept { return toError(ERR_get_error(), label); }
 
     static Error toError(unsigned long err, TextView label) {
         auto makeError = [](unsigned long err) noexcept -> auto {
-            return std::error_code{static_cast<int>(err),
-                                   ErrorCategorySingleton::get()};
+            return std::error_code{static_cast<int>(err), ErrorCategorySingleton::get()};
         };
         const char *const str = ERR_reason_error_string(err);
-        if (str)
-            return APERR(makeError(err), "TLS failure in", label, "with", str);
-        return APERR(makeError(err), "TLS failure in", label, "with error code",
-                     err);
+        if (str) return APERR(makeError(err), "TLS failure in", label, "with", str);
+        return APERR(makeError(err), "TLS failure in", label, "with error code", err);
     }
 
 protected:

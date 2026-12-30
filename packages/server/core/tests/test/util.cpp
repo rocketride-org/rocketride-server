@@ -79,8 +79,7 @@ TEST_CASE(
         SUCCEED("marker");
         REQUIRE_ERROR(failed, Ec::InvalidParam);
         const auto recorded = lastAssertion();
-        REQUIRE(
-            recorded.starts_with("REQUIRE_ERROR( failed, Ec::InvalidParam"));
+        REQUIRE(recorded.starts_with("REQUIRE_ERROR( failed, Ec::InvalidParam"));
     }
 }
 

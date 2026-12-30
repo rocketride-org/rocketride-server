@@ -26,12 +26,12 @@
 namespace rocketride::json {
 
 template <typename T = json::Value, typename... Args>
-ErrorOr<T> parse(TextView jsonString, Args&&... args) noexcept;
+ErrorOr<T> parse(TextView jsonString, Args &&...args) noexcept;
 
 // Parse as plain DATA: like parse(), but WITHOUT the vars subsystem — no
 // %name% substitution and no $ENV[...] expansion. For text whose content must
 // come back exactly as written.
 template <typename T = json::Value, typename... Args>
-ErrorOr<T> parseData(TextView jsonString, Args&&... args) noexcept;
+ErrorOr<T> parseData(TextView jsonString, Args &&...args) noexcept;
 
 }  // namespace rocketride::json

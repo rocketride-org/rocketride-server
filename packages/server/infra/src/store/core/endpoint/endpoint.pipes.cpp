@@ -46,8 +46,7 @@ using Ptr = std::unique_ptr<T, void (*)(T *)>;
 ///	@returns
 ///		Error
 //-------------------------------------------------------------------------
-Error IServiceEndpoint::bindFilters(size_t pipeId,
-                                    ServiceInstanceStack &filters) noexcept {
+Error IServiceEndpoint::bindFilters(size_t pipeId, ServiceInstanceStack &filters) noexcept {
     // Get our pipe filter
     ServiceInstance *pPipeFilter = &filters[0];
 
@@ -66,10 +65,9 @@ Error IServiceEndpoint::bindFilters(size_t pipeId,
         size_t filterId = index;
 
         // Bind all the linkages
-        filters[index]->bindLinkages(
-            pipeId,       // This pipe id
-            filterId,     // The relative position in the stack
-            downFilter);  // The next one in line
+        filters[index]->bindLinkages(pipeId,       // This pipe id
+                                     filterId,     // The relative position in the stack
+                                     downFilter);  // The next one in line
     }
 
     // If we are not in pipeline mode, or we are not a target
@@ -84,8 +82,7 @@ Error IServiceEndpoint::bindFilters(size_t pipeId,
     // opened/closed at all. `owned` is the union of all regions, used to tell
     // the two apart below.
     std::unordered_set<int> owned(lifecycleOrder.begin(), lifecycleOrder.end());
-    for (const auto &region : controlLifecycleOrders)
-        owned.insert(region.second.begin(), region.second.end());
+    for (const auto &region : controlLifecycleOrders) owned.insert(region.second.begin(), region.second.end());
 
     // Define a map to track per-parent lifecycle binds (keyed by target)
     std::unordered_map<std::string, bool> boundConnections;
@@ -101,15 +98,13 @@ Error IServiceEndpoint::bindFilters(size_t pipeId,
         if (fromIndex == -1)
             pFrom = pPipeFilter;
         else if (fromIndex < 0 || fromIndex >= filters.size())
-            return APERR(Ec::InvalidParam,
-                         "Bind to invalid from index: out of range");
+            return APERR(Ec::InvalidParam, "Bind to invalid from index: out of range");
         else
             pFrom = &filters[fromIndex];
 
         ServiceInstance *pTo;
         if (toIndex < 0 || toIndex >= filters.size())
-            return APERR(Ec::InvalidParam,
-                         "Bind to invalid to index: out of range");
+            return APERR(Ec::InvalidParam, "Bind to invalid to index: out of range");
         else
             pTo = &filters[toIndex];
 
@@ -119,14 +114,10 @@ Error IServiceEndpoint::bindFilters(size_t pipeId,
         // Bind the lifecycle lanes under the first parent ONLY for targets no
         // region owns - a region-owned node is driven flat by its root below,
         // so binding it per-parent too would call its lifecycle twice.
-        if (owned.find(toIndex) == owned.end() &&
-            boundConnections.find(connectionKey) == boundConnections.end()) {
-            if (auto ccode = (*pFrom)->binder.bind("open", pTo->get()))
-                return ccode;
-            if (auto ccode = (*pFrom)->binder.bind("closing", pTo->get()))
-                return ccode;
-            if (auto ccode = (*pFrom)->binder.bind("close", pTo->get()))
-                return ccode;
+        if (owned.find(toIndex) == owned.end() && boundConnections.find(connectionKey) == boundConnections.end()) {
+            if (auto ccode = (*pFrom)->binder.bind("open", pTo->get())) return ccode;
+            if (auto ccode = (*pFrom)->binder.bind("closing", pTo->get())) return ccode;
+            if (auto ccode = (*pFrom)->binder.bind("close", pTo->get())) return ccode;
 
             // Add the key to the map to prevent re-binding
             boundConnections[connectionKey] = true;
@@ -143,20 +134,15 @@ Error IServiceEndpoint::bindFilters(size_t pipeId,
     // consumers that have not flushed yet; open runs downstream-first (the
     // reverse) so a node emitting during its open callback reaches consumers
     // that are already open.
-    auto bindLifecycle = localfcn(ServiceInstance * pRoot,
-                                  const std::vector<int> &order)
-                             ->Error {
+    auto bindLifecycle = localfcn(ServiceInstance * pRoot, const std::vector<int> &order)->Error {
         for (auto toIndex : order) {
             ServiceInstance *pTo = &filters[toIndex];
-            if (auto ccode = (*pRoot)->binder.bind("closing", pTo->get()))
-                return ccode;
-            if (auto ccode = (*pRoot)->binder.bind("close", pTo->get()))
-                return ccode;
+            if (auto ccode = (*pRoot)->binder.bind("closing", pTo->get())) return ccode;
+            if (auto ccode = (*pRoot)->binder.bind("close", pTo->get())) return ccode;
         }
         for (auto it = order.rbegin(); it != order.rend(); ++it) {
             ServiceInstance *pTo = &filters[*it];
-            if (auto ccode = (*pRoot)->binder.bind("open", pTo->get()))
-                return ccode;
+            if (auto ccode = (*pRoot)->binder.bind("open", pTo->get())) return ccode;
         }
         return {};
     };
@@ -167,8 +153,7 @@ Error IServiceEndpoint::bindFilters(size_t pipeId,
     // they happen to run in.
     auto checkRange = localfcn(int index)->Error {
         if (index < 0 || (size_t)index >= filters.size())
-            return APERR(Ec::InvalidParam,
-                         "Lifecycle bind to invalid index: out of range");
+            return APERR(Ec::InvalidParam, "Lifecycle bind to invalid index: out of range");
         return {};
     };
     for (auto toIndex : lifecycleOrder)
@@ -183,8 +168,7 @@ Error IServiceEndpoint::bindFilters(size_t pipeId,
     // sub-pipeline region.
     if (auto ccode = bindLifecycle(pPipeFilter, lifecycleOrder)) return ccode;
     for (auto &region : controlLifecycleOrders)
-        if (auto ccode = bindLifecycle(&filters[region.first], region.second))
-            return ccode;
+        if (auto ccode = bindLifecycle(&filters[region.first], region.second)) return ccode;
 
     // Add the control entry points
     for (auto &comp : this->controls) {
@@ -199,21 +183,18 @@ Error IServiceEndpoint::bindFilters(size_t pipeId,
         if (fromIndex == -1)
             pFrom = pPipeFilter;
         else if (fromIndex < 0 || fromIndex >= filters.size())
-            return APERR(Ec::InvalidParam,
-                         "Control to invalid from index: out of range");
+            return APERR(Ec::InvalidParam, "Control to invalid from index: out of range");
         else
             pFrom = &filters[fromIndex];
 
         ServiceInstance *pTo;
         if (toIndex < 0 || toIndex >= filters.size())
-            return APERR(Ec::InvalidParam,
-                         "Control to invalid to index: out of range");
+            return APERR(Ec::InvalidParam, "Control to invalid to index: out of range");
         else
             pTo = &filters[toIndex];
 
         // If it does not exist, add it
-        if ((*pFrom)->controller.find(classType) == (*pFrom)->controller.end())
-            (*pFrom)->controller[classType] = {};
+        if ((*pFrom)->controller.find(classType) == (*pFrom)->controller.end()) (*pFrom)->controller[classType] = {};
 
         // Add this to the list of controls
         (*pFrom)->controller[classType].push_back(toIndex);
@@ -238,8 +219,7 @@ Error IServiceEndpoint::buildGlobalPipe() noexcept {
         auto thisEndpoint = this->endpoint.lock();
 
         // Create the filter
-        auto result = Factory::make<IServiceFilterGlobal>(_location, filter,
-                                                          thisEndpoint);
+        auto result = Factory::make<IServiceFilterGlobal>(_location, filter, thisEndpoint);
         if (!result) return result.ccode();
 
         // Release the ptr manually
@@ -269,18 +249,15 @@ Error IServiceEndpoint::buildGlobalPipe() noexcept {
     }
 
     // If we are not in config mode, begin the global filters
-    if (config.openMode != OPEN_MODE::CONFIG &&
-        config.openMode != OPEN_MODE::PIPELINE_CONFIG) {
+    if (config.openMode != OPEN_MODE::CONFIG && config.openMode != OPEN_MODE::PIPELINE_CONFIG) {
         // Init and reset the pipeStackIndex
-        util::Guard pipeStackIndexGuard{[this] { pipeStackIndex = 0; },
-                                        [this] { pipeStackIndex = -1; }};
+        util::Guard pipeStackIndexGuard{[this] { pipeStackIndex = 0; }, [this] { pipeStackIndex = -1; }};
 
         // And then begin the global filters, in order. A filter may add
         // new ones behind itself while it begins (insertFilter): those get
         // their globals created and validated here, aligned with the pipe
         // stack, and are begun next in turn
-        for (; static_cast<size_t>(pipeStackIndex) < m_globalStack.size();
-             ++pipeStackIndex) {
+        for (; static_cast<size_t>(pipeStackIndex) < m_globalStack.size(); ++pipeStackIndex) {
             const auto begun = pipeStackIndex;
             auto global = m_globalStack[begun];
 
@@ -288,14 +265,11 @@ Error IServiceEndpoint::buildGlobalPipe() noexcept {
             if (auto ccode = global->beginFilterGlobal()) return ccode;
 
             // insertFilter moved pipeStackIndex past each filter it added
-            for (auto inserted = begun + 1; inserted <= pipeStackIndex;
-                 ++inserted) {
-                if (auto ccode = makeGlobal(static_cast<size_t>(inserted)))
-                    return ccode;
+            for (auto inserted = begun + 1; inserted <= pipeStackIndex; ++inserted) {
+                if (auto ccode = makeGlobal(static_cast<size_t>(inserted))) return ccode;
 
                 if (config.openMode == OPEN_MODE::PIPELINE)
-                    if (auto ccode = m_globalStack[inserted]->validateConfig())
-                        return ccode;
+                    if (auto ccode = m_globalStack[inserted]->validateConfig()) return ccode;
             }
 
             // Resume at the first added filter, so it is begun in turn
@@ -334,8 +308,7 @@ ErrorOr<ServicePipe> IServiceEndpoint::buildInstancePipe() noexcept {
         auto thisEndpoint = endpoint.lock();
 
         // Create the filter - if we fail, we have cleanup work to do
-        auto result = Factory::make<IServiceFilterInstance>(
-            _location, filter, thisEndpoint, thisGlobal, pipe);
+        auto result = Factory::make<IServiceFilterInstance>(_location, filter, thisEndpoint, thisGlobal, pipe);
         if (!result) {
             ccode = result.ccode();
             break;
@@ -350,13 +323,10 @@ ErrorOr<ServicePipe> IServiceEndpoint::buildInstancePipe() noexcept {
         // If this is the pipe
         if (i == 0) {
             // Try casting it to ServicePipe
-            pipe =
-                std::dynamic_pointer_cast<IServiceFilterInstancePipe>(instance);
+            pipe = std::dynamic_pointer_cast<IServiceFilterInstancePipe>(instance);
 
             // If we did not get it, stop
-            if (!pipe)
-                return APERR(Ec::InvalidParam,
-                             "The first filter in the stack must be the pipe");
+            if (!pipe) return APERR(Ec::InvalidParam, "The first filter in the stack must be the pipe");
         }
 
         // Save it into the pipe
@@ -388,8 +358,7 @@ ErrorOr<ServicePipe> IServiceEndpoint::buildInstancePipe() noexcept {
 
     _block() {
         // Lock the pipes - we are manipulating the pipe stacks
-        util::Guard stackGuard{[&] { m_stackLock.lock(); },
-                               [&] { m_stackLock.unlock(); }};
+        util::Guard stackGuard{[&] { m_stackLock.lock(); }, [&] { m_stackLock.unlock(); }};
 
         // The endpoint's teardown began while the stack was built (R351
         // item 2): it is not pushed, so the teardown, which ends what the
@@ -424,8 +393,7 @@ ErrorOr<ServicePipe> IServiceEndpoint::buildInstancePipe() noexcept {
     for (auto &filter : instanceStack)
         if (filter) filter->endFilterInstance();
     if (ccode) return ccode;
-    return APERR(Ec::InvalidCommand,
-                 "The endpoint is ending; no pipe is handed out");
+    return APERR(Ec::InvalidCommand, "The endpoint is ending; no pipe is handed out");
 }
 
 //-------------------------------------------------------------------------
@@ -436,8 +404,7 @@ ErrorOr<ServicePipe> IServiceEndpoint::buildInstancePipe() noexcept {
 //-------------------------------------------------------------------------
 int IServiceEndpoint::getPipeCount() noexcept {
     // Lock the pipes - we are manipulating the pipe stacks
-    util::Guard stackGuard{[&] { m_stackLock.lock(); },
-                           [&] { m_stackLock.unlock(); }};
+    util::Guard stackGuard{[&] { m_stackLock.lock(); }, [&] { m_stackLock.unlock(); }};
 
     // Return the size of the stacks
     return static_cast<int>(m_instanceStacks.size());
@@ -462,8 +429,7 @@ int IServiceEndpoint::getPipeCount() noexcept {
 ///	@returns
 ///		ErrorOr<ServicePipe>
 //-------------------------------------------------------------------------
-ErrorOr<ServicePipe> IServiceEndpoint::getPipe(PIPELINE_TRACE_LEVEL traceLevel,
-                                               uint64_t traceId) noexcept {
+ErrorOr<ServicePipe> IServiceEndpoint::getPipe(PIPELINE_TRACE_LEVEL traceLevel, uint64_t traceId) noexcept {
     return bindPipe(traceLevel, traceId, 0);
 }
 
@@ -482,8 +448,7 @@ ErrorOr<ServicePipe> IServiceEndpoint::getPipe(PIPELINE_TRACE_LEVEL traceLevel,
 ///	@returns
 ///		ErrorOr<ServicePipe>
 //-------------------------------------------------------------------------
-ErrorOr<ServicePipe> IServiceEndpoint::getPipeAs(
-    PIPELINE_TRACE_LEVEL traceLevel, uint64_t newTraceId) noexcept {
+ErrorOr<ServicePipe> IServiceEndpoint::getPipeAs(PIPELINE_TRACE_LEVEL traceLevel, uint64_t newTraceId) noexcept {
     if (!newTraceId || newTraceId >= CONST_ENGINE_TRACE_BASE)
         return APERR(Ec::InvalidParam,
                      "A request's trace id is 1 or above and below the "
@@ -505,8 +470,7 @@ ErrorOr<ServicePipe> IServiceEndpoint::getPipeAs(
 ///	@returns
 ///		ErrorOr<ServicePipe>
 //-------------------------------------------------------------------------
-ErrorOr<ServicePipe> IServiceEndpoint::bindPipe(PIPELINE_TRACE_LEVEL traceLevel,
-                                                uint64_t traceId,
+ErrorOr<ServicePipe> IServiceEndpoint::bindPipe(PIPELINE_TRACE_LEVEL traceLevel, uint64_t traceId,
                                                 uint64_t newTraceId) noexcept {
     // Counted in until it returns, or refused once the endpoint's teardown
     // has begun: the teardown waits for every getPipe() in
@@ -522,8 +486,7 @@ ErrorOr<ServicePipe> IServiceEndpoint::bindPipe(PIPELINE_TRACE_LEVEL traceLevel,
     // then be admitted into a teardown that had already closed it. Once
     // admitted, the teardown waits for this call before it writes
     if (config.openMode == OPEN_MODE::NONE)
-        return APERR(Ec::InvalidCommand,
-                     "The endpoint is not open during call to getPipe");
+        return APERR(Ec::InvalidCommand, "The endpoint is not open during call to getPipe");
 
     // The pipe gate may refuse the pipe
     if (pipeGate)
@@ -543,11 +506,9 @@ ErrorOr<ServicePipe> IServiceEndpoint::bindPipe(PIPELINE_TRACE_LEVEL traceLevel,
     // (getPipeAs), else minted from the process-wide counter; neither comes
     // back, the slot (pipeId) does
     auto stamp = [&](ServicePipe &bound) noexcept {
-        bound->traceId =
-            traceId      ? traceId
-            : newTraceId ? newTraceId
-                         : s_nextTraceId.fetch_add(1,
-                                                   std::memory_order_relaxed);
+        bound->traceId = traceId      ? traceId
+                         : newTraceId ? newTraceId
+                                      : s_nextTraceId.fetch_add(1, std::memory_order_relaxed);
         bound->traceLevel = traceLevel;
         bound->bindDepth = bindDepth;
 
@@ -566,14 +527,11 @@ ErrorOr<ServicePipe> IServiceEndpoint::bindPipe(PIPELINE_TRACE_LEVEL traceLevel,
     // Find a pipe
     _block() {
         // Lock the pipes - we are manipulating the pipe stacks
-        util::Guard stackGuard{[&] { m_stackLock.lock(); },
-                               [&] { m_stackLock.unlock(); }};
+        util::Guard stackGuard{[&] { m_stackLock.lock(); }, [&] { m_stackLock.unlock(); }};
 
         // Looked at again under the lock the teardown sets it under: a free
         // pipe is never handed out once the teardown has begun
-        if (m_ending.load())
-            return APERR(Ec::InvalidCommand,
-                         "The endpoint is ending; no pipe is handed out");
+        if (m_ending.load()) return APERR(Ec::InvalidCommand, "The endpoint is ending; no pipe is handed out");
 
         // A named tree must be live on this endpoint: take its level from
         // the deepest busy pipe holding the id
@@ -588,15 +546,12 @@ ErrorOr<ServicePipe> IServiceEndpoint::bindPipe(PIPELINE_TRACE_LEVEL traceLevel,
                 bindDepth = depth;
                 found = true;
             }
-            if (!found)
-                return APERR(Ec::NotFound, "Trace is not live", traceId);
+            if (!found) return APERR(Ec::NotFound, "Trace is not live", traceId);
 
             // Refuse the join BEFORE a pipe (a whole filter stack) is
             // built or handed out for it: the tree is already at the limit
             if (bindDepth > filter::pipe::CONST_MAX_BIND_DEPTH)
-                return APERR(Ec::Recursion,
-                             "Pipeline binding depth exceeded",
-                             filter::pipe::CONST_MAX_BIND_DEPTH,
+                return APERR(Ec::Recursion, "Pipeline binding depth exceeded", filter::pipe::CONST_MAX_BIND_DEPTH,
                              "joining trace", traceId);
         }
 
@@ -606,9 +561,7 @@ ErrorOr<ServicePipe> IServiceEndpoint::bindPipe(PIPELINE_TRACE_LEVEL traceLevel,
             for (auto &stack : m_instanceStacks) {
                 ServicePipe &holder = (ServicePipe &)stack[0];
                 if (holder->busy && holder->traceId == newTraceId)
-                    return APERR(Ec::InvalidParam,
-                                 "The trace id is in use by a live request",
-                                 newTraceId);
+                    return APERR(Ec::InvalidParam, "The trace id is in use by a live request", newTraceId);
             }
         }
 
@@ -645,11 +598,8 @@ ErrorOr<ServicePipe> IServiceEndpoint::bindPipe(PIPELINE_TRACE_LEVEL traceLevel,
     // began since the push has marked it closing and ends it: it is not
     // stamped (which would clear that mark) nor handed out
     _block() {
-        util::Guard stackGuard{[&] { m_stackLock.lock(); },
-                               [&] { m_stackLock.unlock(); }};
-        if (m_ending.load())
-            return APERR(Ec::InvalidCommand,
-                         "The endpoint is ending; no pipe is handed out");
+        util::Guard stackGuard{[&] { m_stackLock.lock(); }, [&] { m_stackLock.unlock(); }};
+        if (m_ending.load()) return APERR(Ec::InvalidCommand, "The endpoint is ending; no pipe is handed out");
         stamp(*result);
     }
 
@@ -665,9 +615,7 @@ ErrorOr<ServicePipe> IServiceEndpoint::bindPipe(PIPELINE_TRACE_LEVEL traceLevel,
 ///	@returns
 ///		ErrorOr<ServicePipe>
 //-------------------------------------------------------------------------
-ErrorOr<ServicePipe> IServiceEndpoint::getPipe() noexcept {
-    return getPipe(config.pipelineTraceLevel);
-}
+ErrorOr<ServicePipe> IServiceEndpoint::getPipe() noexcept { return getPipe(config.pipelineTraceLevel); }
 
 //-------------------------------------------------------------------------
 /// @details
@@ -683,8 +631,7 @@ Error IServiceEndpoint::putPipe(ServicePipe &pipe) noexcept {
     // This endpoint's own mode: the pipe's endpoint member is reset by the
     // teardown (endFilterInstance), and a put racing it read it null
     if (config.openMode == OPEN_MODE::NONE)
-        return APERR(Ec::InvalidCommand,
-                     "The endpoint is not open during call to putPipe");
+        return APERR(Ec::InvalidCommand, "The endpoint is not open during call to putPipe");
 
     // Counted in until it returns, or refused once the endpoint's teardown
     // has begun, but on the thread ending it: the teardown
@@ -725,8 +672,7 @@ Error IServiceEndpoint::putPipe(ServicePipe &pipe) noexcept {
     // putPipe() stays bounded as it was. A call that cannot finish meanwhile
     // (one waiting on this thread) is let be, and reported; after the pass
     // it keeps the pipe out of the pool until it ends
-    const auto until =
-        std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     const auto waitForCalls = [&](const char *when) noexcept {
         while (pipe->inflight.load() > 0) {
             if (std::chrono::steady_clock::now() >= until) {
@@ -740,8 +686,7 @@ Error IServiceEndpoint::putPipe(ServicePipe &pipe) noexcept {
         }
         return true;
     };
-    const bool drained =
-        waitForCalls("before the endInstance pass; the pass runs with it");
+    const bool drained = waitForCalls("before the endInstance pass; the pass runs with it");
     if (putPipeBeforeMark) putPipeBeforeMark(pipe);
 
     // From here only this thread binds a node into the binding: a
@@ -760,8 +705,9 @@ Error IServiceEndpoint::putPipe(ServicePipe &pipe) noexcept {
     // A call that looks after the mark is refused. Skipped once the budget
     // is spent: the pass runs with the calls still in flight, as above
     if (drained)
-        waitForCalls("after the mark, before the endInstance pass; the pass "
-                     "runs with it");
+        waitForCalls(
+            "after the mark, before the endInstance pass; the pass "
+            "runs with it");
 
     // End the binding on every instance of the chain BEFORE the slot can
     // be handed out again (plan 4.1 rule 2): endInstance() runs and the
@@ -771,10 +717,8 @@ Error IServiceEndpoint::putPipe(ServicePipe &pipe) noexcept {
     Error ccode;
     ServiceInstanceStack instances;
     _block() {
-        util::Guard stackGuard{[&] { m_stackLock.lock(); },
-                               [&] { m_stackLock.unlock(); }};
-        if (pipe->pipeId < m_instanceStacks.size())
-            instances = m_instanceStacks[pipe->pipeId];
+        util::Guard stackGuard{[&] { m_stackLock.lock(); }, [&] { m_stackLock.unlock(); }};
+        if (pipe->pipeId < m_instanceStacks.size()) instances = m_instanceStacks[pipe->pipeId];
     }
     // The pass is the request's own work: a node's endInstance may
     // still reach its provider (a last upload, a flush), and the C++ egress
@@ -826,8 +770,7 @@ Error IServiceEndpoint::putPipe(ServicePipe &pipe) noexcept {
     // finishes before the pipe can serve another binding: new calls
     // are refused from here, and those in flight are waited for
     pipe->closing = true;
-    const bool settled = waitForCalls(
-        "after the endInstance pass; the pipe is quarantined until it ends");
+    const bool settled = waitForCalls("after the endInstance pass; the pipe is quarantined until it ends");
     if (!settled || pipe->hasUnended()) {
         // A call still inside the chain keeps the pipe: it stays
         // busy, so the next getPipe() takes another or builds one, and the
@@ -857,8 +800,7 @@ Error IServiceEndpoint::putPipe(ServicePipe &pipe) noexcept {
 void IServiceEndpoint::releasePipe(const ServicePipe &pipe) noexcept {
     // Lock the pipes - we probably don't have to lock here, but do so just
     // in case
-    util::Guard stackGuard{[&] { m_stackLock.lock(); },
-                           [&] { m_stackLock.unlock(); }};
+    util::Guard stackGuard{[&] { m_stackLock.lock(); }, [&] { m_stackLock.unlock(); }};
 
     // Mark as not busy, and count it back in: every pipe returns here, one
     // the idle reap returned, a cancelled request's or a quarantined one
@@ -922,14 +864,12 @@ bool IServiceEndpoint::endPipeCalls() noexcept {
     // ending mark that admitPipeOp() reads under the same lock
     std::vector<ServicePipe> pipes;
     _block() {
-        util::Guard stackGuard{[&] { m_stackLock.lock(); },
-                               [&] { m_stackLock.unlock(); }};
+        util::Guard stackGuard{[&] { m_stackLock.lock(); }, [&] { m_stackLock.unlock(); }};
         m_endingThread = std::this_thread::get_id();
         m_ending = true;
         for (auto &stack : m_instanceStacks) {
             if (stack.empty() || !stack[0]) continue;
-            auto pipe =
-                std::static_pointer_cast<IServiceFilterInstancePipe>(stack[0]);
+            auto pipe = std::static_pointer_cast<IServiceFilterInstancePipe>(stack[0]);
             pipe->closing = true;
             pipes.push_back(std::move(pipe));
         }
@@ -941,14 +881,12 @@ bool IServiceEndpoint::endPipeCalls() noexcept {
     // Waited for with the GIL let go when this thread holds it (the
     // endpoint's destructor, run by Python dropping its last reference):
     // what is waited for runs Python, and would only ever time out
-    const auto until =
-        std::chrono::steady_clock::now() + endWait;
+    const auto until = std::chrono::steady_clock::now() + endWait;
     std::optional<rocketride::python::UnlockPython> unlocked;
     if (Py_IsInitialized() && PyGILState_Check()) unlocked.emplace();
     while (m_pipeOps.load() > 0) {
         if (std::chrono::steady_clock::now() >= until) {
-            LOG(Always, "endEndpoint: endpoint", config.logicalType, ":",
-                m_pipeOps.load(),
+            LOG(Always, "endEndpoint: endpoint", config.logicalType, ":", m_pipeOps.load(),
                 "getPipe or putPipe calls from another thread did not finish "
                 "in 5 seconds; the endpoint is left whole for them and is "
                 "not freed");
@@ -961,18 +899,14 @@ bool IServiceEndpoint::endPipeCalls() noexcept {
     // taken here is seen with that count, so the end waits for what the
     // count-out still ends (review of #3750)
     for (auto &pipe : pipes) {
-        while (pipe->inflight.load() > 0 ||
-               pipe->quarantinedGeneration.load() != 0 ||
-               m_pipeOps.load() > 0) {
+        while (pipe->inflight.load() > 0 || pipe->quarantinedGeneration.load() != 0 || m_pipeOps.load() > 0) {
             if (std::chrono::steady_clock::now() >= until) {
                 // Named by what names them in the other logs: the
                 // endpoint's logical type, the pipe's slot and the binding
                 // generation (the quarantined one, 0 for none); no value
                 // of the call's
-                LOG(Always, "endEndpoint: endpoint", config.logicalType,
-                    "pipe", pipe->pipeId, "generation",
-                    pipe->generation.load(), "quarantined generation",
-                    pipe->quarantinedGeneration.load(),
+                LOG(Always, "endEndpoint: endpoint", config.logicalType, "pipe", pipe->pipeId, "generation",
+                    pipe->generation.load(), "quarantined generation", pipe->quarantinedGeneration.load(),
                     ": a call into the pipe's instances from another thread "
                     "did not finish in 5 seconds; the endpoint is left whole "
                     "for it and is not freed");
@@ -998,14 +932,11 @@ bool IServiceEndpoint::endPipeCalls() noexcept {
 ///		Error, when refused; the caller counts itself out when it returns
 //-------------------------------------------------------------------------
 Error IServiceEndpoint::admitPipeOp(bool put) noexcept {
-    util::Guard stackGuard{[&] { m_stackLock.lock(); },
-                           [&] { m_stackLock.unlock(); }};
-    if (m_ending.load() &&
-        !(put && m_endingThread.load() == std::this_thread::get_id()))
-        return APERR(Ec::InvalidCommand,
-                     put ? "The endpoint is ending; the pipe is not put back "
-                           "(the end ends its binding)"
-                         : "The endpoint is ending; no pipe is handed out");
+    util::Guard stackGuard{[&] { m_stackLock.lock(); }, [&] { m_stackLock.unlock(); }};
+    if (m_ending.load() && !(put && m_endingThread.load() == std::this_thread::get_id()))
+        return APERR(Ec::InvalidCommand, put ? "The endpoint is ending; the pipe is not put back "
+                                               "(the end ends its binding)"
+                                             : "The endpoint is ending; no pipe is handed out");
     m_pipeOps.fetch_add(1);
     return {};
 }
@@ -1027,10 +958,8 @@ Error IServiceEndpoint::admitPipeOp(bool put) noexcept {
 ///	@returns
 ///		The filter, or none if there is no such slot or place
 //-------------------------------------------------------------------------
-ServiceInstance IServiceEndpoint::stackFilter(size_t pipeId,
-                                              size_t index) noexcept {
-    util::Guard stackGuard{[&] { m_stackLock.lock(); },
-                           [&] { m_stackLock.unlock(); }};
+ServiceInstance IServiceEndpoint::stackFilter(size_t pipeId, size_t index) noexcept {
+    util::Guard stackGuard{[&] { m_stackLock.lock(); }, [&] { m_stackLock.unlock(); }};
     if (pipeId >= m_instanceStacks.size()) return {};
     const auto &stack = m_instanceStacks[pipeId];
     return index < stack.size() ? stack[index] : ServiceInstance{};

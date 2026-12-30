@@ -118,66 +118,52 @@ namespace rocketride::file::smb {
 #define SEC_ADS_LIST_OBJECT (0x00000080)
 #define SEC_ADS_CONTROL_ACCESS (0x00000100)
 #define SEC_MASK_INVALID (0x0ce0fe00)
-#define SEC_RIGHTS_FILE_READ                                           \
-    (SEC_STD_READ_CONTROL | SEC_STD_SYNCHRONIZE | SEC_FILE_READ_DATA | \
-     SEC_FILE_READ_ATTRIBUTE | SEC_FILE_READ_EA)
-#define SEC_RIGHTS_FILE_WRITE                                           \
-    (SEC_STD_READ_CONTROL | SEC_STD_SYNCHRONIZE | SEC_FILE_WRITE_DATA | \
-     SEC_FILE_WRITE_ATTRIBUTE | SEC_FILE_WRITE_EA | SEC_FILE_APPEND_DATA)
-#define SEC_RIGHTS_FILE_EXECUTE                                             \
-    (SEC_STD_SYNCHRONIZE | SEC_STD_READ_CONTROL | SEC_FILE_READ_ATTRIBUTE | \
-     SEC_FILE_EXECUTE)
+#define SEC_RIGHTS_FILE_READ \
+    (SEC_STD_READ_CONTROL | SEC_STD_SYNCHRONIZE | SEC_FILE_READ_DATA | SEC_FILE_READ_ATTRIBUTE | SEC_FILE_READ_EA)
+#define SEC_RIGHTS_FILE_WRITE                                                                                          \
+    (SEC_STD_READ_CONTROL | SEC_STD_SYNCHRONIZE | SEC_FILE_WRITE_DATA | SEC_FILE_WRITE_ATTRIBUTE | SEC_FILE_WRITE_EA | \
+     SEC_FILE_APPEND_DATA)
+#define SEC_RIGHTS_FILE_EXECUTE \
+    (SEC_STD_SYNCHRONIZE | SEC_STD_READ_CONTROL | SEC_FILE_READ_ATTRIBUTE | SEC_FILE_EXECUTE)
 #define SEC_RIGHTS_FILE_ALL (SEC_STD_ALL | SEC_FILE_ALL)
 #define SEC_RIGHTS_DIR_READ (SEC_RIGHTS_FILE_READ)
 #define SEC_RIGHTS_DIR_WRITE (SEC_RIGHTS_FILE_WRITE)
 #define SEC_RIGHTS_DIR_EXECUTE (SEC_RIGHTS_FILE_EXECUTE)
 #define SEC_RIGHTS_DIR_ALL (SEC_RIGHTS_FILE_ALL)
-#define SEC_RIGHTS_PRIV_BACKUP                                                \
-    (SEC_STD_READ_CONTROL | SEC_FLAG_SYSTEM_SECURITY | SEC_RIGHTS_FILE_READ | \
-     SEC_DIR_TRAVERSE)
-#define SEC_RIGHTS_PRIV_RESTORE                                           \
-    (SEC_STD_WRITE_DAC | SEC_STD_WRITE_OWNER | SEC_FLAG_SYSTEM_SECURITY | \
-     SEC_RIGHTS_FILE_WRITE | SEC_DIR_ADD_FILE | SEC_DIR_ADD_SUBDIR |      \
-     SEC_STD_DELETE)
+#define SEC_RIGHTS_PRIV_BACKUP \
+    (SEC_STD_READ_CONTROL | SEC_FLAG_SYSTEM_SECURITY | SEC_RIGHTS_FILE_READ | SEC_DIR_TRAVERSE)
+#define SEC_RIGHTS_PRIV_RESTORE                                                                                      \
+    (SEC_STD_WRITE_DAC | SEC_STD_WRITE_OWNER | SEC_FLAG_SYSTEM_SECURITY | SEC_RIGHTS_FILE_WRITE | SEC_DIR_ADD_FILE | \
+     SEC_DIR_ADD_SUBDIR | SEC_STD_DELETE)
 #define STANDARD_RIGHTS_ALL_ACCESS (SEC_STD_ALL)
 #define STANDARD_RIGHTS_MODIFY_ACCESS (SEC_STD_READ_CONTROL)
 #define STANDARD_RIGHTS_EXECUTE_ACCESS (SEC_STD_READ_CONTROL)
 #define STANDARD_RIGHTS_READ_ACCESS (SEC_STD_READ_CONTROL)
-#define STANDARD_RIGHTS_WRITE_ACCESS \
-    ((SEC_STD_WRITE_OWNER | SEC_STD_WRITE_DAC | SEC_STD_DELETE))
-#define STANDARD_RIGHTS_REQUIRED_ACCESS                           \
-    ((SEC_STD_DELETE | SEC_STD_READ_CONTROL | SEC_STD_WRITE_DAC | \
-      SEC_STD_WRITE_OWNER))
-#define SEC_ADS_GENERIC_ALL_DS                                            \
-    ((SEC_STD_DELETE | SEC_STD_WRITE_DAC | SEC_STD_WRITE_OWNER |          \
-      SEC_ADS_CREATE_CHILD | SEC_ADS_DELETE_CHILD | SEC_ADS_DELETE_TREE | \
-      SEC_ADS_CONTROL_ACCESS))
+#define STANDARD_RIGHTS_WRITE_ACCESS ((SEC_STD_WRITE_OWNER | SEC_STD_WRITE_DAC | SEC_STD_DELETE))
+#define STANDARD_RIGHTS_REQUIRED_ACCESS \
+    ((SEC_STD_DELETE | SEC_STD_READ_CONTROL | SEC_STD_WRITE_DAC | SEC_STD_WRITE_OWNER))
+#define SEC_ADS_GENERIC_ALL_DS                                                                                 \
+    ((SEC_STD_DELETE | SEC_STD_WRITE_DAC | SEC_STD_WRITE_OWNER | SEC_ADS_CREATE_CHILD | SEC_ADS_DELETE_CHILD | \
+      SEC_ADS_DELETE_TREE | SEC_ADS_CONTROL_ACCESS))
 #define SEC_ADS_GENERIC_EXECUTE (SEC_STD_READ_CONTROL | SEC_ADS_LIST)
-#define SEC_ADS_GENERIC_WRITE \
-    ((SEC_STD_READ_CONTROL | SEC_ADS_SELF_WRITE | SEC_ADS_WRITE_PROP))
-#define SEC_ADS_GENERIC_READ                                    \
-    ((SEC_STD_READ_CONTROL | SEC_ADS_LIST | SEC_ADS_READ_PROP | \
-      SEC_ADS_LIST_OBJECT))
-#define SEC_ADS_GENERIC_ALL                                                    \
-    ((SEC_ADS_GENERIC_EXECUTE | SEC_ADS_GENERIC_WRITE | SEC_ADS_GENERIC_READ | \
-      SEC_ADS_GENERIC_ALL_DS))
+#define SEC_ADS_GENERIC_WRITE ((SEC_STD_READ_CONTROL | SEC_ADS_SELF_WRITE | SEC_ADS_WRITE_PROP))
+#define SEC_ADS_GENERIC_READ ((SEC_STD_READ_CONTROL | SEC_ADS_LIST | SEC_ADS_READ_PROP | SEC_ADS_LIST_OBJECT))
+#define SEC_ADS_GENERIC_ALL \
+    ((SEC_ADS_GENERIC_EXECUTE | SEC_ADS_GENERIC_WRITE | SEC_ADS_GENERIC_READ | SEC_ADS_GENERIC_ALL_DS))
 
-/* ShareAccess field. */
-#define FILE_SHARE_NONE 0 /* Cannot be used in bitmask. */
+// ShareAccess field.
+#define FILE_SHARE_NONE 0  // Cannot be used in bitmask.
 #define FILE_SHARE_READ 1
 #define FILE_SHARE_WRITE 2
 #define FILE_SHARE_DELETE 4
 
-/* CreateDisposition field. */
-#define FILE_SUPERSEDE \
-    0 /* File exists overwrite/supersede. File not exist create. */
-#define FILE_OPEN 1      /* File exists open. File not exist fail. */
-#define FILE_CREATE 2    /* File exists fail. File not exist create. */
-#define FILE_OPEN_IF 3   /* File exists open. File not exist create. */
-#define FILE_OVERWRITE 4 /* File exists overwrite. File not exist fail. */
-#define FILE_OVERWRITE_IF                              \
-    5 /* File exists overwrite. File not exist create. \
-       */
+// CreateDisposition field.
+#define FILE_SUPERSEDE 0     // File exists overwrite/supersede. File not exist create.
+#define FILE_OPEN 1          // File exists open. File not exist fail.
+#define FILE_CREATE 2        // File exists fail. File not exist create.
+#define FILE_OPEN_IF 3       // File exists open. File not exist create.
+#define FILE_OVERWRITE 4     // File exists overwrite. File not exist fail.
+#define FILE_OVERWRITE_IF 5  // File exists overwrite. File not exist create.
 
 struct perm_value {
     const char *perm;
@@ -185,8 +171,7 @@ struct perm_value {
 };
 static const struct perm_value standard_values[] = {
     {"READ", SEC_RIGHTS_DIR_READ | SEC_DIR_TRAVERSE},
-    {"CHANGE", SEC_RIGHTS_DIR_READ | SEC_STD_DELETE | SEC_RIGHTS_DIR_WRITE |
-                   SEC_DIR_TRAVERSE},
+    {"CHANGE", SEC_RIGHTS_DIR_READ | SEC_STD_DELETE | SEC_RIGHTS_DIR_WRITE | SEC_DIR_TRAVERSE},
     {"FULL", SEC_RIGHTS_DIR_ALL},
     {NULL, 0},
 };
@@ -211,21 +196,18 @@ public:
             size_t hash_value = std::hash<uint8_t>{}(sid.sid_rev_num);
             hash_value ^= std::hash<int8_t>{}(sid.num_auths);
             for (int i = 0; i < 6; ++i)
-                hash_value ^= std::hash<uint8_t>{}(sid.id_auth[i]) +
-                              randomNumber + (hash_value << 6) +
-                              (hash_value >> 2);
+                hash_value ^=
+                    std::hash<uint8_t>{}(sid.id_auth[i]) + randomNumber + (hash_value << 6) + (hash_value >> 2);
             for (int i = 0; i < sid.num_auths; ++i)
-                hash_value ^= std::hash<uint32_t>{}(sid.sub_auths[i]) +
-                              randomNumber + (hash_value << 6) +
-                              (hash_value >> 2);
+                hash_value ^=
+                    std::hash<uint32_t>{}(sid.sub_auths[i]) + randomNumber + (hash_value << 6) + (hash_value >> 2);
             return hash_value;
         }
     };
 
     Error init(const Text &username, const Text &password) noexcept;
     ErrorOr<std::vector<MountCtx>> mount(const Share &share) noexcept;
-    ErrorOr<std::vector<Text>> enumShares(const Share &share,
-                                          TextView originalShareName) noexcept;
+    ErrorOr<std::vector<Text>> enumShares(const Share &share, TextView originalShareName) noexcept;
 
     void talloc_free(void *ctx) {
         if (ctx) {
@@ -260,8 +242,7 @@ public:
 
         auto lock = m_lock.lock();
         LOGT("Closing directory", hDirectory);
-        if (m_api->closedir(hDirectory))
-            return APERRT(errno, "Failed to close directory", hDirectory);
+        if (m_api->closedir(hDirectory)) return APERRT(errno, "Failed to close directory", hDirectory);
         return {};
     }
 
@@ -277,12 +258,9 @@ public:
             return APERRT(Ec::End, "smb::Client::readDirectory");
     }
 
-    bool hasReadplus2Directory() const noexcept {
-        return m_api->hasReaddirplus2();
-    }
+    bool hasReadplus2Directory() const noexcept { return m_api->hasReaddirplus2(); }
 
-    ErrorOr<Text> readplus2Directory(int hDirectory,
-                                     PlatStatInfo &statInfo) const noexcept {
+    ErrorOr<Text> readplus2Directory(int hDirectory, PlatStatInfo &statInfo) const noexcept {
         if (auto ccode = checkInitialized()) return ccode;
 
         auto lock = m_lock.lock();
@@ -300,8 +278,7 @@ public:
 
         const auto url = renderSmbUrlEncoded(path);
         auto lock = m_lock.lock();
-        if (m_api->mkdir(url, S_IRWXU))
-            return APERRT(errno, "Failed to create directory", path);
+        if (m_api->mkdir(url, S_IRWXU)) return APERRT(errno, "Failed to create directory", path);
         return {};
     }
 
@@ -312,8 +289,7 @@ public:
         const auto url = renderSmbUrlEncoded(path);
         auto lock = m_lock.lock();
         // Treat ENOENT (i.e. "No such file or directory") as success
-        if (m_api->rmdir(url) && errno != ENOENT)
-            return APERRT(errno, "Failed to remove directory", path);
+        if (m_api->rmdir(url) && errno != ENOENT) return APERRT(errno, "Failed to remove directory", path);
         return {};
     }
 
@@ -322,24 +298,20 @@ public:
 
         PlatStatInfo stats;
         auto lock = m_lock.lock();
-        if (m_api->fstat(hFile, &stats))
-            return APERRT(errno, "Failed to stat file by handle", hFile);
+        if (m_api->fstat(hFile, &stats)) return APERRT(errno, "Failed to stat file by handle", hFile);
         return stats;
     }
 
-    Error utimes(const file::Path &path,
-                 const struct timeval times[2]) const noexcept {
+    Error utimes(const file::Path &path, const struct timeval times[2]) const noexcept {
         if (auto ccode = checkInitialized()) return ccode;
 
         const auto url = renderSmbUrlEncoded(path);
         auto lock = m_lock.lock();
-        if (m_api->utimes(url, times))
-            return APERRT(errno, "Failed to update times", url);
+        if (m_api->utimes(url, times)) return APERRT(errno, "Failed to update times", url);
         return {};
     }
 
-    ErrorOr<int> openFile(const file::Path &path, int flags,
-                          mode_t mode) const noexcept {
+    ErrorOr<int> openFile(const file::Path &path, int flags, mode_t mode) const noexcept {
         if (auto ccode = checkInitialized()) return ccode;
         if (auto ccode = checkPath(path)) return ccode;
 
@@ -353,26 +325,22 @@ public:
         return APERRT(errno, "Failed to open file", url);
     }
 
-    Error getCliState(struct cli_state **state, struct cli_credentials *creds,
-                      const char *servername, const char *sharename) noexcept {
+    Error getCliState(struct cli_state **state, struct cli_credentials *creds, const char *servername,
+                      const char *sharename) noexcept {
         uint32_t nt_status;
         uint32_t flags = 0;
 
-        nt_status = m_api->cli_full_connection_creds(
-            state, m_api->lp_netbios_name(), servername, NULL, 0, sharename,
-            "?????", creds, flags, 0);
+        nt_status = m_api->cli_full_connection_creds(state, m_api->lp_netbios_name(), servername, NULL, 0, sharename,
+                                                     "?????", creds, flags, 0);
 
         if (nt_status != 0) {
-            return APERRT(Ec::Warning, "Error connecting to smb server",
-                          servername, nt_status);
+            return APERRT(Ec::Warning, "Error connecting to smb server", servername, nt_status);
         }
         return {};
     }
 
-    ErrorOr<struct sec_descriptor> getAcl(
-        std::unordered_map<Text, struct smb_names> &names,
-        const char *servername, const char *sharename,
-        const char *filename) noexcept {
+    ErrorOr<struct sec_descriptor> getAcl(std::unordered_map<Text, struct smb_names> &names, const char *servername,
+                                          const char *sharename, const char *filename) noexcept {
         struct cli_state *m_cli_state = NULL;
         bool use_kerberos = false;
         bool fallback_after_kerberos = false;
@@ -389,29 +357,22 @@ public:
             }
 
             creds = m_api->cli_session_creds_init(
-                m_frame, m_username, m_api->lp_workgroup(),
-                NULL, /* realm (use default) */
-                m_password, use_kerberos, fallback_after_kerberos, use_ccache,
-                pw_nt_hash);
+                m_frame, m_username, m_api->lp_workgroup(), NULL, /* realm (use default) */
+                m_password, use_kerberos, fallback_after_kerberos, use_ccache, pw_nt_hash);
 
             if (creds == NULL) {
-                return APERRT(Ec::Warning,
-                              "Error connecting to smb server creds",
-                              servername);
+                return APERRT(Ec::Warning, "Error connecting to smb server creds", servername);
             }
 
-            auto ccode =
-                getCliState(&m_cli_state, creds, servername, sharename);
+            auto ccode = getCliState(&m_cli_state, creds, servername, sharename);
             if (ccode) {
-                return APERRT(Ec::Warning, "Error connecting to smb server",
-                              ccode);
+                return APERRT(Ec::Warning, "Error connecting to smb server", ccode);
             }
 
             int ret;
             sd = get_secdesc(m_cli_state, filename);
             if (sd == NULL) {
-                return APERRT(Ec::Warning, "Couldn't find security descriptor",
-                              filename);
+                return APERRT(Ec::Warning, "Couldn't find security descriptor", filename);
             }
         }
 
@@ -431,10 +392,8 @@ public:
         char **username = NULL;
         char **authority = NULL;
 
-        auto getPermissionType = [](int type,
-                                    int SID_NAME_USER) -> idPermissionType {
-            return (type == SID_NAME_USER) ? idPermissionType::USER
-                                           : idPermissionType::GROUP;
+        auto getPermissionType = [](int type, int SID_NAME_USER) -> idPermissionType {
+            return (type == SID_NAME_USER) ? idPermissionType::USER : idPermissionType::GROUP;
         };
 
         if (names.find(id) == names.end()) {
@@ -444,8 +403,7 @@ public:
             authority = &domain;
             enum lsa_SidType type;
             // get the display names
-            getNameFromSid(m_cli_state, authority, username, sd->owner_sid,
-                           false, type);
+            getNameFromSid(m_cli_state, authority, username, sd->owner_sid, false, type);
             names.insert({id,
                           {.name = *username ? *username : "",
                            .authority = *authority ? *authority : "",
@@ -470,8 +428,7 @@ public:
             username = &user;
             authority = &domain;
             enum lsa_SidType type;
-            getNameFromSid(m_cli_state, authority, username, sd->group_sid,
-                           false, type);
+            getNameFromSid(m_cli_state, authority, username, sd->group_sid, false, type);
             names.insert({id,
                           {.name = *username ? *username : "",
                            .authority = *authority ? *authority : "",
@@ -504,13 +461,11 @@ public:
                 enum lsa_SidType type;
                 username = &user;
                 authority = &domain;
-                getNameFromSid(m_cli_state, authority, username, &ace->trustee,
-                               false, type);
-                names.insert(
-                    {id,
-                     {.name = *username ? *username : "",
-                      .authority = *authority ? *authority : "",
-                      .type = getPermissionType(type, SID_NAME_USER)}});
+                getNameFromSid(m_cli_state, authority, username, &ace->trustee, false, type);
+                names.insert({id,
+                              {.name = *username ? *username : "",
+                               .authority = *authority ? *authority : "",
+                               .type = getPermissionType(type, SID_NAME_USER)}});
             }
             sec_desc.dcls.push_back(dcls);
         }
@@ -524,10 +479,8 @@ public:
     }
 
     /* Open cli connection and policy handle */
-    uint32_t cli_lsa_lookup_sid(struct cli_state *cli,
-                                const struct dom_sid *sid, TALLOC_CTX *mem_ctx,
-                                enum lsa_SidType *type, char **domain,
-                                char **name) noexcept {
+    uint32_t cli_lsa_lookup_sid(struct cli_state *cli, const struct dom_sid *sid, TALLOC_CTX *mem_ctx,
+                                enum lsa_SidType *type, char **domain, char **name) noexcept {
         struct smbXcli_tcon *orig_tcon = NULL;
         char *orig_share = NULL;
         struct rpc_pipe_client *rpc_pipe = NULL;
@@ -549,8 +502,7 @@ public:
                         ;
                     }
                 } else {
-                    m_api->cli_state_save_tcon_share(cli, &orig_tcon,
-                                                     &orig_share);
+                    m_api->cli_state_save_tcon_share(cli, &orig_tcon, &orig_share);
                 }
             }
 
@@ -559,28 +511,24 @@ public:
                 break;
             }
 
-            status = m_api->cli_rpc_pipe_open_noauth(
-                cli, m_api->ndr_table_lsarpc, &rpc_pipe);
+            status = m_api->cli_rpc_pipe_open_noauth(cli, m_api->ndr_table_lsarpc, &rpc_pipe);
             if (status != 0) {
                 break;
             }
-            status = m_api->rpccli_lsa_open_policy(
-                rpc_pipe, m_api->talloc_tos(), true, GENERIC_EXECUTE_ACCESS,
-                &handle);
+            status =
+                m_api->rpccli_lsa_open_policy(rpc_pipe, m_api->talloc_tos(), true, GENERIC_EXECUTE_ACCESS, &handle);
             if (status != 0) {
                 break;
             }
 
-            status = m_api->rpccli_lsa_lookup_sids(
-                rpc_pipe, m_api->talloc_tos(), &handle, 1, sid, &domains,
-                &names, &types);
+            status =
+                m_api->rpccli_lsa_lookup_sids(rpc_pipe, m_api->talloc_tos(), &handle, 1, sid, &domains, &names, &types);
             if (status != 0) {
                 break;
             }
 
             *type = types[0];
-            if (*domains)
-                *domain = (char *)m_api->talloc_move(mem_ctx, &domains[0]);
+            if (*domains) *domain = (char *)m_api->talloc_move(mem_ctx, &domains[0]);
             *name = (char *)m_api->talloc_move(mem_ctx, &names[0]);
 
             status = 0;
@@ -592,13 +540,11 @@ public:
         return status;
     }
 
-    Error getNameFromSid(struct cli_state *cli, char **domain, char **name,
-                         const struct dom_sid *sid, bool numeric,
+    Error getNameFromSid(struct cli_state *cli, char **domain, char **name, const struct dom_sid *sid, bool numeric,
                          enum lsa_SidType &type) {
         uint32_t status;
 
-        status = cli_lsa_lookup_sid(cli, sid, m_api->talloc_tos(), &type,
-                                    domain, name);
+        status = cli_lsa_lookup_sid(cli, sid, m_api->talloc_tos(), &type, domain, name);
 
         if (status != 0) {
             return {};
@@ -607,8 +553,7 @@ public:
         return {};
     }
 
-    struct security_descriptor *get_secdesc(struct cli_state *cli,
-                                            const char *filename) noexcept {
+    struct security_descriptor *get_secdesc(struct cli_state *cli, const char *filename) noexcept {
         uint16_t fnum = (uint16_t)-1;
         struct security_descriptor *sd;
         uint32_t status;
@@ -661,15 +606,13 @@ public:
             desired_access |= SEC_STD_READ_CONTROL1;
         }
 
-        status = m_api->cli_ntcreate(cli, filename, 0, desired_access, 0,
-                                     FILE_SHARE_READ | FILE_SHARE_WRITE,
-                                     FILE_OPEN, 0x0, 0x0, &fnum, NULL);
+        status = m_api->cli_ntcreate(cli, filename, 0, desired_access, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_OPEN,
+                                     0x0, 0x0, &fnum, NULL);
         if (status != 0) {
             return NULL;
         }
 
-        status = m_api->cli_query_security_descriptor(cli, fnum, sec_info,
-                                                      m_api->talloc_tos(), &sd);
+        status = m_api->cli_query_security_descriptor(cli, fnum, sec_info, m_api->talloc_tos(), &sd);
 
         m_api->cli_close(cli, fnum);
 
@@ -693,8 +636,7 @@ public:
 
         auto lock = m_lock.lock();
         const size_t read = m_api->read(hFile, data, data.size());
-        if (read == -1)
-            return APERRT(errno, "Failed to read file", hFile, data.size());
+        if (read == -1) return APERRT(errno, "Failed to read file", hFile, data.size());
         return static_cast<size_t>(read);
     }
 
@@ -710,14 +652,12 @@ public:
         return {};
     }
 
-    ErrorOr<size_t> seekFile(int hFile, size_t offset,
-                             int whence) const noexcept {
+    ErrorOr<size_t> seekFile(int hFile, size_t offset, int whence) const noexcept {
         if (auto ccode = checkInitialized()) return ccode;
 
         auto lock = m_lock.lock();
         off_t pos = m_api->lseek(hFile, offset, whence);
-        if (pos == -1)
-            return APERRT(errno, "Failed to seek file", hFile, offset);
+        if (pos == -1) return APERRT(errno, "Failed to seek file", hFile, offset);
         return static_cast<size_t>(pos);
     }
 
@@ -725,8 +665,7 @@ public:
         if (auto ccode = checkInitialized()) return ccode;
 
         auto lock = m_lock.lock();
-        if (m_api->ftruncate(hFile, offset))
-            return APERRT(errno, "Failed to truncate at offset", hFile, offset);
+        if (m_api->ftruncate(hFile, offset)) return APERRT(errno, "Failed to truncate at offset", hFile, offset);
         return {};
     }
 
@@ -737,23 +676,18 @@ public:
         auto url = renderSmbUrlEncoded(path);
         PlatStatInfo stats;
         auto lock = m_lock.lock();
-        if (m_api->stat(url, &stats))
-            return APERRT(errno, "Failed to stat URL", url);
+        if (m_api->stat(url, &stats)) return APERRT(errno, "Failed to stat URL", url);
         return stats;
     }
 
-    Error rename(const file::Path &sourcePath,
-                 const file::Path &destPath) const noexcept {
+    Error rename(const file::Path &sourcePath, const file::Path &destPath) const noexcept {
         if (auto ccode = checkInitialized()) return ccode;
-        if (auto ccode = checkPath(sourcePath) || checkPath(destPath))
-            return ccode;
+        if (auto ccode = checkPath(sourcePath) || checkPath(destPath)) return ccode;
 
         const auto sourceUrl = renderSmbUrlEncoded(sourcePath);
         const auto destUrl = renderSmbUrlEncoded(destPath);
         auto lock = m_lock.lock();
-        if (m_api->rename(sourceUrl, destUrl))
-            return APERRT(errno, "Failed to rename", sourcePath, "=>",
-                          destPath);
+        if (m_api->rename(sourceUrl, destUrl)) return APERRT(errno, "Failed to rename", sourcePath, "=>", destPath);
         return {};
     }
 
@@ -764,8 +698,7 @@ public:
         const auto url = renderSmbUrlEncoded(path);
         auto lock = m_lock.lock();
         // Treat ENOENT (i.e. "No such file or directory") as success
-        if (m_api->unlink(url) && errno != ENOENT)
-            return APERRT(errno, "Failed to remove", path);
+        if (m_api->unlink(url) && errno != ENOENT) return APERRT(errno, "Failed to remove", path);
         return {};
     }
 
@@ -774,8 +707,7 @@ public:
 
         const auto url = renderSmbUrlEncoded(path);
         auto lock = m_lock.lock();
-        if (m_api->chmod(url, mode) && errno != ENOENT)
-            return APERRT(errno, "Failed to chmod", path, mode);
+        if (m_api->chmod(url, mode) && errno != ENOENT) return APERRT(errno, "Failed to chmod", path, mode);
         return {};
     }
 
@@ -798,14 +730,11 @@ protected:
     Error checkInitialized() const noexcept {
         // Check for whether init has been called (any libsmbclient call will
         // crash with SIGSEGV otherwise)
-        if (!m_api)
-            return APERRT(Ec::InvalidState,
-                          "SMB client library not initialized");
+        if (!m_api) return APERRT(Ec::InvalidState, "SMB client library not initialized");
 
         // If no shares are mounted (i.e. no credentials available), any Samba
         // operation will fail
-        if (m_mountedShares.empty())
-            return APERRT(Ec::InvalidState, "No SMB shares mounted");
+        if (m_mountedShares.empty()) return APERRT(Ec::InvalidState, "No SMB shares mounted");
 
         // Clear errno (libsmbclient doesn't)
         errno = 0;

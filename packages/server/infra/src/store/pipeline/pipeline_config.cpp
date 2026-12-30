@@ -79,8 +79,7 @@ void PipelineConfig::setRoot(json::Value root) noexcept {
  */
 Error PipelineConfig::validate(bool sourceRequired) noexcept {
     // [Rule 1] Check that the root is a JSON object
-    if (!m_root.isObject())
-        return APERR(Ec::InvalidParam, "Pipeline config must be an object");
+    if (!m_root.isObject()) return APERR(Ec::InvalidParam, "Pipeline config must be an object");
 
     // [Rule 2] Check that there is a 'pipeline' object
     if (!m_root.isMember("pipeline") || !m_root["pipeline"].isObject())
@@ -145,9 +144,7 @@ Error PipelineConfig::validate(bool sourceRequired) noexcept {
                 // marker. The upper bound refuses an infinity (NaN fails the
                 // first comparison), and floor() tells a fraction from a whole
                 const double real = value.asDouble();
-                return real >= 2.0 &&
-                       real <= std::numeric_limits<double>::max() &&
-                       std::floor(real) == real;
+                return real >= 2.0 && real <= std::numeric_limits<double>::max() && std::floor(real) == real;
             }
             default:
                 // bool, string, null, array, object: no number at all
@@ -181,8 +178,7 @@ Error PipelineConfig::validate(bool sourceRequired) noexcept {
 
     // [Rule 4] Ensure 'pipeline.components' is an array of objects
     if (!pipeline.isMember("components") || !pipeline["components"].isArray())
-        return APERR(Ec::InvalidParam,
-                     "'pipeline.components' must be an array");
+        return APERR(Ec::InvalidParam, "'pipeline.components' must be an array");
 
     // Component ids seen so far, mapped to their array position.
     std::unordered_map<Text, json::ArrayIndex> ids;
@@ -196,25 +192,20 @@ Error PipelineConfig::validate(bool sourceRequired) noexcept {
 
         // Each component id must be unique across the pipeline
         Text id = component["id"].asString();
-        if (!ids.emplace(id, pos).second)
-            return APERR(Ec::InvalidParam, "Duplicate component", id);
+        if (!ids.emplace(id, pos).second) return APERR(Ec::InvalidParam, "Duplicate component", id);
     }
 
     Text sourceId = pipeline.lookup<Text>("source");
     if (sourceRequired || sourceId) {
         // [Rule 3] Ensure 'pipeline.source' exists and is a non-empty string
-        if (!hasSource())
-            return APERR(Ec::InvalidParam,
-                         "'pipeline.source' must be a non-empty string");
+        if (!hasSource()) return APERR(Ec::InvalidParam, "'pipeline.source' must be a non-empty string");
 
         // [Rule 11] Final validation: Ensure pipeline.source references a known
         // component
         if (auto it = ids.find(sourceId); it != ids.end())
             m_sourcePos = it->second;
         else
-            return APERR(
-                Ec::InvalidParam,
-                "'pipeline.source' references unknown component id:", sourceId);
+            return APERR(Ec::InvalidParam, "'pipeline.source' references unknown component id:", sourceId);
     }
 
     // [Rule 9–10, 12] Now reprocess components to validate 'input' and
@@ -225,70 +216,48 @@ Error PipelineConfig::validate(bool sourceRequired) noexcept {
         // [Rule 9] Validate 'input' connections if present
         if (component.isMember("input")) {
             const auto &inputs = component["input"];
-            if (!inputs.isArray())
-                return APERR(Ec::InvalidParam, "Component", id,
-                             "input must be an array");
+            if (!inputs.isArray()) return APERR(Ec::InvalidParam, "Component", id, "input must be an array");
 
             for (const auto &input : inputs) {
-                if (!input.isObject())
-                    return APERR(Ec::InvalidParam, "Component", id,
-                                 "input entries must be objects");
+                if (!input.isObject()) return APERR(Ec::InvalidParam, "Component", id, "input entries must be objects");
 
                 Text lane = input.lookup<Text>("lane");
-                if (!input.isMember("lane") || !input["lane"].isString() ||
-                    !lane)
-                    return APERR(Ec::InvalidParam, "Component", id,
-                                 "input 'lane' must be a non-empty string");
+                if (!input.isMember("lane") || !input["lane"].isString() || !lane)
+                    return APERR(Ec::InvalidParam, "Component", id, "input 'lane' must be a non-empty string");
 
                 // [Rule 12] Ensure 'lane' is a valid method name
-                if (std::find(Binder::MethodNames.begin(),
-                              Binder::MethodNames.end(),
-                              lane) == Binder::MethodNames.end())
-                    return APERR(Ec::InvalidParam, "Component", id,
-                                 "input has unknown lane", lane);
+                if (std::find(Binder::MethodNames.begin(), Binder::MethodNames.end(), lane) ==
+                    Binder::MethodNames.end())
+                    return APERR(Ec::InvalidParam, "Component", id, "input has unknown lane", lane);
 
                 Text from = input.lookup<Text>("from");
-                if (!input.isMember("from") || !input["from"].isString() ||
-                    !from)
-                    return APERR(Ec::InvalidParam, "Component", id,
-                                 "input 'from' must be a non-empty string");
+                if (!input.isMember("from") || !input["from"].isString() || !from)
+                    return APERR(Ec::InvalidParam, "Component", id, "input 'from' must be a non-empty string");
 
                 if (!ids.count(from))
-                    return APERR(
-                        Ec::InvalidParam, "Component", id,
-                        "input references unknown component id:", from);
+                    return APERR(Ec::InvalidParam, "Component", id, "input references unknown component id:", from);
             }
         }
 
         // [Rule 10] Validate 'control' connections if present
         if (component.isMember("control")) {
             const auto &controls = component["control"];
-            if (!controls.isArray())
-                return APERR(Ec::InvalidParam, "Component", id,
-                             "control must be an array");
+            if (!controls.isArray()) return APERR(Ec::InvalidParam, "Component", id, "control must be an array");
 
             for (const auto &control : controls) {
                 if (!control.isObject())
-                    return APERR(Ec::InvalidParam, "Component", id,
-                                 "control entries must be objects");
+                    return APERR(Ec::InvalidParam, "Component", id, "control entries must be objects");
 
-                if (!control.isMember("classType") ||
-                    !control["classType"].isString() ||
+                if (!control.isMember("classType") || !control["classType"].isString() ||
                     !control["classType"].asString())
-                    return APERR(
-                        Ec::InvalidParam, "Component", id,
-                        "control 'classType' must be a non-empty string");
+                    return APERR(Ec::InvalidParam, "Component", id, "control 'classType' must be a non-empty string");
 
                 Text from = control.lookup<Text>("from");
-                if (!control.isMember("from") || !control["from"].isString() ||
-                    !from)
-                    return APERR(Ec::InvalidParam, "Component", id,
-                                 "control 'from' must be a non-empty string");
+                if (!control.isMember("from") || !control["from"].isString() || !from)
+                    return APERR(Ec::InvalidParam, "Component", id, "control 'from' must be a non-empty string");
 
                 if (!ids.count(from))
-                    return APERR(
-                        Ec::InvalidParam, "Component", id,
-                        "control references unknown component id:", from);
+                    return APERR(Ec::InvalidParam, "Component", id, "control references unknown component id:", from);
             }
         }
     }
@@ -333,25 +302,20 @@ Error PipelineConfig::validate(bool sourceRequired) noexcept {
  */
 Error PipelineConfig::validateComponent(const json::Value &component) noexcept {
     // [Rule 1-5] Validate basic structure of each component
-    if (!component.isObject())
-        return APERR(Ec::InvalidParam, "Component must be an object");
+    if (!component.isObject()) return APERR(Ec::InvalidParam, "Component must be an object");
 
     // [Rule 1] Check that the component has a string "id"
     Text id = component.lookup<Text>("id");
     if (!component.isMember("id") || !component["id"].isString() || !id)
-        return APERR(Ec::InvalidParam,
-                     "Component 'id' must be a non-empty string");
+        return APERR(Ec::InvalidParam, "Component 'id' must be a non-empty string");
 
     // [Rule 2] Check for "provider" string
-    if (!component.isMember("provider") || !component["provider"].isString() ||
-        !component["provider"].asString())
-        return APERR(Ec::InvalidParam, "Component", id,
-                     "'provider' must be a non-empty string");
+    if (!component.isMember("provider") || !component["provider"].isString() || !component["provider"].asString())
+        return APERR(Ec::InvalidParam, "Component", id, "'provider' must be a non-empty string");
 
     // [Rule 3] Check for "config" object
     if (!component.isMember("config") || !component["config"].isObject())
-        return APERR(Ec::InvalidParam, "Component", id,
-                     "missing 'config' object");
+        return APERR(Ec::InvalidParam, "Component", id, "missing 'config' object");
 
     const auto &config = component["config"];
 
@@ -359,12 +323,10 @@ Error PipelineConfig::validateComponent(const json::Value &component) noexcept {
     if (config.isMember("profile")) {
         Text profileName = config.lookup<Text>("profile");
         if (!config["profile"].isString() || !profileName)
-            return APERR(Ec::InvalidParam, "Component", id,
-                         "config 'profile' must be a non-empty string");
+            return APERR(Ec::InvalidParam, "Component", id, "config 'profile' must be a non-empty string");
 
         if (config.isMember(profileName) && !config[profileName].isObject())
-            return APERR(Ec::InvalidParam, "Component", id,
-                         "config missing profile object",
+            return APERR(Ec::InvalidParam, "Component", id, "config missing profile object",
                          _ts("'", profileName, "'"));
     }
 
@@ -410,10 +372,8 @@ Error PipelineConfig::validateComponent(const json::Value &component) noexcept {
     // a null resolves wherever `type` is a schema leaf. A null is treated as
     // ABSENT below, and written as the provider's name, which is what an
     // absent one has always been given
-    if (config.isMember("type") && !config["type"].isNull()
-        && !config["type"].isString())
-        return APERR(Ec::InvalidParam, "Component", id,
-                     "config 'type' must be a string");
+    if (config.isMember("type") && !config["type"].isNull() && !config["type"].isString())
+        return APERR(Ec::InvalidParam, "Component", id, "config 'type' must be a string");
 
     return {};
 }
@@ -422,8 +382,7 @@ Error PipelineConfig::validateComponent(const json::Value &component) noexcept {
  * @brief Whether or not the source of the pipeline specified.
  */
 bool PipelineConfig::hasSource() const noexcept {
-    return m_root["pipeline"].isMember("source") &&
-           m_root["pipeline"]["source"].isString() &&
+    return m_root["pipeline"].isMember("source") && m_root["pipeline"]["source"].isString() &&
            m_root["pipeline"]["source"].asString();
 }
 
@@ -448,9 +407,7 @@ json::Value &PipelineConfig::targetConfig() noexcept {
     // Find the remote
     auto remoteComponent = std::find_if(
         components().begin(), components().end(),
-        localfcn(const json::Value &component) {
-            return component.lookup<Text>("provider") == "remote";
-        });
+        localfcn(const json::Value &component) { return component.lookup<Text>("provider") == "remote"; });
 
     if (remoteComponent != components().end()) {
         // Pre-process the pipeline configuration with remote component
@@ -464,8 +421,7 @@ json::Value &PipelineConfig::targetConfig() noexcept {
             py::module remoteModule = py::module::import("nodes.remote.client");
             py::function preparePipeline = remoteModule.attr("preparePipeline");
 
-            py::dict pyPipeline =
-                python::pyjson::jsonToDict(root()["pipeline"]);
+            py::dict pyPipeline = python::pyjson::jsonToDict(root()["pipeline"]);
 
             // Get a full specified pipeline configuration
             py::dict pyRemotePipeline = preparePipeline(pyPipeline);
@@ -492,8 +448,7 @@ json::Value &PipelineConfig::targetConfig() noexcept {
 /**
  * @brief Adds the error or the warning to the specified configuration root.
  */
-void PipelineConfig::addError(json::Value &root, const Error &ccode,
-                              TextView id) noexcept {
+void PipelineConfig::addError(json::Value &root, const Error &ccode, TextView id) noexcept {
     // The root is where the caller's own JSON is: it may hold anything under
     // these names, and append() on a value that is not an array throws -
     // inside a noexcept function, so it ended the process. A caller's
@@ -517,8 +472,6 @@ void PipelineConfig::addError(json::Value &root, const Error &ccode,
 /**
  * @brief Adds the error or the warning to the pipeline configuration root.
  */
-void PipelineConfig::addError(const Error &ccode, TextView id) noexcept {
-    addError(m_root, ccode, id);
-}
+void PipelineConfig::addError(const Error &ccode, TextView id) noexcept { addError(m_root, ccode, id); }
 
 }  // namespace rocketride::store::pipeline

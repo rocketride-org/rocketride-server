@@ -29,12 +29,10 @@ namespace rocketride {
 // present static factory api in the type, and returns a wrapped
 // unique ptr as the result
 template <typename T, typename... Args>
-inline ErrorOr<Ptr<T>> Factory::make(Location location,
-                                     Args &&...args) noexcept {
+inline ErrorOr<Ptr<T>> Factory::make(Location location, Args &&...args) noexcept {
     if constexpr (traits::IsDetected<DetectFactoryInterface, T>()) {
         // Keep expanding the factory type until we get to the factory
-        auto res = make<typename T::FactoryInterface>(
-            location, std::forward<Args>(args)...);
+        auto res = make<typename T::FactoryInterface>(location, std::forward<Args>(args)...);
         if (!res) return res.ccode();
 
         // Cast it
@@ -46,42 +44,35 @@ inline ErrorOr<Ptr<T>> Factory::make(Location location,
 }
 
 template <typename T, typename... Args>
-inline ErrorOr<Ptr<T>> Factory::makeFlag(Location location,
-                                         uint32_t requiredFlags,
-                                         Args &&...args) noexcept {
+inline ErrorOr<Ptr<T>> Factory::makeFlag(Location location, uint32_t requiredFlags, Args &&...args) noexcept {
     if constexpr (traits::IsDetected<DetectFactoryInterface, T>()) {
         // Keep expanding the factory type until we get to the factory
-        auto res = makeFlag<typename T::FactoryInterface>(
-            location, requiredFlags, std::forward<Args>(args)...);
+        auto res = makeFlag<typename T::FactoryInterface>(location, requiredFlags, std::forward<Args>(args)...);
         if (!res) return res.ccode();
 
         // Cast it
         return castMovePtr<T>(std::move(*res));
     } else {
         // Directly instantiate
-        return T::__factory(location, requiredFlags,
-                            {std::forward<Args>(args)...});
+        return T::__factory(location, requiredFlags, {std::forward<Args>(args)...});
     }
 }
 
 // Like make above but this one will look for the factory
 // entry
 template <typename T, typename... Args>
-inline ErrorOr<Ptr<T>> Factory::find(Location location, uint32_t requiredFlags,
-                                     TextView name, Args &&...args) noexcept {
+inline ErrorOr<Ptr<T>> Factory::find(Location location, uint32_t requiredFlags, TextView name,
+                                     Args &&...args) noexcept {
     // Lookup the factory registration
     auto factory = findFactory(T::FactoryType, name);
     if (!factory) return std::move(factory.ccode());
 
     if (requiredFlags && !(factory->flags & requiredFlags))
-        return APERR(Ec::InvalidParam,
-                     "Factory flags: {} don't match required: {}",
-                     factory->flags, requiredFlags);
+        return APERR(Ec::InvalidParam, "Factory flags: {} don't match required: {}", factory->flags, requiredFlags);
 
     // Instantiate as the root type, then cast to T
     auto factoryCallback = reinterpret_cast<Method<T>>(factory->method);
-    auto ptr = factoryCallback(
-        location, typename T::FactoryArgs{std::forward<Args>(args)...});
+    auto ptr = factoryCallback(location, typename T::FactoryArgs{std::forward<Args>(args)...});
     if (!ptr) return std::move(ptr.ccode());
 
     return castMovePtr<T>(std::move(*ptr));
@@ -101,8 +92,7 @@ inline void Factory::objectDeleter(T *instance) noexcept {
     // constant, log if either factory log level or the types log level
     // is enabled
     if (enabled)
-        log::write(_location, "Destroying: {} ptr: {,x}", util::typeName<T>(),
-                   reinterpret_cast<uintptr_t>(instance));
+        log::write(_location, "Destroying: {} ptr: {,x}", util::typeName<T>(), reinterpret_cast<uintptr_t>(instance));
 #endif
 
     delete instance;
@@ -110,12 +100,10 @@ inline void Factory::objectDeleter(T *instance) noexcept {
 
 // Called to construct with arguments a managed instance
 template <typename T, typename C, typename... Args>
-inline ErrorOr<Ptr<C>> Factory::objectConstructor(Location location,
-                                                  Args &&...args) noexcept {
+inline ErrorOr<Ptr<C>> Factory::objectConstructor(Location location, Args &&...args) noexcept {
     // It might be handy some day to allow exceptions in our constructors
     // so we will for now catch exceptions on a new to allow this
-    auto res = error::call(_location,
-                           [&] { return new T(std::forward<Args>(args)...); });
+    auto res = error::call(_location, [&] { return new T(std::forward<Args>(args)...); });
     if (!res) return res.ccode();
     return objectWrapper<C>(location, std::move(*res));
 }
@@ -137,14 +125,13 @@ inline Ptr<T> Factory::objectWrapper(Location location, F *instance) noexcept {
         auto [ptr, info] = addInstance(location, instance);
 
         // log if either factory log level or the types log level
-        if (enabled && location)
-            log::write(_location, "Instantiated: {} ptr: {,x}", info, ptr);
+        if (enabled && location) log::write(_location, "Instantiated: {} ptr: {,x}", info, ptr);
     }
 #else
     // log if either factory log level or the types log level
     if (Log && enabled && location) {
-        log::write(_location, "Instantiated: {} location: {} ptr: {,x}",
-                   util::typeName<F>(), location, reinterpret_cast<uintptr_t>(instance));
+        log::write(_location, "Instantiated: {} location: {} ptr: {,x}", util::typeName<F>(), location,
+                   reinterpret_cast<uintptr_t>(instance));
     }
 #endif
 

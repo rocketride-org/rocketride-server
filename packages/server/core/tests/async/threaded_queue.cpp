@@ -54,8 +54,7 @@ TEST_CASE("async::ThreadedQueue") {
             return;
         };
 
-        REQUIRE(queue.start(_location, "ThreadedQueue", 4, 32, queueProcess) ==
-                Error{});
+        REQUIRE(queue.start(_location, "ThreadedQueue", 4, 32, queueProcess) == Error{});
         for (int x = 0; x < 10; x++) {
             queue.push((int)x);
         }
@@ -74,15 +73,12 @@ namespace {
 // is out of handles, memory or commit
 ThreadedQueue<int>::StarterType refuseAt(uint32_t failAt) {
     return [failAt](Thread &thread, uint32_t index) -> Error {
-        if (index == failAt)
-            return APERR(Ec::OutOfMemory, "resource unavailable, try again");
+        if (index == failAt) return APERR(Ec::OutOfMemory, "resource unavailable, try again");
         return thread.start();
     };
 }
 
-bool says(const Error &ccode, TextView text) {
-    return Text{ccode.message()}.find(text) != Text::npos;
-}
+bool says(const Error &ccode, TextView text) { return Text{ccode.message()}.find(text) != Text::npos; }
 
 }  // namespace
 
@@ -99,8 +95,7 @@ TEST_CASE("async::ThreadedQueue under resource pressure") {
 
         // The shortfall names how many of how many, and the OS's reason
         REQUIRE(bool(queue.shortfall()));
-        REQUIRE(says(queue.shortfall(),
-                     "Started 3 of 6 pipeline threads: resource unavailable, try again"));
+        REQUIRE(says(queue.shortfall(), "Started 3 of 6 pipeline threads: resource unavailable, try again"));
 
         // The three that started serve the queue
         for (int x = 0; x < 20; x++) queue.push((int)x);
@@ -136,8 +131,7 @@ TEST_CASE("async::ThreadedQueue under resource pressure") {
         // and no item reaches the first callback
         queue.setStarter(refuseAt(2));
         REQUIRE(queue.start(_location, "pipeline", 4, 32, processSecond) == Error{});
-        REQUIRE(says(queue.shortfall(),
-                     "Started 2 of 4 pipeline threads: resource unavailable, try again"));
+        REQUIRE(says(queue.shortfall(), "Started 2 of 4 pipeline threads: resource unavailable, try again"));
 
         for (int x = 0; x < 20; x++) queue.push((int)x);
         REQUIRE(queue.waitForEmpty() == Error{});

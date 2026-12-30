@@ -28,13 +28,10 @@ namespace rocketride::traits {
 // IsConvertableToStdStringViewV - SFINAE - Can be converted to
 // basic_string_view, AND can NOT be converted to CharacterType * returns the
 // passed in traits type if successful
-template <typename T, typename CharacterType,
-          typename TraitsType = std::char_traits<CharacterType>>
+template <typename T, typename CharacterType, typename TraitsType = std::char_traits<CharacterType>>
 using IsConvertableToStdStringViewV = std::enable_if_t<
-    std::conjunction_v<
-        std::is_convertible<const T &,
-                            std::basic_string_view<CharacterType, TraitsType>>,
-        std::negation<std::is_convertible<const T &, const CharacterType *>>>,
+    std::conjunction_v<std::is_convertible<const T &, std::basic_string_view<CharacterType, TraitsType>>,
+                       std::negation<std::is_convertible<const T &, const CharacterType *>>>,
     TraitsType>;
 
 APTRAIT_DEF(StdString, std::basic_string);

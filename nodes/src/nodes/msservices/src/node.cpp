@@ -28,10 +28,9 @@
 extern "C" ROCKETRIDE_NODE_API bool initializeNode() noexcept {
     using namespace rocketride::store::filter;
 
-    if (auto ccode = rocketride::Factory::registerFactory(
-            sharepoint::IFilterInstance::Factory,
-            sharepoint::IFilterGlobal::Factory,
-            sharepoint::IFilterEndpoint::Factory)) {
+    if (auto ccode = rocketride::Factory::registerFactory(sharepoint::IFilterInstance::Factory,
+                                                          sharepoint::IFilterGlobal::Factory,
+                                                          sharepoint::IFilterEndpoint::Factory)) {
         LOG(Services, "Failed to register the msServices factories:", ccode);
         return false;
     }
@@ -42,8 +41,6 @@ extern "C" ROCKETRIDE_NODE_API bool initializeNode() noexcept {
 extern "C" ROCKETRIDE_NODE_API void deinitializeNode() noexcept {
     using namespace rocketride::store::filter;
 
-    rocketride::Factory::deregisterFactory(
-        sharepoint::IFilterInstance::Factory,
-        sharepoint::IFilterGlobal::Factory,
-        sharepoint::IFilterEndpoint::Factory);
+    rocketride::Factory::deregisterFactory(sharepoint::IFilterInstance::Factory, sharepoint::IFilterGlobal::Factory,
+                                           sharepoint::IFilterEndpoint::Factory);
 }

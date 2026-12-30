@@ -212,8 +212,7 @@ public:
 
         CustomServicesScope() noexcept = default;
 
-        CustomServicesScope(ServiceDefinitions services,
-                            CredentialTypes types) noexcept
+        CustomServicesScope(ServiceDefinitions services, CredentialTypes types) noexcept
             : m_services(std::move(services)),
               m_types(std::move(types)),
               m_outer(t_custom),
@@ -267,8 +266,7 @@ public:
     ///		execDir/nodes; public so a fixture directory can be loaded
     ///		in a test
     //-----------------------------------------------------------------
-    static Error loadNodeFolders(const Path &root,
-                                 const std::vector<Text> &folders) noexcept;
+    static Error loadNodeFolders(const Path &root, const std::vector<Text> &folders) noexcept;
 
     //-----------------------------------------------------------------
     ///	@details
@@ -301,15 +299,12 @@ public:
     ///		left as it is and the directory's own definition of it is
     ///		dropped: the scan of a second root adds, it never replaces
     //-----------------------------------------------------------------
-    static Error loadServices(const Path &path, const Text &mask,
-                              bool keepRegistered = false) noexcept;
+    static Error loadServices(const Path &path, const Text &mask, bool keepRegistered = false) noexcept;
 
-    static ErrorOr<IServices::ServiceDefinitionPtr> getServiceDefinition(
-        const Text &type) noexcept;
-    static ErrorOr<IServices::ServiceDefinitionPtr>
-    getServiceDefinitionFromService(const json::Value &service) noexcept;
-    static ErrorOr<json::Value> getServiceSchemas(
-        bool includeInternal = false) noexcept;
+    static ErrorOr<IServices::ServiceDefinitionPtr> getServiceDefinition(const Text &type) noexcept;
+    static ErrorOr<IServices::ServiceDefinitionPtr> getServiceDefinitionFromService(
+        const json::Value &service) noexcept;
+    static ErrorOr<json::Value> getServiceSchemas(bool includeInternal = false) noexcept;
 
     //-----------------------------------------------------------------
     ///	@details
@@ -349,8 +344,7 @@ public:
     ///		none and yields an empty scope, so the active ones stay
     ///		visible
     //-----------------------------------------------------------------
-    static ErrorOr<CustomServicesScope> withCustomServices(
-        const json::Value &custom) noexcept;
+    static ErrorOr<CustomServicesScope> withCustomServices(const json::Value &custom) noexcept;
 
     //-----------------------------------------------------------------
     ///	@details
@@ -359,8 +353,7 @@ public:
     ///		"properties"). The error names the file. Public so a
     ///		fixture can be checked without walking the nodes tree
     //-----------------------------------------------------------------
-    static Error requireNewFormat(const json::Value &serviceInfo,
-                                  const Path &definitionPath);
+    static Error requireNewFormat(const json::Value &serviceInfo, const Path &definitionPath);
 
     //-----------------------------------------------------------------
     ///	@details
@@ -394,7 +387,6 @@ private:
     //-----------------------------------------------------------------
     using ServiceField = json::Value;
     using ServiceFields = std::map<iText, json::Value>;
-
 
     //-----------------------------------------------------------------
     ///	@details
@@ -469,43 +461,30 @@ private:
     //-------------------------------------------------------------
     static Error declareDefaultUrlMappers() noexcept;
     static Error scanServices(const Path &path, const Text &mask, Scan &scan);
-    static Error readSharedFile(const json::Value &definition,
-                                const Path &definitionPath, Scan &scan);
+    static Error readSharedFile(const json::Value &definition, const Path &definitionPath, Scan &scan);
     static Error settleCredentialTypes(Scan &scan);
     static Error registerScan(Scan &scan, bool keepRegistered);
     static Error loadSources();
-    static ErrorOr<json::Value> resolveNodeForm(ServiceDefinition &def,
-                                                const ServiceFields &fields,
+    static ErrorOr<json::Value> resolveNodeForm(ServiceDefinition &def, const ServiceFields &fields,
                                                 const json::Value &block);
-    static ErrorOr<json::Value> resolveCustomForm(ServiceDefinition &def,
-                                                  const json::Value &block,
-                                                  size_t *total);
-    static ErrorOr<CredentialTypes> settleCallTypes(
-        ServiceDefinitions &services, size_t *total);
+    static ErrorOr<json::Value> resolveCustomForm(ServiceDefinition &def, const json::Value &block, size_t *total);
+    static ErrorOr<CredentialTypes> settleCallTypes(ServiceDefinitions &services, size_t *total);
     static const CredentialType *findType(const Text &name);
     static Error checkDeclarations(const ServiceDefinitions &services);
-    static ErrorOr<json::Value> resolveCredentialType(ServiceContext &context,
-                                                      const Text &name,
+    static ErrorOr<json::Value> resolveCredentialType(ServiceContext &context, const Text &name,
                                                       const json::Value &decl);
-    static ErrorOr<json::Value> lookupField(ServiceContext &context,
-                                            TextView fieldId);
-    static ErrorOr<json::Value> expandProperty(ServiceContext &context,
-                                               json::Value &property);
-    static ErrorOr<json::Value> expandChildren(ServiceContext &context,
-                                               json::Value property);
-    static ErrorOr<json::Value> expandProperties(ServiceContext &context,
-                                                 json::Value &specifiers);
-    static ErrorOr<json::Value> expandBranches(ServiceContext &context,
-                                               json::Value branches);
+    static ErrorOr<json::Value> lookupField(ServiceContext &context, TextView fieldId);
+    static ErrorOr<json::Value> expandProperty(ServiceContext &context, json::Value &property);
+    static ErrorOr<json::Value> expandChildren(ServiceContext &context, json::Value property);
+    static ErrorOr<json::Value> expandProperties(ServiceContext &context, json::Value &specifiers);
+    static ErrorOr<json::Value> expandBranches(ServiceContext &context, json::Value branches);
     static Error applyParam(ServiceContext &context, json::Value &field);
-    static Error requireUniqueName(std::vector<Text> &seen, const Text &name,
-                                   ServiceContext &context) noexcept;
+    static Error requireUniqueName(std::vector<Text> &seen, const Text &name, ServiceContext &context) noexcept;
     static Error charge(ServiceContext &context, size_t count) noexcept;
-    static Error updateDefinitions(ServiceDefinitions &services,
-                                   size_t *total = nullptr);
+    static Error updateDefinitions(ServiceDefinitions &services, size_t *total = nullptr);
     static Error resolveRegistered();
-    static ErrorOr<std::optional<ServiceDefinition>> parseDefinition(
-        json::Value serviceInfo, const Path &definitionPath);
+    static ErrorOr<std::optional<ServiceDefinition>> parseDefinition(json::Value serviceInfo,
+                                                                     const Path &definitionPath);
     static Error registerFactories(const ServiceDefinition &def) noexcept;
     static void resolveString(json::Value &value) noexcept;
     static void resolveDescriptions(json::Value &value) noexcept;

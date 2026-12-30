@@ -59,8 +59,7 @@ namespace {
 using rocketride::monitor::LineSplitter;
 
 /// Feed the pieces in order, then end any held line
-std::string split(std::initializer_list<std::string_view> pieces,
-                  size_t maxLine = 1024) {
+std::string split(std::initializer_list<std::string_view> pieces, size_t maxLine = 1024) {
     LineSplitter splitter{maxLine};
     std::string out;
     for (auto piece : pieces) splitter.feed(piece, out);
@@ -117,18 +116,15 @@ TEST_CASE("monitor::sink::splitter") {
     SECTION("a line at the longest a line may be is ended there") {
         // The rest of a long line goes on in framed pieces, the last ended by
         // the node's own newline
-        REQUIRE(split({"aaaa>EXIT\n"}, 4) ==
-                ">CUT*1*aaaa\n>CUT*1*>EXI\n>CUT*0*T\n");
-        REQUIRE(split({std::string(10, 'z') + "\n"}, 4) ==
-                ">CUT*1*zzzz\n>CUT*1*zzzz\n>CUT*0*zz\n");
+        REQUIRE(split({"aaaa>EXIT\n"}, 4) == ">CUT*1*aaaa\n>CUT*1*>EXI\n>CUT*0*T\n");
+        REQUIRE(split({std::string(10, 'z') + "\n"}, 4) == ">CUT*1*zzzz\n>CUT*1*zzzz\n>CUT*0*zz\n");
     }
 
     SECTION("after the last piece of a cut line, a line is plain again") {
         // The line after the cut one is the node's own: unframed, and a '>'
         // that starts it is escaped again. Both fill the longest a line may
         // be, the escape included, and fit
-        REQUIRE(split({"abcdef\n", "next\n", ">EX\n"}, 4) ==
-                ">CUT*1*abcd\n>CUT*0*ef\nnext\n\\>EX\n");
+        REQUIRE(split({"abcdef\n", "next\n", ">EX\n"}, 4) == ">CUT*1*abcd\n>CUT*0*ef\nnext\n\\>EX\n");
     }
 
     SECTION("a line the node ends at the longest a line may be is not cut") {
@@ -137,8 +133,7 @@ TEST_CASE("monitor::sink::splitter") {
         REQUIRE(split({"abcd", "\n"}, 4) == "abcd\n");
         REQUIRE(split({"  >x\n"}, 5) == "  \\>x\n");
         // A cut line whose last piece fills the longest a line may be
-        REQUIRE(split({std::string(8, 'z') + "\n"}, 4) ==
-                ">CUT*1*zzzz\n>CUT*0*zzzz\n");
+        REQUIRE(split({std::string(8, 'z') + "\n"}, 4) == ">CUT*1*zzzz\n>CUT*0*zzzz\n");
         // Unfinished at the longest a line may be, it is held, and the sink
         // ends it as a piece when it ends a held line
         REQUIRE(split({"abcd"}, 4) == ">CUT*1*abcd\n");
@@ -167,16 +162,11 @@ TEST_CASE("monitor::sink::splitter") {
         // Each line, its frame aside, is at most the longest a line may be
         const auto out = split({std::string(65535, ' ') + ">EXIT\n"}, 65536);
         size_t start = 0;
-        for (size_t end; (end = out.find('\n', start)) != std::string::npos;
-             start = end + 1) {
+        for (size_t end; (end = out.find('\n', start)) != std::string::npos; start = end + 1) {
             const std::string_view line{out.data() + start, end - start};
-            const bool framed =
-                line.substr(0, LineSplitter::PieceTag.size()) ==
-                    LineSplitter::PieceTag ||
-                line.substr(0, LineSplitter::LastPieceTag.size()) ==
-                    LineSplitter::LastPieceTag;
-            REQUIRE(line.size() - (framed ? LineSplitter::PieceTag.size() : 0) <=
-                    65536);
+            const bool framed = line.substr(0, LineSplitter::PieceTag.size()) == LineSplitter::PieceTag ||
+                                line.substr(0, LineSplitter::LastPieceTag.size()) == LineSplitter::LastPieceTag;
+            REQUIRE(line.size() - (framed ? LineSplitter::PieceTag.size() : 0) <= 65536);
         }
     }
 }
@@ -191,14 +181,11 @@ struct RealStream {
     explicit RealStream(const char *name) {
 #if ROCKETRIDE_PLAT_WIN
         path = std::filesystem::temp_directory_path() /
-               (std::string{"rr-sink-"} + name + "-" +
-                std::to_string(::GetCurrentProcessId()) + ".txt");
-        fd = ::_wopen(path.c_str(), _O_CREAT | _O_TRUNC | _O_WRONLY | _O_BINARY,
-                      _S_IREAD | _S_IWRITE);
+               (std::string{"rr-sink-"} + name + "-" + std::to_string(::GetCurrentProcessId()) + ".txt");
+        fd = ::_wopen(path.c_str(), _O_CREAT | _O_TRUNC | _O_WRONLY | _O_BINARY, _S_IREAD | _S_IWRITE);
 #else
         path = std::filesystem::temp_directory_path() /
-               (std::string{"rr-sink-"} + name + "-" +
-                std::to_string(::getpid()) + ".txt");
+               (std::string{"rr-sink-"} + name + "-" + std::to_string(::getpid()) + ".txt");
         fd = ::open(path.c_str(), O_CREAT | O_TRUNC | O_WRONLY, 0600);
 #endif
     }
@@ -210,11 +197,9 @@ struct RealStream {
 
 void writeFd(int fd, std::string_view text) {
 #if ROCKETRIDE_PLAT_WIN
-    REQUIRE(::_write(fd, text.data(), static_cast<unsigned>(text.size())) ==
-            static_cast<int>(text.size()));
+    REQUIRE(::_write(fd, text.data(), static_cast<unsigned>(text.size())) == static_cast<int>(text.size()));
 #else
-    REQUIRE(::write(fd, text.data(), text.size()) ==
-            static_cast<ssize_t>(text.size()));
+    REQUIRE(::write(fd, text.data(), text.size()) == static_cast<ssize_t>(text.size()));
 #endif
 }
 
@@ -284,8 +269,7 @@ TEST_CASE("monitor::sink::reader") {
         writeFd(node, "first\nsecond ha");
         {
             std::unique_lock guard{g_held.lock};
-            REQUIRE(g_held.changed.wait_for(guard, std::chrono::seconds(10),
-                                            [] { return g_held.entered; }));
+            REQUIRE(g_held.changed.wait_for(guard, std::chrono::seconds(10), [] { return g_held.entered; }));
         }
 
         // Held there far past PartialMs, while the rest of the line arrives
@@ -303,8 +287,7 @@ TEST_CASE("monitor::sink::reader") {
         std::string got;
         for (int i = 0; i < 200; ++i) {
             got = real.read();
-            if (got.size() >= 6 && got.compare(got.size() - 3, 3, "lf\n") == 0)
-                break;
+            if (got.size() >= 6 && got.compare(got.size() - 3, 3, "lf\n") == 0) break;
             std::this_thread::sleep_for(std::chrono::milliseconds(50));
         }
         REQUIRE(got == "first\nsecond half\n");
@@ -320,12 +303,10 @@ struct ChildResult {
     std::string merged;
 };
 
-ChildResult runEngineSnippet(
-    const std::string &pyCode, bool mergeStreams = false,
-    const std::vector<std::string> &extraArgs = {},
-    const std::vector<std::pair<std::string, std::string>> &envOverrides = {}) {
-    const std::string exe =
-        std::string{_ts(app::execDir() / "engine").c_str()};
+ChildResult runEngineSnippet(const std::string &pyCode, bool mergeStreams = false,
+                             const std::vector<std::string> &extraArgs = {},
+                             const std::vector<std::pair<std::string, std::string>> &envOverrides = {}) {
+    const std::string exe = std::string{_ts(app::execDir() / "engine").c_str()};
     int outPipe[2]{-1, -1};
     int errPipe[2]{-1, -1};
     REQUIRE(::pipe(outPipe) == 0);
@@ -334,7 +315,7 @@ ChildResult runEngineSnippet(
     const pid_t pid = ::fork();
     REQUIRE(pid >= 0);
     if (pid == 0) {
-        struct rlimit rl {0, 0};
+        struct rlimit rl{0, 0};
         ::setrlimit(RLIMIT_CORE, &rl);
         ::dup2(outPipe[1], STDOUT_FILENO);
         ::dup2(mergeStreams ? outPipe[1] : errPipe[1], STDERR_FILENO);
@@ -344,15 +325,13 @@ ChildResult runEngineSnippet(
             ::close(errPipe[0]);
             ::close(errPipe[1]);
         }
-        for (const auto &[k, v] : envOverrides)
-            ::setenv(k.c_str(), v.c_str(), 1);
+        for (const auto &[k, v] : envOverrides) ::setenv(k.c_str(), v.c_str(), 1);
         std::vector<char *> argv;
         argv.push_back(const_cast<char *>(exe.c_str()));
         argv.push_back(const_cast<char *>("-c"));
         argv.push_back(const_cast<char *>(pyCode.c_str()));
         argv.push_back(const_cast<char *>("--monitor=app"));
-        for (const auto &arg : extraArgs)
-            argv.push_back(const_cast<char *>(arg.c_str()));
+        for (const auto &arg : extraArgs) argv.push_back(const_cast<char *>(arg.c_str()));
         argv.push_back(nullptr);
         ::execv(exe.c_str(), argv.data());
         ::_exit(127);
@@ -362,12 +341,10 @@ ChildResult runEngineSnippet(
     if (!mergeStreams) ::close(errPipe[1]);
 
     ChildResult res;
-    pollfd fds[2] = {{outPipe[0], POLLIN, 0},
-                     {mergeStreams ? -1 : errPipe[0], POLLIN, 0}};
+    pollfd fds[2] = {{outPipe[0], POLLIN, 0}, {mergeStreams ? -1 : errPipe[0], POLLIN, 0}};
     int openFds = mergeStreams ? 1 : 2;
     char buf[4096];
-    const auto deadline =
-        std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
     while (openFds > 0 && std::chrono::steady_clock::now() < deadline) {
         const int r = ::poll(fds, 2, 100);
         if (r <= 0) continue;
@@ -378,8 +355,7 @@ ChildResult runEngineSnippet(
                 n = ::read(fds[i].fd, buf, sizeof(buf));
             } while (n < 0 && errno == EINTR);
             if (n > 0) {
-                (i == 0 ? res.out : res.err)
-                    .append(buf, static_cast<size_t>(n));
+                (i == 0 ? res.out : res.err).append(buf, static_cast<size_t>(n));
                 res.merged.append(buf, static_cast<size_t>(n));
             } else {
                 ::close(fds[i].fd);
@@ -420,8 +396,7 @@ TEST_CASE("monitor::sink::abort") {
     }
 
     SECTION("os.abort() preserves an unterminated final stdout line") {
-        auto res = runEngineSnippet(
-            "import os; os.write(1, b'R14B1_STDOUT_NO_NL'); os.abort()");
+        auto res = runEngineSnippet("import os; os.write(1, b'R14B1_STDOUT_NO_NL'); os.abort()");
         CAPTURE(res.status, res.out, res.err);
         REQUIRE(WIFSIGNALED(res.status));
         REQUIRE(WTERMSIG(res.status) == SIGABRT);
@@ -433,8 +408,7 @@ TEST_CASE("monitor::sink::abort") {
     }
 
     SECTION("os.abort() preserves an unterminated final stderr line") {
-        auto res = runEngineSnippet(
-            "import os; os.write(2, b'R14B1_STDERR_NO_NL'); os.abort()");
+        auto res = runEngineSnippet("import os; os.write(2, b'R14B1_STDERR_NO_NL'); os.abort()");
         CAPTURE(res.status, res.out, res.err);
         REQUIRE(WIFSIGNALED(res.status));
         REQUIRE(WTERMSIG(res.status) == SIGABRT);
@@ -452,13 +426,11 @@ TEST_CASE("monitor::sink::crash_order") {
         return;
     }
 
-    auto requireBeforeCrash = [](const ChildResult &res,
-                                 std::string_view marker) {
+    auto requireBeforeCrash = [](const ChildResult &res, std::string_view marker) {
         CAPTURE(res.status, res.out, res.err, res.merged);
         REQUIRE(WIFSIGNALED(res.status));
         const auto markerPos = res.merged.find(marker);
-        const auto signalPos =
-            res.merged.find("Application received system signal");
+        const auto signalPos = res.merged.find("Application received system signal");
         const auto fatalPos = res.merged.find("Fatal: Crash");
         REQUIRE(markerPos != std::string::npos);
         REQUIRE(signalPos != std::string::npos);
@@ -468,8 +440,7 @@ TEST_CASE("monitor::sink::crash_order") {
     };
 
     SECTION("stdout partial line precedes crash text on os.abort()") {
-        auto res = runEngineSnippet(
-            "import os; os.write(1, b'R14B2_OUT_ABRT'); os.abort()", true);
+        auto res = runEngineSnippet("import os; os.write(1, b'R14B2_OUT_ABRT'); os.abort()", true);
         requireBeforeCrash(res, "R14B2_OUT_ABRT");
     }
 
@@ -508,15 +479,13 @@ TEST_CASE("monitor::sink::crash_order") {
             return;
         }
         const std::string handlerPath =
-            (handlerEnv && *handlerEnv) ? std::string(handlerEnv)
-                                        : std::string{_ts(handler).c_str()};
+            (handlerEnv && *handlerEnv) ? std::string(handlerEnv) : std::string{_ts(handler).c_str()};
 
         // The engine child's crash DB and the dump it recovers stay under a
         // directory of this process's own. Its default dump directory, the
         // system temp dir, is shared with core_tests's crashpad test, which runs
         // beside infra_tests in CI and counts the dumps there.
-        const auto root = std::filesystem::temp_directory_path() /
-                          ("rr-sink-crash-" + std::to_string(::getpid()));
+        const auto root = std::filesystem::temp_directory_path() / ("rr-sink-crash-" + std::to_string(::getpid()));
         const auto crashDb = root / "crashdb";
         const auto dumpDir = root / "tmp";
         std::error_code ec;
@@ -566,8 +535,7 @@ TEST_CASE("monitor::sink::signal_pipe_full") {
     }
 
     const std::string exe = std::string{_ts(enginePath).c_str()};
-    const auto readyPath = std::filesystem::temp_directory_path() /
-                           ("rr-sigpipe-full-" + std::to_string(::getpid()));
+    const auto readyPath = std::filesystem::temp_directory_path() / ("rr-sigpipe-full-" + std::to_string(::getpid()));
     std::error_code ec;
     std::filesystem::remove(readyPath, ec);
     auto cleanup = util::Guard{[&]() noexcept {
@@ -590,17 +558,15 @@ TEST_CASE("monitor::sink::signal_pipe_full") {
     const pid_t pid = ::fork();
     REQUIRE(pid >= 0);
     if (pid == 0) {
-        struct rlimit rl {0, 0};
+        struct rlimit rl{0, 0};
         ::setrlimit(RLIMIT_CORE, &rl);
         ::dup2(outPipe[1], STDOUT_FILENO);
         ::dup2(outPipe[1], STDERR_FILENO);
         ::close(outPipe[0]);
         ::close(outPipe[1]);
         ::setenv("RR_TEST_READY_FILE", readyPath.c_str(), 1);
-        char *const argv[] = {const_cast<char *>(exe.c_str()),
-                              const_cast<char *>("-c"),
-                              const_cast<char *>(pyCode.c_str()),
-                              const_cast<char *>("--monitor=app"), nullptr};
+        char *const argv[] = {const_cast<char *>(exe.c_str()), const_cast<char *>("-c"),
+                              const_cast<char *>(pyCode.c_str()), const_cast<char *>("--monitor=app"), nullptr};
         ::execv(exe.c_str(), argv);
         ::_exit(127);
     }
@@ -611,8 +577,7 @@ TEST_CASE("monitor::sink::signal_pipe_full") {
     // before draining outPipe so listener() stays stalled until then.
     int status = 0;
     bool exited = false;
-    const auto readyDeadline =
-        std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    const auto readyDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
     while (std::chrono::steady_clock::now() < readyDeadline) {
         if (std::filesystem::exists(readyPath, ec)) break;
         if (::waitpid(pid, &status, WNOHANG) == pid) {
@@ -621,13 +586,11 @@ TEST_CASE("monitor::sink::signal_pipe_full") {
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
-    if (!exited)
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    if (!exited) std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
     std::string out;
     char buf[4096];
-    const auto drainDeadline =
-        std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    const auto drainDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
     pollfd p{outPipe[0], POLLIN, 0};
     while (std::chrono::steady_clock::now() < drainDeadline) {
         const int r = ::poll(&p, 1, 100);
@@ -657,13 +620,11 @@ TEST_CASE("monitor::sink::signal_pipe_full") {
         FAIL("engine child did not exit within timeout");
     }
 
-    const std::string tail =
-        out.size() > 4096 ? out.substr(out.size() - 4096) : out;
+    const std::string tail = out.size() > 4096 ? out.substr(out.size() - 4096) : out;
     CAPTURE(status, tail);
     REQUIRE(WIFSIGNALED(status));
     REQUIRE(WTERMSIG(status) == SIGABRT);
-    REQUIRE(out.find("Application received system signal: SIGABRT") !=
-            std::string::npos);
+    REQUIRE(out.find("Application received system signal: SIGABRT") != std::string::npos);
     REQUIRE(out.find(">EXIT*Crash") != std::string::npos);
 }
 
@@ -690,12 +651,9 @@ TEST_CASE("monitor::sink::forked_child_signals") {
     CAPTURE(res.status, res.out, res.err);
     REQUIRE(WIFEXITED(res.status));
     REQUIRE(WEXITSTATUS(res.status) == 0);
-    REQUIRE(res.out.find("FORK_TERM=True:" + std::to_string(SIGTERM)) !=
-            std::string::npos);
-    REQUIRE(res.out.find("FORK_ABRT=True:" + std::to_string(SIGABRT)) !=
-            std::string::npos);
-    REQUIRE(res.out.find("Application received system signal") ==
-            std::string::npos);
+    REQUIRE(res.out.find("FORK_TERM=True:" + std::to_string(SIGTERM)) != std::string::npos);
+    REQUIRE(res.out.find("FORK_ABRT=True:" + std::to_string(SIGABRT)) != std::string::npos);
+    REQUIRE(res.out.find("Application received system signal") == std::string::npos);
 }
 #endif
 
@@ -709,10 +667,8 @@ struct ScratchFile {
 
     explicit ScratchFile(const char *name) {
         path = std::filesystem::temp_directory_path() /
-               (std::string{"rr-sink-"} + name + "-" +
-                std::to_string(::GetCurrentProcessId()) + ".txt");
-        fd = ::_wopen(path.c_str(), _O_CREAT | _O_TRUNC | _O_WRONLY | _O_BINARY,
-                      _S_IREAD | _S_IWRITE);
+               (std::string{"rr-sink-"} + name + "-" + std::to_string(::GetCurrentProcessId()) + ".txt");
+        fd = ::_wopen(path.c_str(), _O_CREAT | _O_TRUNC | _O_WRONLY | _O_BINARY, _S_IREAD | _S_IWRITE);
     }
     ~ScratchFile() {
         if (fd >= 0) ::_close(fd);
@@ -729,17 +685,14 @@ struct ScratchFile {
 /// Whether the handle is open on this file, the same volume and index
 bool isOpenOn(HANDLE handle, const BY_HANDLE_FILE_INFORMATION &file) {
     BY_HANDLE_FILE_INFORMATION info = {};
-    if (!::GetFileInformationByHandle(handle, &info))
-        return false;
-    return info.dwVolumeSerialNumber == file.dwVolumeSerialNumber &&
-           info.nFileIndexHigh == file.nFileIndexHigh &&
+    if (!::GetFileInformationByHandle(handle, &info)) return false;
+    return info.dwVolumeSerialNumber == file.dwVolumeSerialNumber && info.nFileIndexHigh == file.nFileIndexHigh &&
            info.nFileIndexLow == file.nFileIndexLow;
 }
 
 bool writeHandle(HANDLE handle, std::string_view text) {
     DWORD written = 0;
-    return ::WriteFile(handle, text.data(), static_cast<DWORD>(text.size()),
-                       &written, nullptr) &&
+    return ::WriteFile(handle, text.data(), static_cast<DWORD>(text.size()), &written, nullptr) &&
            written == text.size();
 }
 }  // namespace
@@ -770,8 +723,7 @@ TEST_CASE("monitor::sink::moveKeeping") {
     SECTION("the handle the target held stays open, on its own object") {
         ScratchFile target{"kept-target"}, src{"kept-src"};
         const HANDLE cached = target.handle();
-        REQUIRE(::SetHandleInformation(cached, HANDLE_FLAG_INHERIT,
-                                       HANDLE_FLAG_INHERIT));
+        REQUIRE(::SetHandleInformation(cached, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT));
 
         REQUIRE(rocketride::monitor::sink::moveKeeping(src.fd, target.fd));
 
@@ -805,8 +757,7 @@ WinChildResult runEngineSnippetWin(const std::string &pyCode) {
     const auto enginePath = app::execDir() / "engine.exe";
     const std::wstring exeW = std::filesystem::path{_ts(enginePath).c_str()}.wstring();
     const std::wstring pyW(pyCode.begin(), pyCode.end());
-    std::wstring cmdLine =
-        L"\"" + exeW + L"\" -c \"" + pyW + L"\" --monitor=app";
+    std::wstring cmdLine = L"\"" + exeW + L"\" -c \"" + pyW + L"\" --monitor=app";
 
     SECURITY_ATTRIBUTES sa{};
     sa.nLength = sizeof(sa);
@@ -824,8 +775,7 @@ WinChildResult runEngineSnippetWin(const std::string &pyCode) {
     si.hStdError = wr;
 
     PROCESS_INFORMATION pi{};
-    const BOOL ok = ::CreateProcessW(nullptr, cmdLine.data(), nullptr, nullptr,
-                                     TRUE, 0, nullptr, nullptr, &si, &pi);
+    const BOOL ok = ::CreateProcessW(nullptr, cmdLine.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &pi);
     ::CloseHandle(wr);
     if (!ok) {
         ::CloseHandle(rd);
@@ -873,9 +823,7 @@ TEST_CASE("monitor::sink::win_crash_order") {
         return;
     }
 
-    auto requireBeforeCrash = [](const WinChildResult &res,
-                                 std::string_view marker,
-                                 std::string_view crashText) {
+    auto requireBeforeCrash = [](const WinChildResult &res, std::string_view marker, std::string_view crashText) {
         CAPTURE(res.exitCode, res.merged);
         const auto markerPos = res.merged.find(marker);
         const auto crashPos = res.merged.find(crashText);
@@ -888,28 +836,23 @@ TEST_CASE("monitor::sink::win_crash_order") {
     };
 
     SECTION("stdout partial line precedes crash text on os.abort()") {
-        auto res = runEngineSnippetWin(
-            "import os; os.write(1, b'R14B2_WIN_OUT_ABRT'); os.abort()");
-        requireBeforeCrash(res, "R14B2_WIN_OUT_ABRT",
-                           "Application received system signal: SIGABRT");
+        auto res = runEngineSnippetWin("import os; os.write(1, b'R14B2_WIN_OUT_ABRT'); os.abort()");
+        requireBeforeCrash(res, "R14B2_WIN_OUT_ABRT", "Application received system signal: SIGABRT");
     }
 
     SECTION("stderr output precedes crash text on os.abort()") {
         auto res = runEngineSnippetWin(
             "import os; os.write(2, b'R14B2_WIN_ERR_LINE\\nR14B2_WIN_ERR_ABRT'); "
             "os.abort()");
-        requireBeforeCrash(res, "R14B2_WIN_ERR_LINE",
-                           "Application received system signal: SIGABRT");
-        requireBeforeCrash(res, "R14B2_WIN_ERR_ABRT",
-                           "Application received system signal: SIGABRT");
+        requireBeforeCrash(res, "R14B2_WIN_ERR_LINE", "Application received system signal: SIGABRT");
+        requireBeforeCrash(res, "R14B2_WIN_ERR_ABRT", "Application received system signal: SIGABRT");
     }
 
     SECTION("stdout partial line precedes crash text on SEH access violation") {
         auto res = runEngineSnippetWin(
             "import ctypes, os; os.write(1, b'R14B2_WIN_OUT_SEH'); "
             "ctypes.c_int.from_address(0).value");
-        requireBeforeCrash(res, "R14B2_WIN_OUT_SEH",
-                           "Application caught unhandled SEH exception");
+        requireBeforeCrash(res, "R14B2_WIN_OUT_SEH", "Application caught unhandled SEH exception");
     }
 
     SECTION("stderr output precedes crash text on SEH access violation") {
@@ -917,10 +860,8 @@ TEST_CASE("monitor::sink::win_crash_order") {
             "import ctypes, os; "
             "os.write(2, b'R14B2_WIN_ERR_LINE\\nR14B2_WIN_ERR_SEH'); "
             "ctypes.c_int.from_address(0).value");
-        requireBeforeCrash(res, "R14B2_WIN_ERR_LINE",
-                           "Application caught unhandled SEH exception");
-        requireBeforeCrash(res, "R14B2_WIN_ERR_SEH",
-                           "Application caught unhandled SEH exception");
+        requireBeforeCrash(res, "R14B2_WIN_ERR_LINE", "Application caught unhandled SEH exception");
+        requireBeforeCrash(res, "R14B2_WIN_ERR_SEH", "Application caught unhandled SEH exception");
     }
 }
 #endif

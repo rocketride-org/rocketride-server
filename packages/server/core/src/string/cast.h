@@ -26,7 +26,6 @@
 namespace rocketride::string {
 
 template <typename Character, typename Traits>
-std::ostream &operator<<(std::ostream &out,
-                         const StrView<Character, Traits> &str) noexcept;
+std::ostream &operator<<(std::ostream &out, const StrView<Character, Traits> &str) noexcept;
 
 }  // namespace rocketride::string

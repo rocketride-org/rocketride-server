@@ -100,8 +100,8 @@ TEST_CASE("store::bindings::caller") {
     auto task = CALLER_TASK;
     auto config = task["config"];
     auto service = config["service"];
-    auto endpoint = IServiceEndpoint::getTargetEndpoint(
-        {.jobConfig = task, .taskConfig = config, .serviceConfig = service});
+    auto endpoint =
+        IServiceEndpoint::getTargetEndpoint({.jobConfig = task, .taskConfig = config, .serviceConfig = service});
     REQUIRE_NO_ERROR(endpoint);
     REQUIRE_NO_ERROR(endpoint->beginEndpoint(OPEN_MODE::SCAN));
 
@@ -124,13 +124,11 @@ TEST_CASE("store::bindings::caller") {
         std::string correlationId;
         std::string userId;
         const auto python = localfcn()->Error {
-            py::object ep =
-                py::cast((*endpoint).get(), py::return_value_policy::reference);
+            py::object ep = py::cast((*endpoint).get(), py::return_value_policy::reference);
 
             // A new tree: no parent, so the caller is the opener's to name.
             // This is what the server's own data connection does
-            py::object pipe = ep.attr("getPipe")(
-                py::arg("caller") = makeCaller("cid-open", "u-open"));
+            py::object pipe = ep.attr("getPipe")(py::arg("caller") = makeCaller("cid-open", "u-open"));
             correlationId = callerField(pipe, "correlationId");
             userId = callerField(pipe, "userId");
             ep.attr("putPipe")(pipe);
@@ -146,19 +144,16 @@ TEST_CASE("store::bindings::caller") {
         std::string userId;
         bool sameTree = false;
         const auto python = localfcn()->Error {
-            py::object ep =
-                py::cast((*endpoint).get(), py::return_value_policy::reference);
+            py::object ep = py::cast((*endpoint).get(), py::return_value_policy::reference);
 
-            py::object parent = ep.attr("getPipe")(
-                py::arg("caller") = makeCaller("cid-parent", "u-parent"));
+            py::object parent = ep.attr("getPipe")(py::arg("caller") = makeCaller("cid-parent", "u-parent"));
 
             // Nothing names a caller here, as rocketlib's getPipe() no longer
             // does: the engine carries the parent's across
             py::object child = ep.attr("getPipe")(py::arg("parent") = parent);
             correlationId = callerField(child, "correlationId");
             userId = callerField(child, "userId");
-            sameTree = py::cast<uint64_t>(child.attr("traceId"))
-                       == py::cast<uint64_t>(parent.attr("traceId"));
+            sameTree = py::cast<uint64_t>(child.attr("traceId")) == py::cast<uint64_t>(parent.attr("traceId"));
 
             ep.attr("putPipe")(child);
             ep.attr("putPipe")(parent);
@@ -174,18 +169,14 @@ TEST_CASE("store::bindings::caller") {
         std::string raised;
         std::string correlationId;
         const auto python = localfcn()->Error {
-            py::object ep =
-                py::cast((*endpoint).get(), py::return_value_policy::reference);
+            py::object ep = py::cast((*endpoint).get(), py::return_value_policy::reference);
 
-            py::object parent = ep.attr("getPipe")(
-                py::arg("caller") = makeCaller("cid-parent", "u-parent"));
+            py::object parent = ep.attr("getPipe")(py::arg("caller") = makeCaller("cid-parent", "u-parent"));
 
             // A sub-pipe's caller is not the opener's to choose: it already
             // has one, its parent's
             raised = raisedType([&] {
-                ep.attr("getPipe")(
-                    py::arg("parent") = parent,
-                    py::arg("caller") = makeCaller("cid-other", "u-other"));
+                ep.attr("getPipe")(py::arg("parent") = parent, py::arg("caller") = makeCaller("cid-other", "u-other"));
             });
             correlationId = callerField(parent, "correlationId");
             ep.attr("putPipe")(parent);
@@ -202,8 +193,7 @@ TEST_CASE("store::bindings::caller") {
         std::string raised;
         bool childHasNoCaller = false;
         const auto python = localfcn()->Error {
-            py::object ep =
-                py::cast((*endpoint).get(), py::return_value_policy::reference);
+            py::object ep = py::cast((*endpoint).get(), py::return_value_policy::reference);
 
             // A parent with NO caller. The guard used to test the parent's
             // caller rather than whether a parent was given, so this one
@@ -214,9 +204,8 @@ TEST_CASE("store::bindings::caller") {
             REQUIRE(parent.attr("caller").is_none());
 
             raised = raisedType([&] {
-                ep.attr("getPipe")(
-                    py::arg("parent") = parent,
-                    py::arg("caller") = makeCaller("cid-forged", "u-forged"));
+                ep.attr("getPipe")(py::arg("parent") = parent,
+                                   py::arg("caller") = makeCaller("cid-forged", "u-forged"));
             });
 
             // And a child of a caller-less parent simply has no caller
@@ -237,8 +226,7 @@ TEST_CASE("store::bindings::caller") {
         uint64_t firstId = 0;
         uint64_t afterId = 0;
         const auto python = localfcn()->Error {
-            py::object ep =
-                py::cast((*endpoint).get(), py::return_value_policy::reference);
+            py::object ep = py::cast((*endpoint).get(), py::return_value_policy::reference);
 
             // Which slot the endpoint hands out when nothing is held
             py::object first = ep.attr("getPipe")();
@@ -249,10 +237,8 @@ TEST_CASE("store::bindings::caller") {
             // setCaller throws AFTER the pipe has been taken. Without the
             // guard the slot stayed busy for ever and each such call cost
             // the endpoint a pipe
-            raised = raisedType([&] {
-                ep.attr("getPipe")(py::arg("caller") =
-                                       py::eval("{\"correlationId\": \"\\ud800\"}"));
-            });
+            raised = raisedType(
+                [&] { ep.attr("getPipe")(py::arg("caller") = py::eval("{\"correlationId\": \"\\ud800\"}")); });
 
             // The same slot comes back, so nothing was lost to the failure
             py::object again = ep.attr("getPipe")();
@@ -269,17 +255,13 @@ TEST_CASE("store::bindings::caller") {
         std::string raised;
         std::string correlationId;
         const auto python = localfcn()->Error {
-            py::object ep =
-                py::cast((*endpoint).get(), py::return_value_policy::reference);
-            py::object pipe = ep.attr("getPipe")(
-                py::arg("caller") = makeCaller("cid-open", "u-open"));
+            py::object ep = py::cast((*endpoint).get(), py::return_value_policy::reference);
+            py::object pipe = ep.attr("getPipe")(py::arg("caller") = makeCaller("cid-open", "u-open"));
 
             // The write a node would make. AttributeError is what the handle
             // raises for a member with no setter, so it is what node code
             // sees
-            raised = raisedType([&] {
-                pipe.attr("caller") = makeCaller("cid-forged", "u-forged");
-            });
+            raised = raisedType([&] { pipe.attr("caller") = makeCaller("cid-forged", "u-forged"); });
 
             // Unchanged by the attempt
             correlationId = callerField(pipe, "correlationId");

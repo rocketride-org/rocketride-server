@@ -46,8 +46,7 @@ public:
     std::vector<std::string> lines;
 
     void other(TextView key, TextView param) noexcept override {
-        if (key == "DBG"_tv)
-            lines.push_back(std::string(param.data(), param.length()));
+        if (key == "DBG"_tv) lines.push_back(std::string(param.data(), param.length()));
     }
 
     bool isAppMonitor() noexcept override { return true; }
@@ -182,16 +181,14 @@ TEST_CASE("store::bindings") {
         auto first = endpoint->getPipe(PIPELINE_TRACE_LEVEL::FULL);
         REQUIRE_NO_ERROR(first);
 
-        auto joined = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE,
-                                        (*first)->traceId);
+        auto joined = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE, (*first)->traceId);
         REQUIRE_NO_ERROR(joined);
         REQUIRE((*joined)->traceId == (*first)->traceId);
         REQUIRE((*joined)->traceLevel == PIPELINE_TRACE_LEVEL::FULL);
         REQUIRE((*joined)->bindDepth == 1);
 
         // A third join reports the same id again, one level deeper still
-        auto third =
-            endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE, (*joined)->traceId);
+        auto third = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE, (*joined)->traceId);
         REQUIRE_NO_ERROR(third);
         REQUIRE((*third)->traceId == (*first)->traceId);
         REQUIRE((*third)->bindDepth == 2);
@@ -204,8 +201,7 @@ TEST_CASE("store::bindings") {
     SECTION("two pipes with the same traceId differ only in their slot") {
         auto first = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
         REQUIRE_NO_ERROR(first);
-        auto second = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE,
-                                        (*first)->traceId);
+        auto second = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE, (*first)->traceId);
         REQUIRE_NO_ERROR(second);
 
         REQUIRE((*second)->traceId == (*first)->traceId);
@@ -240,10 +236,8 @@ TEST_CASE("store::bindings") {
         auto released = (*first)->traceId;
         REQUIRE_NO_ERROR(endpoint->putPipe(*first));
 
-        REQUIRE_ERROR(endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE, released),
-                      Ec::NotFound, "Trace is not live");
-        REQUIRE_ERROR(endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE, 0xFFFFFFFF),
-                      Ec::NotFound, "Trace is not live");
+        REQUIRE_ERROR(endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE, released), Ec::NotFound, "Trace is not live");
+        REQUIRE_ERROR(endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE, 0xFFFFFFFF), Ec::NotFound, "Trace is not live");
     }
 
     SECTION("a released id never attaches to the slot's next holder") {
@@ -260,12 +254,10 @@ TEST_CASE("store::bindings") {
         REQUIRE((*next)->busy);
         REQUIRE((*next)->traceId != released);
 
-        REQUIRE_ERROR(endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE, released),
-                      Ec::NotFound, "Trace is not live");
+        REQUIRE_ERROR(endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE, released), Ec::NotFound, "Trace is not live");
 
         // While the new holder's own id is a valid tree to join
-        auto child = endpoint->getPipe(PIPELINE_TRACE_LEVEL::FULL,
-                                       (*next)->traceId);
+        auto child = endpoint->getPipe(PIPELINE_TRACE_LEVEL::FULL, (*next)->traceId);
         REQUIRE_NO_ERROR(child);
         REQUIRE((*child)->traceId == (*next)->traceId);
         REQUIRE((*child)->traceLevel == PIPELINE_TRACE_LEVEL::NONE);
@@ -277,15 +269,11 @@ TEST_CASE("store::bindings") {
     SECTION("NONE and FULL bindings on one engine: only FULL emits") {
         // Swap in the capturing monitor for the section (a managed factory
         // Ptr, like the one monitor init installs)
-        auto capture = new CaptureMonitor(
-            rocketride::monitor::Monitor::FactoryArgs{"TestConsole"});
-        rocketride::Ptr<rocketride::monitor::Monitor> mine(
-            capture, [](rocketride::monitor::Monitor *p) { delete p; });
+        auto capture = new CaptureMonitor(rocketride::monitor::Monitor::FactoryArgs{"TestConsole"});
+        rocketride::Ptr<rocketride::monitor::Monitor> mine(capture, [](rocketride::monitor::Monitor *p) { delete p; });
         auto saved = std::move(::rocketride::config::monitor());
         ::rocketride::config::monitor() = std::move(mine);
-        util::Guard restore{[] {}, [&] {
-                                ::rocketride::config::monitor() = std::move(saved);
-                            }};
+        util::Guard restore{[] {}, [&] { ::rocketride::config::monitor() = std::move(saved); }};
 
         auto quiet = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
         REQUIRE_NO_ERROR(quiet);
@@ -343,10 +331,8 @@ TEST_CASE("store::bindings") {
         REQUIRE((*root)->bindDepth == 0);
         chain.push_back(*root);
 
-        for (int depth = 1; depth <= filter::pipe::CONST_MAX_BIND_DEPTH;
-             depth++) {
-            auto child = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE,
-                                           (*root)->traceId);
+        for (int depth = 1; depth <= filter::pipe::CONST_MAX_BIND_DEPTH; depth++) {
+            auto child = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE, (*root)->traceId);
             REQUIRE_NO_ERROR(child);
             REQUIRE((*child)->bindDepth == depth);
             REQUIRE((*child)->traceId == (*root)->traceId);
@@ -356,30 +342,26 @@ TEST_CASE("store::bindings") {
         // The next join would stand past the limit: refused before any
         // pipe is built for it, and the engine keeps serving
         auto pipesBefore = endpoint->getPipeCount();
-        REQUIRE_ERROR(
-            endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE, (*root)->traceId),
-            Ec::Recursion, "Pipeline binding depth exceeded");
+        REQUIRE_ERROR(endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE, (*root)->traceId), Ec::Recursion,
+                      "Pipeline binding depth exceeded");
         REQUIRE(endpoint->getPipeCount() == pipesBefore);
 
         // With the deepest pipe back, a join lands at the limit again
         auto deepest = chain.back();
         chain.pop_back();
         REQUIRE_NO_ERROR(endpoint->putPipe(deepest));
-        auto again =
-            endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE, (*root)->traceId);
+        auto again = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE, (*root)->traceId);
         REQUIRE_NO_ERROR(again);
         REQUIRE((*again)->bindDepth == filter::pipe::CONST_MAX_BIND_DEPTH);
         chain.push_back(*again);
 
         // The deepest child cannot even serve one callback on its own pipe
         auto entry = test.getDummyEntry("deepest.txt");
-        REQUIRE_ERROR(chain.back()->open(entry), Ec::Recursion,
-                      "Pipeline binding depth exceeded");
+        REQUIRE_ERROR(chain.back()->open(entry), Ec::Recursion, "Pipeline binding depth exceeded");
         REQUIRE(entry.objectFailed());
 
         // Release the whole chain; a fresh root starts at zero again
-        for (auto it = chain.rbegin(); it != chain.rend(); ++it)
-            REQUIRE_NO_ERROR(endpoint->putPipe(*it));
+        for (auto it = chain.rbegin(); it != chain.rend(); ++it) REQUIRE_NO_ERROR(endpoint->putPipe(*it));
         auto fresh = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
         REQUIRE_NO_ERROR(fresh);
         REQUIRE((*fresh)->bindDepth == 0);
@@ -413,8 +395,7 @@ TEST_CASE("store::bindings") {
         (*pipe)->bindDepth = filter::pipe::CONST_MAX_BIND_DEPTH;
 
         auto entry = test.getDummyEntry("deep.txt");
-        REQUIRE_ERROR((*pipe)->open(entry), Ec::Recursion,
-                      "Pipeline binding depth exceeded");
+        REQUIRE_ERROR((*pipe)->open(entry), Ec::Recursion, "Pipeline binding depth exceeded");
         REQUIRE(entry.objectFailed());
         REQUIRE(entry.completionCode().code() == Ec::Recursion);
 
@@ -440,16 +421,14 @@ TEST_CASE("store::bindings") {
         REQUIRE((*pipe)->requestCancel());
 
         // The next lane fails with Cancelled and the entry carries the code
-        REQUIRE_ERROR((*pipe)->writeText(u"more text"_tv), Ec::Cancelled,
-                      "Pipeline request cancelled");
+        REQUIRE_ERROR((*pipe)->writeText(u"more text"_tv), Ec::Cancelled, "Pipeline request cancelled");
         REQUIRE(entry.objectFailed());
         REQUIRE(entry.completionCode().code() == Ec::Cancelled);
 
         // The close's flush pass is refused like any lane, its close pass
         // still runs, so the pipe releases its object and its slot; the
         // close answers with the request's code
-        REQUIRE_ERROR((*pipe)->close(), Ec::Cancelled,
-                      "Pipeline request cancelled");
+        REQUIRE_ERROR((*pipe)->close(), Ec::Cancelled, "Pipeline request cancelled");
         REQUIRE((*pipe)->currentEntry == nullptr);
         REQUIRE_NO_ERROR(endpoint->putPipe(*pipe));
 
@@ -514,15 +493,11 @@ TEST_CASE("store::bindings") {
     }
 
     SECTION("END trace reports cancel/error instead of response for failed objects (R08-C04-05-b1)") {
-        auto capture = new CaptureMonitor(
-            rocketride::monitor::Monitor::FactoryArgs{"TestConsole"});
-        rocketride::Ptr<rocketride::monitor::Monitor> mine(
-            capture, [](rocketride::monitor::Monitor *p) { delete p; });
+        auto capture = new CaptureMonitor(rocketride::monitor::Monitor::FactoryArgs{"TestConsole"});
+        rocketride::Ptr<rocketride::monitor::Monitor> mine(capture, [](rocketride::monitor::Monitor *p) { delete p; });
         auto saved = std::move(::rocketride::config::monitor());
         ::rocketride::config::monitor() = std::move(mine);
-        util::Guard restore{[] {}, [&] {
-                                ::rocketride::config::monitor() = std::move(saved);
-                            }};
+        util::Guard restore{[] {}, [&] { ::rocketride::config::monitor() = std::move(saved); }};
 
         auto pipe = endpoint->getPipe(PIPELINE_TRACE_LEVEL::FULL);
         REQUIRE_NO_ERROR(pipe);
@@ -550,8 +525,7 @@ TEST_CASE("store::bindings") {
             resp["documents"].append("leaked-doc");
             entry.response(resp);
             REQUIRE((*pipe)->requestCancel());
-            REQUIRE_ERROR((*pipe)->close(), Ec::Cancelled,
-                          "Pipeline request cancelled");
+            REQUIRE_ERROR((*pipe)->close(), Ec::Cancelled, "Pipeline request cancelled");
 
             auto end = findEndPayload();
             REQUIRE(end["result"].asString() == "cancelled");
@@ -577,8 +551,7 @@ TEST_CASE("store::bindings") {
 
             auto end = findEndPayload();
             REQUIRE(end["result"].asString() == "error");
-            REQUIRE(end["error"].asString().find("downstream boom") !=
-                    std::string::npos);
+            REQUIRE(end["error"].asString().find("downstream boom") != std::string::npos);
             REQUIRE(end["code"].asString() == "Failed");
             REQUIRE_FALSE(end.isMember("documents"));
         }
@@ -603,7 +576,8 @@ TEST_CASE("store::bindings") {
         REQUIRE_NO_ERROR(endpoint->putPipe(*pipe));
     }
 
-    SECTION("cb_open / putPipe / GIL-less teardown release pyCurrentEntry without SIGSEGV (R15-C11-01-b1, R08-C11-06-b1)") {
+    SECTION(
+        "cb_open / putPipe / GIL-less teardown release pyCurrentEntry without SIGSEGV (R15-C11-01-b1, R08-C11-06-b1)") {
         // Part 1: cb_open followed by putPipe (skipping cb_close, as happens
         // when writeText throws) must clear pyCurrentEntry under the GIL.
         {
@@ -693,8 +667,7 @@ void countOut(const ServiceEndpoint &endpoint, const ServicePipe &pipe) {
 // A filter of a pipe's stack whose end shows: the first under the pipe
 // head. The stack's last filter is the bottom one, whose endFilterInstance
 // resets nothing (bottom.hpp), so its links read whole after any end
-ServiceInstance endedFilter(const ServiceEndpoint &endpoint,
-                            const ServicePipe &pipe) {
+ServiceInstance endedFilter(const ServiceEndpoint &endpoint, const ServicePipe &pipe) {
     return endpoint->m_instanceStacks[pipe->pipeId].at(1);
 }
 
@@ -730,12 +703,11 @@ TEST_CASE("store::calls from another thread") {
         std::atomic<int> bindResult{-1};
         std::atomic<bool> boundWhenEnded{false};
         std::thread call;
-        util::Guard joinCall{[] {}, [&] {
+        util::Guard joinCall{[] {},
+                             [&] {
                                  if (call.joinable()) call.join();
                              }};
-        util::Guard noHook{[] {}, [] {
-                               IServiceEndpoint::putPipeBeforeMark = nullptr;
-                           }};
+        util::Guard noHook{[] {}, [] { IServiceEndpoint::putPipeBeforeMark = nullptr; }};
         IServiceEndpoint::putPipeBeforeMark = [&](const ServicePipe &ending) {
             ending->inflight.fetch_add(1);
             call = std::thread([&, ending] {
@@ -744,8 +716,7 @@ TEST_CASE("store::calls from another thread") {
                 boundWhenEnded = node->isBound();
                 countOut(endpoint, ending);
             });
-            while (bindResult.load() < 0)
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            while (bindResult.load() < 0) std::this_thread::sleep_for(std::chrono::milliseconds(1));
         };
 
         REQUIRE_NO_ERROR(endpoint->putPipe(held));
@@ -777,7 +748,8 @@ TEST_CASE("store::calls from another thread") {
             wholeWhenEnded = node->pipe && node->endpoint;
             countOut(endpoint, held);
         });
-        util::Guard joinCall{[] {}, [&] {
+        util::Guard joinCall{[] {},
+                             [&] {
                                  if (call.joinable()) call.join();
                              }};
         REQUIRE_NO_ERROR(test.disconnect());
@@ -801,15 +773,13 @@ TEST_CASE("store::calls from another thread") {
         // the end says so (review of #3710 item 6: it returned success)
         held->inflight.fetch_add(1);
         quarantine(held);
-        REQUIRE_ERROR(test.disconnect(), Ec::Timeout,
-                      "The endpoint was not ended");
+        REQUIRE_ERROR(test.disconnect(), Ec::Timeout, "The endpoint was not ended");
         REQUIRE_FALSE(endpoint->m_instanceStacks.empty());
         REQUIRE(node->pipe != nullptr);
         REQUIRE(node->endpoint != nullptr);
 
         // Left whole, it hands out and takes back nothing (review item 2)
-        REQUIRE_ERROR(endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE),
-                      Ec::InvalidCommand, "The endpoint is ending");
+        REQUIRE_ERROR(endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE), Ec::InvalidCommand, "The endpoint is ending");
 
         // The call ends and gives the pipe back; a later end ends it all
         countOut(endpoint, held);
@@ -862,8 +832,7 @@ namespace flushpass {
 namespace py = pybind11;
 
 // The four node types, in stack order; each is also its package's name
-constexpr const char *kTypes[] = {"fp_flush", "fp_closing", "fp_both",
-                                  "fp_neither"};
+constexpr const char *kTypes[] = {"fp_flush", "fp_closing", "fp_both", "fp_neither"};
 
 // The nodes. Run again for every section: fresh records each time
 constexpr const char *kSource = R"PY(
@@ -994,8 +963,7 @@ std::vector<std::string> strings(const char *name) {
     // Copied out under the GIL, in the order the nodes appended them
     rocketride::python::LockPython lock;
     std::vector<std::string> out;
-    for (auto item : py::module_::import("fptest").attr(name))
-        out.push_back(py::cast<std::string>(item));
+    for (auto item : py::module_::import("fptest").attr(name)) out.push_back(py::cast<std::string>(item));
     return out;
 }
 
@@ -1004,8 +972,7 @@ std::vector<bool> failedAtClose() {
     // Copied out under the GIL, one flag per close hook, in hook order
     rocketride::python::LockPython lock;
     std::vector<bool> out;
-    for (auto item : py::module_::import("fptest").attr("failed_at_close"))
-        out.push_back(py::cast<bool>(item));
+    for (auto item : py::module_::import("fptest").attr("failed_at_close")) out.push_back(py::cast<bool>(item));
     return out;
 }
 
@@ -1065,35 +1032,20 @@ TEST_CASE("store::flushPass") {
 
     // Each node type is a python filter: one global and one instance
     // factory, registered for the test and removed with it
-    auto flushGlobal =
-        Factory::makeFactory<PyFilterGlobal, IPythonGlobalBase>("fp_flush"_itv);
-    auto flushInstance =
-        Factory::makeFactory<PyFilterInstance, IPythonInstanceBase>(
-            "fp_flush"_itv);
-    auto closingGlobal =
-        Factory::makeFactory<PyFilterGlobal, IPythonGlobalBase>(
-            "fp_closing"_itv);
-    auto closingInstance =
-        Factory::makeFactory<PyFilterInstance, IPythonInstanceBase>(
-            "fp_closing"_itv);
-    auto bothGlobal =
-        Factory::makeFactory<PyFilterGlobal, IPythonGlobalBase>("fp_both"_itv);
-    auto bothInstance =
-        Factory::makeFactory<PyFilterInstance, IPythonInstanceBase>(
-            "fp_both"_itv);
-    auto neitherGlobal = Factory::makeFactory<PyFilterGlobal, IPythonGlobalBase>(
-        "fp_neither"_itv);
-    auto neitherInstance =
-        Factory::makeFactory<RecordingInstance, IPythonInstanceBase>(
-            "fp_neither"_itv);
-    REQUIRE_NO_ERROR(Factory::registerFactory(
-        flushGlobal, flushInstance, closingGlobal, closingInstance, bothGlobal,
-        bothInstance, neitherGlobal, neitherInstance));
-    util::Guard deregister{[] {}, [&] {
-                               Factory::deregisterFactory(
-                                   flushGlobal, flushInstance, closingGlobal,
-                                   closingInstance, bothGlobal, bothInstance,
-                                   neitherGlobal, neitherInstance);
+    auto flushGlobal = Factory::makeFactory<PyFilterGlobal, IPythonGlobalBase>("fp_flush"_itv);
+    auto flushInstance = Factory::makeFactory<PyFilterInstance, IPythonInstanceBase>("fp_flush"_itv);
+    auto closingGlobal = Factory::makeFactory<PyFilterGlobal, IPythonGlobalBase>("fp_closing"_itv);
+    auto closingInstance = Factory::makeFactory<PyFilterInstance, IPythonInstanceBase>("fp_closing"_itv);
+    auto bothGlobal = Factory::makeFactory<PyFilterGlobal, IPythonGlobalBase>("fp_both"_itv);
+    auto bothInstance = Factory::makeFactory<PyFilterInstance, IPythonInstanceBase>("fp_both"_itv);
+    auto neitherGlobal = Factory::makeFactory<PyFilterGlobal, IPythonGlobalBase>("fp_neither"_itv);
+    auto neitherInstance = Factory::makeFactory<RecordingInstance, IPythonInstanceBase>("fp_neither"_itv);
+    REQUIRE_NO_ERROR(Factory::registerFactory(flushGlobal, flushInstance, closingGlobal, closingInstance, bothGlobal,
+                                              bothInstance, neitherGlobal, neitherInstance));
+    util::Guard deregister{[] {},
+                           [&] {
+                               Factory::deregisterFactory(flushGlobal, flushInstance, closingGlobal, closingInstance,
+                                                          bothGlobal, bothInstance, neitherGlobal, neitherInstance);
                            }};
 
     // The four nodes ride the task file in stack order, each configured
@@ -1131,10 +1083,8 @@ TEST_CASE("store::flushPass") {
 
         // flush where defined, closing where only it is, flush alone where
         // both are, nothing where neither is; then every close
-        REQUIRE(strings("log") ==
-                Log{"flush:fp_flush", "closing:fp_closing", "flush:fp_both",
-                    "close:fp_flush", "close:fp_closing", "close:fp_both",
-                    "close:fp_neither"});
+        REQUIRE(strings("log") == Log{"flush:fp_flush", "closing:fp_closing", "flush:fp_both", "close:fp_flush",
+                                      "close:fp_closing", "close:fp_both", "close:fp_neither"});
         REQUIRE(failedAtClose() == Flags{false, false, false, false});
         REQUIRE_FALSE(entry.objectFailed());
     }
@@ -1144,14 +1094,12 @@ TEST_CASE("store::flushPass") {
         cancelIn("flush:fp_flush");
 
         // The close answers with the request's code
-        REQUIRE_ERROR((*pipe)->close(), Ec::Cancelled,
-                      "Pipeline request cancelled");
+        REQUIRE_ERROR((*pipe)->close(), Ec::Cancelled, "Pipeline request cancelled");
 
         // The cancel was accepted; no node after it flushed; every node
         // closed, each seeing its object already failed
-        REQUIRE(strings("log") ==
-                Log{"flush:fp_flush", "cancel:accepted", "close:fp_flush",
-                    "close:fp_closing", "close:fp_both", "close:fp_neither"});
+        REQUIRE(strings("log") == Log{"flush:fp_flush", "cancel:accepted", "close:fp_flush", "close:fp_closing",
+                                      "close:fp_both", "close:fp_neither"});
         REQUIRE(failedAtClose() == Flags{true, true, true, true});
         REQUIRE(entry.objectFailed());
         REQUIRE(entry.completionCode().code() == Ec::Cancelled);
@@ -1165,15 +1113,12 @@ TEST_CASE("store::flushPass") {
         // the binder never meets the cancel at a node boundary
         cancelIn("flush:fp_both", true);
 
-        REQUIRE_ERROR((*pipe)->close(), Ec::Cancelled,
-                      "Pipeline request cancelled");
+        REQUIRE_ERROR((*pipe)->close(), Ec::Cancelled, "Pipeline request cancelled");
 
         // Every flush ran; the close pass failed the object as it began, so
         // no close hook saw it whole
-        REQUIRE(strings("log") ==
-                Log{"flush:fp_flush", "closing:fp_closing", "flush:fp_both",
-                    "cancel:accepted", "close:fp_flush", "close:fp_closing",
-                    "close:fp_both", "close:fp_neither"});
+        REQUIRE(strings("log") == Log{"flush:fp_flush", "closing:fp_closing", "flush:fp_both", "cancel:accepted",
+                                      "close:fp_flush", "close:fp_closing", "close:fp_both", "close:fp_neither"});
         REQUIRE(failedAtClose() == Flags{true, true, true, true});
         REQUIRE(entry.objectFailed());
         REQUIRE(entry.completionCode().code() == Ec::Cancelled);
@@ -1188,10 +1133,8 @@ TEST_CASE("store::flushPass") {
 
         // The cancel was refused, every close still ran, and no node saw a
         // failed object
-        REQUIRE(strings("log") ==
-                Log{"flush:fp_flush", "closing:fp_closing", "flush:fp_both",
-                    "close:fp_flush", "cancel:refused", "close:fp_closing",
-                    "close:fp_both", "close:fp_neither"});
+        REQUIRE(strings("log") == Log{"flush:fp_flush", "closing:fp_closing", "flush:fp_both", "close:fp_flush",
+                                      "cancel:refused", "close:fp_closing", "close:fp_both", "close:fp_neither"});
         REQUIRE(failedAtClose() == Flags{false, false, false, false});
         REQUIRE_FALSE(entry.objectFailed());
         REQUIRE_FALSE((*pipe)->isCancelled());
@@ -1207,10 +1150,8 @@ TEST_CASE("store::flushPass") {
         REQUIRE(ccode.message().contains("close failed: fp_flush"));
 
         // Every flush, then every close, the raising one first
-        REQUIRE(strings("log") ==
-                Log{"flush:fp_flush", "closing:fp_closing", "flush:fp_both",
-                    "close:fp_flush", "close:fp_closing", "close:fp_both",
-                    "close:fp_neither"});
+        REQUIRE(strings("log") == Log{"flush:fp_flush", "closing:fp_closing", "flush:fp_both", "close:fp_flush",
+                                      "close:fp_closing", "close:fp_both", "close:fp_neither"});
     }
 
     SECTION("two closes that raise: every node still closes, and the first error is the answer") {
@@ -1221,10 +1162,8 @@ TEST_CASE("store::flushPass") {
         REQUIRE(ccode.message().contains("close failed: fp_closing"));
         REQUIRE_FALSE(ccode.message().contains("close failed: fp_neither"));
 
-        REQUIRE(strings("log") ==
-                Log{"flush:fp_flush", "closing:fp_closing", "flush:fp_both",
-                    "close:fp_flush", "close:fp_closing", "close:fp_both",
-                    "close:fp_neither"});
+        REQUIRE(strings("log") == Log{"flush:fp_flush", "closing:fp_closing", "flush:fp_both", "close:fp_flush",
+                                      "close:fp_closing", "close:fp_both", "close:fp_neither"});
     }
 
     // The binding ends; the endpoint goes
@@ -1549,16 +1488,14 @@ void setNone(const char *key) {
 // itself, and its control reaches cb_control
 void setRaw(const char *key, const ServiceInstance &instance) {
     rocketride::python::LockPython lock;
-    records().attr("state")[key] =
-        py::cast(instance.get(), py::return_value_policy::reference);
+    records().attr("state")[key] = py::cast(instance.get(), py::return_value_policy::reference);
 }
 
 // Hands the endpoint to the nodes, as the object Python's putPipe is called
 // on (a reference: the test owns it, and takes it back with setNone)
 void setEndpoint(const ServiceEndpoint &endpoint) {
     rocketride::python::LockPython lock;
-    records().attr("state")["endpoint"] =
-        py::cast(endpoint.get(), py::return_value_policy::reference);
+    records().attr("state")["endpoint"] = py::cast(endpoint.get(), py::return_value_policy::reference);
 }
 
 // Calls one of the records' functions with string arguments
@@ -1579,8 +1516,7 @@ bool waitFor(const char *event) {
 std::vector<std::string> logged() {
     rocketride::python::LockPython lock;
     std::vector<std::string> out;
-    for (auto item : records().attr("log"))
-        out.push_back(py::cast<std::string>(item));
+    for (auto item : records().attr("log")) out.push_back(py::cast<std::string>(item));
     return out;
 }
 
@@ -1598,8 +1534,7 @@ size_t indexOf(const std::vector<std::string> &log, const std::string &entry) {
 // Waits, at most 10 s, until the log holds an entry, at least the given
 // number of times
 bool waitLogged(const std::string &entry, size_t times = 1) {
-    const auto until =
-        std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
     while (std::chrono::steady_clock::now() < until) {
         if (count(entry) >= times) return true;
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -1611,14 +1546,12 @@ bool waitLogged(const std::string &entry, size_t times = 1) {
 std::string result(const char *name) {
     rocketride::python::LockPython lock;
     auto results = records().attr("results");
-    return results.contains(name) ? py::cast<std::string>(results[name])
-                                  : std::string{};
+    return results.contains(name) ? py::cast<std::string>(results[name]) : std::string{};
 }
 
 // Waits, at most 10 s, until one use has its outcome
 bool waitResult(const char *name) {
-    const auto until =
-        std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
     while (std::chrono::steady_clock::now() < until) {
         if (!result(name).empty()) return true;
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -1636,14 +1569,12 @@ int controls() {
 // begun, at most 10 s: the end marks every pipe closing under the lock it
 // sets the ending mark under, so the get then finds the mark. The given pipe
 // is idle, its mark left set by its last put, and is cleared first
-std::function<Error()> gateUntilEnding(const ServicePipe &pipe,
-                                       std::atomic<bool> &inGate,
+std::function<Error()> gateUntilEnding(const ServicePipe &pipe, std::atomic<bool> &inGate,
                                        std::atomic<bool> &gateDone) {
     pipe->closing = false;
     return [pipe, &inGate, &gateDone]() -> Error {
         inGate = true;
-        const auto until =
-            std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
         while (!pipe->closing.load() && std::chrono::steady_clock::now() < until)
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         gateDone = true;
@@ -1670,8 +1601,7 @@ void releaseBegin() noexcept {
 }
 
 // The filter instance of a node on a pipe's stack
-ServiceInstance nodeOf(const ServiceEndpoint &endpoint,
-                       const ServicePipe &pipe, const char *id) {
+ServiceInstance nodeOf(const ServiceEndpoint &endpoint, const ServicePipe &pipe, const char *id) {
     for (auto &filter : endpoint->m_instanceStacks[pipe->pipeId])
         if (filter && std::string(filter->pipeType.id) == id) return filter;
     return {};
@@ -1690,23 +1620,13 @@ TEST_CASE("store::concurrent calls over Python nodes") {
     install();
     auto scope = IServices::withCustomServices(definitions());
     REQUIRE_NO_ERROR(scope);
-    auto firstGlobal =
-        Factory::makeFactory<PyFilterGlobal, IPythonGlobalBase>("cc_first"_itv);
-    auto firstInstance =
-        Factory::makeFactory<PyFilterInstance, IPythonInstanceBase>(
-            "cc_first"_itv);
-    auto lastGlobal =
-        Factory::makeFactory<PyFilterGlobal, IPythonGlobalBase>("cc_last"_itv);
-    auto lastInstance =
-        Factory::makeFactory<PyFilterInstance, IPythonInstanceBase>(
-            "cc_last"_itv);
-    REQUIRE_NO_ERROR(Factory::registerFactory(firstGlobal, firstInstance,
-                                              lastGlobal, lastInstance));
-    util::Guard deregister{[] {}, [&] {
-                               Factory::deregisterFactory(
-                                   firstGlobal, firstInstance, lastGlobal,
-                                   lastInstance);
-                           }};
+    auto firstGlobal = Factory::makeFactory<PyFilterGlobal, IPythonGlobalBase>("cc_first"_itv);
+    auto firstInstance = Factory::makeFactory<PyFilterInstance, IPythonInstanceBase>("cc_first"_itv);
+    auto lastGlobal = Factory::makeFactory<PyFilterGlobal, IPythonGlobalBase>("cc_last"_itv);
+    auto lastInstance = Factory::makeFactory<PyFilterInstance, IPythonInstanceBase>("cc_last"_itv);
+    REQUIRE_NO_ERROR(Factory::registerFactory(firstGlobal, firstInstance, lastGlobal, lastInstance));
+    util::Guard deregister{[] {},
+                           [&] { Factory::deregisterFactory(firstGlobal, firstInstance, lastGlobal, lastInstance); }};
 
     // The two nodes ride the task file in stack order
     json::Value taskConfig = json::objectValue;
@@ -1728,23 +1648,23 @@ TEST_CASE("store::concurrent calls over Python nodes") {
     auto endpoint = (*built)->endpoint;
     REQUIRE_NO_ERROR(test.putPipe(*built));
     setEndpoint(endpoint);
-    util::Guard forget{[] {}, [] {
-                           for (const char *key : {"endpoint", "first_raw",
-                                                   "last_raw", "touch_target"})
-                               setNone(key);
+    util::Guard forget{[] {},
+                       [] {
+                           for (const char *key : {"endpoint", "first_raw", "last_raw", "touch_target"}) setNone(key);
                        }};
 
     // The waits a test shortens, put back whatever the section did
-    util::Guard waits{[] {}, [] {
-                          IServiceFilterInstance::bindWait =
-                              std::chrono::milliseconds(30000);
+    util::Guard waits{[] {},
+                      [] {
+                          IServiceFilterInstance::bindWait = std::chrono::milliseconds(30000);
                           IServiceEndpoint::endRetries = 5;
-                          IServiceEndpoint::endWait =
-                              std::chrono::milliseconds(5000);
+                          IServiceEndpoint::endWait = std::chrono::milliseconds(5000);
                       }};
     auto entry = test.getDummyEntry("concurrent.txt");
 
-    SECTION("a node's call from a Python thread is waited for by the put, and one started during the pass is refused (R325, review item 5)") {
+    SECTION(
+        "a node's call from a Python thread is waited for by the put, and one started during the pass is refused "
+        "(R325, review item 5)") {
         setState("write_sleep", 0.5);
         setState("end_sleep", 0.5);
         auto pipe = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
@@ -1770,7 +1690,8 @@ TEST_CASE("store::concurrent calls over Python nodes") {
         setState("end_hold", true);
         Error putResult;
         std::thread put([&] { putResult = endpoint->putPipe(held); });
-        util::Guard joinPut{[] {}, [&] {
+        util::Guard joinPut{[] {},
+                            [&] {
                                 releaseEnd();
                                 if (put.joinable()) put.join();
                             }};
@@ -1784,14 +1705,12 @@ TEST_CASE("store::concurrent calls over Python nodes") {
         REQUIRE_NO_ERROR(putResult);
         REQUIRE(result("late-write") == "written");
         REQUIRE(result("write-in-pass").find("refused RuntimeError") == 0);
-        REQUIRE(result("write-in-pass").find("belongs to a call that has finished") !=
-                std::string::npos);
+        REQUIRE(result("write-in-pass").find("belongs to a call that has finished") != std::string::npos);
 
         // The late write ended before the pass reached cc_last (the put
         // waited for it); the refused one reached no node
         auto log = logged();
-        REQUIRE(indexOf(log, "write:late:done") <
-                indexOf(log, "end:cc_last:begin"));
+        REQUIRE(indexOf(log, "write:late:done") < indexOf(log, "end:cc_last:begin"));
         REQUIRE(indexOf(log, "end:cc_last:begin") < log.size());
         REQUIRE(indexOf(log, "write:pass") == log.size());
         REQUIRE_FALSE(held->busy.load());
@@ -1812,7 +1731,8 @@ TEST_CASE("store::concurrent calls over Python nodes") {
         // endInstance, and the put then released a slot of a freed global
         Error putResult;
         std::thread put([&] { putResult = endpoint->putPipe(held); });
-        util::Guard joinPut{[] {}, [&] {
+        util::Guard joinPut{[] {},
+                            [&] {
                                 if (put.joinable()) put.join();
                             }};
         REQUIRE(waitLogged("end:cc_last:begin"));
@@ -1827,8 +1747,7 @@ TEST_CASE("store::concurrent calls over Python nodes") {
         REQUIRE(endpoint->m_instanceStacks.empty());
 
         // Ended: a put or a get after it is refused
-        REQUIRE_ERROR(endpoint->putPipe(held), Ec::InvalidCommand,
-                      "not open");
+        REQUIRE_ERROR(endpoint->putPipe(held), Ec::InvalidCommand, "not open");
     }
 
     SECTION("a getPipe in progress when the endpoint ends is refused, and nothing is handed out (review item 2)") {
@@ -1853,21 +1772,19 @@ TEST_CASE("store::concurrent calls over Python nodes") {
                 getError = got.ccode();
             getReturned = true;
         });
-        util::Guard joinGet{[] {}, [&] {
+        util::Guard joinGet{[] {},
+                            [&] {
                                 if (get.joinable()) get.join();
                             }};
 
         // The get in the gate, or returned before it (then reported), at
         // most 10 s
-        const auto until =
-            std::chrono::steady_clock::now() + std::chrono::seconds(10);
-        while (!inGate.load() && !getReturned.load() &&
-               std::chrono::steady_clock::now() < until)
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (!inGate.load() && !getReturned.load() && std::chrono::steady_clock::now() < until)
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         if (!inGate.load() && getReturned.load()) {
             get.join();
-            FAIL("the get returned before the pipe gate; it "
-                 << (gotPipe ? "got a pipe" : "was refused"));
+            FAIL("the get returned before the pipe gate; it " << (gotPipe ? "got a pipe" : "was refused"));
         }
         REQUIRE(inGate.load());
         REQUIRE_NO_ERROR(test.disconnect());
@@ -1892,19 +1809,15 @@ TEST_CASE("store::concurrent calls over Python nodes") {
         held->closing = true;
         const uint64_t first = held->generation.load();
         held->quarantinedGeneration = first;
-        util::Guard noHook{[] {}, [] {
-                               IServiceFilterInstancePipe::
-                                   takeQuarantineBeforeExchange = nullptr;
-                           }};
-        IServiceFilterInstancePipe::takeQuarantineBeforeExchange =
-            [](IServiceFilterInstancePipe &taking) {
-                std::thread other([&taking] {
-                    taking.quarantinedGeneration = 0;
-                    ++taking.generation;
-                    taking.quarantinedGeneration = taking.generation.load();
-                });
-                other.join();
-            };
+        util::Guard noHook{[] {}, [] { IServiceFilterInstancePipe::takeQuarantineBeforeExchange = nullptr; }};
+        IServiceFilterInstancePipe::takeQuarantineBeforeExchange = [](IServiceFilterInstancePipe &taking) {
+            std::thread other([&taking] {
+                taking.quarantinedGeneration = 0;
+                ++taking.generation;
+                taking.quarantinedGeneration = taking.generation.load();
+            });
+            other.join();
+        };
         REQUIRE_FALSE(held->takeQuarantine());
         REQUIRE(held->quarantinedGeneration.load() == first + 1);
 
@@ -1941,8 +1854,7 @@ TEST_CASE("store::concurrent calls over Python nodes") {
         setNone("put_in_open");
         call("put_kept", "put-between-lanes");
         REQUIRE(result("put-between-lanes").find("refused RuntimeError") == 0);
-        REQUIRE(result("put-between-lanes").find("not taken by a getPipe from Python") !=
-                std::string::npos);
+        REQUIRE(result("put-between-lanes").find("not taken by a getPipe from Python") != std::string::npos);
         REQUIRE(held->busy.load());
         REQUIRE(firstNode->isBound());
 
@@ -1965,8 +1877,7 @@ TEST_CASE("store::concurrent calls over Python nodes") {
         setState("put_in_open", "put-while-driven");
         REQUIRE_NO_ERROR(held->open(entry));
         REQUIRE(result("put-while-driven").find("refused RuntimeError") == 0);
-        REQUIRE(result("put-while-driven").find("another thread is inside this pipe's chain") !=
-                std::string::npos);
+        REQUIRE(result("put-while-driven").find("another thread is inside this pipe's chain") != std::string::npos);
         REQUIRE(held->busy.load());
         REQUIRE(held->driving.load() == 0);
         // The refused put gave its claim back: the binding is not marked
@@ -2001,7 +1912,8 @@ TEST_CASE("store::concurrent calls over Python nodes") {
             if (!count("begin:cc_first:done")) wholeOnReturn = false;
         };
         std::thread a(touch);
-        util::Guard joinA{[] {}, [&] {
+        util::Guard joinA{[] {},
+                          [&] {
                               if (a.joinable()) a.join();
                           }};
         REQUIRE(waitLogged("begin:cc_first:start"));
@@ -2030,9 +1942,7 @@ TEST_CASE("store::concurrent calls over Python nodes") {
             said++;
             saidFor = node;
         };
-        util::Guard noHook{[] {}, [] {
-                               IServiceFilterInstance::longBuildWaitSaid = {};
-                           }};
+        util::Guard noHook{[] {}, [] { IServiceFilterInstance::longBuildWaitSaid = {}; }};
         auto pipe = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
         REQUIRE_NO_ERROR(pipe);
         ServicePipe held = *pipe;
@@ -2042,8 +1952,7 @@ TEST_CASE("store::concurrent calls over Python nodes") {
         // One thread builds cc_first; another, building nothing, touches it
         // meanwhile and waits for the build
         Error builderResult;
-        std::thread builder(
-            [&] { builderResult = firstNode->bindToGeneration(); });
+        std::thread builder([&] { builderResult = firstNode->bindToGeneration(); });
         util::Guard joinBuilder{[] {},
                                 [&] {
                                     releaseBegin();
@@ -2051,8 +1960,7 @@ TEST_CASE("store::concurrent calls over Python nodes") {
                                 }};
         REQUIRE(waitLogged("begin:cc_first:start"));
         Error waiterResult;
-        std::thread waiter(
-            [&] { waiterResult = firstNode->bindToGeneration(); });
+        std::thread waiter([&] { waiterResult = firstNode->bindToGeneration(); });
         util::Guard joinWaiter{[] {},
                                [&] {
                                    releaseBegin();
@@ -2061,8 +1969,7 @@ TEST_CASE("store::concurrent calls over Python nodes") {
 
         // The build is still held when the waiter says so: it waited past
         // the bind wait, not for a build that happened to end
-        const auto deadline =
-            std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
         while (said.load() == 0 && std::chrono::steady_clock::now() < deadline)
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         REQUIRE(said.load() == 1);
@@ -2085,9 +1992,7 @@ TEST_CASE("store::concurrent calls over Python nodes") {
         setState("begin_sleep", 0.3);
         std::atomic<int> said{0};
         IServiceFilterInstance::longBuildWaitSaid = [&](const Text &) { said++; };
-        util::Guard noHook{[] {}, [] {
-                               IServiceFilterInstance::longBuildWaitSaid = {};
-                           }};
+        util::Guard noHook{[] {}, [] { IServiceFilterInstance::longBuildWaitSaid = {}; }};
         auto pipe = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
         REQUIRE_NO_ERROR(pipe);
         ServicePipe held = *pipe;
@@ -2095,7 +2000,8 @@ TEST_CASE("store::concurrent calls over Python nodes") {
         REQUIRE(firstNode);
 
         std::thread builder([&] { (void)firstNode->bindToGeneration(); });
-        util::Guard joinBuilder{[] {}, [&] {
+        util::Guard joinBuilder{[] {},
+                                [&] {
                                     if (builder.joinable()) builder.join();
                                 }};
         REQUIRE(waitLogged("begin:cc_first:start"));
@@ -2140,7 +2046,9 @@ TEST_CASE("store::concurrent calls over Python nodes") {
         REQUIRE(count("end:cc_last:begin") == kBindings);
     }
 
-    SECTION("a put from a Python thread, the GIL let go, racing the endpoint's end finishes first (review item 2, real Python holder)") {
+    SECTION(
+        "a put from a Python thread, the GIL let go, racing the endpoint's end finishes first (review item 2, real "
+        "Python holder)") {
         setState("end_sleep", 0.5);
 
         // Taken as data_conn takes it, and cc_last bound through it
@@ -2173,15 +2081,12 @@ TEST_CASE("store::concurrent calls over Python nodes") {
         // The get in the gate, or returned before it (then reported), at
         // most 10 s
         call("get_in_thread", "get-racing-the-end");
-        const auto until =
-            std::chrono::steady_clock::now() + std::chrono::seconds(10);
-        while (!inGate.load() && result("get-racing-the-end").empty() &&
-               std::chrono::steady_clock::now() < until)
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (!inGate.load() && result("get-racing-the-end").empty() && std::chrono::steady_clock::now() < until)
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         if (!inGate.load() && !result("get-racing-the-end").empty()) {
             call("join");
-            FAIL("the get returned before the pipe gate: "
-                 << result("get-racing-the-end"));
+            FAIL("the get returned before the pipe gate: " << result("get-racing-the-end"));
         }
         REQUIRE(inGate.load());
         REQUIRE_NO_ERROR(test.disconnect());
@@ -2190,12 +2095,13 @@ TEST_CASE("store::concurrent calls over Python nodes") {
 
         REQUIRE(waited);
         REQUIRE(result("get-racing-the-end").find("refused") == 0);
-        REQUIRE(result("get-racing-the-end").find("The endpoint is ending") !=
-                std::string::npos);
+        REQUIRE(result("get-racing-the-end").find("The endpoint is ending") != std::string::npos);
         REQUIRE(endpoint->m_instanceStacks.empty());
     }
 
-    SECTION("the chain marks: a driver counts once per thread, a handle's call and what it nests count nothing (R392's marks)") {
+    SECTION(
+        "the chain marks: a driver counts once per thread, a handle's call and what it nests count nothing (R392's "
+        "marks)") {
         auto pipe = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
         REQUIRE_NO_ERROR(pipe);
         ServicePipe held = *pipe;
@@ -2269,7 +2175,9 @@ TEST_CASE("store::concurrent calls over Python nodes") {
         REQUIRE_NO_ERROR(endpoint->putPipe(heldA));
     }
 
-    SECTION("a worker hammering a put of a C++ driver's pipe never ends it, inside a lane or between lanes (R392's check-then-act)") {
+    SECTION(
+        "a worker hammering a put of a C++ driver's pipe never ends it, inside a lane or between lanes (R392's "
+        "check-then-act)") {
         auto pipe = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
         REQUIRE_NO_ERROR(pipe);
         ServicePipe held = *pipe;
@@ -2297,7 +2205,9 @@ TEST_CASE("store::concurrent calls over Python nodes") {
         REQUIRE(count("end:cc_first") == 1);
     }
 
-    SECTION("a filter read from a pipe's stack while other pipes are built is never read from a moved stack (review of 262 item 1)") {
+    SECTION(
+        "a filter read from a pipe's stack while other pipes are built is never read from a moved stack (review of 262 "
+        "item 1)") {
         // Where cc_first stands on slot 0
         size_t firstAt = 0;
         while (auto filter = endpoint->stackFilter(0, firstAt)) {
@@ -2335,20 +2245,18 @@ TEST_CASE("store::concurrent calls over Python nodes") {
         std::thread reader([&] {
             while (!stop.load()) {
                 auto filter = endpoint->stackFilter(0, firstAt);
-                if (!filter || std::string(filter->pipeType.id) != "cc_first")
-                    wrong++;
+                if (!filter || std::string(filter->pipeType.id) != "cc_first") wrong++;
                 std::string type = "cc_tool";
                 try {
-                    if (firstNode->cb_getControllerNodeIds(type) !=
-                        std::vector<std::string>{"cc_last"})
-                        wrong++;
+                    if (firstNode->cb_getControllerNodeIds(type) != std::vector<std::string>{"cc_last"}) wrong++;
                 } catch (...) {
                     wrong++;
                 }
                 reads++;
             }
         });
-        util::Guard stopAll{[] {}, [&] {
+        util::Guard stopAll{[] {},
+                            [&] {
                                 stop = true;
                                 if (reader.joinable()) reader.join();
                                 try {
@@ -2362,10 +2270,8 @@ TEST_CASE("store::concurrent calls over Python nodes") {
         // first ran after all of the work below, read nothing while the
         // stacks moved, and the count below was 0
         {
-            const auto until =
-                std::chrono::steady_clock::now() + std::chrono::seconds(10);
-            while (reads.load() == 0 &&
-                   std::chrono::steady_clock::now() < until)
+            const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+            while (reads.load() == 0 && std::chrono::steady_clock::now() < until)
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
         REQUIRE(reads.load() > 0);
@@ -2374,10 +2280,8 @@ TEST_CASE("store::concurrent calls over Python nodes") {
         // is built, and one after the last, before they are stopped (the
         // loop runs at least 300, as a stress)
         const auto waitControls = [](int above) {
-            const auto until =
-                std::chrono::steady_clock::now() + std::chrono::seconds(10);
-            while (controls() <= above &&
-                   std::chrono::steady_clock::now() < until)
+            const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+            while (controls() <= above && std::chrono::steady_clock::now() < until)
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
             return controls() > above;
         };
@@ -2437,7 +2341,9 @@ TEST_CASE("store::concurrent calls over Python nodes") {
         REQUIRE(endpoint->config.openMode == OPEN_MODE::NONE);
     }
 
-    SECTION("a node's endInstance waiting on a worker that touches the node is never held by the bind lock (review of 262 item 3)") {
+    SECTION(
+        "a node's endInstance waiting on a worker that touches the node is never held by the bind lock (review of 262 "
+        "item 3)") {
         auto pipe = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
         REQUIRE_NO_ERROR(pipe);
         ServicePipe held = *pipe;
@@ -2471,13 +2377,14 @@ TEST_CASE("store::concurrent calls over Python nodes") {
         REQUIRE_NO_ERROR(released);
         REQUIRE(took < std::chrono::seconds(10));
         REQUIRE(result("touch-in-end").find("refused") == 0);
-        REQUIRE(result("touch-in-end").find("The binding is being ended") !=
-                std::string::npos);
+        REQUIRE(result("touch-in-end").find("The binding is being ended") != std::string::npos);
         REQUIRE_FALSE(lastNode->isBound());
         REQUIRE_NO_ERROR(endpoint->putPipe(held));
     }
 
-    SECTION("a builder waiting on a node another thread builds is not timed out by a slow build, nor by a cold global (third round, item 1)") {
+    SECTION(
+        "a builder waiting on a node another thread builds is not timed out by a slow build, nor by a cold global "
+        "(third round, item 1)") {
         // Waits shortened, so a timed wait would show at once
         IServiceFilterInstance::bindWait = std::chrono::milliseconds(200);
         auto pipe = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
@@ -2499,7 +2406,8 @@ TEST_CASE("store::concurrent calls over Python nodes") {
         std::thread a([&] {
             if (lastNode->bindToGeneration()) failed++;
         });
-        util::Guard joinA{[] {}, [&] {
+        util::Guard joinA{[] {},
+                          [&] {
                               if (a.joinable()) a.join();
                           }};
         REQUIRE(waitLogged("global:cc_last:start"));
@@ -2522,7 +2430,8 @@ TEST_CASE("store::concurrent calls over Python nodes") {
         std::thread c([&] {
             if (firstNode->bindToGeneration()) failed++;
         });
-        util::Guard joinC{[] {}, [&] {
+        util::Guard joinC{[] {},
+                          [&] {
                               if (c.joinable()) c.join();
                           }};
 
@@ -2542,7 +2451,9 @@ TEST_CASE("store::concurrent calls over Python nodes") {
         REQUIRE_NO_ERROR(endpoint->putPipe(*again));
     }
 
-    SECTION("two builders each touching the node the other builds fail those touches after bindWait, and both nodes are built (third round, items 1 and 10)") {
+    SECTION(
+        "two builders each touching the node the other builds fail those touches after bindWait, and both nodes are "
+        "built (third round, items 1 and 10)") {
         IServiceFilterInstance::bindWait = std::chrono::milliseconds(300);
         auto pipe = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
         REQUIRE_NO_ERROR(pipe);
@@ -2579,15 +2490,16 @@ TEST_CASE("store::concurrent calls over Python nodes") {
         for (const char *name : {"cycle:first", "cycle:last"}) {
             INFO(name);
             REQUIRE(result(name).find("refused") == 0);
-            REQUIRE(result(name).find("a cycle of builders") !=
-                    std::string::npos);
+            REQUIRE(result(name).find("a cycle of builders") != std::string::npos);
         }
         REQUIRE(took >= std::chrono::milliseconds(300));
         REQUIRE(took < std::chrono::seconds(10));
         REQUIRE_NO_ERROR(endpoint->putPipe(held));
     }
 
-    SECTION("an end whose call never finishes in its retries is left whole, its pipes refused, until a later end finishes it (third round, items 7 and 10)") {
+    SECTION(
+        "an end whose call never finishes in its retries is left whole, its pipes refused, until a later end finishes "
+        "it (third round, items 7 and 10)") {
         IServiceEndpoint::endWait = std::chrono::milliseconds(200);
         IServiceEndpoint::endRetries = 2;
         setState("write_sleep", 3.0);
@@ -2605,8 +2517,7 @@ TEST_CASE("store::concurrent calls over Python nodes") {
         REQUIRE(endpoint->config.openMode != OPEN_MODE::NONE);
         REQUIRE_FALSE(endpoint->m_instanceStacks.empty());
         REQUIRE(count("endGlobal") == 0);
-        REQUIRE_ERROR(endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE),
-                      Ec::InvalidCommand, "The endpoint is ending");
+        REQUIRE_ERROR(endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE), Ec::InvalidCommand, "The endpoint is ending");
 
         // The write ends; the next end finishes it all
         call("join");
@@ -2644,8 +2555,8 @@ TEST_CASE("store::concurrent calls over Python nodes") {
         // cc_last's endInstance logs the binding current as it runs
         {
             rocketride::python::LockPython lock;
-            records().attr("state")["binding_probe"] = py::cpp_function(
-                [] { return std::string(egress::currentBinding()); });
+            records().attr("state")["binding_probe"] =
+                py::cpp_function([] { return std::string(egress::currentBinding()); });
         }
         util::Guard noProbe{[] {}, [] { setNone("binding_probe"); }};
 
@@ -2655,10 +2566,9 @@ TEST_CASE("store::concurrent calls over Python nodes") {
         // the put reaches its pass with the build still holding the lock
         setState("last_global_sleep", 8.0);
         held->inflight.fetch_add(1);
-        std::thread builder([&] {
-            (void)lastNode->bindToGeneration();
-        });
-        util::Guard joinBuilder{[] {}, [&] {
+        std::thread builder([&] { (void)lastNode->bindToGeneration(); });
+        util::Guard joinBuilder{[] {},
+                                [&] {
                                     if (builder.joinable()) builder.join();
                                 }};
         REQUIRE(waitLogged("global:cc_last:start"));
@@ -2693,11 +2603,15 @@ TEST_CASE("store::concurrent calls over Python nodes") {
         REQUIRE_FALSE(held->busy.load());
     };
 
-    SECTION("a binding still being built when the pass reaches it is ended by the pipe's last call, never left for the next request (third round, item 2), in the request's binding (R396)") {
+    SECTION(
+        "a binding still being built when the pass reaches it is ended by the pipe's last call, never left for the "
+        "next request (third round, item 2), in the request's binding (R396)") {
         deferredEnd("0123456789abcdef0123456789abcdef");
     }
 
-    SECTION("a deferred end of a pipe with no caller runs as engine-level work, never in the binding of the thread that counts out (R396)") {
+    SECTION(
+        "a deferred end of a pipe with no caller runs as engine-level work, never in the binding of the thread that "
+        "counts out (R396)") {
         deferredEnd("");
     }
 
@@ -2732,7 +2646,8 @@ TEST_CASE("store::concurrent calls over Python nodes") {
         REQUIRE_NO_ERROR(pipe);
         ServicePipe held = *pipe;
         const uint64_t generation = held->generation.load();
-        util::Guard unclaim{[] {}, [&] {
+        util::Guard unclaim{[] {},
+                            [&] {
                                 held->endingGeneration = 0;
                                 held->putGeneration = 0;
                             }};
@@ -2742,8 +2657,7 @@ TEST_CASE("store::concurrent calls over Python nodes") {
         // that runs no node (before, it ran, and the put freed the slot
         // under it)
         held->putGeneration = generation;
-        REQUIRE_ERROR(held->open(entry), Ec::InvalidCommand,
-                      "being put back");
+        REQUIRE_ERROR(held->open(entry), Ec::InvalidCommand, "being put back");
         REQUIRE(held->driving.load() == 0);
 
         // The pipe's own ending marks admit nothing on their own: they
@@ -2751,8 +2665,7 @@ TEST_CASE("store::concurrent calls over Python nodes") {
         // is refused like any other
         held->endingThread = std::this_thread::get_id();
         held->endingGeneration = generation;
-        REQUIRE_ERROR(held->open(entry), Ec::InvalidCommand,
-                      "being put back");
+        REQUIRE_ERROR(held->open(entry), Ec::InvalidCommand, "being put back");
         REQUIRE(held->driving.load() == 0);
 
         // The thread ending the binding, inside its ending scope (putPipe()
@@ -2787,7 +2700,8 @@ TEST_CASE("store::concurrent calls over Python nodes") {
         // resets the filter under that endInstance
         setState("end_hold", true);
         std::thread first([&] { (void)lastNode->releaseBinding(); });
-        util::Guard joinFirst{[] {}, [&] {
+        util::Guard joinFirst{[] {},
+                              [&] {
                                   releaseEnd();
                                   if (first.joinable()) first.join();
                               }};
@@ -2800,7 +2714,8 @@ TEST_CASE("store::concurrent calls over Python nodes") {
             doneWhenSecondReturned = count("end:cc_last:done") == 1;
             secondReturned = true;
         });
-        util::Guard joinSecond{[] {}, [&] {
+        util::Guard joinSecond{[] {},
+                               [&] {
                                    releaseEnd();
                                    if (second.joinable()) second.join();
                                }};

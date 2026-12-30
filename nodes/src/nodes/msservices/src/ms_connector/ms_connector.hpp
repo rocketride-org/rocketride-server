@@ -56,8 +56,7 @@ static const unsigned short int MS_MAX_TOKEN_RETRIES = 4;
 static const Text GRAPH_API_ENDPOINT = "https://graph.microsoft.com/v1.0/";
 
 // Graph Api oAuth endpoint
-static const Text GRAPH_API_OAUTH_ENDPOINT =
-    "https://login.microsoftonline.com/";
+static const Text GRAPH_API_OAUTH_ENDPOINT = "https://login.microsoftonline.com/";
 
 //-------------------------------------------------------------------------
 /// @details
@@ -71,11 +70,8 @@ inline bool isLoopbackStandIn(TextView url) noexcept {
         if (!url.starts_with(prefix)) continue;
         auto rest = url.substr(prefix.size());
         size_t digits = 0;
-        while (digits < rest.size() && rest[digits] >= '0' &&
-               rest[digits] <= '9')
-            ++digits;
-        return digits > 0 && digits <= 5 && digits < rest.size() &&
-               rest[digits] == '/' && url.ends_with("/");
+        while (digits < rest.size() && rest[digits] >= '0' && rest[digits] <= '9') ++digits;
+        return digits > 0 && digits <= 5 && digits < rest.size() && rest[digits] == '/' && url.ends_with("/");
     }
     return false;
 }
@@ -102,8 +98,7 @@ inline bool isLoopbackStandIn(TextView url) noexcept {
 ///	@returns
 ///		The endpoint to use, or the refusal of a stand-in that is not loopback
 //-------------------------------------------------------------------------
-inline ErrorOr<Text> msEndpoint(const char *variable,
-                                const Text &endpoint) noexcept {
+inline ErrorOr<Text> msEndpoint(const char *variable, const Text &endpoint) noexcept {
     const auto *standIn = std::getenv(variable);
     if (!standIn || !*standIn) return endpoint;
     if (!isLoopbackStandIn(standIn))
@@ -126,17 +121,13 @@ static const int8_t DEFAULT_THROTTLE_WAIT = 60;
 // delta key
 static const Text DELTA_KEY = "deltatoken=";
 
-inline static web::json::value &getValue(web::json::value &value,
-                                         Text key) noexcept {
-    return value[U_STRING_T(key)];
-}
+inline static web::json::value &getValue(web::json::value &value, Text key) noexcept { return value[U_STRING_T(key)]; }
 
 inline static bool hasField(const web::json::value &value, Text key) noexcept {
     return value.has_field(U_STRING_T(key));
 }
 
-inline static bool hasField(const web::json::object &object,
-                            Text key) noexcept {
+inline static bool hasField(const web::json::object &object, Text key) noexcept {
     return object.find(U_STRING_T(key)) != object.end();
 }
 
@@ -151,20 +142,16 @@ inline static bool hasField(const web::json::object &object,
 
 /// Whether a Graph answer's body is a JSON object; an error naming the
 /// request when it is not
-inline static Error graphObject(const web::json::value &body,
-                                TextView what) noexcept {
+inline static Error graphObject(const web::json::value &body, TextView what) noexcept {
     if (body.is_object()) return {};
-    return APERR(Ec::InvalidJson, "Microsoft Graph's answer to", what,
-                 "is not a JSON object");
+    return APERR(Ec::InvalidJson, "Microsoft Graph's answer to", what, "is not a JSON object");
 }
 
 /// A Graph listing's page: an object whose "value" is an array of objects
-inline static ErrorOr<web::json::array> graphValues(
-    const web::json::value &body, TextView what) noexcept {
+inline static ErrorOr<web::json::array> graphValues(const web::json::value &body, TextView what) noexcept {
     if (auto ccode = graphObject(body, what)) return ccode;
     if (!body.has_array_field(U_STRING_T("value")))
-        return APERR(Ec::InvalidJson, "Microsoft Graph's answer to", what,
-                     "holds no \"value\" array");
+        return APERR(Ec::InvalidJson, "Microsoft Graph's answer to", what, "holds no \"value\" array");
     const auto &values = body.at(U_STRING_T("value")).as_array();
     for (const auto &value : values)
         if (!value.is_object())
@@ -175,8 +162,7 @@ inline static ErrorOr<web::json::array> graphValues(
 
 /// A string member, or empty when the value is not an object or the member
 /// is missing or not a string
-inline static utility::string_t graphText(const web::json::value &object,
-                                          const Text &key) noexcept {
+inline static utility::string_t graphText(const web::json::value &object, const Text &key) noexcept {
     if (!object.has_string_field(U_STRING_T(key))) return {};
     return object.at(U_STRING_T(key)).as_string();
 }
@@ -184,8 +170,7 @@ inline static utility::string_t graphText(const web::json::value &object,
 /// An integer member, or 0 when it is missing, not a number, or past an
 /// int's range (never truncated): one written with a fraction (3599.0) is
 /// taken whole, never read as 0; one with a fraction below 0 reads as 0
-inline static int graphInteger(const web::json::value &object,
-                               const Text &key) noexcept {
+inline static int graphInteger(const web::json::value &object, const Text &key) noexcept {
     if (!object.has_number_field(U_STRING_T(key))) return 0;
     const auto &number = object.at(U_STRING_T(key));
     if (number.is_integer()) {
@@ -193,18 +178,15 @@ inline static int graphInteger(const web::json::value &object,
         return whole.is_int32() ? whole.to_int32() : 0;
     }
     const double value = number.as_double();
-    if (!(value >= 0 && value <= (double)std::numeric_limits<int>::max()))
-        return 0;
+    if (!(value >= 0 && value <= (double)std::numeric_limits<int>::max())) return 0;
     return (int)value;
 }
 
 /// Whether a Graph listing's page names a next link that is not a string: the
 /// listing goes on past that page, so it must not end there as if complete
 /// (only a page naming no next link is the last)
-inline static bool graphNextLinkMalformed(
-    const web::json::value &page) noexcept {
-    return page.has_field(U_STRING_T("@odata.nextLink")) &&
-           !page.has_string_field(U_STRING_T("@odata.nextLink"));
+inline static bool graphNextLinkMalformed(const web::json::value &page) noexcept {
+    return page.has_field(U_STRING_T("@odata.nextLink")) && !page.has_string_field(U_STRING_T("@odata.nextLink"));
 }
 
 /// A part of a URL (its scheme or host) in lower case, for comparing without
@@ -228,17 +210,14 @@ inline static int graphPort(const web::uri &uri) noexcept {
 /// A URL's origin, scheme://host:port, for an error: never its user info,
 /// path or query, which may carry a credential
 inline static Text graphOrigin(const web::uri &uri) noexcept {
-    return _ts(graphLower(uri.scheme()), "://", graphLower(uri.host()), ":",
-               graphPort(uri));
+    return _ts(graphLower(uri.scheme()), "://", graphLower(uri.host()), ":", graphPort(uri));
 }
 
 /// Whether two URLs share an origin: the same scheme and host, each compared
 /// without case, and the same port
-inline static bool graphSameOrigin(const web::uri &one,
-                                   const web::uri &other) noexcept {
+inline static bool graphSameOrigin(const web::uri &one, const web::uri &other) noexcept {
     return graphLower(one.scheme()) == graphLower(other.scheme()) &&
-           graphLower(one.host()) == graphLower(other.host()) &&
-           graphPort(one) == graphPort(other);
+           graphLower(one.host()) == graphLower(other.host()) && graphPort(one) == graphPort(other);
 }
 
 /// A client on a URL Graph handed back (a next page's link, a download or an
@@ -252,30 +231,23 @@ inline static bool graphSameOrigin(const web::uri &one,
 /// Graph origin the node's own requests use: a link on another scheme, host
 /// or port is refused, and the error names the link's origin, never its path
 /// or query
-inline static ErrorOr<std::shared_ptr<http_client>> graphClient(
-    const utility::string_t &link, TextView what,
-    const http_client_config &config = http_client_config(),
-    const web::uri *origin = nullptr) noexcept {
+inline static ErrorOr<std::shared_ptr<http_client>> graphClient(const utility::string_t &link, TextView what,
+                                                                const http_client_config &config = http_client_config(),
+                                                                const web::uri *origin = nullptr) noexcept {
     try {
         if (link.empty() || !web::uri::validate(link))
-            return APERR(Ec::InvalidUrl, "Microsoft Graph handed back", what,
-                         "that is not a URL");
+            return APERR(Ec::InvalidUrl, "Microsoft Graph handed back", what, "that is not a URL");
         web::uri uri(link);
-        if ((uri.scheme() != U_STRING_T("https") &&
-             uri.scheme() != U_STRING_T("http")) ||
-            uri.host().empty())
-            return APERR(Ec::InvalidUrl, "Microsoft Graph handed back", what,
-                         "that is not an http(s) URL");
+        if ((uri.scheme() != U_STRING_T("https") && uri.scheme() != U_STRING_T("http")) || uri.host().empty())
+            return APERR(Ec::InvalidUrl, "Microsoft Graph handed back", what, "that is not an http(s) URL");
         if (origin && !graphSameOrigin(uri, *origin))
-            return APERR(Ec::InvalidUrl, "Microsoft Graph handed back", what,
-                         "on", graphOrigin(uri), "and not on",
+            return APERR(Ec::InvalidUrl, "Microsoft Graph handed back", what, "on", graphOrigin(uri), "and not on",
                          graphOrigin(*origin),
                          "- it is not followed, so the access token is not "
                          "sent there");
         return std::make_shared<http_client>(uri, config);
     } catch (...) {
-        return APERR(Ec::InvalidUrl, "Microsoft Graph handed back", what,
-                     "that is not a URL");
+        return APERR(Ec::InvalidUrl, "Microsoft Graph handed back", what, "that is not a URL");
     }
 }
 
@@ -293,8 +265,7 @@ inline static ErrorOr<std::shared_ptr<http_client>> graphClient(
 /// path with one slash between, rather than by URI resolution: a base with
 /// no trailing slash resolves "sites/x" against the base's PARENT, which
 /// would silently key every page under the wrong path
-inline static utility::string_t graphPageKey(
-    const web::uri &base, const utility::string_t &link) noexcept {
+inline static utility::string_t graphPageKey(const web::uri &base, const utility::string_t &link) noexcept {
     try {
         // An ABSOLUTE link (what Graph hands back) is parsed, which is what
         // tells its path from its host
@@ -314,8 +285,7 @@ inline static utility::string_t graphPageKey(
         if (!basePath.empty() && basePath.back() == '/') basePath.pop_back();
 
         utility::string_t relative = link;
-        if (relative.empty() || relative.front() != '/')
-            relative = U_STRING_T("/") + relative;
+        if (relative.empty() || relative.front() != '/') relative = U_STRING_T("/") + relative;
 
         // The query rides along as written; it is part of what names a page
         // (a skiptoken lives there)
@@ -328,35 +298,27 @@ inline static utility::string_t graphPageKey(
     }
 }
 
-inline static void waitBeforeNextRequest() noexcept {
-    async::sleep(time::seconds(DEFAULT_WAIT));
-}
+inline static void waitBeforeNextRequest() noexcept { async::sleep(time::seconds(DEFAULT_WAIT)); }
 
 // predefined status codes
-static const std::vector<web::http::status_code> CODE_FOR_OK = {
-    web::http::status_codes::OK};
+static const std::vector<web::http::status_code> CODE_FOR_OK = {web::http::status_codes::OK};
 
-static const std::vector<web::http::status_code> CODE_FOR_OK_WITH_DELTA = {
-    web::http::status_codes::OK, web::http::status_codes::Gone};
+static const std::vector<web::http::status_code> CODE_FOR_OK_WITH_DELTA = {web::http::status_codes::OK,
+                                                                           web::http::status_codes::Gone};
 
-static const std::vector<web::http::status_code>
-    CODE_FOR_OK_OR_NOT_FOUND_WITH_DELTA = {web::http::status_codes::OK,
-                                           web::http::status_codes::NotFound,
-                                           web::http::status_codes::Gone};
+static const std::vector<web::http::status_code> CODE_FOR_OK_OR_NOT_FOUND_WITH_DELTA = {
+    web::http::status_codes::OK, web::http::status_codes::NotFound, web::http::status_codes::Gone};
 
 static const std::vector<web::http::status_code> CODES_FOR_FILE_CREATED = {
-    web::http::status_codes::OK, web::http::status_codes::Accepted,
-    web::http::status_codes::Created};
+    web::http::status_codes::OK, web::http::status_codes::Accepted, web::http::status_codes::Created};
 
-static const std::vector<web::http::status_code> CODE_FOR_DELETED = {
-    web::http::status_codes::NoContent};
+static const std::vector<web::http::status_code> CODE_FOR_DELETED = {web::http::status_codes::NoContent};
 
-static const std::vector<web::http::status_code> CODE_FOR_OK_OR_NOT_FOUND = {
-    web::http::status_codes::OK, web::http::status_codes::NotFound};
+static const std::vector<web::http::status_code> CODE_FOR_OK_OR_NOT_FOUND = {web::http::status_codes::OK,
+                                                                             web::http::status_codes::NotFound};
 
-inline static bool hasStatusCode(
-    const std::vector<web::http::status_code> &codes,
-    web::http::status_code code) noexcept {
+inline static bool hasStatusCode(const std::vector<web::http::status_code> &codes,
+                                 web::http::status_code code) noexcept {
     auto result = std::find(codes.begin(), codes.end(), code);
     return result != codes.end();
 }
@@ -384,8 +346,7 @@ inline static bool hasStatusCode(
 ///		true when the request should fail on this answer, unretried
 //-------------------------------------------------------------------------
 inline static bool isDefinitiveRefusal(web::http::status_code code) noexcept {
-    return code >= 400 && code < 500 &&
-           code != web::http::status_codes::RequestTimeout &&
+    return code >= 400 && code < 500 && code != web::http::status_codes::RequestTimeout &&
            code != web::http::status_codes::TooManyRequests;
 }
 
@@ -424,9 +385,7 @@ inline static bool isDefinitiveRefusal(web::http::status_code code) noexcept {
 ///	@returns
 ///		true when the request should fail on it, unretried
 //-------------------------------------------------------------------------
-inline static bool isTerminalFailure(const Error &failed) noexcept {
-    return failed == Ec::NoPermissions;
-}
+inline static bool isTerminalFailure(const Error &failed) noexcept { return failed == Ec::NoPermissions; }
 
 struct MsConfig {
     //-------------------------------------------------------------------------
@@ -501,8 +460,7 @@ struct MsConfig {
     bool isValid() {
         // The application signs in as itself, at its connection's tenant,
         // with its client id and secret
-        return !m_connectionTenant.empty() && !m_clientId.empty() &&
-               !m_clientSecret.empty();
+        return !m_connectionTenant.empty() && !m_clientId.empty() && !m_clientSecret.empty();
     }
 };
 
@@ -560,16 +518,13 @@ public:
     ///	@returns
     ///		time_t
     //-------------------------------------------------------------------------
-    static time_t convertFromGraphAPIDateTime(
-        const utility::datetime &dt) noexcept {
+    static time_t convertFromGraphAPIDateTime(const utility::datetime &dt) noexcept {
         // best description of the constant:
         // https://stackoverflow.com/questions/6161776/convert-windows-filetime-to-second-in-unix-linux
         constexpr long long _seconds_to_unix_epoch = 11644473600LL;
 
-        static const utility::datetime::interval_type _msTicks =
-            static_cast<utility::datetime::interval_type>(10000);
-        static const utility::datetime::interval_type _secondTicks =
-            1000 * _msTicks;
+        static const utility::datetime::interval_type _msTicks = static_cast<utility::datetime::interval_type>(10000);
+        static const utility::datetime::interval_type _secondTicks = 1000 * _msTicks;
 
         const auto seconds = dt.to_interval() / _secondTicks;
         if (seconds >= _seconds_to_unix_epoch) {
@@ -583,8 +538,7 @@ public:
 class MsNode {
 public:
     MsNode() : m_api(), m_msConfig() {}
-    explicit MsNode(std::shared_ptr<MsConfig> msConfig)
-        : m_msConfig(msConfig), m_api() {}
+    explicit MsNode(std::shared_ptr<MsConfig> msConfig) : m_msConfig(msConfig), m_api() {}
 
     MsNode(const MsNode &) = delete;
     MsNode(MsNode &&) = delete;
@@ -596,24 +550,19 @@ public:
     void updateConfig(std::shared_ptr<MsConfig> msConfig) noexcept;
     Error requestToken() noexcept;
 
-    ErrorOr<const http_response> request(
-        const method &, Text url,
-        const http_headers &header = http_headers()) noexcept;
+    ErrorOr<const http_response> request(const method &, Text url,
+                                         const http_headers &header = http_headers()) noexcept;
     template <class T>
-    ErrorOr<const http_response> request(const method &, Text url, T &body,
+    ErrorOr<const http_response> request(const method &, Text url, T &body, const http_headers &header) noexcept;
+    template <class T>
+    ErrorOr<const http_response> request(http_client &client, const method &, T &body,
                                          const http_headers &header) noexcept;
-    template <class T>
     ErrorOr<const http_response> request(http_client &client, const method &,
-                                         T &body,
-                                         const http_headers &header) noexcept;
-    ErrorOr<const http_response> request(
-        http_client &client, const method &,
-        const http_headers &header = http_headers()) noexcept;
+                                         const http_headers &header = http_headers()) noexcept;
 
-    ErrorOr<const http_response> requestWithCallBack(
-        RequestCallBack callback,
-        const std::vector<web::http::status_code> &codes,
-        const unsigned short int max_retries) noexcept;
+    ErrorOr<const http_response> requestWithCallBack(RequestCallBack callback,
+                                                     const std::vector<web::http::status_code> &codes,
+                                                     const unsigned short int max_retries) noexcept;
 
 protected:
     http_client_config getHttpConfig() { return m_msConfig->m_http_config; }
@@ -628,8 +577,7 @@ protected:
     ///	@returns
     ///		The client, or the refusal
     //-------------------------------------------------------------------------
-    ErrorOr<std::shared_ptr<http_client>> nextPageClient(
-        const utility::string_t &link) noexcept;
+    ErrorOr<std::shared_ptr<http_client>> nextPageClient(const utility::string_t &link) noexcept;
 
     // Template function to extract data from an HTTP response and handle errors
     template <typename T, typename F>
@@ -667,18 +615,13 @@ protected:
     ///		list that simply is not there - must say so here, or the 404 is
     ///		retried to exhaustion and arrives as a plain failure with the
     ///		status lost, and the caller's own check for it never runs
-    ErrorOr<MsContainer> requestValues(
-        const method &, Text url, const http_headers &header = http_headers(),
-        const std::vector<web::http::status_code> &codes =
-            CODE_FOR_OK_WITH_DELTA,
-        const Text deltaKey = DELTA_KEY) noexcept;
-    ErrorOr<MsContainer> requestValuesWithCallBack(
-        const method &, Text url, const ScanCallBack &callback,
-        bool isDelta = false, const http_headers &header = http_headers(),
-        const Text deltaKey = DELTA_KEY) noexcept;
-    ErrorOr<MsContainer> requestValue(
-        const method &, Text url,
-        const http_headers &header = http_headers()) noexcept;
+    ErrorOr<MsContainer> requestValues(const method &, Text url, const http_headers &header = http_headers(),
+                                       const std::vector<web::http::status_code> &codes = CODE_FOR_OK_WITH_DELTA,
+                                       const Text deltaKey = DELTA_KEY) noexcept;
+    ErrorOr<MsContainer> requestValuesWithCallBack(const method &, Text url, const ScanCallBack &callback,
+                                                   bool isDelta = false, const http_headers &header = http_headers(),
+                                                   const Text deltaKey = DELTA_KEY) noexcept;
+    ErrorOr<MsContainer> requestValue(const method &, Text url, const http_headers &header = http_headers()) noexcept;
 
     //-------------------------------------------------------------------------
     /// @details
@@ -703,8 +646,7 @@ private:
 
     ErrorOr<const http_response> request(const http_request &request) noexcept;
     inline void setupSslOptions() noexcept(false);
-    ErrorOr<const http_response> requestAndCheck(http_client &client,
-                                                 const http_request &request,
+    ErrorOr<const http_response> requestAndCheck(http_client &client, const http_request &request,
                                                  int &retries) noexcept;
     //-----------------------------------------------------------------
     /// @details

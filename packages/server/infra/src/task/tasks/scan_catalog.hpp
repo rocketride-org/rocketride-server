@@ -43,8 +43,7 @@ private:
         /// @details
         ///		Declare our object handler
         //-----------------------------------------------------------------
-        virtual Error addScanObject(ScanContext &context, Entry &object,
-                                    const Path &objectPath) noexcept override;
+        virtual Error addScanObject(ScanContext &context, Entry &object, const Path &objectPath) noexcept override;
         virtual Error flushContext(ScanContext &context) noexcept override;
         virtual Error flushTask() noexcept override;
 

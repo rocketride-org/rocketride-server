@@ -43,26 +43,21 @@ inline Error closeItem(Item &&item) noexcept {
     using ItemT = std::remove_reference_t<Item>;
 
     if constexpr (std::is_pointer_v<ItemT>) {
-        if constexpr (traits::IsDetectedExact<
-                          Error, traits::DetectCloseMethodPtr, ItemT>{}) {
+        if constexpr (traits::IsDetectedExact<Error, traits::DetectCloseMethodPtr, ItemT>{}) {
             if (!item) return {};
             return item->close();
-        } else if constexpr (traits::IsDetectedExact<
-                                 void, traits::DetectCloseMethodPtr, ItemT>{}) {
+        } else if constexpr (traits::IsDetectedExact<void, traits::DetectCloseMethodPtr, ItemT>{}) {
             if (!item) return {};
             item->close();
             return {};
         }
     } else if constexpr (traits::HasElementTypeV<ItemT>) {
-        if constexpr (traits::IsDetectedExact<Error,
-                                              traits::DetectCloseMethodPtr,
-                                              typename ItemT::element_type>{}) {
+        if constexpr (traits::IsDetectedExact<Error, traits::DetectCloseMethodPtr, typename ItemT::element_type>{}) {
             if (!item) return {};
             auto ccode = item->close();
             return ccode;
-        } else if constexpr (traits::IsDetectedExact<
-                                 void, traits::DetectCloseMethodPtr,
-                                 typename ItemT::element_type>{}) {
+        } else if constexpr (traits::IsDetectedExact<void, traits::DetectCloseMethodPtr,
+                                                     typename ItemT::element_type>{}) {
             if (!item) return {};
             item->close();
             return {};
@@ -79,26 +74,21 @@ inline Error removeItem(Item &&item) noexcept {
     using ItemT = std::remove_reference_t<Item>;
 
     if constexpr (std::is_pointer_v<ItemT>) {
-        if constexpr (traits::IsDetectedExact<
-                          Error, traits::DetectCloseMethodPtr, ItemT>{}) {
+        if constexpr (traits::IsDetectedExact<Error, traits::DetectCloseMethodPtr, ItemT>{}) {
             if (!item) return {};
             return item->remove();
-        } else if constexpr (traits::IsDetectedExact<
-                                 void, traits::DetectCloseMethodPtr, ItemT>{}) {
+        } else if constexpr (traits::IsDetectedExact<void, traits::DetectCloseMethodPtr, ItemT>{}) {
             if (!item) return {};
             item->remove();
             return {};
         }
     } else if constexpr (traits::HasElementTypeV<ItemT>) {
-        if constexpr (traits::IsDetectedExact<Error,
-                                              traits::DetectCloseMethodPtr,
-                                              typename ItemT::element_type>{}) {
+        if constexpr (traits::IsDetectedExact<Error, traits::DetectCloseMethodPtr, typename ItemT::element_type>{}) {
             if (!item) return {};
             auto ccode = item->remove();
             return ccode;
-        } else if constexpr (traits::IsDetectedExact<
-                                 void, traits::DetectCloseMethodPtr,
-                                 typename ItemT::element_type>{}) {
+        } else if constexpr (traits::IsDetectedExact<void, traits::DetectCloseMethodPtr,
+                                                     typename ItemT::element_type>{}) {
             if (!item) return {};
             item->remove();
             return {};
@@ -115,14 +105,12 @@ inline Error closeDeleteNullityItem(Item &&item) noexcept {
     using ItemT = std::remove_reference_t<Item>;
 
     if constexpr (std::is_pointer_v<ItemT>) {
-        if constexpr (traits::IsDetectedExact<
-                          Error, traits::DetectCloseMethodPtr, ItemT>{}) {
+        if constexpr (traits::IsDetectedExact<Error, traits::DetectCloseMethodPtr, ItemT>{}) {
             if (!item) return {};
             auto ccode = item->close();
             deleteNullifyItem(std::forward<Item>(item));
             return ccode;
-        } else if constexpr (traits::IsDetectedExact<
-                                 void, traits::DetectCloseMethodPtr, ItemT>{}) {
+        } else if constexpr (traits::IsDetectedExact<void, traits::DetectCloseMethodPtr, ItemT>{}) {
             if (!item) return {};
             item->close();
             deleteNullifyItem(std::forward<Item>(item));
@@ -132,16 +120,13 @@ inline Error closeDeleteNullityItem(Item &&item) noexcept {
             return {};
         }
     } else if constexpr (traits::HasElementTypeV<ItemT>) {
-        if constexpr (traits::IsDetectedExact<Error,
-                                              traits::DetectCloseMethodPtr,
-                                              typename ItemT::element_type>{}) {
+        if constexpr (traits::IsDetectedExact<Error, traits::DetectCloseMethodPtr, typename ItemT::element_type>{}) {
             if (!item) return {};
             auto ccode = item->close();
             deleteNullifyItem(std::forward<Item>(item));
             return ccode;
-        } else if constexpr (traits::IsDetectedExact<
-                                 void, traits::DetectCloseMethodPtr,
-                                 typename ItemT::element_type>{}) {
+        } else if constexpr (traits::IsDetectedExact<void, traits::DetectCloseMethodPtr,
+                                                     typename ItemT::element_type>{}) {
             if (!item) return {};
             item->close();
             deleteNullifyItem(std::forward<Item>(item));
@@ -171,9 +156,7 @@ template <typename... Items>
 inline Error closeRemoveDeleteNullify(Items &&...items) noexcept {
     Error ccode;
 
-    auto closeRemoveDeleteNullify = [&](auto &&item) noexcept {
-        ccode = closeDeleteNullityItem(item) || ccode;
-    };
+    auto closeRemoveDeleteNullify = [&](auto &&item) noexcept { ccode = closeDeleteNullityItem(item) || ccode; };
 
     ((std::forward<Items>(items)), ...);
 
@@ -187,9 +170,7 @@ template <typename... Items>
 inline Error closeDeleteNullify(Items &&...items) noexcept {
     Error ccode;
 
-    auto closeDeleteNullify = [&](auto &&item) noexcept {
-        ccode = closeDeleteNullityItem(item) || ccode;
-    };
+    auto closeDeleteNullify = [&](auto &&item) noexcept { ccode = closeDeleteNullityItem(item) || ccode; };
 
     (closeDeleteNullify(std::forward<Items>(items)), ...);
 
@@ -201,9 +182,7 @@ template <typename... Items>
 inline Error closeAll(Items &&...items) noexcept {
     Error ccode;
 
-    auto doClose = [&](auto &&item) noexcept {
-        ccode = closeItem(item) || ccode;
-    };
+    auto doClose = [&](auto &&item) noexcept { ccode = closeItem(item) || ccode; };
 
     (doClose(std::forward<Items>(items)), ...);
 
@@ -215,9 +194,7 @@ template <typename... Items>
 inline Error removeAll(Items &&...items) noexcept {
     Error ccode;
 
-    auto doRemove = [&](auto &&item) noexcept {
-        ccode = removeItem(item) || ccode;
-    };
+    auto doRemove = [&](auto &&item) noexcept { ccode = removeItem(item) || ccode; };
 
     (doRemove(std::forward<Items>(items)), ...);
 

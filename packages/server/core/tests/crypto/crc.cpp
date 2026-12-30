@@ -31,9 +31,7 @@ TEST_CASE("crypto::crc") {
 
     SUBSECTION("CRC-32") { REQUIRE(crypto::crc32(data) == 0xf8135aedul); }
 
-    SUBSECTION("CRC-64") {
-        REQUIRE(crypto::crc64(data) == 0x7ec0ed645e1cdf7bull);
-    }
+    SUBSECTION("CRC-64") { REQUIRE(crypto::crc64(data) == 0x7ec0ed645e1cdf7bull); }
 }
 
 }  // namespace rocketride::crypto

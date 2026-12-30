@@ -57,15 +57,9 @@ TEST_CASE("task::execute always ends a successfully begun task") {
     LifecycleTask task;
 
     SECTION("success") {}
-    SECTION("execution failed") {
-        task.execError = APERR(Ec::Failed, "Execution failed");
-    }
-    SECTION("execution cancelled") {
-        task.execError = APERR(Ec::Cancelled, "Execution cancelled");
-    }
-    SECTION("teardown failed") {
-        task.endError = APERR(Ec::InvalidParam, "Teardown failed");
-    }
+    SECTION("execution failed") { task.execError = APERR(Ec::Failed, "Execution failed"); }
+    SECTION("execution cancelled") { task.execError = APERR(Ec::Cancelled, "Execution cancelled"); }
+    SECTION("teardown failed") { task.endError = APERR(Ec::InvalidParam, "Teardown failed"); }
     SECTION("execution error takes precedence over teardown error") {
         task.execError = APERR(Ec::Cancelled, "Execution cancelled");
         task.endError = APERR(Ec::InvalidParam, "Teardown failed");
@@ -89,7 +83,7 @@ TEST_CASE("task::execute does not end a task that failed to begin") {
     REQUIRE(task.ends == 0);
 }
 
-    // AN "ESCAPED" INPUT MUST REALLY HOLD THE ESCAPE. These two assertions
+// AN "ESCAPED" INPUT MUST REALLY HOLD THE ESCAPE. These two assertions
 // are the case's own guard: the first fails if the backslash sequence is
 // gone, the second if the plain spelling is there instead. Four inputs
 // here once claimed to be escaped and held plain text, so the claim is
@@ -133,9 +127,7 @@ TEST_CASE("task::envMacroAt finds the macro wherever a task could carry it") {
         REQUIRE(found(R"({"a": "$ENV[x]"})").first);
     }
 
-    SECTION("not only at the start of the value") {
-        REQUIRE(found(R"({"a": "prefix $ENV[x] suffix"})").first);
-    }
+    SECTION("not only at the start of the value") { REQUIRE(found(R"({"a": "prefix $ENV[x] suffix"})").first); }
 
     SECTION("a member's NAME as well as its value") {
         auto [held, where] = found(R"({"$ENV[x]": "harmless"})");
@@ -150,8 +142,7 @@ TEST_CASE("task::envMacroAt finds the macro wherever a task could carry it") {
     }
 
     SECTION("at any depth") {
-        auto [held, where] =
-            found(R"({"a": {"b": {"c": [{"d": "$ENV[x]"}]}}})");
+        auto [held, where] = found(R"({"a": {"b": {"c": [{"d": "$ENV[x]"}]}}})");
         REQUIRE(held);
         REQUIRE(where == "a.b.c.0.d");
     }
@@ -167,8 +158,7 @@ TEST_CASE("task::envMacroAt finds the macro wherever a task could carry it") {
     }
 
     SECTION("the first place is the one named, so the sentence is one path") {
-        auto [held, where] =
-            found(R"({"a": "$ENV[x]", "b": "$ENV[y]"})");
+        auto [held, where] = found(R"({"a": "$ENV[x]", "b": "$ENV[y]"})");
         REQUIRE(held);
         REQUIRE(where == "a");
     }
@@ -190,14 +180,12 @@ TEST_CASE("task::refuseEnvMacroInText refuses a macro that a pass would make") {
     // a case that needs one does not leak it into the next
     const util::Vars engineVars = ::rocketride::config::vars();
 
-
     SECTION("as written, naming the member - including under vars itself") {
         // THE BYPASS THIS CASE EXISTS FOR: a $ENV[...] in a vars VALUE is
         // read by Vars::add during json::parse's bootstrap, so by the time
         // executeTask walks the tree the literal is gone and there is
         // nothing left to refuse. Caught here because this runs first
-        auto ccode = task::refuseEnvMacroInText(
-            R"({"vars": {"k": "$ENV[SECRET]"}, "config": {"key": "%k%"}})");
+        auto ccode = task::refuseEnvMacroInText(R"({"vars": {"k": "$ENV[SECRET]"}, "config": {"key": "%k%"}})");
         REQUIRE_ERROR(ccode, Ec::InvalidParam, "vars.k");
         // And never what it held
         REQUIRE_FALSE(ccode.message().contains("SECRET]"));
@@ -209,8 +197,7 @@ TEST_CASE("task::refuseEnvMacroInText refuses a macro that a pass would make") {
         // "$ENV[SECRET]" and is the macro exactly. Anything that reads the
         // task's TEXT walks past this, which is why every pass here reads a
         // tree - the same object the engine substitutes over
-        auto ccode = task::refuseEnvMacroInText(
-            escaped(R"({"config": {"k": "\u0024ENV[SECRET]"}})"));
+        auto ccode = task::refuseEnvMacroInText(escaped(R"({"config": {"k": "\u0024ENV[SECRET]"}})"));
         REQUIRE_ERROR(ccode, Ec::InvalidParam, "config.k");
     }
 
@@ -219,16 +206,12 @@ TEST_CASE("task::refuseEnvMacroInText refuses a macro that a pass would make") {
         // substitution, so no spelling of it is present until the engine's
         // own pass has run
         SECTION("split inside the word") {
-            REQUIRE_ERROR(
-                task::refuseEnvMacroInText(
-                    R"({"vars": {"t": ""}, "config": {"k": "$E%t%NV[SECRET]"}})"),
-                Ec::InvalidParam, "the task's own vars");
+            REQUIRE_ERROR(task::refuseEnvMacroInText(R"({"vars": {"t": ""}, "config": {"k": "$E%t%NV[SECRET]"}})"),
+                          Ec::InvalidParam, "the task's own vars");
         }
         SECTION("the whole head supplied by the var") {
-            REQUIRE_ERROR(
-                task::refuseEnvMacroInText(
-                    R"({"vars": {"t": "$ENV"}, "config": {"k": "%t%[SECRET]"}})"),
-                Ec::InvalidParam, "the task's own vars");
+            REQUIRE_ERROR(task::refuseEnvMacroInText(R"({"vars": {"t": "$ENV"}, "config": {"k": "%t%[SECRET]"}})"),
+                          Ec::InvalidParam, "the task's own vars");
         }
         SECTION("split inside the word AND escaped") {
             // Both tricks at once: the substitution hides it from a reader
@@ -236,8 +219,7 @@ TEST_CASE("task::refuseEnvMacroInText refuses a macro that a pass would make") {
             // of the bytes. The only place it is visible is the decoded
             // tree AFTER the substitution, which is where this looks
             REQUIRE_ERROR(
-                task::refuseEnvMacroInText(
-                    escaped(R"({"vars": {"t": ""}, "config": {"k": "\u0024E%t%NV[SECRET]"}})")),
+                task::refuseEnvMacroInText(escaped(R"({"vars": {"t": ""}, "config": {"k": "\u0024E%t%NV[SECRET]"}})")),
                 Ec::InvalidParam, "the task's own vars");
         }
     }
@@ -247,15 +229,13 @@ TEST_CASE("task::refuseEnvMacroInText refuses a macro that a pass would make") {
         // - %trace% is in every engine's table
         SECTION("plain") {
             ::rocketride::config::vars().add("trace", "");
-            auto ccode = task::refuseEnvMacroInText(
-                R"({"config": {"k": "$E%trace%NV[SECRET]"}})");
+            auto ccode = task::refuseEnvMacroInText(R"({"config": {"k": "$E%trace%NV[SECRET]"}})");
             ::rocketride::config::vars() = engineVars;
             REQUIRE_ERROR(ccode, Ec::InvalidParam, "this engine's vars");
         }
         SECTION("and escaped") {
             ::rocketride::config::vars().add("trace", "");
-            auto ccode = task::refuseEnvMacroInText(
-                escaped(R"({"config": {"k": "\u0024E%trace%NV[SECRET]"}})"));
+            auto ccode = task::refuseEnvMacroInText(escaped(R"({"config": {"k": "\u0024E%trace%NV[SECRET]"}})"));
             ::rocketride::config::vars() = engineVars;
             REQUIRE_ERROR(ccode, Ec::InvalidParam, "this engine's vars");
         }
@@ -268,17 +248,15 @@ TEST_CASE("task::refuseEnvMacroInText refuses a macro that a pass would make") {
         // is exactly what the engine's two passes produce - and the reason
         // the chain here is those two in that order rather than a loop
         ::rocketride::config::vars().add("trace", "");
-        auto ccode = task::refuseEnvMacroInText(
-            R"({"vars": {"head": "$E%trace%NV"}, "config": {"k": "%head%[SECRET]"}})");
+        auto ccode =
+            task::refuseEnvMacroInText(R"({"vars": {"head": "$E%trace%NV"}, "config": {"k": "%head%[SECRET]"}})");
         ::rocketride::config::vars() = engineVars;
         REQUIRE_ERROR(ccode, Ec::InvalidParam, "this engine's vars");
     }
 
     SECTION("a macro built into a value from a vars value") {
-        REQUIRE_ERROR(
-            task::refuseEnvMacroInText(
-                R"({"vars": {"head": "$EN"}, "config": {"k": "%head%V[SECRET]"}})"),
-            Ec::InvalidParam, "the task's own vars");
+        REQUIRE_ERROR(task::refuseEnvMacroInText(R"({"vars": {"head": "$EN"}, "config": {"k": "%head%V[SECRET]"}})"),
+                      Ec::InvalidParam, "the task's own vars");
     }
 
     SECTION("a member NAME, which no pass can reach and so is pass 1's alone") {
@@ -287,18 +265,14 @@ TEST_CASE("task::refuseEnvMacroInText refuses a macro that a pass would make") {
         // or not, since the tree is decoded. Pass 1 is the only check that
         // ever sees it, which is why this is asserted here rather than left
         // to the passes
-        REQUIRE_ERROR(task::refuseEnvMacroInText(
-                          R"({"$ENV[SECRET]": "harmless"})"),
-                      Ec::InvalidParam, "$ENV[SECRET]");
+        REQUIRE_ERROR(task::refuseEnvMacroInText(R"({"$ENV[SECRET]": "harmless"})"), Ec::InvalidParam, "$ENV[SECRET]");
     }
 
     SECTION("a task that no pass can turn into the macro is let through") {
-        REQUIRE_NO_ERROR(task::refuseEnvMacroInText(
-            R"({"vars": {"n": "7"}, "config": {"k": "%n% plain"}})"));
+        REQUIRE_NO_ERROR(task::refuseEnvMacroInText(R"({"vars": {"n": "7"}, "config": {"k": "%n% plain"}})"));
         // A %name% the task never defines stays as written, and "$ENV"
         // without a bracket is not the macro however it was assembled
-        REQUIRE_NO_ERROR(task::refuseEnvMacroInText(
-            R"({"config": {"k": "%undefined% $ENV"}})"));
+        REQUIRE_NO_ERROR(task::refuseEnvMacroInText(R"({"config": {"k": "%undefined% $ENV"}})"));
     }
 
     SECTION("text that does not parse is REFUSED, not waved through") {
@@ -306,8 +280,7 @@ TEST_CASE("task::refuseEnvMacroInText refuses a macro that a pass would make") {
         // a text would have failed there too - but a refusal that holds only
         // because two parsers agree is resting on something this function
         // cannot see. It fails closed instead
-        REQUIRE_ERROR(task::refuseEnvMacroInText("not json at all"),
-                      Ec::InvalidParam, "does not parse");
+        REQUIRE_ERROR(task::refuseEnvMacroInText("not json at all"), Ec::InvalidParam, "does not parse");
     }
 
     // Put the engine's table back whichever section ran: only one section
@@ -340,8 +313,7 @@ TEST_CASE("task::a macro the expansion could not read fails that task") {
     };
 
     SECTION("the sentence names the member and the key, never a value") {
-        auto tree = failure(
-            R"({"config": {"apikey": "$ENV[RR_NOT_SET_7f3a1c00]"}})");
+        auto tree = failure(R"({"config": {"apikey": "$ENV[RR_NOT_SET_7f3a1c00]"}})");
         Text where, key;
         REQUIRE(task::unexpandedEnvAt(tree, where, key));
         REQUIRE(where == "config.apikey");
@@ -349,8 +321,7 @@ TEST_CASE("task::a macro the expansion could not read fails that task") {
     }
 
     SECTION("at any depth, and inside an array") {
-        auto tree = failure(
-            R"({"a": {"b": [{"c": "$ENV[RR_NOT_SET_7f3a1c00]"}]}})");
+        auto tree = failure(R"({"a": {"b": [{"c": "$ENV[RR_NOT_SET_7f3a1c00]"}]}})");
         Text where, key;
         REQUIRE(task::unexpandedEnvAt(tree, where, key));
         REQUIRE(where == "a.b.0.c");
@@ -383,8 +354,7 @@ TEST_CASE("task::a macro the expansion could not read fails that task") {
 
         // And the names the check hands back are still the names, so a
         // bounded sentence is the only thing that changes
-        auto tree = failure(
-            R"({"config": {"apikey": "$ENV[RR_NOT_SET_7f3a1c00]"}})");
+        auto tree = failure(R"({"config": {"apikey": "$ENV[RR_NOT_SET_7f3a1c00]"}})");
         Text where, key;
         REQUIRE(task::unexpandedEnvAt(tree, where, key));
         REQUIRE(util::printableEnvKeys(key));
@@ -416,8 +386,7 @@ TEST_CASE("task::the doubled percent passes every check, which is why the latch 
     const util::Vars engineVars = ::rocketride::config::vars();
     ::rocketride::config::vars().add("trace", "");
 
-    const auto doubled =
-        R"({"config": {"k": "$E%%trace%%NV[SECRET]"}})";
+    const auto doubled = R"({"config": {"k": "$E%%trace%%NV[SECRET]"}})";
 
     // Both checks let it through: there is no spelling of the macro in the
     // text as written, and the engine's own substitution does not make one
@@ -550,25 +519,23 @@ TEST_CASE("task::refuseEnvMacroInTree refuses what a pass would make of a tree")
     };
 
     SECTION("a literal spelling, as the old backstop already caught") {
-        REQUIRE_ERROR(task::refuseEnvMacroInTree(
-                          tree(R"({"config": {"k": "$ENV[SECRET]"}})"), false),
-                      Ec::InvalidParam, "config.k");
+        REQUIRE_ERROR(task::refuseEnvMacroInTree(tree(R"({"config": {"k": "$ENV[SECRET]"}})"), false), Ec::InvalidParam,
+                      "config.k");
     }
 
     SECTION("one THIS ENGINE's vars make, which the old backstop did not") {
         // The whole point of the change: red before it, because the tree as
         // given holds no spelling and the backstop looked no further
         ::rocketride::config::vars().add("trace", "");
-        auto ccode = task::refuseEnvMacroInTree(
-            tree(R"({"config": {"k": "$E%trace%NV[SECRET]"}})"), false);
+        auto ccode = task::refuseEnvMacroInTree(tree(R"({"config": {"k": "$E%trace%NV[SECRET]"}})"), false);
         ::rocketride::config::vars() = engineVars;
         REQUIRE_ERROR(ccode, Ec::InvalidParam, "this engine's vars");
     }
 
     SECTION("escaped as well, since the tree holds decoded strings") {
         ::rocketride::config::vars().add("trace", "");
-        auto ccode = task::refuseEnvMacroInTree(
-            tree(escaped(R"({"config": {"k": "\u0024E%trace%NV[SECRET]"}})")), false);
+        auto ccode =
+            task::refuseEnvMacroInTree(tree(escaped(R"({"config": {"k": "\u0024E%trace%NV[SECRET]"}})")), false);
         ::rocketride::config::vars() = engineVars;
         REQUIRE_ERROR(ccode, Ec::InvalidParam, "this engine's vars");
     }
@@ -579,10 +546,9 @@ TEST_CASE("task::refuseEnvMacroInTree refuses what a pass would make of a tree")
         // is in the tree before executeTask is called, so it is refused -
         // and the sentence names the path in the MERGED tree, not the file
         ::rocketride::config::vars().add("trace", "");
-        auto ccode = task::refuseEnvMacroInTree(
-            tree(R"({"config": {"service": {"type": "rocketride.filesys",
+        auto ccode = task::refuseEnvMacroInTree(tree(R"({"config": {"service": {"type": "rocketride.filesys",
                      "key": "$E%trace%NV[HOST_SECRET]"}}})"),
-            false);
+                                                false);
         ::rocketride::config::vars() = engineVars;
         REQUIRE_ERROR(ccode, Ec::InvalidParam, "config.service.key");
     }
@@ -596,16 +562,13 @@ TEST_CASE("task::refuseEnvMacroInTree refuses what a pass would make of a tree")
         //
         // The same text WITH the task-vars pass is refused, which is the
         // positive control: the difference is the flag, not the text
-        const auto carried =
-            R"({"vars": {"t": ""}, "config": {"k": "$E%t%NV[SECRET]"}})";
+        const auto carried = R"({"vars": {"t": ""}, "config": {"k": "$E%t%NV[SECRET]"}})";
         REQUIRE_NO_ERROR(task::refuseEnvMacroInTree(tree(carried), false));
-        REQUIRE_ERROR(task::refuseEnvMacroInTree(tree(carried), true),
-                      Ec::InvalidParam, "the task's own vars");
+        REQUIRE_ERROR(task::refuseEnvMacroInTree(tree(carried), true), Ec::InvalidParam, "the task's own vars");
     }
 
     SECTION("a tree that no pass can turn into the macro is let through") {
-        REQUIRE_NO_ERROR(task::refuseEnvMacroInTree(
-            tree(R"({"config": {"k": "%undefined% $ENV"}})"), false));
+        REQUIRE_NO_ERROR(task::refuseEnvMacroInTree(tree(R"({"config": {"k": "%undefined% $ENV"}})"), false));
     }
 
     ::rocketride::config::vars() = engineVars;

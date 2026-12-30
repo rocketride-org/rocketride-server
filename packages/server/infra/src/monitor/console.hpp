@@ -51,8 +51,7 @@ public:
         Monitor::warning(std::move(mon));
 
         // A stop's cancel stays in the task's result but is not written
-        if (isStopCancel(ccode))
-            return std::move(ccode);
+        if (isStopCancel(ccode)) return std::move(ccode);
 
         return outputWarningOrError("Warning:", std::move(ccode));
     }
@@ -81,8 +80,7 @@ public:
         Monitor::error(std::move(mon));
 
         // A stop's cancel stays in the task's result but is not written
-        if (isStopCancel(ccode))
-            return std::move(ccode);
+        if (isStopCancel(ccode)) return std::move(ccode);
 
         return outputWarningOrError("Error:", std::move(ccode));
     }
@@ -118,8 +116,7 @@ public:
     ///	@param[in]	path
     ///		Path to the crash dump file
     //-----------------------------------------------------------------
-    void onCrashDumpCreated(Location location,
-                            const file::Path &path) noexcept override {
+    void onCrashDumpCreated(Location location, const file::Path &path) noexcept override {
         Monitor::onCrashDumpCreated(location, path);
 
         // Only report the dump name-- the directory is configured by the app
@@ -137,8 +134,7 @@ public:
 
         // Use an empty format specifier as the first argument to force
         // the log API not to treat the braces in the JSON format specifiers
-        LOGL(Lvl::Always, _location, "{}",
-             _ts(Color::Yellow, "Info: ", info.stringify(true)));
+        LOGL(Lvl::Always, _location, "{}", _ts(Color::Yellow, "Info: ", info.stringify(true)));
     }
 
     //-----------------------------------------------------------------
@@ -150,8 +146,7 @@ public:
     virtual void metrics(const json::Value &metrics) noexcept override {
         Monitor::metrics(metrics);
 
-        LOGL(Lvl::Always, _location, "{}",
-             _ts(Color::Yellow, "Info: ", metrics.stringify(true)));
+        LOGL(Lvl::Always, _location, "{}", _ts(Color::Yellow, "Info: ", metrics.stringify(true)));
     }
 
     //-----------------------------------------------------------------
@@ -221,9 +216,7 @@ public:
 
             // Get the current object
             Text object;
-            if (auto obj = currentObject())
-                object = _ts(Color::Cyan, obj->path, Color::Yellow, " [",
-                             obj->size, "]");
+            if (auto obj = currentObject()) object = _ts(Color::Cyan, obj->path, Color::Yellow, " [", obj->size, "]");
 
             // And reset the flag
             resetCountsUpdated();

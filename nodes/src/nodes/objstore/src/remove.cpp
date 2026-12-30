@@ -47,21 +47,17 @@ Error IBaseInstance::removeObject(Entry &entry) noexcept {
     LOGT("Add object to delete: {}", path);
 
     Text bucket, key;
-    if (auto refused = endpoint.extractBucketAndKeyFromPath(path, bucket, key))
-        return refused;
+    if (auto refused = endpoint.extractBucketAndKeyFromPath(path, bucket, key)) return refused;
 
     // Define the request to delete the segment
-    auto delRequest =
-        Aws::S3::Model::DeleteObjectRequest().WithBucket(bucket).WithKey(key);
+    auto delRequest = Aws::S3::Model::DeleteObjectRequest().WithBucket(bucket).WithKey(key);
 
     LOGT("Deleting {} object...", path);
 
     // Delete the segment, on a client made again if an error dropped it
     if (auto ccode = ensureClient()) return ccode;
     auto delResponse = m_streamClient->DeleteObject(delRequest);
-    if (!delResponse.IsSuccess())
-        return errorFromS3Error(m_streamClient, _location,
-                                delResponse.GetError(), bucket);
+    if (!delResponse.IsSuccess()) return errorFromS3Error(m_streamClient, _location, delResponse.GetError(), bucket);
 
     LOGT("{} object removed", path);
 

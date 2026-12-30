@@ -33,73 +33,65 @@ namespace rocketride::perms {
 ///        Error
 //-------------------------------------------------------------------------
 ErrorOr<Text> outputPermission(
-    const std::variant<std::reference_wrapper<const PermissionSet>, std::reference_wrapper<const GroupRecord>, std::reference_wrapper<const UserRecord>>
-        &arg) noexcept {
+    const std::variant<std::reference_wrapper<const PermissionSet>, std::reference_wrapper<const GroupRecord>,
+                       std::reference_wrapper<const UserRecord>> &arg) noexcept {
     MONITOR(status, "Writing permissions");
 
     Text line;
 
     // Based on the type -- pack it and output
-    std::visit(
-        overloaded{
-            [&](const std::reference_wrapper<const PermissionSet> permSetRef) noexcept {
-                auto &permSet = permSetRef.get();
-                json::Value value;
-                json::Value permValue;
-                value["permissionId"] = permSet.id();
-                value["ownerId"] = permSet.ownerId;
-                value["permissions"] = json::Value(json::arrayValue);
-                for (const auto &perm : permSet.perms) {
-                    permValue["id"] = perm.principalId;
-                    permValue["rights"] = _ts(perm.rights);
-                    value["permissions"].append(permValue);
-                }
-                _tsbo(line,
-                      {Format::NOFAIL | Format::APPEND | Format::DOUBLE_DELIMOK,
-                       0, '*'},
-                      'P', value.stringify(false), '\n');
-            },
-            [&](const std::reference_wrapper<const GroupRecord> groupRef) noexcept {
-                auto &group = groupRef.get();
-                json::Value value;
-                value["groupId"] = group.id;
-                value["local"] = group.local ? true : false;
+    std::visit(overloaded{[&](const std::reference_wrapper<const PermissionSet> permSetRef) noexcept {
+                              auto &permSet = permSetRef.get();
+                              json::Value value;
+                              json::Value permValue;
+                              value["permissionId"] = permSet.id();
+                              value["ownerId"] = permSet.ownerId;
+                              value["permissions"] = json::Value(json::arrayValue);
+                              for (const auto &perm : permSet.perms) {
+                                  permValue["id"] = perm.principalId;
+                                  permValue["rights"] = _ts(perm.rights);
+                                  value["permissions"].append(permValue);
+                              }
+                              _tsbo(line, {Format::NOFAIL | Format::APPEND | Format::DOUBLE_DELIMOK, 0, '*'}, 'P',
+                                    value.stringify(false), '\n');
+                          },
+                          [&](const std::reference_wrapper<const GroupRecord> groupRef) noexcept {
+                              auto &group = groupRef.get();
+                              json::Value value;
+                              value["groupId"] = group.id;
+                              value["local"] = group.local ? true : false;
 #if ROCKETRIDE_PLAT_WIN
-                value["authority"] = _tr<Text>(group.authority);
-                value["name"] = _tr<Text>(group.name);
+                              value["authority"] = _tr<Text>(group.authority);
+                              value["name"] = _tr<Text>(group.name);
 #else
-                value["authority"] = group.authority;
-                value["name"] = group.name;
+                              value["authority"] = group.authority;
+                              value["name"] = group.name;
 #endif
-                value["memberIds"] = json::Value(json::arrayValue);
-                for (auto groupId : group.memberIds) {
-                    value["memberIds"].append(_tr<Text>(groupId));
-                }
+                              value["memberIds"] = json::Value(json::arrayValue);
+                              for (auto groupId : group.memberIds) {
+                                  value["memberIds"].append(_tr<Text>(groupId));
+                              }
 
-                _tsbo(line,
-                      {Format::NOFAIL | Format::APPEND | Format::DOUBLE_DELIMOK,
-                       0, '*'},
-                      'G', value.stringify(false), '\n');
-            },
-            [&](const std::reference_wrapper<const UserRecord> userRef) noexcept {
-                auto &user = userRef.get();
-                json::Value value;
-                value["userId"] = user.id;
-                value["local"] = user.local ? true : false;
+                              _tsbo(line, {Format::NOFAIL | Format::APPEND | Format::DOUBLE_DELIMOK, 0, '*'}, 'G',
+                                    value.stringify(false), '\n');
+                          },
+                          [&](const std::reference_wrapper<const UserRecord> userRef) noexcept {
+                              auto &user = userRef.get();
+                              json::Value value;
+                              value["userId"] = user.id;
+                              value["local"] = user.local ? true : false;
 #if ROCKETRIDE_PLAT_WIN
-                value["authority"] = _tr<Text>(user.authority);
-                value["name"] = _tr<Text>(user.name);
+                              value["authority"] = _tr<Text>(user.authority);
+                              value["name"] = _tr<Text>(user.name);
 #else
 
-                value["authority"] = user.authority;
-                value["name"] = user.name;
+                              value["authority"] = user.authority;
+                              value["name"] = user.name;
 #endif
-                _tsbo(line,
-                      {Format::NOFAIL | Format::APPEND | Format::DOUBLE_DELIMOK,
-                       0, '*'},
-                      'U', value.stringify(false), '\n');
-            }},
-        arg);
+                              _tsbo(line, {Format::NOFAIL | Format::APPEND | Format::DOUBLE_DELIMOK, 0, '*'}, 'U',
+                                    value.stringify(false), '\n');
+                          }},
+               arg);
 
     ASSERTD(line);
     return line;
@@ -113,8 +105,7 @@ ErrorOr<Text> outputPermission(
 ErrorOr<PermissionSet> getPermissions(Text &osPath) noexcept {
     // Use the stack to store the security descriptor
     memory::SmallArena<uint8_t> arena;
-    auto sdBuffer =
-        fileSecurityDescriptor<memory::SmallAllocator<uint8_t>>(osPath, arena);
+    auto sdBuffer = fileSecurityDescriptor<memory::SmallAllocator<uint8_t>>(osPath, arena);
     if (!sdBuffer) {
         switch (sdBuffer.ccode().plat()) {
             case ERROR_ACCESS_DENIED:
@@ -123,13 +114,11 @@ ErrorOr<PermissionSet> getPermissions(Text &osPath) noexcept {
                 // won't have for some system files. Fail silently in this case.
                 // To reproduce, remove yourself as the owner of a file and set
                 // all "Read" rows in the file ACL to "Deny".
-                LOGX(log::Lvl::JobPermissions,
-                     "Unable to access file security info", sdBuffer.ccode());
+                LOGX(log::Lvl::JobPermissions, "Unable to access file security info", sdBuffer.ccode());
                 return PermissionSet{};
 
             default:
-                return APERRX(log::Lvl::JobPermissions, sdBuffer.ccode(),
-                              "Failed to retrieve file security info");
+                return APERRX(log::Lvl::JobPermissions, sdBuffer.ccode(), "Failed to retrieve file security info");
         }
     }
 
@@ -141,20 +130,16 @@ ErrorOr<PermissionSet> getPermissions(Text &osPath) noexcept {
     if (auto sid = ownerSid(reinterpret_cast<PSECURITY_DESCRIPTOR>(sdBuffer->data()))) {
         rights.setOwner(sid);
     } else {
-        MONERR(error, ::GetLastError(), "Failed to retrieve file owner",
-               osPath);
+        MONERR(error, ::GetLastError(), "Failed to retrieve file owner", osPath);
     }
 
     // Walk the entries in the DACL and build a map of each SID's permissions
-    if (auto ccode =
-            rights.importDacl(reinterpret_cast<PSECURITY_DESCRIPTOR>(sdBuffer->data())))
+    if (auto ccode = rights.importDacl(reinterpret_cast<PSECURITY_DESCRIPTOR>(sdBuffer->data())))
         MONERR(error, ccode, "Failed to import file DACL");
 
     // Treat a file as failed if we weren't able to determine owner or DACL
     // rights
-    if (rights.empty())
-        return APERRX(log::Lvl::JobPermissions, Ec::NoPermissions,
-                      "No mappable rights found for file");
+    if (rights.empty()) return APERRX(log::Lvl::JobPermissions, Ec::NoPermissions, "No mappable rights found for file");
 
     return static_cast<PermissionSet>(rights);
 }

@@ -32,9 +32,7 @@ namespace rocketride::url {
 //-------------------------------------------------------------------------
 inline Text encode(TextView src) noexcept {
     // Get the hex chr
-    auto to_hex = [&](unsigned char x) -> unsigned char {
-        return x + (x > 9 ? ('A' - 10) : '0');
-    };
+    auto to_hex = [&](unsigned char x) -> unsigned char { return x + (x > 9 ? ('A' - 10) : '0'); };
 
     // Get a buffer and reserve some space
     Text encoded;
@@ -42,8 +40,7 @@ inline Text encode(TextView src) noexcept {
 
     // Walk through the characters
     for (auto ci = src.begin(); ci != src.end(); ++ci) {
-        if ((*ci >= 'a' && *ci <= 'z') || (*ci >= 'A' && *ci <= 'Z') ||
-            (*ci >= '0' && *ci <= '9')) {
+        if ((*ci >= 'a' && *ci <= 'z') || (*ci >= 'A' && *ci <= 'Z') || (*ci >= '0' && *ci <= '9')) {
             encoded += *ci;
         } else if (*ci == ' ') {
             encoded += '+';

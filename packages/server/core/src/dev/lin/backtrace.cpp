@@ -26,15 +26,13 @@
 
 extern "C" {
 
-static int fullCb(void *data __attribute__((unused)), uintptr_t pc,
-                  const char *filename, int lineno,
+static int fullCb(void *data __attribute__((unused)), uintptr_t pc, const char *filename, int lineno,
                   const char *function) noexcept {
     auto frames = static_cast<std::vector<rocketride::Text> *>(data);
 
     if (filename && function) {
         int status = {};
-        if (auto demangled =
-                abi::__cxa_demangle(function, nullptr, nullptr, &status)) {
+        if (auto demangled = abi::__cxa_demangle(function, nullptr, nullptr, &status)) {
             frames->push_back(_ts(filename, " ", demangled, ":", lineno));
             free(demangled);
         }
@@ -43,9 +41,7 @@ static int fullCb(void *data __attribute__((unused)), uintptr_t pc,
     return 0;
 }
 
-static void errorCb(void *data, const char *msg, int errnum) noexcept {
-    LOG(Always, "Error", msg);
-}
+static void errorCb(void *data, const char *msg, int errnum) noexcept { LOG(Always, "Error", msg); }
 
 }  // extern "C"
 
@@ -54,8 +50,7 @@ std::vector<rocketride::Text> createTrace() noexcept {
     static rocketride::async::SpinLock lock;
     if (lbstate == nullptr) {
         auto guard = lock.acquire();
-        if (lbstate == nullptr)
-            lbstate = backtrace_create_state(nullptr, 1, errorCb, NULL);
+        if (lbstate == nullptr) lbstate = backtrace_create_state(nullptr, 1, errorCb, NULL);
     }
 
     std::vector<rocketride::Text> frames;
@@ -73,8 +68,7 @@ Backtrace::Backtrace() noexcept
 
 const TextView Backtrace::toString() const noexcept {
     if (!m_cachedStr) {
-        m_cachedStr = _ts("Process: ", m_processId, " Thread: ", m_threadId,
-                          " (", m_threadName, ")\n");
+        m_cachedStr = _ts("Process: ", m_processId, " Thread: ", m_threadId, " (", m_threadName, ")\n");
         m_cachedStr += _ts("Trace: ", string::joinVector("\n", m_cachedVec));
     }
     return m_cachedStr;

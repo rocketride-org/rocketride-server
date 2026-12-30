@@ -27,8 +27,7 @@ namespace rocketride::crypto {
 
 // Base64 encoded table, the way this works is, during decode operations
 // the offset of each found character is itself a character
-inline constexpr auto Base64Table =
-    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"_tv;
+inline constexpr auto Base64Table = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"_tv;
 
 // Reverse lookup: alphabet character -> 0..63, 0xFF for everything else
 // (including '=', whitespace, and any other byte). A single lookup per input
@@ -37,8 +36,7 @@ inline constexpr auto Base64Table =
 inline constexpr auto B64Reverse = [] {
     std::array<uint8_t, 256> table{};
     for (auto &entry : table) entry = 0xFF;
-    for (uint8_t i = 0; i < Base64Table.size(); ++i)
-        table[static_cast<uint8_t>(Base64Table[i])] = i;
+    for (uint8_t i = 0; i < Base64Table.size(); ++i) table[static_cast<uint8_t>(Base64Table[i])] = i;
     return table;
 }();
 

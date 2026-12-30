@@ -53,15 +53,15 @@
 //-----------------------------------------------------------------------------
 
 #if ROCKETRIDE_PLAT_WIN
-    #pragma comment(lib, "Ws2_32.lib")
+#pragma comment(lib, "Ws2_32.lib")
 #else
-    #include <arpa/inet.h>
-    #include <cerrno>
-    #include <fcntl.h>
-    #include <netinet/in.h>
-    #include <poll.h>
-    #include <sys/socket.h>
-    #include <unistd.h>
+#include <arpa/inet.h>
+#include <cerrno>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <unistd.h>
 #endif
 
 #include <optional>
@@ -137,16 +137,13 @@ struct StandInRequest {
             // The element between at and end, its spaces and tabs trimmed
             size_t first = at;
             size_t last = end;
-            while (first < last && (data[first] == ' ' || data[first] == '\t'))
-                ++first;
-            while (last > first && (data[last - 1] == ' ' || data[last - 1] == '\t'))
-                --last;
+            while (first < last && (data[first] == ' ' || data[first] == '\t')) ++first;
+            while (last > first && (data[last - 1] == ' ' || data[last - 1] == '\t')) --last;
 
             if (last - first == token.size()) {
                 bool same = true;
                 for (size_t i = 0; i < token.size() && same; ++i)
-                    same = std::tolower((unsigned char)data[first + i]) ==
-                           std::tolower((unsigned char)token[i]);
+                    same = std::tolower((unsigned char)data[first + i]) == std::tolower((unsigned char)token[i]);
                 if (same) return true;
             }
             at = end + 1;
@@ -209,8 +206,7 @@ public:
     static constexpr const char *HostDisagrees =
         "The request's Host header names another authority than its target "
         "does";
-    static constexpr const char *ForeignHost =
-        "The request's Host header does not name this proxy";
+    static constexpr const char *ForeignHost = "The request's Host header does not name this proxy";
 
 #if ROCKETRIDE_PLAT_WIN
     using Socket = SOCKET;
@@ -233,8 +229,7 @@ public:
         address.sin_family = AF_INET;
         address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
         address.sin_port = 0;
-        if (::bind(m_listener, reinterpret_cast<sockaddr *>(&address),
-                   sizeof(address)) != 0 ||
+        if (::bind(m_listener, reinterpret_cast<sockaddr *>(&address), sizeof(address)) != 0 ||
             ::listen(m_listener, 16) != 0) {
             closeSocket(m_listener);
             m_listener = NoSocket;
@@ -290,9 +285,7 @@ public:
     int port() const noexcept { return m_port; }
 
     /// http://127.0.0.1:<port><path>
-    Text url(TextView path = {}) const {
-        return _ts("http://127.0.0.1:", m_port, path);
-    }
+    Text url(TextView path = {}) const { return _ts("http://127.0.0.1:", m_port, path); }
 
     /// Answer every request from now on with what this handler returns
     void reply(Handler handler) {
@@ -384,8 +377,7 @@ private:
                 // after all, the listener being non-blocking; straight back
                 // to the stop check. Any other failure (a connection reset
                 // before it was accepted) pauses first, so it cannot spin
-                if (!wouldBlock())
-                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                if (!wouldBlock()) std::this_thread::sleep_for(std::chrono::milliseconds(10));
                 continue;
             }
 
@@ -489,8 +481,7 @@ private:
         request.sent = request.target;
         auto question = request.target.find('?');
         request.path = request.target.substr(0, question);
-        if (question != Text::npos)
-            request.query = request.target.substr(question + 1);
+        if (question != Text::npos) request.query = request.target.substr(question + 1);
 
         // The headers
         for (;;) {
@@ -504,15 +495,12 @@ private:
             auto value = line.substr(colon + 1);
             auto first = value.find_first_not_of(" \t");
             auto end = value.find_last_not_of(" \t");
-            request.headers[name] = first == Text::npos
-                                        ? Text{}
-                                        : Text{value.substr(first, end - first + 1)};
+            request.headers[name] = first == Text::npos ? Text{} : Text{value.substr(first, end - first + 1)};
             if (name == "host") ++request.hostHeaders;
         }
 
         // A client waiting for leave to send its body gets it
-        if (request.header("expect") == "100-continue")
-            sendAll(client, "HTTP/1.1 100 Continue\r\n\r\n");
+        if (request.header("expect") == "100-continue") sendAll(client, "HTTP/1.1 100 Continue\r\n\r\n");
 
         // The body: chunked when Transfer-Encoding lists chunked (a whole
         // element, any case), else by its length
@@ -527,15 +515,12 @@ private:
                     } while (!line.empty());
                     break;
                 }
-                if (!takeBytes(client, buffer, (size_t)size, request.body) ||
-                    !takeLine(client, buffer, line))
+                if (!takeBytes(client, buffer, (size_t)size, request.body) || !takeLine(client, buffer, line))
                     return false;
             }
         } else if (request.has("content-length")) {
-            auto size = std::strtoull(request.header("content-length").c_str(),
-                                      nullptr, 10);
-            if (!takeBytes(client, buffer, (size_t)size, request.body))
-                return false;
+            auto size = std::strtoull(request.header("content-length").c_str(), nullptr, 10);
+            if (!takeBytes(client, buffer, (size_t)size, request.body)) return false;
         }
         return true;
     }
@@ -559,9 +544,7 @@ private:
     using Authority = std::pair<Text, int>;
 
     /// The listener's own authorities
-    std::set<Authority> own() const {
-        return {{"127.0.0.1", m_port}, {"localhost", m_port}};
-    }
+    std::set<Authority> own() const { return {{"127.0.0.1", m_port}, {"localhost", m_port}}; }
 
     /// target.py _split_authority: (host lower case, port or -1 when none
     /// is written), or nothing when it does not parse or has userinfo
@@ -587,18 +570,14 @@ private:
             if (colon != Text::npos) rest = text.substr(colon);
             if (host.empty()) return {};
             for (unsigned char chr : host)
-                if (!std::isalnum(chr) &&
-                    Text{"-._~!$&'()*+,;="}.find((char)chr) == Text::npos)
-                    return {};
+                if (!std::isalnum(chr) && Text{"-._~!$&'()*+,;="}.find((char)chr) == Text::npos) return {};
         }
-        std::transform(host.begin(), host.end(), host.begin(),
-                       [](unsigned char c) { return (char)std::tolower(c); });
+        std::transform(host.begin(), host.end(), host.begin(), [](unsigned char c) { return (char)std::tolower(c); });
 
         // Step 3: the port, when one is written: 1 to 5 digits, 1 to 65535
         if (rest.empty()) return std::pair<Text, int>{host, -1};
         auto digits = rest.substr(1);
-        if (rest.front() != ':' || digits.empty() || digits.size() > 5)
-            return {};
+        if (rest.front() != ':' || digits.empty() || digits.size() > 5) return {};
         for (unsigned char chr : digits)
             if (!std::isdigit(chr)) return {};
         int port = std::stoi(Text{digits});
@@ -616,8 +595,7 @@ private:
     /// target.py _host_agrees: no Host agrees; more than one does not; one
     /// with a port names one of the authorities exactly; one with none
     /// names one of their hosts (the port being the socket's)
-    static bool hostAgrees(const StandInRequest &request,
-                           const std::set<Authority> &authorities) {
+    static bool hostAgrees(const StandInRequest &request, const std::set<Authority> &authorities) {
         if (!request.hostHeaders) return true;
         if (request.hostHeaders > 1) return false;
         auto split = splitAuthority(request.header("host"));
@@ -644,11 +622,9 @@ private:
         // userinfo; authority and asterisk form match no scheme
         const Text &target = request.path;
         size_t at = 0;
-        if (target.empty() || !std::isalpha((unsigned char)target[0]))
-            return Text{ForeignTarget};
+        if (target.empty() || !std::isalpha((unsigned char)target[0])) return Text{ForeignTarget};
         while (at < target.size() &&
-               (std::isalnum((unsigned char)target[at]) || target[at] == '+' ||
-                target[at] == '.' || target[at] == '-'))
+               (std::isalnum((unsigned char)target[at]) || target[at] == '+' || target[at] == '.' || target[at] == '-'))
             ++at;
         if (target.compare(at, 3, "://") != 0) return Text{ForeignTarget};
         Text scheme{target.substr(0, at)};
@@ -667,38 +643,52 @@ private:
 
         // Step 4: origin form, the path as sent, the query kept
         request.path = path;
-        request.target =
-            request.query.empty() ? path : _ts(path, "?", request.query);
+        request.target = request.query.empty() ? path : _ts(path, "?", request.query);
         return {};
     }
 
     /// R310's refusal (http_relay._error(400, 'bad_target', sentence))
     static StandInReply badTarget(const Text &sentence) {
-        return StandInReply{
-            400,
-            {{"Content-Type", "application/json"}, {"x-rr-proxy", "refused"}},
-            _ts(R"({"error":"bad_target","message":")", sentence, R"("})")};
+        return StandInReply{400,
+                            {{"Content-Type", "application/json"}, {"x-rr-proxy", "refused"}},
+                            _ts(R"({"error":"bad_target","message":")", sentence, R"("})")};
     }
 
     /// The reason phrase for a status
     static TextView reason(int status) noexcept {
         switch (status) {
-            case 100: return "Continue";
-            case 200: return "OK";
-            case 201: return "Created";
-            case 202: return "Accepted";
-            case 204: return "No Content";
-            case 206: return "Partial Content";
-            case 302: return "Found";
-            case 400: return "Bad Request";
-            case 401: return "Unauthorized";
-            case 403: return "Forbidden";
-            case 404: return "Not Found";
-            case 407: return "Proxy Authentication Required";
-            case 409: return "Conflict";
-            case 500: return "Internal Server Error";
-            case 502: return "Bad Gateway";
-            default: return "Status";
+            case 100:
+                return "Continue";
+            case 200:
+                return "OK";
+            case 201:
+                return "Created";
+            case 202:
+                return "Accepted";
+            case 204:
+                return "No Content";
+            case 206:
+                return "Partial Content";
+            case 302:
+                return "Found";
+            case 400:
+                return "Bad Request";
+            case 401:
+                return "Unauthorized";
+            case 403:
+                return "Forbidden";
+            case 404:
+                return "Not Found";
+            case 407:
+                return "Proxy Authentication Required";
+            case 409:
+                return "Conflict";
+            case 500:
+                return "Internal Server Error";
+            case 502:
+                return "Bad Gateway";
+            default:
+                return "Status";
         }
     }
 
@@ -716,8 +706,7 @@ private:
             // is the open-egress listener's, a tunnelled request the
             // destination's
             if (!tunnelled && request.method != "CONNECT")
-                if (auto refused = guardTarget(request))
-                    request.refusal = std::move(*refused);
+                if (auto refused = guardTarget(request)) request.refusal = std::move(*refused);
 
             // Record it, and ask the handler what to answer (outside the
             // lock, so a handler may read requests()); a refused request
@@ -738,9 +727,7 @@ private:
             // connection is the destination's, plain HTTP here
             if (request.method == "CONNECT" && !tunnelled) {
                 if (reply.status >= 200 && reply.status < 300) {
-                    if (!sendAll(client,
-                                 "HTTP/1.1 200 Connection established\r\n\r\n"))
-                        return;
+                    if (!sendAll(client, "HTTP/1.1 200 Connection established\r\n\r\n")) return;
                     tunnelled = true;
                     continue;
                 }
@@ -749,8 +736,7 @@ private:
             // The reply. A HEAD gets no body, its length still given; a 204
             // gets neither a Content-Length nor a body (RFC 9110 8.6, 15.3.5)
             const bool noContent = reply.status == 204;
-            Text head = _ts("HTTP/1.1 ", reply.status, " ",
-                            reason(reply.status), "\r\n");
+            Text head = _ts("HTTP/1.1 ", reply.status, " ", reason(reply.status), "\r\n");
             bool hasLength = false;
             for (const auto &[name, value] : reply.headers) {
                 Text lower{name};
@@ -762,11 +748,9 @@ private:
                 }
                 head += _ts(name, ": ", value, "\r\n");
             }
-            if (!hasLength && !noContent)
-                head += _ts("Content-Length: ", reply.body.size(), "\r\n");
+            if (!hasLength && !noContent) head += _ts("Content-Length: ", reply.body.size(), "\r\n");
             // Connection lists close as a whole element, in any case
-            const bool close = request.method == "CONNECT" ||
-                               request.hasToken("connection", "close");
+            const bool close = request.method == "CONNECT" || request.hasToken("connection", "close");
             if (close) head += "Connection: close\r\n";
             head += "\r\n";
             if (!sendAll(client, head)) {
@@ -783,8 +767,7 @@ private:
                         return;
                     }
                     body.remove_prefix(next.size());
-                    if (reply.pace && !body.empty())
-                        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    if (reply.pace && !body.empty()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
                 }
             }
             if (close) return;

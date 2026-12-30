@@ -138,8 +138,7 @@ private:
     //-----------------------------------------------------------------
     // Private API
     //-----------------------------------------------------------------
-    Error callMetrics(py::object MetricsEntry::*hook, size_t pipeId = 0,
-                      Entry *entry = nullptr) noexcept;
+    Error callMetrics(py::object MetricsEntry::*hook, size_t pipeId = 0, Entry *entry = nullptr) noexcept;
 
     //-----------------------------------------------------------------
     ///	@details
@@ -336,8 +335,7 @@ public:
     // A test's hook (none in the engine): runs in takeQuarantine() between
     // its read of the mark and its compare and exchange, the moment another
     // thread may move the mark on to a later binding's
-    static inline std::function<void(IFilterInstance &)>
-        takeQuarantineBeforeExchange;
+    static inline std::function<void(IFilterInstance &)> takeQuarantineBeforeExchange;
 
     //-----------------------------------------------------------------
     /// @details
@@ -367,7 +365,6 @@ public:
     ///		would bind the PREVIOUS caller's IGlobal
     //-----------------------------------------------------------------
     const py::object &caller() const noexcept { return m_caller; }
-
 
     //-----------------------------------------------------------------
     /// @details
@@ -425,14 +422,12 @@ public:
     ///		engines) has no std::atomic<std::shared_ptr>
     //-----------------------------------------------------------------
     std::shared_ptr<const Text> binding() const noexcept {
-        return std::atomic_load_explicit(&m_binding,
-                                         std::memory_order_acquire);
+        return std::atomic_load_explicit(&m_binding, std::memory_order_acquire);
     }
     void setBinding(Text binding) noexcept {
         std::atomic_store_explicit(
             &m_binding,
-            binding.empty() ? std::shared_ptr<const Text>{}
-                            : std::make_shared<const Text>(std::move(binding)),
+            binding.empty() ? std::shared_ptr<const Text>{} : std::make_shared<const Text>(std::move(binding)),
             std::memory_order_release);
     }
 
@@ -454,8 +449,7 @@ public:
         CallerKey captured;
         if (py::isinstance<py::dict>(value)) {
             auto context = value.cast<py::dict>();
-            if (context.contains("correlationId"))
-                id = context["correlationId"];
+            if (context.contains("correlationId")) id = context["correlationId"];
 
             // The fields that decide WHICH IGLOBAL this binding's nodes run
             // on, read ONCE, here, where the engine itself sets the caller.
@@ -472,8 +466,7 @@ public:
                 const py::object member = context[name];
                 if (member.is_none()) return {};
                 if (!py::isinstance<py::str>(member))
-                    throw APERR(Ec::InvalidParam,
-                                "The caller's", name,
+                    throw APERR(Ec::InvalidParam, "The caller's", name,
                                 "is not text, so which IGlobal this binding "
                                 "runs on cannot be read");
                 return Text{member.cast<std::string>()};
@@ -507,8 +500,7 @@ public:
         } else if (!value.is_none() && py::hasattr(value, "correlationId")) {
             id = value.attr("correlationId");
         }
-        if (id && py::isinstance<py::str>(id))
-            binding = id.cast<std::string>();
+        if (id && py::isinstance<py::str>(id)) binding = id.cast<std::string>();
         m_caller = value.is_none() ? py::object{} : std::move(value);
         m_callerKey = std::move(captured);
         setBinding(std::move(binding));
@@ -535,7 +527,6 @@ private:
     py::object m_caller;
 
 public:
-
     //-----------------------------------------------------------------
     /// @details
     ///		Emit one `>DBG` trace line for this binding, gated on
@@ -550,8 +541,7 @@ public:
     ///	@param[in]	trace
     ///		The trace payload
     //-----------------------------------------------------------------
-    void emitTrace(TextView kind, TextView componentId,
-                   const json::Value &trace) noexcept;
+    void emitTrace(TextView kind, TextView componentId, const json::Value &trace) noexcept;
 
     //-----------------------------------------------------------------
     /// @details
@@ -559,8 +549,7 @@ public:
     ///		is its stack index (pipeType.stackIndex), or its type for a
     ///		filter the pipeline does not name
     //-----------------------------------------------------------------
-    void emitTrace(TextView kind, IServiceFilterInstance *pInstance,
-                   const json::Value &trace) noexcept;
+    void emitTrace(TextView kind, IServiceFilterInstance *pInstance, const json::Value &trace) noexcept;
 
     //=================================================================
     // Members added after the v3 layout, appended so every member
