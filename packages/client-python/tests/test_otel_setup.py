@@ -437,6 +437,8 @@ def test_build_providers_skips_the_meter_half_when_not_requested(monkeypatch):
     monkeypatch.setattr(setup_module, '_build_metric_exporter', _forbidden_exporter)
 
     # no_metrics=False, so the metric half would otherwise be fully built.
+    # A malformed metrics-only header must not abort trace-only setup either.
+    monkeypatch.setenv('OTEL_EXPORTER_OTLP_METRICS_HEADERS', 'x-api-key=bad;secret')
     config = BridgeConfigStub(endpoint='http://localhost:4318', no_metrics=False)
     tracer, meter, shutdown = build_providers(config, with_meter=False)
     assert meter is None
