@@ -19,6 +19,7 @@ and ``error`` on a failure. A driver hands back only the model's final reply.
 from __future__ import annotations
 
 import json
+import re
 from abc import ABC, abstractmethod
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterator, List, Literal, Optional, Tuple, Union
@@ -1232,7 +1233,8 @@ def _not_the_json_asked_for(detail: str, reason: Any, context: AgentContext, con
     is not there. The step limit is the driver's (``stop_reason`` in its trace). The output limit is the
     model's, and it counts only when the reply that was cut off is the one that became the final reply:
     the final reply is found among the cut-off replies this context got (``AgentContext.cut_off_replies``),
-    whole or as the part of one a driver kept (its text after "Answer:").
+    whole or as the part of one a driver kept (its text after "Answer:"), as the model wrote it or as
+    a driver read it out of a JSON string of the reply (``_unescaped``).
 
     Args:
         detail: What ``json_reply`` said of the reply.
@@ -1246,9 +1248,39 @@ def _not_the_json_asked_for(detail: str, reason: Any, context: AgentContext, con
     if isinstance(reason, str) and _STOP_REASONS.get(reason) == 'max_tokens':
         return f'the agent stopped at its step limit ({reason}) before it finished, so its last reply is not the answer: {detail}'
     final = content.strip()
-    if final and any(final in reply for reply in context.cut_off_replies):
+    if final and any(final in reply or final in _unescaped(reply) for reply in context.cut_off_replies):
         return f"the model's reply was cut off at its output limit, so it is incomplete: {detail}"
     return detail
+
+
+#: What each escape of a JSON string stands for (``\uXXXX`` apart).
+_JSON_ESCAPES = {'"': '"', '\\': '\\', '/': '/', 'b': '\b', 'f': '\f', 'n': '\n', 'r': '\r', 't': '\t'}
+
+#: One escape of a JSON string: a backslash and the character after it, or ``\uXXXX``.
+_JSON_ESCAPE = re.compile(r'\\(u[0-9a-fA-F]{4}|.)', re.S)
+
+
+def _unescaped(reply: str) -> str:
+    """
+    A reply with the escapes of a JSON string read: what a driver holds once it took a string out of the reply.
+
+    A driver whose model answers in an envelope (the Deep Agent's ``{"type": "final", "content": "..."}``)
+    hands on the envelope's content, read out of its JSON string. A reply cut off inside that string cannot
+    be parsed, so the driver salvages the content itself, and the final reply is then the reply's text with
+    its escapes read: ``{\\"a\\":`` in the reply is ``{"a":`` in the final reply. Reading the escapes of the
+    whole reply gives a text the salvaged content is part of. An escape that is not JSON's is left as written.
+
+    Args:
+        reply: A model reply, as the model wrote it.
+    """
+
+    def read(match: Any) -> str:
+        escape = match.group(1)
+        if escape[0] == 'u' and len(escape) == 5:
+            return chr(int(escape[1:], 16))
+        return _JSON_ESCAPES.get(escape, match.group(0))
+
+    return _JSON_ESCAPE.sub(read, reply)
 
 
 def _spaced(items: List[Any]) -> List[Any]:
