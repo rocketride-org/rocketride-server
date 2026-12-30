@@ -62,8 +62,8 @@ TASKS = {
 
 MAX_NEW_TOKENS = 256
 # Local-mode watchdog: Florence can stall on complex scenes. The wait for the
-# inference slot and the inference itself each fail past this (the model call
-# may still finish later).
+# worker lock and the inference itself each fail past this (the model call may
+# still finish later).
 INFERENCE_TIMEOUT = 60
 
 # Long-edge (px) the input is downscaled to before captioning. Florence resizes
@@ -292,10 +292,10 @@ class Captioner:
             )
             self._bundle, self._metadata = self._shared.model, self._shared.metadata
             self.lock = self._shared.lock
-            # Held by the thread that runs the model call, which can outlive its caller and
-            # the lock above (see _caption_local). It belongs to the copy of the weights, so
-            # every captioner that shares the copy takes the same one
-            self._local_gate = self._bundle.setdefault('local_gate', threading.BoundedSemaphore(1))
+            # Held until the worker thread's model call returns, which can be after its caller
+            # gave up and freed the inference lock above (see _caption_local). It belongs to the
+            # copy of the weights, so every captioner that shares the copy takes the same one
+            self._worker_lock = self._bundle.setdefault('worker_lock', threading.BoundedSemaphore(1))
 
     def caption(self, image: Any, task: Optional[str] = None) -> str:
         """Return a caption string for one image.
@@ -334,11 +334,11 @@ class Captioner:
         return self._caption_local(image, task)
 
     def _caption_local(self, image: Any, task: str) -> str:
-        """Run local inference on a worker thread that holds the copy's single slot.
+        """Run local inference on a worker thread, under the copy's worker lock.
 
-        The caller waits up to ``INFERENCE_TIMEOUT`` seconds for the slot, then up to
-        ``INFERENCE_TIMEOUT`` seconds for its own inference. A caller that times out
-        stops waiting, but the worker keeps the slot until the model call returns, so
+        The caller waits up to ``INFERENCE_TIMEOUT`` seconds for the worker lock, then up
+        to ``INFERENCE_TIMEOUT`` seconds for its own inference. A caller that times out
+        stops waiting, but the worker keeps the lock until the model call returns, so
         the next caller, through this captioner or another one sharing the copy,
         cannot start a second inference beside it.
 
@@ -350,21 +350,11 @@ class Captioner:
             The caption string.
 
         Raises:
-            TimeoutError: The slot stayed busy with a previous image, or this
+            TimeoutError: A previous image's worker kept the lock, or this
                 image's inference did not finish in time.
         """
         result: List[Optional[str]] = [None]
         error: List[Optional[BaseException]] = [None]
-        # done: the worker finished; abandoned: the caller stopped waiting. Both
-        # are read and written under outcome_lock, so exactly one side sees the
-        # other's flag and a late finish is logged once.
-        outcome = {'done': False, 'abandoned': False}
-        outcome_lock = threading.Lock()
-
-        # Reserve before spawning: callers waiting behind a timed-out worker do
-        # not each start a thread of their own.
-        if not self._local_gate.acquire(timeout=INFERENCE_TIMEOUT):
-            raise TimeoutError(f'caption inference still busy with a previous image after {INFERENCE_TIMEOUT}s')
 
         # The request this call works for, read here: on a request step's
         # thread the engine's step mark wins over any context node code runs
@@ -383,28 +373,16 @@ class Captioner:
                     _metrics._end_step(step)
 
         def _run():
-            started = time.monotonic()
             try:
                 _work()
             finally:
-                with outcome_lock:
-                    outcome['done'] = True
-                    late = outcome['abandoned']
-                try:
-                    if late:
-                        # Nobody reads error[0] once the caller gave up, so name a late failure here.
-                        if error[0] is None:
-                            how = 'finished'
-                        else:
-                            how = f'failed ({type(error[0]).__name__}: {error[0]})'
-                        logger.warning(
-                            'caption: a timed-out inference %s after %.1fs; the slot is free again',
-                            how,
-                            time.monotonic() - started,
-                        )
-                finally:
-                    # Only the end of the worker's own call returns this permit.
-                    self._local_gate.release()
+                # Here and not in the caller, which may have timed out long before
+                self._worker_lock.release()
+
+        # Taken before the thread starts: callers waiting behind a timed-out
+        # worker do not each start a thread of their own
+        if not self._worker_lock.acquire(timeout=INFERENCE_TIMEOUT):
+            raise TimeoutError(f'caption inference still busy with a previous image after {INFERENCE_TIMEOUT}s')
 
         try:
             # The worker runs in a copy of this context: the request it works for
@@ -412,13 +390,10 @@ class Captioner:
             worker = threading.Thread(target=contextvars.copy_context().run, args=(_run,), daemon=True)
             worker.start()
         except BaseException:
-            self._local_gate.release()
+            self._worker_lock.release()
             raise
         worker.join(timeout=INFERENCE_TIMEOUT)
-        with outcome_lock:
-            timed_out = not outcome['done']
-            outcome['abandoned'] = timed_out
-        if timed_out:
+        if worker.is_alive():
             raise TimeoutError(f'caption inference timed out after {INFERENCE_TIMEOUT}s')
         if error[0] is not None:
             raise error[0]
