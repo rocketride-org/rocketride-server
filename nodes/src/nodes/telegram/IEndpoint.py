@@ -472,6 +472,7 @@ class IEndpoint(IEndpointBase):
         offset = 0
         poll_count = 0
         shown = None
+        polled = False
         while True:
             try:
                 url = f'https://api.telegram.org/bot{self._bot_token}/getUpdates'
@@ -492,12 +493,13 @@ class IEndpoint(IEndpointBase):
                 if not ok:
                     # 401: token revoked; 409: another poller or a webhook holds the bot
                     shown = self._show_poll_problem(shown, f'getUpdates refused (error {data.get("error_code")})')
-                    if data.get('error_code') == 409:
-                        # The start's deleteWebhook may have timed out: retry it, bounded like the first
+                    if data.get('error_code') == 409 and not polled:
+                        # Retry a deleteWebhook the start lost; after a good poll, a webhook is another listener's
                         await self._delete_webhook()
                     await asyncio.sleep(5)
                     continue
                 shown = self._show_poll_problem(shown, None)
+                polled = True
 
                 for update in updates:
                     uid = update.get('update_id')

@@ -26,7 +26,7 @@ Choose the bot's Telegram connection, then choose the delivery mode that your de
 
 ### Connection Mode
 
-`polling` is the default. It clears any previously registered webhook, repeatedly calls Telegram’s update endpoint with a 30-second server timeout and up to 100 updates, and retries after errors (a refused poll or a network error is warned of and shown in the status, `Telegram Bot: getUpdates refused (error <code>)` or `Telegram Bot: polling error (<kind>)`, until a poll succeeds; a `409` conflict also asks Telegram again to delete the webhook, in case the start could not); use it where the pipeline process can make outbound requests but cannot expose a public route.
+`polling` is the default. It clears any previously registered webhook, repeatedly calls Telegram’s update endpoint with a 30-second server timeout and up to 100 updates, and retries after errors (a refused poll or a network error is warned of and shown in the status, `Telegram Bot: getUpdates refused (error <code>)` or `Telegram Bot: polling error (<kind>)`, until a poll succeeds; a `409` conflict before the first successful poll also asks Telegram again to delete the webhook, in case the start could not; after one, the webhook belongs to another listener and is left alone); use it where the pipeline process can make outbound requests but cannot expose a public route.
 
 Choose `webhook` only when Telegram can POST to a public HTTPS URL that reaches this pipeline. The node registers that URL and derives its local POST route from its path (or `/telegram/webhook` when the URL has no path). In webhook mode, incoming requests without the generated secret header are rejected with HTTP 403; malformed request bodies return HTTP 500.
 

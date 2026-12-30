@@ -629,3 +629,11 @@ def test_a_409_poll_retries_deletewebhook_and_polling_recovers(monkeypatch):
     _, status = _poll(monkeypatch, [conflict, {'ok': True, 'result': []}], session)
     assert [u.rsplit('/', 1)[-1] for u in session.urls] == ['getUpdates', 'deleteWebhook', 'getUpdates', 'getUpdates']
     assert status.call_args.args[0] == 'Telegram Bot ready - waiting for messages'
+
+
+def test_a_409_after_a_good_poll_leaves_the_webhook_alone(monkeypatch):
+    session = _Session(None)
+    conflict = {'ok': False, 'error_code': 409, 'description': 'Conflict: terminated by setWebhook request'}
+    _, status = _poll(monkeypatch, [{'ok': True, 'result': []}, conflict], session)
+    assert not [url for url in session.urls if url.endswith('/deleteWebhook')]
+    assert status.call_args.args[0] == 'Telegram Bot: getUpdates refused (error 409)'
