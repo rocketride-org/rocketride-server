@@ -258,8 +258,8 @@ class CrewManager(CrewBase):
                 # events CrewAI's bus delivers after the kickoff returned
                 binding=binding_of(d.invoke),
                 # Share the manager's produced files, so a file a delegate's tool
-                # made can be listed in the manager's answer (answer_tools names
-                # the delegate's tools); and the question's media
+                # made can be listed in the manager's answer and asked for again
+                # with get_file; and the question's media
                 media=context.media,
                 question_media=context.question_media,
             )
@@ -409,15 +409,15 @@ class CrewManager(CrewBase):
 
         return _finalize_answer(findings, final_text, result), result
 
-    def answer_tools(self, context: AgentContext) -> Iterator[Any]:
+    def file_tools(self, context: AgentContext) -> Iterator[Any]:
         """The manager's own tools, then each crew member's: a file a delegate's tool made is the run's.
 
         Every delegate's sub-context shares the run's files (``context.media``),
-        so with a media tool on a crew member alone the manager's answer is still
-        the list of items, its files kept. The delegates are described only when
-        the manager's own tools have no media tool.
+        so with a tool that makes files on a crew member alone, the manager and
+        every crew member are still offered ``get_file``. The delegates are
+        described only when the manager's own tools have no such tool.
         """
-        yield from super().answer_tools(context)
+        yield from super().file_tools(context)
         for d in self._describe_delegates(context):
             yield AgentHostServices.Tools(d.invoke)
 

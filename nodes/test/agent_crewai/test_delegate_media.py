@@ -7,10 +7,10 @@
 
 """A file a crew member's tool made is in the CrewAI manager's answer.
 
-The manager's own tools decide nothing when the media tool is a crew member's: the manager names
-each crew member's tools to the base (``CrewManager.answer_tools``), so its final reply is asked for,
-and read, as the list of items, and the file the delegate's tool made, which every delegate's
-context shares with the run, is kept.
+The manager's own tools decide nothing when the media tool is a crew member's: the file the
+delegate's tool made, which every delegate's context shares with the run, is kept in the manager's
+answer. The manager also names each crew member's tools to the base (``CrewManager.file_tools``),
+which is what offers ``get_file`` to the run.
 
 The real ``CrewManager`` runs through ``AgentBase.run_agent``, with its real describe fan-out and
 each crew member's real tool discovery (``AgentHostServices.Tools``). CrewAI is not installed with

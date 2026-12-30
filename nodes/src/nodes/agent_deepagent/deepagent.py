@@ -527,17 +527,17 @@ class DeepAgentDriver(AgentBase):
 
         return subagents
 
-    def answer_tools(self, context: AgentContext) -> Iterator[Any]:
+    def file_tools(self, context: AgentContext) -> Iterator[Any]:
         """The orchestrator's own tools, then each sub-agent's: a file a sub-agent's tool made is the run's.
 
         Every sub-agent's context shares the run's files (``context.media``), so
-        with a media tool on a sub-agent alone the orchestrator's answer is still
-        the list of items, its files kept. The sub-agents are described only when
-        the orchestrator's own tools have no media tool.
+        with a tool that makes files on a sub-agent alone, the orchestrator and
+        every sub-agent are still offered ``get_file``. The sub-agents are
+        described only when the orchestrator's own tools have no such tool.
         """
         from ai.common.agent._internal.host import AgentHostServices
 
-        yield from super().answer_tools(context)
+        yield from super().file_tools(context)
         for _node_id, descriptors in self._describe_subagents(context):
             for d in descriptors:
                 yield AgentHostServices.Tools(d.invoke)

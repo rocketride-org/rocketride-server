@@ -418,15 +418,15 @@ def _delegating_driver(delegate_tools: _Tools, reply: str, seen: List[Question])
     """
     A driver whose delegate holds the media tool, as a CrewAI manager's crew member or a Deep Agent's sub-agent does.
 
-    Its ``answer_tools`` adds the delegate's tools to the run's own; its ``_run`` calls the media tool through a
+    Its ``file_tools`` adds the delegate's tools to the run's own; its ``_run`` calls the media tool through a
     sub-context that shares the run's registry, as those drivers build one per delegate, and gives ``reply``.
     """
 
     class _Delegating(AgentBase):
         FRAMEWORK = 'stub'
 
-        def answer_tools(self, context: AgentContext) -> Any:
-            yield from super().answer_tools(context)
+        def file_tools(self, context: AgentContext) -> Any:
+            yield from super().file_tools(context)
             yield delegate_tools
 
         def _run(self, *, context: AgentContext, question: Any) -> Tuple[str, Any]:
@@ -480,7 +480,7 @@ def test_a_valid_list_is_its_items_with_no_media_tool_wired():
 
 
 def test_by_default_the_tools_channels_of_a_run_are_its_own():
-    """The base's ``answer_tools`` is the run's own channel: a driver names its delegates' itself."""
+    """The base's ``file_tools`` is the run's own channel: a driver names its delegates' itself."""
     ii = _IInstance(_Tools((PLAIN_TOOL,)))
     context = AgentContext(
         invoker=None,
@@ -492,7 +492,7 @@ def test_by_default_the_tools_channels_of_a_run_are_its_own():
         framework='s',
         started_at='',
     )
-    assert list(_driver(lambda d, c, q: ('', None)).answer_tools(context)) == [ii._agent_host.tools]
+    assert list(_driver(lambda d, c, q: ('', None)).file_tools(context)) == [ii._agent_host.tools]
 
 
 # ---------------------------------------------------------------------------

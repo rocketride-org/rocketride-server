@@ -316,12 +316,12 @@ class AgentBase(ABC):
                 )
 
                 # Whether a tool that makes files can reach the run: its own, or a delegate's the driver
-                # names (answer_tools). Asked at most once, and only when something depends on it
+                # names (file_tools). Asked at most once, and only when something depends on it
                 reaches: List[bool] = []
 
                 def files_can_be_made() -> bool:
                     if not reaches:
-                        reaches.append(any(makes_files(tools) for tools in self.answer_tools(context)))
+                        reaches.append(any(makes_files(tools) for tools in self.file_tools(context)))
                     return reaches[0]
 
                 # A delegate's tool can make a file the run's own model, or another delegate's, has to
@@ -781,18 +781,19 @@ class AgentBase(ABC):
         return payload
 
     # =========================================================================
-    # HOOK: THE TOOLS WHOSE FILES THE ANSWER CAN LIST
+    # HOOK: THE TOOLS THAT CAN MAKE A FILE OF THIS RUN
     # =========================================================================
-    def answer_tools(self, context: AgentContext) -> Iterator[Any]:
+    def file_tools(self, context: AgentContext) -> Iterator[Any]:
         """
-        HOOK: the tools channels whose files this run's answer can list.
+        HOOK: the tools channels whose tools can make a file of this run.
 
-        ``run_agent`` asks the model for its final reply as the list of items, and
-        reads it so, when one of these channels has a media tool. The base yields
+        ``run_agent`` offers ``get_file`` to the run's model, and to its delegates',
+        when one of these channels has a tool that makes files (or the question
+        carries one). It decides nothing about how the run answers. The base yields
         the run's own channel. A driver whose delegates have tools of their own,
         sharing the run's files (``context.media``), yields theirs after it: the
         CrewAI manager's crew members, a Deep Agent's sub-agents. The channels are
-        read in order and only until one has a media tool, so a driver describes
+        read in order and only until one has such a tool, so a driver describes
         its delegates only when the run's own tools have none.
 
         Args:

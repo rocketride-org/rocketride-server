@@ -480,8 +480,8 @@ def _with_a_delegate(delegate_tools: _Tools, run: RunImpl) -> AgentBase:
     class _Driver(AgentBase):
         FRAMEWORK = 'stub'
 
-        def answer_tools(self, context: AgentContext) -> Any:
-            yield from super().answer_tools(context)
+        def file_tools(self, context: AgentContext) -> Any:
+            yield from super().file_tools(context)
             yield delegate_tools
 
         def _run(self, *, context: AgentContext, question: Any) -> Tuple[str, Any]:
