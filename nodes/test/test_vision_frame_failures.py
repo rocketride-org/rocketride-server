@@ -49,9 +49,13 @@ _MODEL_CALLS = {
     'background_removal': ('remover', 'remove'),
     'pose_estimation': ('pose_estimator', 'estimate'),
     'face_detection': ('detector', 'detect'),
+    'caption': ('captioner', 'caption'),
 }
 
 NODES = list(_MODEL_CALLS)
+
+# The nodes that write the image lane after the text lane; caption writes text only.
+IMAGE_LANE_NODES = [node for node in NODES if node != 'caption']
 
 # A closed-set detect backend (no prompt is required of the call) and an open-vocabulary one
 _CLOSED_SET_BACKEND, _OPEN_VOCAB_BACKEND = 'rfdetr', 'mmgdino'
@@ -194,6 +198,8 @@ def _model_result(node, image):
         return np.zeros((image.height, image.width), dtype=np.float32)
     if node == 'background_removal':
         return np.zeros((image.height, image.width), dtype=np.uint8)
+    if node == 'caption':
+        return 'a caption'
     return []
 
 
@@ -288,8 +294,10 @@ def handler(monkeypatch):
             detector_for=lambda threshold: facade,
             **{attr: facade},
         )
-        # The call: every leaf one of the six nodes reads
-        instance.settings = _Settings(maxEdge=1024, threshold=0.5, max_persons=20, emit_landmarks=True)
+        # The call: every leaf one of these nodes reads
+        instance.settings = _Settings(
+            maxEdge=1024, threshold=0.5, max_persons=20, emit_landmarks=True, task='detailed_caption'
+        )
         if hasattr(instance, 'beginInstance'):
             instance.beginInstance()
         instance.writeImage(_BEGIN, 'image/png', b'')
@@ -340,7 +348,7 @@ def test_frame_failure_without_a_message_names_the_exception_type(handler, node)
         _end(instance, [])
 
 
-@pytest.mark.parametrize('node', NODES)
+@pytest.mark.parametrize('node', IMAGE_LANE_NODES)
 def test_image_write_failure_after_the_text_write_fails_the_object(handler, node):
     """An image-lane write that fails after the text write raises with the cause and keeps the text."""
     # Every node's _emit writes the text lane before the image lane, so the text is
@@ -362,7 +370,7 @@ def test_image_write_failure_after_the_text_write_fails_the_object(handler, node
     instance.IGlobal.device_lock.release()
 
 
-@pytest.mark.parametrize('node', NODES)
+@pytest.mark.parametrize('node', IMAGE_LANE_NODES)
 def test_downstream_engine_error_passes_through_unchanged(handler, node):
     """An engine error that the node on the image lane raises reaches the engine as it was raised."""
     raised = []
@@ -387,7 +395,7 @@ def test_downstream_engine_error_passes_through_unchanged(handler, node):
         assert instance._chunk_id == 1, 'the frame counter did not move past the failed frame'
 
 
-@pytest.mark.parametrize('node', NODES)
+@pytest.mark.parametrize('node', IMAGE_LANE_NODES)
 def test_successful_frame_writes_each_output_once(handler, node):
     """A frame that succeeds writes text and image once and suppresses the raw END."""
     instance = handler(node, decode=_decode, model=lambda image: _model_result(node, image))
@@ -434,3 +442,36 @@ def test_successful_frame_writes_each_output_once(handler, node):
     assert asked_with is instance._source_descriptor, (
         f'{node} asked index_after_forwarded with {asked_with!r}, not the description it read off its own BEGIN'
     )
+
+
+def test_caption_writes_its_text_once(handler):
+    """A captioned image writes the caption once and suppresses the raw END."""
+    instance = handler('caption', decode=_decode, model=lambda image: _model_result('caption', image))
+    forwarded = []
+
+    _end(instance, forwarded)
+
+    assert forwarded == [], 'the raw END was forwarded next to the caption'
+    assert instance.instance.delivered == {'text': ['a caption']}
+    assert instance._image_data is None
+
+
+def test_downstream_engine_error_on_the_caption_text_passes_through_unchanged(handler):
+    """An engine error that the node on the text lane raises reaches the engine as it was raised."""
+    raised = _engine_error('injected downstream failure')
+
+    def fail_downstream(text):
+        """Fail like the text-lane write does when the next node fails."""
+        raise raised
+
+    instance = handler('caption', decode=_decode, model=lambda image: _model_result('caption', image))
+    instance.instance.writeText = fail_downstream
+    forwarded = []
+
+    with pytest.raises(Exception) as caught:
+        _end(instance, forwarded)
+
+    assert caught.value is raised, f'the downstream error was wrapped as {caught.value!r}'
+    assert forwarded == [], 'the raw END was forwarded after the failure'
+    assert instance._image_data is None
+    assert instance.IGlobal.device_lock.acquire(blocking=False), 'device_lock is still held after the failure'
