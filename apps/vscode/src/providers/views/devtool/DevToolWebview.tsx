@@ -216,7 +216,7 @@ const DevToolWebview: React.FC = () => {
 				// carrying the artifact cookie: ask for it before the script tag
 				await primeArtifactCookie(
 					data.engineHttpUrl,
-					() => (cm.request('host.devtools.artifactCredential', {}) as Promise<{ credential: string | null }>).then((r) => r.credential),
+					() => (cm.request('host.devtools.artifactCredential', {}) as Promise<{ credential: string | null; engineHttpUrl: string }>).then((r) => (r.credential ? { credential: r.credential, engineHttpUrl: r.engineHttpUrl } : null)),
 					(url, init) => fetch(url, init)
 				);
 				if (mountedRef.current !== mountKey) return;

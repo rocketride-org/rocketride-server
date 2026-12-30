@@ -58,6 +58,7 @@ import { ToolMount } from 'shared/tools/core';
 import type { ToolDescriptorSource } from 'shared/tools/core';
 import type { ToolTab } from 'shared/tools/core/chrome/types';
 import { primeArtifactCookie } from '../devtool/artifactCookie';
+import type { IArtifactCredential } from '../devtool/artifactCookie';
 
 // =============================================================================
 // MANUAL MF HOST (one per sidebar document, created on first tool mount)
@@ -84,9 +85,10 @@ function ensureMfHost(): void {
 }
 
 
-/** The connection's credential from the extension host, for the
- *  artifact-cookie request (host.devtools.artifactCredential). */
-const artifactCredential = (): Promise<string | null> => (ConnectionManager.getInstance().request('host.devtools.artifactCredential', {}) as Promise<{ credential: string | null }>).then((r) => r.credential);
+/** The connection's credential and its engine from the extension host, for
+ *  the artifact-cookie request (host.devtools.artifactCredential). */
+const artifactCredential = (): Promise<IArtifactCredential | null> =>
+	(ConnectionManager.getInstance().request('host.devtools.artifactCredential', {}) as Promise<{ credential: string | null; engineHttpUrl: string }>).then((r) => (r.credential ? { credential: r.credential, engineHttpUrl: r.engineHttpUrl } : null));
 
 // =============================================================================
 // STYLES
