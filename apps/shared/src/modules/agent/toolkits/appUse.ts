@@ -39,6 +39,8 @@
  * - the turn's pages: one per app, opened on first use, living until `ended` aborts, and opened afresh
  *   once a page has left the app
  * - the call's own deadline, so a slow call ends as a result instead of clicking on as a late call
+ * - one try per version of an app the turn built or changed (alreadyTried); a turn that changed nothing
+ *   in the app, as when the user asks to play or test it, has no such limit
  * - the text the model reads, and its trim to the summary budget (the loop does not cap show())
  * - check_app's preview when the user has none open: the turn's page of the app (leaseForCheck)
  */
@@ -46,6 +48,7 @@
 import { PageGoneError, type ActionOutcome, type AgentHost, type AppPage, type BootApproval, type BootConfirm, type ElementRef, type OutlineLine, type PageAction, type PageActionKind, type PageProblem, type PageUse, type PreviewApp, type PreviewLease } from '../host';
 import { AgentTool, AgentToolkit, type ToolAct, type ToolStep } from '../tools';
 import { SUMMARY_BUDGET, SUMMARY_HARD_CAP } from '../wave/summary';
+import { changedSince, folderStamp, type FolderStamp } from './approval';
 import { brief, isJsonObject, numberArg, textArg } from './common';
 import { folderApp } from './inventory';
 
@@ -66,8 +69,15 @@ const CALL_LIMIT_MS = 120_000;
 /** The most actions one call takes; a longer flow goes over several calls, reading the page between them. */
 const MAX_ACTIONS = 20;
 
-/** wait_for's wait in seconds: by default, and the bounds a given one is held to. */
+/** The most calls one try takes, counted from its first action: that call, and two more after a failure or on what the app opened. */
+const TRY_CALLS_MAX = 3;
+
+/** Folders outside the app whose changes can also be the fix a new try checks: the pipelines it runs, and their nodes. */
+const FIX_FOLDERS = ['pipelines', 'nodes'];
+
+/** wait_for's wait in seconds: by default (shorter in Builder mode, so a wrong text fails fast), and the bounds a given one is held to. */
 const WAIT_FOR_DEFAULT_S = 10;
+const WAIT_FOR_BUILDER_S = 5;
 const WAIT_FOR_MIN_S = 1;
 const WAIT_FOR_MAX_S = 30;
 
@@ -80,15 +90,32 @@ const PROBLEMS_MAX = 10;
 /** The share of the outline's room kept from its start when even its element lines don't fit; the rest comes from its end, where a dialog keeps its buttons. */
 const HEAD_SHARE = 0.8;
 
+/** When to use use_app, and what a no means, where the person writes code: up to the model. */
+const MAY_TRY = {
+	when: '- After you change something a person does in an app, for example a form or a button, you can try it with use_app to check that it works. check_app still decides whether the app builds.',
+	no: "If they say no, don't retry; ask what they want instead.",
+};
+
+/** When to use use_app in a host's Builder mode: before every finish, because the person cannot read the code and only sees whether the app works. */
+const MUST_TRY = {
+	when: `- Before you finish an app you made or changed, open it with use_app and try it once, the way a person would: read the page, then put the whole try in one call, its actions in order: the two or three that matter, then a wait_for on text that shows they worked. Read what the page shows and any errors it lists, then stop; don't play a game to its end. A page that still says it is starting, no result, or a listed error means the app does not work yet, whatever check_app said: fix it and try once more. check_app still decides whether the app builds.
+- Never do a main action that sends, posts, pays or deletes for real. In that case open the app, stop short of that step, and say in your answer that you did not try it. If your try left a test entry in the app, say so.
+- use_app presses buttons, types and taps keys. It cannot drag, click a spot on a canvas or hold a key down. When the main action needs those, as in a game drawn on a canvas, press what buttons and keys you can, then let the first sentence of your answer say plainly that the app opens but you could not try its main action.
+- When check_app passed but there is no preview to open, or the user said no to opening or using the app, don't ask what they want instead: finish, and let the first sentence of your answer say plainly that the app builds but was not opened. After a no, add that Approve and run, on the app beside the chat, opens it.
+- An app you changed this turn gets one try per change: once a try worked, use_app runs on it again only after you change a file, to act on something the try opened, or when the user writes to you again. When the user asked for more testing, put more of it in the one call. An app you did not change this turn you can use as much as the user asks.`,
+	no: "If they say no, don't retry. Ask what they want instead only when check_app has not passed.",
+};
+
 /** Everything use_app says to the model, apart from what the page writes (rocket-ui `pageText.ts`). */
 const WORDS = {
-	instructions: `## Using apps
+	/** @param use - MAY_TRY or MUST_TRY. */
+	instructions: (use: typeof MAY_TRY): string => `## Using apps
 
-- After you change something a person does in an app, for example a form or a button, you can try it with use_app to check that it works. check_app still decides whether the app builds.
+${use.when}
 - use_app works on your own copy of the app for this turn, and the user can watch. Call it with no actions to read the page, then act on the refs it lists (e1, e2, ...). After a rebuild or a check_app, read the page again.
-- Actions run in order and stop at the first failure. For something that shows up later, for example a pipeline's answer, you can use wait_for.
+- Actions run in order and stop at the first failure. For something that shows up later you can use wait_for; for something slow, such as a pipeline's answer, give it a longer timeout_s.
 - Buttons in the app run the user's real pipelines and can change their data.
-- The app's code runs signed in as the user, so the first use_app or check_app of an app in a turn asks them first, and so does the first one after you change a file in its folder. If they say no, don't retry; ask what they want instead.`,
+- The app's code runs signed in as the user, so the first use_app or check_app of an app in a turn asks them first, and so does the first one after you change a file in its folder. ${use.no}`,
 	description: 'Use your own copy of an app the way a person would: click, type, pick an option, press a key or wait for text, then read the page. Returns a line per action, any errors the page raised, and the page outline with refs to act on next. With no actions it only reads the page.',
 	params: {
 		app: "The app's folder under apps/ (for example daybook-ui).",
@@ -97,7 +124,7 @@ const WORDS = {
 		text: 'type: the new value of the field. wait_for: the text to wait for.',
 		value: 'select: the option, by value or label.',
 		key: 'press: Enter, Escape, Tab, ArrowDown, or one character.',
-		timeoutS: `wait_for: how long to wait in seconds, ${WAIT_FOR_DEFAULT_S} by default, at most ${WAIT_FOR_MAX_S}.`,
+		timeoutS: `wait_for: how long to wait in seconds, a short wait by default; up to ${WAIT_FOR_MAX_S} for something slow, such as a pipeline's answer.`,
 	},
 	/** A host with no app preview (the eval runner). Thrown in prepare, so no card asks first. */
 	notHere: "use_app isn't available here because there's no app preview. check_app still checks the build.",
@@ -105,6 +132,8 @@ const WORDS = {
 	appByFolder: (folder: string, given: 'id' | 'name'): string => `Pass the app's folder, ${folder}, not its ${given}.`,
 	appNoId: (folder: string, path: string): string => `${folder} has no manifest id, so it can't be opened. Fix appManifest.id in ${path}/package.json, then call check_app.`,
 	turnEnded: 'the turn ended',
+	/** The result of a call past the app's one try. A result, not an error: nothing went wrong. */
+	alreadyTried: (folder: string): string => `Not run: you already tried ${folder} since its last change. Go on without another try, and tell the user what you saw, including anything that did not work. After you change a file to fix something, you can try it again.`,
 	actionsNotList: 'actions must be a list, for example [{"action":"click","ref":"e5"}]; leave it out to read the page.',
 	actionsTooMany: `At most ${MAX_ACTIONS} actions in one call; do the rest in the next call.`,
 	/** Names the action a refusal is about. */
@@ -178,6 +207,25 @@ export interface AppUseOptions {
 	 * @param folder - The app folder's workspace path (apps/<folder>).
 	 */
 	readonly confirmBuild?: (appId: string, folder: string) => Promise<BootApproval>;
+	/**
+	 * Whether the agent changed anything under a folder (apps/<folder>) this turn. Only such an app is held
+	 * to one try per change. Absent: no app is.
+	 */
+	readonly changed?: (folder: string) => boolean;
+}
+
+/** The turn's latest try of an app, from its first action on. */
+interface Try {
+	/** The app's folder and FIX_FOLDERS as the latest call found them; a change since starts a new try. */
+	readonly stamps: ReadonlyArray<readonly [folder: string, stamp: FolderStamp]>;
+	/** The calls it took so far. */
+	readonly calls: number;
+	/** The latest call failed an action or raised an error. */
+	readonly trouble: boolean;
+	/** The latest call ended by waiting for a result, so there is nothing left to look for. */
+	readonly waited: boolean;
+	/** The refs the model had been shown before the latest call; any other is of something that call opened. */
+	readonly before: ReadonlySet<ElementRef>;
 }
 
 /**
@@ -189,16 +237,22 @@ export interface AppUseOptions {
  */
 export class AppUseToolkit extends AgentToolkit {
 	readonly name = 'app-use';
-	readonly instructions = WORDS.instructions;
+	readonly instructions: string;
 
 	private readonly host: AgentHost;
 	private readonly opts: AppUseOptions;
+	/** wait_for's wait when the call gives none, in seconds. */
+	private readonly waitS: number;
 	/**
 	 * This turn's pages by app folder: one open, or opening, per folder. Not by manifest id: two folders may
 	 * share one, and each folder's code has its own boot approval. A failed open is dropped, so the next call
 	 * tries again.
 	 */
 	private readonly pages = new Map<string, Promise<AppPage>>();
+	/** The latest try of each app, by app folder. */
+	private readonly tries = new Map<string, Try>();
+	/** Every ref the model was shown, by app folder. */
+	private readonly refs = new Map<string, ReadonlySet<ElementRef>>();
 
 	/**
 	 * Builds the toolkit for one run.
@@ -210,6 +264,10 @@ export class AppUseToolkit extends AgentToolkit {
 		super();
 		this.host = host;
 		this.opts = opts;
+		// step: only a host in Builder mode has a start screen that is on, as the loop's `plain` reads it (run.ts)
+		const builder = host.startScreen?.shown() ?? false;
+		this.instructions = WORDS.instructions(builder ? MUST_TRY : MAY_TRY);
+		this.waitS = builder ? WAIT_FOR_BUILDER_S : WAIT_FOR_DEFAULT_S;
 	}
 
 	/**
@@ -234,6 +292,11 @@ export class AppUseToolkit extends AgentToolkit {
 		return this.host.leasePreview(app, signal, confirm);
 	};
 
+	/** The user wrote while the turn runs, maybe to ask for more testing: every app may be tried again. */
+	userWrote(): void {
+		this.tries.clear();
+	}
+
 	tools(): AgentTool[] {
 		return [
 			new AgentTool({
@@ -256,7 +319,9 @@ export class AppUseToolkit extends AgentToolkit {
 		const open = this.host.openAppPage?.bind(this.host);
 		if (!open) throw new Error(WORDS.notHere);
 		const app = await this.appOf(args);
-		const actions = parseActions(args.actions);
+		const actions = parseActions(args.actions, this.waitS);
+		// step: no act, so a call that does nothing asks nothing. The loop runs two calls on one app in order (writePaths), so the earlier one's try is noted by now
+		if (this.alreadyTried(app, actions)) return { run: async () => WORDS.alreadyTried(app.folder) };
 		return { act: actOf(app, actions), run: () => this.run(app, actions, open) };
 	}
 
@@ -280,10 +345,46 @@ export class AppUseToolkit extends AgentToolkit {
 		// step: the deadline counts the boot too, but never races it: the boot has its own 30 s limit
 		const call = deadline(this.opts.ended, this.opts.callLimitMs ?? CALL_LIMIT_MS);
 		try {
-			return renderUse(actions, await this.usePage(app, actions, open, call.signal), this.opts.hide);
+			const stamps = [`apps/${app.folder}`, ...FIX_FOLDERS].map((folder) => [folder, folderStamp(this.host.vfs, folder)] as const);
+			const use = await this.usePage(app, actions, open, call.signal);
+			this.noteTry(app, actions, use, stamps);
+			return renderUse(actions, use, this.opts.hide);
 		} finally {
 			call.dispose();
 		}
+	}
+
+	/**
+	 * Whether a call goes past the one try an app the agent changed this turn gets per change. Within
+	 * TRY_CALLS_MAX a try goes on after a failed action or an error, on an element its latest call opened (a
+	 * form behind a button), and to look for the result of a call that did not wait for one. An app the agent
+	 * did not change this turn has no limit: the user asked for the use itself.
+	 */
+	private alreadyTried(app: PreviewApp, actions: readonly PageAction[]): boolean {
+		const last = this.tries.get(app.folder);
+		if (!last || !this.opts.changed?.(`apps/${app.folder}`)) return false;
+		if (last.stamps.some(([folder, stamp]) => changedSince(this.host.vfs, folder, stamp))) return false;
+		if (last.calls >= TRY_CALLS_MAX) return true;
+		const shown = this.refs.get(app.folder);
+		const opened = actions.some((action) => action.kind !== 'wait_for' && action.ref !== undefined && shown?.has(action.ref) && !last.before.has(action.ref));
+		return !(last.trouble || opened || (!last.waited && !actsOnPage(actions)));
+	}
+
+	/** Notes a call that reached the page. Reads and waits before the first action are not part of a try: they only find the refs. */
+	private noteTry(app: PreviewApp, actions: readonly PageAction[], use: PageUse, stamps: Try['stamps']): void {
+		const before = this.refs.get(app.folder) ?? new Set<ElementRef>();
+		this.refs.set(app.folder, new Set([...before, ...use.outline.flatMap((line) => line.ref ?? [])]));
+		const last = this.tries.get(app.folder);
+		const going = last && !last.stamps.some(([folder, stamp]) => changedSince(this.host.vfs, folder, stamp)) ? last : undefined;
+		if (!going && !actsOnPage(actions)) return;
+		this.tries.set(app.folder, {
+			stamps,
+			calls: (going?.calls ?? 0) + 1,
+			// step: a read or a wait opens and fixes nothing, so what the action before it opened, and its failure, still count
+			trouble: use.problems.length > 0 || use.outcomes.some((outcome) => outcome.status === 'failed') || (!actsOnPage(actions) && going?.trouble === true),
+			waited: actions.at(-1)?.kind === 'wait_for',
+			before: going && !actsOnPage(actions) ? going.before : before,
+		});
 	}
 
 	/**
@@ -339,13 +440,13 @@ export class AppUseToolkit extends AgentToolkit {
  *
  * @throws With the action's index and the fix, for a list that is not a list, is too long, or holds a bad action.
  */
-function parseActions(raw: unknown): PageAction[] {
+function parseActions(raw: unknown, waitS: number): PageAction[] {
 	if (raw === undefined || raw === null) return [];
 	if (!Array.isArray(raw)) throw new Error(WORDS.actionsNotList);
 	if (raw.length > MAX_ACTIONS) throw new Error(WORDS.actionsTooMany);
 	return raw.map((item, index) => {
 		try {
-			return parseAction(item);
+			return parseAction(item, waitS);
 		} catch (err) {
 			throw new Error(WORDS.actionAt(index, (err as Error).message));
 		}
@@ -357,7 +458,7 @@ function parseActions(raw: unknown): PageAction[] {
  *
  * @throws Saying what is missing or wrong, and how to put it right.
  */
-function parseAction(item: unknown): PageAction {
+function parseAction(item: unknown, waitS: number): PageAction {
 	if (!isJsonObject(item)) throw new Error(WORDS.actionNotObject);
 	switch (textArg(item, 'action')) {
 		case 'click':
@@ -378,7 +479,7 @@ function parseAction(item: unknown): PageAction {
 		case 'wait_for': {
 			const text = textArg(item, 'text');
 			if (!text) throw new Error(WORDS.actionWaitText);
-			const seconds = Math.min(Math.max(numberArg(item, 'timeout_s') ?? WAIT_FOR_DEFAULT_S, WAIT_FOR_MIN_S), WAIT_FOR_MAX_S);
+			const seconds = Math.min(Math.max(numberArg(item, 'timeout_s') ?? waitS, WAIT_FOR_MIN_S), WAIT_FOR_MAX_S);
 			return { kind: 'wait_for', text, timeoutMs: seconds * 1000 };
 		}
 		default:
@@ -391,6 +492,11 @@ function refArg(item: Record<string, unknown>): ElementRef {
 	const ref = textArg(item, 'ref');
 	if (!isRef(ref)) throw new Error(WORDS.actionRef);
 	return ref;
+}
+
+/** Whether any action does something on the page, rather than only wait for text. */
+function actsOnPage(actions: readonly PageAction[]): boolean {
+	return actions.some((action) => action.kind !== 'wait_for');
 }
 
 function isRef(text: string): text is ElementRef {

@@ -33,7 +33,7 @@ import { appSlugOf } from 'rocketride';
 import { scopedPrefs, toolDocUri, type Documents, type PrefsStore, type RocketRideClient } from 'shell';
 import { modelSetting, parseModelChoice, type ModelChoice } from 'shared/modules/agent/model';
 import { GRANTS, grantsFrom, type AgentDevSession, type AgentHost, type ApprovalControls, type ApprovalPrefs, type ApprovalSettings, type PreviewApp } from 'shared/modules/agent/host';
-import { messageOf } from 'shared/modules/agent/toolkits/common';
+import { messageOf, sleep } from 'shared/modules/agent/toolkits/common';
 import type { AgentReport } from 'shared/modules/agent/turn';
 import type { AppBuilderStage, FrameOptions } from 'shared/tools/appdev';
 import { STAGE_PREF_KEY } from 'shared/tools/appdev/views/builder/AppBuilderScreen';
@@ -42,7 +42,9 @@ import { AGENT_MODEL_KEY, APPROVAL_SETTING_KEYS } from 'shared/tools/toolSetting
 import { getDocs } from '../docs';
 import { appPrefsStore } from '../surfaces/devtools/devToolPins';
 import { scaffoldApp } from '../surfaces/preview/session/appStore';
+import { isStageOn } from '../surfaces/mode/stagePlace';
 import { findAgentOpenedSession, findDevSession, holdAgentOpenedBuilder, isAgentOpenedBuilder, renewAgentOpenedBuilder, type WebDevSession } from '../surfaces/preview/session/devSession';
+import { packPipe } from '../surfaces/pipelines/packBundle';
 import { packAppSource } from '../surfaces/preview/session/pack';
 import { openWorkspaceFile } from '../surfaces/workspace/vfs/openWorkspaceFile';
 import { getWorkspace, listStoredDir, type Workspace } from '../surfaces/workspace/vfs/workspace';
@@ -75,6 +77,9 @@ function builderPrefs(appId: string): PrefsStore {
 
 /** The longest show_view waits for a builder it opened to finish its first build, in milliseconds. */
 const FIRST_BUILD_LIMIT_MS = 30_000;
+
+/** The longest a check waits for the preview of an app opened early, in milliseconds; past it the check builds a hidden one. */
+const EARLY_OPEN_WAIT_MS = 10_000;
 
 /** How often show_view looks for the session of a builder it opened, in milliseconds. */
 const SESSION_POLL_MS = 100;
@@ -268,10 +273,11 @@ export function createRocketAgentHost(client: RocketRideClient, ws: Workspace, r
 			return false;
 		}
 	};
+	/** The app folders the run opened early whose preview is still starting (showView `early`). */
+	const openingEarly = new Map<string, Promise<void>>();
 	return {
 		vfs: ws.view,
 		scopeKey: ws.scopeKey,
-		scopeName: (scopeKey) => (scopeKey.startsWith('team-') ? client.getAccountInfo()?.organization?.teams?.find((team) => team.id === scopeKey.slice('team-'.length))?.name : undefined),
 		// step: the New App wizard's starting frame
 		scaffoldApp: ({ appName, displayName, template }) =>
 			scaffoldApp(
@@ -286,6 +292,14 @@ export function createRocketAgentHost(client: RocketRideClient, ws: Workspace, r
 		// step: the store's own listing, inside the build trees the view does not walk, for the file tools' .env check
 		listStored: (dir) => listStoredDir(ws, dir),
 		packApp: (folder) => packAppSource(client, folder, ws),
+		// step: the Deploy card's packer, which reads the active workspace's store: in this host's team only, before the pack and after it
+		packPipe: async (path) => {
+			const moved = new Error('the team changed while the pipeline was being packed');
+			if (!current()) throw moved;
+			const { pipeline, data } = await packPipe(client, path);
+			if (!current()) throw moved;
+			return { pipeline, data };
+		},
 		devSession: (appId) => {
 			if (!current()) return null;
 			const session = findDevSession(appId, ws.view);
@@ -293,11 +307,14 @@ export function createRocketAgentHost(client: RocketRideClient, ws: Workspace, r
 		},
 		// step: the user's attached preview when there is one, else a hidden one that lives only for the check
 		leasePreview: async (app, signal, confirm) => {
+			// step: an app still opening early is what the user watches, so the check waits for its preview and builds that one
+			const opening = openingEarly.get(app.folder);
+			if (opening) await Promise.race([opening, sleep(EARLY_OPEN_WAIT_MS, signal)]);
 			if (!current()) return { ok: false, why: 'the team changed while the check was starting' };
 			// step: by folder too: two folders may share a manifest id, and the check must build the folder it names
 			const open = findDevSession(app.id, ws.view, app.folder);
 			// step: not a user's builder holding the agent's changes: it builds nothing of them until the user's Reload preview
-			if (open?.previewAttached && !open.holdsAgentChanges) return { ok: true, session: agentDevSession(open), release: () => {} };
+			if (open?.previewAttached && !open.holdsAgentChanges) return { ok: true, session: agentDevSession(open), release: open.borrowPreview() };
 			try {
 				const runs = new RunRecorder();
 				// step: its first build asks the check's boot approval at its read, as the check's rebuild does after
@@ -321,12 +338,21 @@ export function createRocketAgentHost(client: RocketRideClient, ws: Workspace, r
 		// too), and the call returns once its first build settled, so an edit planned after it in the same step
 		// is held back too. A builder the user already had open on that folder is shown as it is: it holds the
 		// agent's changes until the user's Reload preview (WebDevSession.holdsAgentChanges), so showing it adopts none.
-		showView: async (view, { conversationId, confirmBuild }) => {
+		// An early open (the run's own, for an app it just created) is held with nothing to ask, in Auto too: the agent
+		// is still writing, so it builds only what check_app builds, under that check's approval
+		showView: async (view, { conversationId, confirmBuild, early }) => {
 			if (!current()) throw new Error('the team changed before the view opened');
 			const docs = getDocs();
 			if (!docs) throw new Error('the editor area is not open');
 			if (view.kind !== 'app') return showBeside(docs, view, conversationId);
 			const { app } = view;
+			if (early) {
+				if (!isStageOn()) throw new Error('there is no room beside the chat');
+				// the folder's own, or the user's by id once it is known to show this folder (two folders may share a manifest id)
+				const own = builderUri(app.id, app.folder);
+				const there = docs.getState().documents[own] ? own : usersBuilder(docs, app, ws);
+				if (there) return showBeside(docs, view, conversationId, there);
+			}
 			builderPrefs(appSlugOf(app.id)).set(STAGE_PREF_KEY, 'design' satisfies AppBuilderStage);
 			const users = usersBuilder(docs, app, ws);
 			if (users) return showBeside(docs, view, conversationId, users);
@@ -337,18 +363,20 @@ export function createRocketAgentHost(client: RocketRideClient, ws: Workspace, r
 			if (open && held) renewAgentOpenedBuilder(ws.view, app.folder, confirmBuild);
 			// step: a builder open with no hold (restored after a page reload or a team switch: the record is memory
 			// only) is held again until its document closes, so its builds ask this chat
-			const opening = open && held ? null : holdUntilClosed(docs, uri, () => holdAgentOpenedBuilder(ws.view, app.folder, confirmBuild));
+			const opening = open && held ? null : holdUntilClosed(docs, uri, () => holdAgentOpenedBuilder(ws.view, app.folder, early ? undefined : confirmBuild));
 			try {
 				await showBeside(docs, view, conversationId, uri);
 			} finally {
 				opening?.settle();
 			}
 			if (!open) {
-				await firstBuild(app, ws, FIRST_BUILD_LIMIT_MS);
+				const building = firstBuild(app, ws, FIRST_BUILD_LIMIT_MS);
+				if (early) openingEarly.set(app.folder, building);
+				await building.finally(() => openingEarly.delete(app.folder));
 				return;
 			}
-			// step: a restored builder waiting with nothing approved builds now, through the approval just handed it
-			const waiting = held ? null : findAgentOpenedSession(ws.view, app.folder);
+			// step: a builder waiting with nothing approved (restored, or opened early) builds now, through the approval just handed it
+			const waiting = held && !isStageOn() ? null : findAgentOpenedSession(ws.view, app.folder);
 			if (waiting?.awaitingApproval) void waiting.rebuild();
 		},
 		// step: a conversation's chat is gone when its last tab closes or this team's editor area goes. A tab a

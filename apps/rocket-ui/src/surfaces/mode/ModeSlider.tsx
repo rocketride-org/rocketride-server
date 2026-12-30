@@ -4,7 +4,7 @@
 // =============================================================================
 
 /**
- * The Coder / Builder switch in the centre of the RocketRide app's status bar, in
+ * The Builder / Coder switch in the centre of the RocketRide app's status bar, in
  * the same place in both modes and whatever module the sidebar shows. A
  * two-segment switch: the active side is filled with the theme's link colour. It is
  * shorter than the bar (26px in a 32px bar), so the bar stays as tall as it was.
@@ -60,9 +60,9 @@ const styles = {
 		lineHeight: 1,
 		whiteSpace: 'nowrap',
 		fontWeight: on ? 600 : 500,
-		// link colour on the bar's paper reads at AA in every theme (the button pair does not)
-		background: on ? 'var(--rr-text-link)' : 'transparent',
-		color: on ? 'var(--rr-bg-paper)' : 'var(--rr-text-primary)',
+		// the theme's own button pair, so the checked side is the colour of every primary button in the chosen theme
+		background: on ? 'var(--rr-bg-button)' : 'transparent',
+		color: on ? 'var(--rr-fg-button)' : 'var(--rr-text-primary)',
 	}),
 	// the icon's margin goes with its label on a narrow window
 	icon: { display: 'inline-flex', marginRight: `min(5px, ${LABEL_ROOM})`, flexShrink: 0 } as CSSProperties,
@@ -74,8 +74,8 @@ const styles = {
 // =============================================================================
 
 const OPTIONS = [
-	{ mode: 'coder', label: 'Coder', title: 'Coder: every tool (files, pipelines, source control, nodes)', icon: <CodeXml size={ICON} aria-hidden /> },
 	{ mode: 'builder', label: 'Builder', title: 'Builder: the agent and your apps', icon: <AgentMascot size={MASCOT} zoom={MASCOT_ZOOM} still /> },
+	{ mode: 'coder', label: 'Coder', title: 'Coder: every tool (files, pipelines, source control, nodes)', icon: <CodeXml size={ICON} aria-hidden /> },
 ] as const;
 
 // =============================================================================
@@ -83,7 +83,7 @@ const OPTIONS = [
 // =============================================================================
 
 /**
- * The switch itself: Coder on the left, Builder on the right. Each segment
+ * The switch itself: Builder on the left, Coder on the right. Each segment
  * chooses its own mode; arrow keys move between them, as in a radio group.
  */
 export const ModeSlider: React.FC = () => {

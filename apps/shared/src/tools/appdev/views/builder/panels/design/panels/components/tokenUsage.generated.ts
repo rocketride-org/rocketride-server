@@ -166,7 +166,7 @@ export const GALLERY_TOKEN_USAGE: Record<string, IGalleryTokenUsage> = {
 		commonStyles: {},
 	},
 	'sidebar-footer': {
-		direct: ['--rr-bg-button', '--rr-bg-scrollbar-thumb', '--rr-bg-surface-alt', '--rr-brand', '--rr-color-error', '--rr-color-success', '--rr-fg-button', '--rr-text-primary', '--rr-text-secondary'],
+		direct: ['--rr-bg-button', '--rr-bg-card', '--rr-bg-default', '--rr-bg-paper', '--rr-bg-scrollbar-thumb', '--rr-bg-surface-alt', '--rr-bg-toolbar-hover', '--rr-border', '--rr-border-focus', '--rr-border-hover', '--rr-brand', '--rr-color-error', '--rr-color-success', '--rr-fg-button', '--rr-sd-peek', '--rr-shadow-widget', '--rr-text-link', '--rr-text-primary', '--rr-text-secondary'],
 		commonStyles: {
 			divider: ['--rr-border'],
 			popupMenu: ['--rr-bg-paper', '--rr-border', '--rr-shadow-widget'],

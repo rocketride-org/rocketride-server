@@ -25,17 +25,20 @@
 // =============================================================================
 
 /**
- * One component for both places that show the agent's copy: over the Design preview ('cover') and at the
- * top of the chat ('strip'). It renders only while its place is watching something. Its stage element is
- * lent to the host, which draws the copy over it. The copy takes no clicks, so the stage takes them all,
- * and nothing underneath (the user's own preview, the chat thread) is driven from here.
+ * One component for every place that shows the agent's copy: over the Design preview ('cover'), beside the
+ * chat in Builder mode ('frame'), and at the top of the chat ('strip'). It renders only while its place is
+ * watching something. Its stage element is lent to the host, which draws the copy over it. The copy takes no
+ * clicks, so the stage takes them all, and nothing underneath (the user's own preview, the chat thread) is
+ * driven from here.
  *
  * It knows nothing about iframes, scale or z-order: the host (rocket-ui/src/agent/watch.ts) owns those.
  */
 
 import React, { useCallback, useRef, useState, useSyncExternalStore } from 'react';
 import type { CSSProperties } from 'react';
+import { X } from 'lucide-react';
 import { Button, commonStyles } from 'shell';
+import { AgentMascot } from '../../tools/agent/AgentMascot';
 import type { AgentWatchPlace } from '../../tools/appdev/types';
 
 /** What the slot says. */
@@ -46,10 +49,18 @@ const WATCH_TEXT = {
 	larger: 'Larger',
 	smaller: 'Smaller',
 	hide: 'Hide',
+	frame: "The agent's own copy of the app",
 } as const;
 
 /** The stage's height in the chat, smaller and larger, in pixels. */
 const STRIP_HEIGHT = { smaller: 180, larger: 480 } as const;
+
+/** Opacity alone: the host measures the stage now and then, so a frame that moved would leave the copy behind. */
+const FRAME_CSS = `
+.rr-watch-frame { animation: rr-watch-frame .2s ease-out both; }
+@keyframes rr-watch-frame { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .rr-watch-frame { animation: none; } }
+`;
 
 const styles: Record<string, CSSProperties> = {
 	// Fills previewScreen (position:relative) above the Hand overlay (zIndex 20).
@@ -86,6 +97,24 @@ const styles: Record<string, CSSProperties> = {
 		flex: 1,
 		minHeight: 0,
 	},
+	// The copy is drawn square over everything, so the frame's rounded corners stay clear of it.
+	frame: {
+		width: '100%',
+		boxSizing: 'border-box',
+		padding: '3px 3px 0',
+		borderRadius: 8,
+		background: 'var(--rr-bg-paper)',
+		border: '1px solid var(--rr-border)',
+	},
+	caption: {
+		display: 'flex',
+		alignItems: 'center',
+		gap: 6,
+		height: 28,
+		paddingLeft: 5,
+		fontSize: 12,
+		color: 'var(--rr-text-secondary)',
+	},
 };
 
 export interface AgentWatchSlotProps {
@@ -93,9 +122,10 @@ export interface AgentWatchSlotProps {
 	readonly place: AgentWatchPlace;
 	/**
 	 * cover: fills its positioned parent (DesignView's previewScreen) with a banner and "Back to your
-	 * preview". strip: an in-flow block with a label, a Larger/Smaller toggle and Hide.
+	 * preview". frame: an in-flow box as wide as its parent and in the copy's own shape, with a caption and Hide
+	 * under it. strip: an in-flow block with a label, a Larger/Smaller toggle and Hide.
 	 */
-	readonly variant: 'cover' | 'strip';
+	readonly variant: 'cover' | 'frame' | 'strip';
 }
 
 /** Shows the agent's copy of an app in one place while the agent uses it; renders nothing otherwise. */
@@ -123,6 +153,23 @@ export const AgentWatchSlot: React.FC<AgentWatchSlotProps> = ({ place, variant }
 					</Button>
 				</div>
 				<div ref={stageRef} style={styles.stage} />
+			</div>
+		);
+	}
+	if (variant === 'frame') {
+		return (
+			<div className="rr-watch-frame" style={styles.frame}>
+				<style>{FRAME_CSS}</style>
+				<div ref={stageRef} style={{ aspectRatio: watching.aspect }} />
+				<div style={styles.caption}>
+					<AgentMascot size={16} state="thinking" />
+					<span role="status" style={styles.label}>
+						{WATCH_TEXT.frame}
+					</span>
+					<Button variant="ghost" small iconOnly title={WATCH_TEXT.hide} ariaLabel={WATCH_TEXT.hide} onClick={place.dismiss}>
+						<X size={12} />
+					</Button>
+				</div>
 			</div>
 		);
 	}

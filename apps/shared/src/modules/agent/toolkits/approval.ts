@@ -33,7 +33,7 @@
  * an ask on a sync method (it can't wait for a card). An ask shows a "Needs your
  * OK" card unless Auto or the entry's grant is on; an entry marked `always` (adding,
  * changing or deleting a connection, publishing a node) shows it whatever they say, and so does a node
- * version put in front of anyone but the user (Approvals.rated). Either runs terminate/restart
+ * or pipeline version put in front of anyone but the user (Approvals.rated). Either runs terminate/restart
  * without a card only on a run this conversation started, rechecked right before
  * the call; on any other run Auto refuses and a grant still shows the card.
  * An entry with a cap (`unasked`: generate_media) goes through Auto or its grant
@@ -302,9 +302,12 @@ function verbOf(name: string): string {
 	return (Object.hasOwn(RUN_VERBS, name) && RUN_VERBS[name]) || 'act on';
 }
 
-/** Auto met a call on a run this conversation did not start. */
+/**
+ * Auto met a call on a run this conversation did not start: often the one an open app started for itself. A test
+ * needs no OK, since a copy under another token is a run of its own (task_server use: the token is its project).
+ */
 function notOwned(name: string, run: string): string {
-	return `Not done: this conversation did not start the pipeline run ${run}, and in Auto mode the agent only acts on its own runs. Call ask_user to ask the user whether to ${verbOf(name)} it: they can do it themselves, or switch to Ask first and approve it.`;
+	return `Not done: this conversation did not start the pipeline run ${run}, and in Auto mode the agent only acts on its own runs. The user's open app may be using it, so never ask the user to stop it for a test. To test the pipeline, start your own copy: use with its filepath and "token": "<project_id>-test" (another ending when that one is running too), send your test to the token it returns, and terminate that copy after. Only when the user asked for this very run: Call ask_user to ask the user whether to ${verbOf(name)} it: they can do it themselves, or switch to Ask first and approve it.`;
 }
 
 /** The recheck before an unasked call on a run found the run is no longer the one this conversation started. */
@@ -788,9 +791,9 @@ function agentTouched(vfs: IWorkspaceFileSystem, folder: string): boolean {
  * A folder's fingerprint when its code was let run: each listed path's version, and each path a build wrote
  * under it (buildWritesUnder) listed or not, so a build-written file deleted since is still seen to move.
  */
-type FolderStamp = ReadonlyMap<string, number>;
+export type FolderStamp = ReadonlyMap<string, number>;
 
-function folderStamp(vfs: IWorkspaceFileSystem, folder: string): FolderStamp {
+export function folderStamp(vfs: IWorkspaceFileSystem, folder: string): FolderStamp {
 	return new Map([...pathsUnder(vfs, folder), ...buildWritesUnder(vfs, folder)].map((path) => [path, vfs.version(path)]));
 }
 
@@ -804,7 +807,7 @@ function folderStamp(vfs: IWorkspaceFileSystem, folder: string): FolderStamp {
  * build wrote counts even once it is gone from the listing (buildWritesUnder): deleting a lock file the build
  * made after the approval moves its version, and asks again.
  */
-function changedSince(vfs: IWorkspaceFileSystem, folder: string, stamp: FolderStamp): boolean {
+export function changedSince(vfs: IWorkspaceFileSystem, folder: string, stamp: FolderStamp): boolean {
 	const paths = new Set([...stamp.keys(), ...pathsUnder(vfs, folder), ...buildWritesUnder(vfs, folder)]);
 	for (const path of paths) {
 		const now = vfs.version(path);
@@ -1677,9 +1680,11 @@ export class Approvals {
 				};
 			}
 		}
-		// step: publish_node promises "only you", so putting a node in front of others, turning it on there again, or sending it to review asks every time
-		const target = act.name === 'deploy.deploy' ? act.params[2] : act.name === 'deploy.enable' ? act.params[1] : act.name === 'submitApp' ? '@public' : '@me';
-		if (rule !== FREE && rule.tier === 'ask' && target !== '@me' && (await this.mayBeNode(act.params[0]))) return { ...rule, always: true };
+		// step: publish_node promises "only you", so putting a node in front of others, turning it on there again, or sending it to review asks every time;
+		// so does a pipeline deployed or published to anyone but the user
+		const first = act.params[0];
+		const target = act.name === 'deploy.add' ? (isJsonObject(first) ? first.deployTo : '@me') : act.name === 'deploy.deploy' ? act.params[2] : act.name === 'deploy.enable' ? act.params[1] : act.name === 'submitApp' ? '@public' : '@me';
+		if (rule !== FREE && rule.tier === 'ask' && target !== '@me' && (act.name === 'deploy.add' || (await this.mayBeNode(first, act.name === 'deploy.deploy')))) return { ...rule, always: true };
 		const listed = listedRule(act.name, true);
 		if (rule !== FREE || listed === FREE || listed.tier !== 'ask' || !listed.target) return rule;
 		return (await this.moved(listed.target(act.params))) === null ? rule : listed;
@@ -1690,11 +1695,12 @@ export class Approvals {
 	 * read the server decides the publish permission by), so a node published elsewhere, or whose folder is
 	 * gone, counts; a read that fails or finds no version counts too, and so does a version that names no
 	 * kind: only one that says pipe or app is not a node. A node folder of that id in the workspace is a second yes.
+	 * With `pipes`, a pipeline counts as well.
 	 */
-	private async mayBeNode(id: unknown): Promise<boolean> {
+	private async mayBeNode(id: unknown, pipes = false): Promise<boolean> {
 		if (typeof id !== 'string' || (await this.o.vfs.stat(`nodes/${moduleOf(id)}`)) === 'dir') return true;
 		const newest: unknown = await capped(async () => (await requireClient(this.o.client).deploy.versions(id, { pageSize: 1 })).rows[0], undefined, this.o.signal);
-		return !isJsonObject(newest) || (newest.kind !== 'pipe' && newest.kind !== 'app');
+		return !isJsonObject(newest) || (newest.kind !== 'app' && (pipes || newest.kind !== 'pipe'));
 	}
 
 	/**

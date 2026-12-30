@@ -17,7 +17,7 @@
 
 import { keyFieldOf } from 'shell';
 import type { IConnectionType } from 'shell';
-import type { MediaNode, Provider, ProviderId } from './model';
+import type { MediaNode, MediaOffer, Provider, ProviderId } from './model';
 import { messageOf } from './toolkits/common';
 
 // =============================================================================
@@ -35,6 +35,54 @@ export function providerMenu<P extends Provider>(providers: readonly P[]): { fea
 	const featured = FEATURED_PROVIDERS.flatMap((id) => providers.filter((provider) => provider.id === id));
 	const more = providers.filter((provider) => !FEATURED_PROVIDERS.includes(provider.id)).sort((a, b) => Number(a.models.kind === 'typed') - Number(b.models.kind === 'typed') || a.title.localeCompare(b.title));
 	return { featured, more };
+}
+
+/** What Builder mode calls a node whose own title says more than the provider's name, by service. */
+const BUILDER_TITLES: Readonly<Record<string, string>> = {
+	'rocketride.llm_deepseek': 'DeepSeek',
+	'rocketride.image_generate_gemini': 'Gemini',
+	'rocketride.image_generate_openai': 'OpenAI',
+	'rocketride.audio_generate_gemini': 'Gemini',
+	'rocketride.video_generate_gemini': 'Gemini',
+};
+
+/** A provider or media node under its Builder name; the same object when that is its own title. */
+function builderNamed<N extends { readonly service: string; readonly title: string }>(node: N): N {
+	const title = BUILDER_TITLES[node.service] ?? node.title;
+	return title === node.title ? node : { ...node, title };
+}
+
+/** The model Builder mode starts a provider on, where it is not the node's own default (which every pipeline on the canvas starts on too). */
+const BUILDER_MODELS: Readonly<Record<ProviderId, string>> = { anthropic: 'claude-opus-5-6' };
+
+/**
+ * A provider as Builder mode starts it: on Builder's own model for it, listed first, when the provider offers that
+ * model; else the same object, on its node's default.
+ */
+export function builderStart<P extends Provider>(provider: P): P {
+	const { models } = provider;
+	if (models.kind !== 'listed') return provider;
+	const start = models.offers.find(({ model }) => model === BUILDER_MODELS[provider.id]);
+	if (!start) return provider;
+	return { ...provider, models: { ...models, offers: [start, ...models.offers.filter((offer) => offer !== start)], default: start.model } };
+}
+
+/**
+ * The chat providers Builder mode offers: the featured ones, the only ones its agent's native tool calling is
+ * tested on, and the one in use when it is another, so a choice made elsewhere still shows and still runs. Each
+ * starts on Builder's model for it (builderStart).
+ *
+ * @param providers - Every provider the engine has.
+ * @param current - The provider of the model a turn would ask, when there is one.
+ */
+export function builderProviders<P extends Provider>(providers: readonly P[], current: ProviderId | undefined): P[] {
+	const { featured, more } = providerMenu(providers);
+	return [...featured, ...more.filter((provider) => provider.id === current)].map((provider) => builderStart(builderNamed(provider)));
+}
+
+/** The media nodes as Builder mode names them: the kind is said above them, so a provider's node goes by the provider's name. */
+export function builderMedia(media: readonly MediaOffer[]): MediaOffer[] {
+	return media.map(builderNamed);
 }
 
 // =============================================================================

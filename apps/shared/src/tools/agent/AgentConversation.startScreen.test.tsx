@@ -23,7 +23,7 @@ const load = createRequire(__filename);
 // SHELL STAND-INS
 // =============================================================================
 
-type Row = { id: number; text: string; sender: 'user' | 'bot'; isError?: boolean };
+type Row = { id: number; text: string; sender: 'user' | 'bot' | 'status'; sseType?: string; isError?: boolean; resultKey?: string; items?: unknown[] };
 type Phase = 'idle' | 'running' | 'stopping';
 
 const sent: string[] = [];
@@ -52,11 +52,13 @@ const useStubChatMessages = ({ initialMessages }: { initialMessages?: Row[] }) =
 	return { messages, isTyping, sendMessage, addSystemMessage: () => undefined, turn: { draft, phase, returned: null } };
 };
 shell.useChatMessages = useStubChatMessages;
-shell.ChatView = (props: { messages: Row[]; emptySlot?: React.ReactNode }) => {
+// step: words the conversation draws in place of the shell's own are marked, so a test can tell the two apart
+shell.MarkdownRenderer = ({ content }: { content: string }) => <p data-own="">{content}</p>;
+shell.ChatView = (props: { messages: Row[]; emptySlot?: React.ReactNode; renderBody?: (row: Row) => React.ReactNode }) => {
 	chatDraws++;
 	return (
 		<div>
-			{props.messages.length === 0 ? props.emptySlot : props.messages.map((m) => <p key={m.id}>{m.text}</p>)}
+			{props.messages.length === 0 ? props.emptySlot : props.messages.map((m) => <React.Fragment key={m.id}>{props.renderBody?.(m) ?? <p>{m.text}</p>}</React.Fragment>)}
 			<textarea data-composer="" />
 		</div>
 	);
@@ -77,6 +79,7 @@ shell.ConnectionPane = (props: { request: unknown; onSaved?: () => void }) => {
 };
 
 const { AgentConversationTool, STARTERS, fillPromptBox } = load('./AgentConversation') as typeof import('./AgentConversation');
+const { plainThread } = load('./plainThread') as typeof import('./plainThread');
 
 /** The start View's latest props: a test sends or waits through them. */
 let start: AgentStartViewProps;
@@ -161,6 +164,22 @@ test("the start screen's first message is sent on the conversation; the thread a
 	});
 });
 
+test("a start screen's own way out is asked while it is drawn, runs once over the drawn chat, and one that throws never holds the message", async () => {
+	const { screen } = startScreen(true);
+	const calls: string[] = [];
+	const drawn = (root: unknown) => (elementsUnder(root as FakeElement).some((e) => e.getAttribute('data-start-screen') !== null) ? 'start' : 'chat');
+	await withTab({ ...screen, leave: (root) => (calls.push(`leave:${drawn(root)}`), () => (calls.push(`run:${drawn(root)}`), true)) }, async () => {
+		await act(() => start.onSend('Build me a todo app'));
+		await act(() => chat.addRow({ text: 'more', sender: 'user' }));
+		assert.deepEqual(calls, ['leave:start', 'run:chat']);
+	});
+	await withTab({ ...screen, leave: () => { throw new Error('no layout'); } }, async (tab) => {
+		await act(() => start.onSend('Build me a todo app'));
+		assert.deepEqual(sent, ['Build me a todo app']);
+		assert.ok(tab.find('data-composer'));
+	});
+});
+
 test('a turn running before the first row shows only the composer, never both prompt boxes', async () => {
 	await withTab(startScreen(true).screen, async (tab) => {
 		await act(() => chat.setTyping(true));
@@ -170,6 +189,62 @@ test('a turn running before the first row shows only the composer, never both pr
 		await act(() => chat.setTyping(false));
 		assert.ok(tab.find('data-start-screen'), 'no rows came: the start screen is back');
 		assert.equal(tab.find('data-composer'), undefined);
+	});
+});
+
+test('with the start screen on, a running turn always has a line of words and no tool log; with it off, its rows are as they came', async () => {
+	const { screen, set } = startScreen(true);
+	await withTab(screen, async (tab) => {
+		const drawn = () => tab.root.querySelectorAll('p').map((p) => p.textContent);
+		await act(() => (chat.addRow({ text: 'Build it', sender: 'user' }), chat.setTyping(true)));
+		assert.deepEqual(drawn(), ['Build it', 'Reading your request']);
+		await act(() => chat.addRow({ text: 'Setting up your app', sender: 'status', sseType: 'step' }));
+		assert.deepEqual(drawn(), ['Build it', 'Setting up your app'], 'the step that runs is the line');
+		await act(() => chat.addRow({ text: '- create_app x — ok', sender: 'status', sseType: 'thinking' }));
+		assert.deepEqual(drawn(), ['Build it', 'Setting up your app', 'Working out the next step']);
+		await act(() => set(false));
+		assert.deepEqual(drawn(), ['Build it', 'Setting up your app', '- create_app x — ok']);
+	});
+});
+
+test('in plain words the wait line gives its place to the next step, a repeated one too, so the thread never gets shorter', () => {
+	const row = (id: number, text: string, sseType: string) => ({ id, text, sseType, sender: 'status' as const, timestamp: '' });
+	const rows = [row(1, 'Trying the app', 'step'), row(2, '- use_app — ok', 'thinking'), row(3, 'Trying the app', 'step'), row(4, '- use_app — ok', 'thinking')];
+	const drawn = (count: number, wait: string | null) => plainThread(rows.slice(0, count), { turnFor: () => undefined }, wait);
+	assert.deepEqual(drawn(2, 'Next').map((r) => [r.text, r.sseType]), [['Trying the app', 'step'], ['Next', 'step']], 'a step to the live fold, which keeps its last few');
+	assert.deepEqual(drawn(3, null).map((r) => r.text), ['Trying the app', 'Trying the app']);
+	assert.deepEqual(drawn(4, 'Next').map((r) => [r.text, r.times]), [['Trying the app, 2 times', 2], ['Next', undefined]], 'over, the repeat is counted on the first line, for the header too');
+});
+
+test('in plain words an approval given again and again is one line with a count, across the steps that fold away; another card starts a new line', () => {
+	const row = (id: number, text: string, sseType: string) => ({ id, text, sseType, sender: 'status' as const, timestamp: '' });
+	const use = 'Approved: Use Daybook (daybook)';
+	const rows = [row(1, use, 'approval'), row(2, '- use_app — ok', 'thinking'), row(3, use, 'approval'), row(4, 'Denied: Use Daybook (daybook)', 'approval'), row(5, use, 'approval'), row(6, 'Approved: Use Daybook (daybook-2)', 'approval')];
+	const kept = structuredClone(rows);
+	const drawn = plainThread(rows, { turnFor: () => undefined }, null).map((r) => r.text);
+	assert.deepEqual(drawn, ['Approved: Use Daybook, 2 times', 'Denied: Use Daybook', 'Approved: Use Daybook', 'Approved: Use Daybook']);
+	assert.deepEqual(rows, kept, 'the rows themselves are whole');
+});
+
+test('the plain look is on only while the start screen is on, and the shell draws a row of generated media itself', async () => {
+	const { screen, set } = startScreen(true);
+	const own = (tab: { root: FakeElement }) => elementsUnder(tab.root).filter((e) => e.getAttribute('data-own') !== null).map((e) => e.textContent);
+	await withTab(screen, async (tab) => {
+		await act(() => chat.addRow({ text: '# Done', sender: 'bot' }));
+		assert.deepEqual(own(tab), ['# Done'], 'an answer whose words stay is drawn here with the same text, so it is not parsed again on every render');
+		assert.ok(tab.find('data-rr-plain'));
+		assert.ok(tab.root.querySelectorAll('style').some((style) => style.textContent.includes('[data-rr-plain] div[style*="break-word"] h1')), "the plain look is set on the shell's answer block");
+		await act(() => chat.addRow({ text: 'Stopped by you\n\nProgress before the stop:', sender: 'bot' }));
+		assert.deepEqual(own(tab), ['# Done', 'Stopped.'], 'words the plain look changes are drawn changed');
+		await act(() => chat.addRow({ text: 'Stopped by you', sender: 'bot', resultKey: 'media', items: [{ type: 'image' }] }));
+		assert.deepEqual(own(tab), ['# Done', 'Stopped.'], 'a row that holds items is always left to the shell, which draws its media');
+		await act(() => set(false));
+		assert.equal(tab.find('data-rr-plain'), undefined);
+	});
+	await withTab(undefined, async (tab) => {
+		await act(() => chat.addRow({ text: '# Done', sender: 'bot' }));
+		assert.deepEqual(own(tab), [], 'outside plain words an answer whose words stay is left to the shell');
+		assert.equal(tab.find('data-rr-plain'), undefined);
 	});
 });
 

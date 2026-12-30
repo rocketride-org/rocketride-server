@@ -26,7 +26,8 @@
 // Layout (top to bottom):
 //   Header (AppSwitcherButton + dock toggle)
 //   App Sidebar Content slot (the app's AppLayout `sidebar` declaration)
-//   Footer (SidebarFooter — shared component with popup menu)
+//   Footer (SidebarFooter — shared component with popup menu; above its
+//   account row, the host's extras or the app's requested PlanFoot)
 // =============================================================================
 
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
@@ -35,7 +36,8 @@ import { ConnectionManager } from '../../connection/connection';
 import type { IconComponent } from '../BoxIcon';
 import { useWorkspace } from '../workspace/WorkspaceContext';
 import type { ShellThemeConfig, ShellAccountConfig, ShellConfig } from '../workspace/types';
-import { SidebarFooter } from '../sidebar-footer/SidebarFooter';
+import { AccountFooter } from '../sidebar-footer/SidebarFooter';
+import { PlanFoot } from '../sidebar-footer/PlanFoot';
 import { useSidebarFooterMenu } from './useSidebarFooterMenu';
 import { RocketRideMark } from '../RocketRideMark';
 import { SidebarCollapsedProvider } from '../sidebar-menu/SidebarCollapsedContext';
@@ -50,6 +52,8 @@ import { TabPanel } from '../tab-panel/TabPanel';
 import type { ITabPanelPanel } from '../tab-panel/TabPanel';
 import { useHostChromeState } from './HostChromeContext';
 import { useCompactNav } from './CompactNavContext';
+import { useAuthUser } from '../../hooks/useAuthUser';
+import { shownPlan } from '../../modules/billing/platform';
 import { FOCUSABLE_SELECTOR, trapFocus } from '../modal/Modal';
 import type { SidebarViewContainer } from '../../types/sidebarChrome';
 
@@ -455,7 +459,14 @@ const Sidebar: React.FC<SidebarProps> = ({ themeConfig: _themeConfig, account, h
 	// --- Host-chrome slot content ---------------------------------------------
 	// `sidebarContent` is the app-declared node for the scrolling slot — the
 	// AppLayout `sidebar` prop, registered through the host-chrome context.
-	const { sidebarContent, sidebarViews } = useHostChromeState();
+	const { sidebarContent, sidebarViews, sidebarFoot } = useHostChromeState();
+
+	// The app asked for the plan at the sidebar's foot, the host gives this tab
+	// its extras (a deep-app tab gets none), and the person's org has a plan to
+	// show. Otherwise the foot is the host's extras: a server that sells no
+	// plans, or could not read the org's, keeps the announcements there.
+	const authUser = useAuthUser();
+	const planFoot = sidebarFoot === 'plan' && !!sidebarExtras && !!shownPlan(authUser?.platformPlan);
 
 	// --- Drawer view switcher (compact + declared containers) ------------------
 	// Below the breakpoint ShellLayout renders THIS frame even for apps that
@@ -693,7 +704,14 @@ const Sidebar: React.FC<SidebarProps> = ({ themeConfig: _themeConfig, account, h
 	// --- Footer menu items ---------------------------------------------------
 	// The platform footer menu is assembled by the shared hook so this frame
 	// and the workbench frames (vscode/cursor) can never drift apart.
-	const { footerMenuItems, homeAppId } = useSidebarFooterMenu({ account, hideAppSwitcher, onOverlay, isSaas });
+	const { footerMenuItems, homeAppId } = useSidebarFooterMenu({
+		account, hideAppSwitcher, onOverlay, isSaas,
+		desktopWords: planFoot,
+		// The plan foot has no Documentation row: the menu lists it
+		onOpenDocs: planFoot ? sidebarExtras?.onOpenDocs : undefined,
+	});
+	// In an app that asks for the plan foot the gear is a button of its own, and does what the menu's Settings does
+	const openSettings = planFoot ? footerMenuItems.find((item) => item.id === 'settings')?.onClick : undefined;
 
 	// NOTE: auth state deliberately does NOT gate the frame (design decision
 	// 2026-10-12) — the sidebar is the app's chrome, not a session privilege.
@@ -787,7 +805,8 @@ const Sidebar: React.FC<SidebarProps> = ({ themeConfig: _themeConfig, account, h
 						onBlur={() => setHeaderHover(false)}
 						style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: COLLAPSED_BTN, height: COLLAPSED_BTN, borderRadius: 6, border: 'none', cursor: 'pointer', background: 'transparent', color: 'var(--rr-text-secondary)', flexShrink: 0, padding: 0 }}
 					>
-						{headerHover ? <BxDockLeft size={20} /> : <AppSwitcherButton collapsed={effectiveCollapsed} />}
+						{/* Beside a plan foot the icon keeps the size it has while open */}
+						{headerHover ? <BxDockLeft size={planFoot ? 18 : 20} /> : <AppSwitcherButton collapsed={effectiveCollapsed} />}
 					</button>
 				) : (
 					<>
@@ -884,13 +903,18 @@ const Sidebar: React.FC<SidebarProps> = ({ themeConfig: _themeConfig, account, h
 			{/* ================================================================
 			    FOOTER — anonymous form when logged out
 			    ================================================================ */}
-			<SidebarFooter
+			<AccountFooter
 				collapsed={effectiveCollapsed}
 				userName={account.userName}
-				userEmail={account.userEmail}
+				// The plan foot keeps the account row to one line: the name, which
+				// the account menu does not say, and not the email
+				userEmail={planFoot ? undefined : account.userEmail}
 				menuItems={footerMenuItems}
-				onOpenDocs={sidebarExtras?.onOpenDocs}
-				extras={sidebarExtras?.render()}
+				onOpenDocs={planFoot ? undefined : sidebarExtras?.onOpenDocs}
+				onOpenSettings={openSettings}
+				// The plan card is one object at every width: it narrows with the sidebar
+				keepExtras={planFoot}
+				extras={planFoot ? <PlanFoot collapsed={effectiveCollapsed} onExpand={toggleCollapse} /> : sidebarExtras?.render()}
 			/>
 
 			{/* ================================================================

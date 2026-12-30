@@ -11,7 +11,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { keyNotSavedText, NO_ANSWER, providerMenu, withoutKey } from './connectModel';
+import { builderProviders, keyNotSavedText, NO_ANSWER, providerMenu, withoutKey } from './connectModel';
 import type { Provider } from './model';
 import { readModelSetup } from './modelEngine';
 
@@ -72,6 +72,13 @@ test('the featured providers come first in their order, then the rest by title, 
 		more.map((p) => p.id),
 		['alpha', 'zeta', 'openai_api']
 	);
+});
+
+test("Builder starts Anthropic on Opus 5.6 and lists it first, whatever the node's default; without that model the node's default stands", () => {
+	const offers = ['claude-sonnet-5-5', 'claude-opus-5-6'].map((model) => ({ model, title: model }));
+	const node: Provider = { ...listed('anthropic'), models: { kind: 'listed', offers, retired: [], default: 'claude-sonnet-5-5' } };
+	assert.deepEqual(builderProviders([node], undefined)[0].models, { kind: 'listed', offers: [offers[1], offers[0]], retired: [], default: 'claude-opus-5-6' });
+	assert.deepEqual(builderProviders([listed('anthropic')], undefined)[0].models, listed('anthropic').models);
 });
 
 // =============================================================================

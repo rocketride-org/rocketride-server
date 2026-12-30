@@ -71,6 +71,8 @@ export interface SidebarPrefsMap {
 	 * it belongs in the workspace file rather than in a localStorage hint.
 	 */
 	sidebarActiveView?: string;
+	/** Ids of the announcements the person closed in this app's sidebar (sidebar-footer/PlanFoot.tsx). */
+	dismissedAnnouncements?: string[];
 }
 
 /** Prefs key: the one ordered module list. */

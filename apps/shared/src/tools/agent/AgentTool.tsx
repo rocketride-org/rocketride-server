@@ -37,6 +37,7 @@ import { showConfirmDialog } from 'shell';
 import { ConnectionManager, useShellConnection, useWorkspace } from 'shell';
 import { AgentSession, AGENTS_DIR } from '../../modules/agent/agent';
 import type { AgentSessionMeta } from '../../modules/agent/agent';
+import { findAgentHost } from '../../modules/agent/host';
 import { useToolHost } from '../core/ToolContext';
 import { AgentSidebarPanel } from './AgentSidebarPanel';
 import type { AgentSidebar } from './types';
@@ -106,9 +107,9 @@ export const AgentTool: React.FC<DevToolProps> = ({ documents, activeDocKey }) =
 		},
 		onDeleteSession: (sessionId: string) => {
 			void (async () => {
-				const title = sessions.find((s) => s.sessionId === sessionId)?.title ?? sessionId;
+				const title = sessions.find((s) => s.sessionId === sessionId)?.title ?? 'Agent session';
 				// The shell's own dialog — realm UI, present in every host.
-			const confirmed = await showConfirmDialog('Delete session', `Are you sure you want to delete "${title}"?`, 'Delete');
+			const confirmed = await showConfirmDialog(findAgentHost()?.startScreen?.shown() ? 'Delete chat' : 'Delete session', `Are you sure you want to delete "${title}"?`, 'Delete');
 				if (!confirmed) return;
 				try {
 					await AgentSession.deleteSession(sessionId);

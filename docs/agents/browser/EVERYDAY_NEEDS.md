@@ -10,14 +10,14 @@ Work out what would make the problem go away, recommend one thing, and build a s
 | Too much to read: reviews, emails, reports | A summary with themes, counts and quotes | RECIPE_TEXT.md | Run it on a schedule |
 | Recordings nobody listens to | Speech to text, then decisions and promises, with the moment each was said | PRO_JOBS.md (timed transcription) | Email the list after each meeting |
 | Photos they judge by eye: damage, disease, quality, style | An app that looks at each photo and says what it sees, how sure it is and what to do | RECIPE_APP.md; HF_MODEL.md when it must mark, count or measure | Track it over time |
-| Checking the same websites every day: weather, prices, stock, listings | The app fetches it from a public data service and says what it means for them. Never have them paste it in | CUSTOM_NODE.md (web_api) with RECIPE_APP.md; for US weather and sea state, api.weather.gov is free and needs no key | Run it every morning |
+| Checking the same websites every day: weather, prices, stock, listings | The app fetches it from a public data service and says what it means for them. Never have them paste it in | OUTSIDE_NO_NODE.md with RECIPE_APP.md; for US weather and sea state, api.weather.gov is free and needs no key | Run it every morning |
 | Something customers or colleagues open themselves | The chat behind it first, then the app | RECIPE_TEXT.md or RECIPE_RAG.md, then ROCKETRIDE_APPS.md | Publish it |
 
 ## Find the smart part
 
 They describe the chore, not the AI. Before you build, ask yourself: which step does a person do today by looking, listening, reading or remembering? That step is what the AI does. A photo, recording or message in the request must be read by a model: keyword rules or a dropdown the user fills in are not an answer.
 
-**Data from another site:** app code can read only services that allow browsers, and a build check does not show when one refuses. api.weather.gov and api.tidesandcurrents.noaa.gov allow it; www.ndbc.noaa.gov (buoys) does not. Unless you know it is allowed, fetch it in a web_api node: that runs on the server, where the limit does not apply. Judge the moment they act on (tomorrow's 7am tour), not the first or the worst entry in the data.
+**Data from another site:** app code can read only services that allow browsers, and a build check does not show when one refuses. api.weather.gov and api.tidesandcurrents.noaa.gov allow it; www.ndbc.noaa.gov (buoys) does not. Opening the app does show it. When one refuses, look for another open source of the same data first: OUTSIDE_NO_NODE.md has the order. Judge the moment they act on (tomorrow's 7am tour), not the first or the worst entry in the data.
 
 ## How to handle it
 

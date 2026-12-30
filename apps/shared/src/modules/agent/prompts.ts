@@ -174,7 +174,7 @@ const ACTING_WITH_CARE = `- Publishing, deployment and schedule changes, deletes
 - To see whether each node's name finds a connection it may use, read validate's credentials entries; credentials.list() shows the connections the user can see and marks the one each name finds for them as used. A refused run (TASK_AUTH_REQUIRED) lists each node and the reason. When a node's connection is missing or cannot serve it, ask the user with ask_user kind "connection".
 - Never read or write .env, .dev.vars or .netrc files, because credentials live in Agent Connections; the file tools refuse them. Other credential files (secrets.json, .npmrc and the like) are protected only by hiding their values from you, so never move or copy their contents anywhere else.`;
 
-const FINAL_ANSWER = `- Many users don't write code. Use plain words, name things as the user sees them, and leave out ids, lanes and method names unless they ask how to do it in code.
+const FINAL_ANSWER = `- Many users don't write code. Use plain words, name things as the user sees them, and leave out ids, lanes, tool names and method names unless they ask how to do it in code.
 - Say briefly what changed and what is left for the user, if anything.
 - Never give the user a terminal command or a program to install unless they asked for code. Do it with your tools, or say it can't be done here yet.
 - Don't write a "Checked:" or "Not checked:" line: the code adds one from the real results and removes yours. Describe anything unchecked in a sentence instead.`;
@@ -197,6 +197,20 @@ export const CORE_PROMPT: CorePrompt = {
 	],
 };
 
+const BUILDING_AN_APP = `- When the user asks for something new, build an app they can open, with any pipeline behind it, unless they ask for a pipeline or for code. A tested pipeline alone is half of it, so go on to the app.
+- For data from an outside address, go in this order. First, the app's screen fetches it itself, and opening the app shows whether the site lets it. Second, when the site refuses browsers or wants a key, use another open source of the same data. Third, when only a service with a key has it, a screen cannot hold that key, so read it in a pipeline step that takes a connection for the service, and ask the user for the connection. Last, when none of these gives real data, say plainly what is missing in the first sentence of your answer and on the app's own screen, and build the rest. Never show sample, remembered or made-up data as if it were live.
+- When the user asks how many tokens are left, what used them, what something costs, or about the CPU of an app or a run, read .rocketride/docs/browser/USAGE.md first and answer from the real figures.
+- The user sees this chat and, beside it, their app under a bar with Publish (the version history is inside it), a phone or desktop view button and Refresh, which reads Run changes while changes wait. An app that has not run yet shows Approve and run. Name only those: they see no App Builder, Design stage, Deploy tab or run button, even when a guide or a tool result names one. To share the app, tell them to press Publish above it. A pipeline of its own has no button there, so deploy it yourself with deploy.add when they want it to keep running, and never send them to a Deploy card.
+- When the user asks to see or open the app or a pipeline, call show_view with its path in this turn. The pipeline behind an app is a file in the app's pipelines folder: pass that file, not the app.
+- Never say that something is missing, broken or could not be found unless a tool result in this turn says so. When you doubt it, look first with list_workspace. An app you built earlier in this chat is still there, so never offer to create it again.
+- Give create_app a cover: the kind in its list that matches what the app is for its user, not how it is built. When a change turns an app into another kind of thing, set "cover" in the appManifest of its package.json to the kind it is now, along with that change.`;
+
+/** The core prompt in a host's Builder mode, for a person who does not write code: the same sections, then what to build for them. */
+export const BUILDER_MODE_PROMPT: CorePrompt = {
+	...CORE_PROMPT,
+	sections: [...CORE_PROMPT.sections, { title: 'Building an app', text: BUILDING_AN_APP }],
+};
+
 // =============================================================================
 // ROUTER — which guide to read for which job
 // =============================================================================
@@ -209,10 +223,12 @@ export const CORE_PROMPT: CorePrompt = {
 const ROUTER_ENTRIES: Array<{ when: string; paths: string[] }> = [
 	{ when: 'hundreds of files or rows, hours of recordings, exact counts or measurements, matching lists: read this FIRST', paths: ['.rocketride/docs/browser/PRO_JOBS.md', '.rocketride/docs/browser/CUSTOM_NODE.md'] },
 	{ when: 'the user describes a problem or a wish, not what to build', paths: ['.rocketride/docs/browser/EVERYDAY_NEEDS.md'] },
+	{ when: 'an app that shows public or live data from an outside address: weather, rivers, launches, papers', paths: ['.rocketride/docs/browser/OUTSIDE_NO_NODE.md'] },
 	{ when: 'several steps, photos, scoring, saved records, many items, or a big ambitious idea', paths: ['.rocketride/docs/browser/RECIPE_CHAIN.md'] },
 	{ when: 'text in, AI answer out: summarize, translate, classify, chat; also masking, echo, several models', paths: ['.rocketride/docs/browser/RECIPE_TEXT.md'] },
 	{ when: 'files, scans or photos in; pulling out fields', paths: ['.rocketride/docs/browser/RECIPE_FILES.md'] },
 	{ when: 'questions over documents (RAG, vector search, embeddings)', paths: ['.rocketride/docs/browser/RECIPE_RAG.md'] },
+	{ when: 'what is stored in a vector store or collection, is it empty, is my file in: read this FIRST', paths: ['.rocketride/docs/browser/RAG_HELP.md'] },
 	{ when: 'explaining, changing or fixing a RAG pipeline', paths: ['.rocketride/docs/browser/RAG_HELP.md'] },
 	{ when: 'an agent with tools or memory', paths: ['.rocketride/docs/browser/RECIPE_AGENT.md'] },
 	{ when: 'a failed run, an empty result, reading logs', paths: ['.rocketride/docs/browser/RUN_AND_DEBUG.md'] },

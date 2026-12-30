@@ -322,8 +322,11 @@ interface PendingDeps {
 interface AgentOpenedFolder {
 	/** How many openings hold it (holdAgentOpenedBuilder). */
 	holds: number;
-	/** The folder's boot approval again, from the latest show_view of it; a rejection builds nothing. */
-	confirm: BootConfirm;
+	/**
+	 * The folder's boot approval again, from the latest show_view of it; a rejection builds nothing. None for a
+	 * builder opened early (AgentHost.showView `early`): it waits (HELD_MESSAGE) for a check's.
+	 */
+	confirm: BootConfirm | undefined;
 	/** The folder's last approved build, whichever of its sessions made it. */
 	approved: ApprovedBuild | null;
 	/**
@@ -359,10 +362,11 @@ function agentOpenedFolder(view: Workspace['view'], folder: string): AgentOpened
  *
  * @param view - The workspace view the builder opens in.
  * @param folder - The app's folder under apps/, as the builder document names it.
- * @param confirm - The folder's boot approval again, which every build of the builder from the files asks first.
+ * @param confirm - The folder's boot approval again, which every build of the builder from the files asks first;
+ *   undefined holds the builder with nothing to ask until a check's approval, a later show_view or the user's own.
  * @returns Releases this hold; safe to call more than once.
  */
-export function holdAgentOpenedBuilder(view: Workspace['view'], folder: string, confirm: BootConfirm): () => void {
+export function holdAgentOpenedBuilder(view: Workspace['view'], folder: string, confirm: BootConfirm | undefined): () => void {
 	const folders = agentOpenedFolders.get(view) ?? new Map<string, AgentOpenedFolder>();
 	agentOpenedFolders.set(view, folders);
 	const record = folders.get(folder);
@@ -592,6 +596,10 @@ export class WebDevSession {
 
 	// ── Preview target ───────────────────────────────────────────────────
 	private previewWindow: Window | null = null;
+	/** The idle preview was unloaded (unloadPreview): changes are read in and wait for the next attach. */
+	private unloaded = false;
+	/** Checks that have the preview now (borrowPreview). */
+	private borrowers = 0;
 	private refresh: RefreshTools | null = null;
 	/** Listeners told when what the preview shows may have changed (subscribePreview). */
 	private readonly previewListeners = new Set<() => void>();
@@ -779,6 +787,7 @@ export class WebDevSession {
 	 */
 	async attachPreview(win: Window): Promise<void> {
 		this.previewWindow = win;
+		this.unloaded = false;
 		this.mounted = false;
 		// step: a new realm shows no build of the app until a link loads into it (showsBuild)
 		this.notifyPreview();
@@ -953,6 +962,20 @@ export class WebDevSession {
 		}
 	}
 
+	/**
+	 * The preview's window while it shows the app as its files are now, for a picture of it (appPicture.ts): the
+	 * latest build is up, nothing builds or failed, and no change waits for an approval. Null otherwise.
+	 */
+	get picturable(): Window | null {
+		const asItIs = !this.disposed && this.watchStatus.state === 'ok' && !this.building && this.adoptions.size === 0 && !this.unbuilt && !this.awaiting;
+		return asItIs && this.showsBuild && this.showsLatestLink() ? this.previewWindow : null;
+	}
+
+	/** The scope of the workspace the session opened in. */
+	get workspaceScope(): Workspace['scope'] {
+		return this.workspace.scope;
+	}
+
 	/** Calls `listener` when what the preview shows may have changed (showsBuild): a realm attached, or a link loaded into it. */
 	subscribePreview(listener: () => void): () => void {
 		this.previewListeners.add(listener);
@@ -966,8 +989,42 @@ export class WebDevSession {
 
 	/** Whether a preview realm is attached to a live session, so builds inject and the console and errors feeds are live. */
 	get previewAttached(): boolean {
-		// step: previewWindow is never cleared, so a removed iframe or closed debug tab shows only as .closed
+		// step: only unloadPreview clears previewWindow, so any other removed iframe or closed debug tab shows only as .closed
 		return this.previewWindow !== null && !this.previewWindow.closed && !this.disposed;
+	}
+
+	/** Lends the preview to a check, which keeps it loaded until the release. A second release does nothing. */
+	borrowPreview(): () => void {
+		this.borrowers++;
+		let held = true;
+		return () => {
+			if (held) this.borrowers--;
+			held = false;
+		};
+	}
+
+	/**
+	 * Lets go of an idle preview, so its host may remove the iframe; the next one that attaches gets the app again
+	 * (attachPreview). Refused while the preview is anything but a finished build standing by: another window has the
+	 * app (the debug tab), a build or a change is under way, a check has it, or changes wait for an approval. Also after
+	 * a failed build: the app still on screen could not be built again.
+	 *
+	 * @param win - The iframe's window.
+	 * @returns Whether it was let go.
+	 */
+	unloadPreview(win: Window): boolean {
+		if (win !== this.previewWindow || !this.showsBuild || this.watchStatus.state !== 'ok') return false;
+		if (this.building || this.adoptions.size > 0 || this.borrowers > 0 || this.unbuilt || this.awaiting) return false;
+		// step: nor one that would come back asking for an approval (attachPreview links the approved build only while it counts)
+		if (!this.adoptsOnItsOwn && (!this.approved || !this.stillApproved(this.approved))) return false;
+		this.previewWindow = null;
+		this.unloaded = true;
+		this.mounted = false;
+		this.refresh = null;
+		this.linkedDocument = null;
+		this.loadedDocument = null;
+		this.notifyPreview();
+		return true;
 	}
 
 	/** The view of the workspace the session opened in, which findDevSession matches. */
@@ -1251,7 +1308,7 @@ export class WebDevSession {
 	private async extendAutoApproval(): Promise<void> {
 		const view = this.workspace.view;
 		const record = agentOpenedFolder(view, this.folder);
-		if (!record?.auto || !bootLetThrough()) return;
+		if (!record?.auto || !record.confirm || !bootLetThrough()) return;
 		const seen = this.folderVersions();
 		const from = record.auto;
 		for (const path of new Set([...from.keys(), ...seen.keys()])) {
@@ -1602,7 +1659,7 @@ export class WebDevSession {
 		if (!isTextFile(path)) {
 			this.vfs.invalidate(path);
 			this.vfs.upsert(path, 'file');
-			if (iconPkg && this.previewWindow) await this.rerender();
+			if (iconPkg && (this.previewWindow || this.unloaded)) await this.rerender();
 			return;
 		}
 
@@ -1634,7 +1691,7 @@ export class WebDevSession {
 		// path moved here from the old Code pane's save verb: a component-only
 		// .tsx change with refresh attached re-imports just that module
 		// (state survives); everything else re-links and remounts.
-		if (!this.previewWindow) return;
+		if (!this.previewWindow && !this.unloaded) return;
 		// step: a session that does not re-render on its own only notes the change; catchUp() builds it
 		if (!this.adoptsOnItsOwn) {
 			this.noteUnbuilt();

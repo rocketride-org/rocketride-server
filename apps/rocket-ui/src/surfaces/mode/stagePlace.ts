@@ -9,10 +9,10 @@
  * document belongs to a conversation, on the conversation's editor (`viewState.beside`), so each session comes
  * back with its app.
  *
- * Only type imports, so the tests run it over plain state.
+ * Every function takes Documents (or its state), so the tests run it over plain state.
  */
 
-import type { Documents, DocumentsState } from 'shell';
+import { showChoiceDialog, type Documents, type DocumentsState } from 'shell';
 
 /** The view-state key: the document beside a conversation; null once the person closed it. */
 const BESIDE = 'beside';
@@ -35,7 +35,7 @@ export interface StagePick {
 	readonly beside?: StageEditor;
 }
 
-type StageDocs = Pick<Documents, 'getState' | 'updateEditorViewState' | 'setActiveEditor' | 'requestCloseEditor'>;
+type StageDocs = Pick<Documents, 'getState' | 'updateEditorViewState' | 'setActiveEditor' | 'requestCloseEditor' | 'closeEditor' | 'saveDocument'>;
 
 const isChat = (uri: string): boolean => uri.startsWith('tool:agent/');
 
@@ -120,19 +120,21 @@ export function stageViews(state: DocumentsState, chatEditorId: string, besideId
 }
 
 /**
- * Closes a document of the stage, asking first when it has unsaved edits. The conversation's next one takes its
- * place; after the last, the conversation has the stage.
+ * Closes a document of the stage, asking first when it has unsaved edits. The stage shows a view once however many
+ * editors it has (an app open by id and by folder, a copy in another Coder pane), so all of them close,
+ * or none when the person cancels. The conversation's next one takes its place; after the last, the conversation has the stage.
  *
  * @param editorId - The document's editor; the one beside the conversation when not given.
+ * @param ask - The question about unsaved edits of a document open in several editors.
  */
-export async function closeBeside(docs: StageDocs, editorId?: string): Promise<void> {
+export async function closeBeside(docs: StageDocs, editorId?: string, ask: AskToClose = askToClose): Promise<void> {
 	const state = docs.getState();
 	const { chat, beside } = stageOf(state, shownChat);
 	const id = editorId ?? beside?.id;
 	if (!id) return;
 	const uri = state.editors[id]?.documentUri ?? '';
 	if (id !== beside?.id) {
-		if ((await docs.requestCloseEditor(id)) && chat) dropView(docs, chat.id, uri);
+		if ((await closeView(docs, id, ask)) && chat) dropView(docs, chat.id, uri);
 		return;
 	}
 	const next =
@@ -143,8 +145,12 @@ export async function closeBeside(docs: StageDocs, editorId?: string): Promise<v
 	const after = next ?? chat;
 	// before the close: the closed editor's group would bring its own next one onto the stage
 	if (after) docs.setActiveEditor(after.groupId, after.index);
-	const closed = await docs.requestCloseEditor(id);
-	if (!closed) return docs.setActiveEditor(beside.groupId, beside.index);
+	const closed = await closeView(docs, id, ask);
+	if (!closed) {
+		// its index may have moved while the save prompt was up
+		const kept = placed(docs.getState()).find((e) => e.id === id);
+		return kept && docs.setActiveEditor(kept.groupId, kept.index);
+	}
 	if (!chat) return;
 	// unless another view came beside it while the save prompt was up
 	const now = besideOf(docs.getState(), chat.id);
@@ -152,7 +158,82 @@ export async function closeBeside(docs: StageDocs, editorId?: string): Promise<v
 	dropView(docs, chat.id, uri);
 }
 
-/** Takes a closed document from the conversation's views: it may still be open in a Coder pane. */
+/** Whether closing the document's last editor would lose edits (Documents' own rule: a static one holds none). */
+function unsaved(state: DocumentsState, uri: string): boolean {
+	const doc = state.documents[uri];
+	return !!doc?.dirty && !doc.static;
+}
+
+/** The editors of the view `uri`, `last` at the end. */
+const editorsOfView = (state: DocumentsState, uri: string, last?: string): StageEditor[] =>
+	placed(state)
+		.filter((e) => sameView(e.uri, uri))
+		.sort((a, b) => Number(a.id === last) - Number(b.id === last));
+
+/**
+ * Closes every editor of the view `editorId` shows, that one last. Documents asks about unsaved edits only at a
+ * document's last editor, when its other copies would be gone already; so with copies it is asked here, before any closes.
+ */
+async function closeView(docs: StageDocs, editorId: string, ask: AskToClose): Promise<boolean> {
+	const uri = docs.getState().editors[editorId]?.documentUri;
+	if (!uri) return true;
+	const copies = editorsOfView(docs.getState(), uri, editorId);
+	if (copies.length > 1 && unsaved(docs.getState(), uri)) {
+		if (!(await ask(docs, uri))) return false;
+		// read again: a copy may have opened or closed while the question was up
+		for (const copy of editorsOfView(docs.getState(), uri, editorId)) docs.closeEditor(copy.id);
+		return true;
+	}
+	for (const copy of copies) if (copy.id !== editorId) await docs.requestCloseEditor(copy.id);
+	return docs.requestCloseEditor(editorId);
+}
+
+/** Asks whether a document with unsaved edits may close, and saves it when told to; false when it stays open. */
+type AskToClose = (docs: StageDocs, uri: string) => Promise<boolean>;
+
+/** Documents' own question about unsaved edits, in its words; it has no way to ask while other copies stay open. */
+const askToClose: AskToClose = async (docs, uri) => {
+	const state = docs.getState();
+	const label = Object.values(state.editors).find((e) => e.documentUri === uri)?.label ?? uri;
+	const choice = await showChoiceDialog({
+		title: `Save changes to ${label}?`,
+		message: "Your changes will be lost if you don't save them.",
+		options: [{ id: 'cancel', label: 'Cancel' }, { id: 'discard', label: "Don't Save", destructive: true }, ...(state.documents[uri]?.isNew ? [] : [{ id: 'save', label: 'Save', primary: true }])],
+		cancelId: 'cancel',
+	});
+	if (choice !== 'save') return choice === 'discard';
+	try {
+		await docs.saveDocument(uri);
+	} catch {
+		return false;
+	}
+	return !unsaved(docs.getState(), uri);
+};
+
+/**
+ * Closes the conversation of a deleted chat, and on Builder's stage the documents it kept, which nothing there would
+ * list any more. One that another open conversation keeps stays; one with unsaved edits asks first, and stays open when
+ * the person cancels. In Coder only the conversation closes.
+ */
+export async function closeDeletedChat(docs: StageDocs & Pick<Documents, 'discardDocument'>, chatUri: string, ask: AskToClose = askToClose): Promise<void> {
+	const state = docs.getState();
+	const chats = stageOn ? Object.values(state.editors).filter((e) => isChat(e.documentUri)) : [];
+	const keptBy = (mine: boolean): string[] => chats.filter((e) => (e.documentUri === chatUri) === mine).flatMap((e) => [...viewsOf(state, e.id), besideOf(state, e.id) ?? []].flat());
+	const others = keptBy(false);
+	const editors = [...new Map(keptBy(true).flatMap((view) => (others.some((v) => sameView(v, view)) ? [] : editorsOfView(state, view))).map((e) => [e.id, e])).values()];
+	const asks = editors.filter((e) => unsaved(state, e.uri));
+	// in one step with the conversation, so no other conversation is drawn with one of them beside it, and keeps it
+	for (const editor of editors) if (!asks.includes(editor)) docs.closeEditor(editor.id);
+	docs.discardDocument(chatUri);
+	const asked = new Set<string>();
+	for (const { id, uri } of asks) {
+		if (asked.has(uri)) continue;
+		asked.add(uri);
+		await closeView(docs, id, ask);
+	}
+}
+
+/** Takes a closed document from the conversation's views. */
 function dropView(docs: StageDocs, chatEditorId: string, uri: string): void {
 	const state = docs.getState();
 	const views = viewsOf(state, chatEditorId);

@@ -1,8 +1,8 @@
 # RocketRide
 
-Design, run, and deploy AI pipelines visually — the RocketRide canvas that
-turns a folder of `.pipe` files into running, observable workflows without
-leaving your editor.
+Build, run and publish AI apps, agents and pipelines. In Coder mode, the
+RocketRide canvas turns a folder of `.pipe` files into running, observable
+workflows without leaving your editor.
 
 <p align="center">
   <img src="./assets/screenshot-ide.png" alt="RocketRide" width="900">

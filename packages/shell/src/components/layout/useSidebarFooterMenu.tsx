@@ -32,8 +32,9 @@
 // =============================================================================
 
 import React, { useCallback, useMemo } from 'react';
+import { LayoutGrid, LogOut, Palette, Plug, Settings } from 'lucide-react';
 import {
-	BxCog, BxPalette, BxExport, BxGridAlt, BxHome, BxPointer, BxUser,
+	BxBookOpen, BxCog, BxPalette, BxExport, BxGridAlt, BxHome, BxPointer, BxUser,
 } from '../BoxIcon';
 import { ConnectionManager } from '../../connection/connection';
 import { useAuthUser } from '../../hooks/useAuthUser';
@@ -112,6 +113,11 @@ export interface ISidebarFooterMenuOptions {
 	onOverlay: (overlay: 'account' | 'settings') => void;
 	/** Server-probed edition flag — gates SaaS-only items (Account overlay). */
 	isSaas?: boolean;
+	/** The app asked for the plan at its sidebar's foot: Home takes the word
+	 *  and icon the Desktop and the Catalog use for it. */
+	desktopWords?: boolean;
+	/** Opens the documentation, for a frame whose foot has no Documentation row: the menu lists it instead. */
+	onOpenDocs?: () => void;
 }
 
 /** What the hook hands back to the hosting frame. */
@@ -135,7 +141,7 @@ export interface ISidebarFooterMenu {
  * @param options - See {@link ISidebarFooterMenuOptions}.
  * @returns The menu items and the resolved home app id.
  */
-export function useSidebarFooterMenu({ account, hideAppSwitcher, onOverlay, isSaas }: ISidebarFooterMenuOptions): ISidebarFooterMenu {
+export function useSidebarFooterMenu({ account, hideAppSwitcher, onOverlay, isSaas, desktopWords, onOpenDocs }: ISidebarFooterMenuOptions): ISidebarFooterMenu {
 	const { prefs, setTheme, themeOptions, activeAppId, appManifest } = useWorkspace();
 	const { isOnDesktop } = useSubscriptions();
 	const authUser = useAuthUser();
@@ -161,7 +167,7 @@ export function useSidebarFooterMenu({ account, hideAppSwitcher, onOverlay, isSa
 		// leave the menu together. Settings/Theme stay: they configure the
 		// experience the user is in, not a way out of it.
 		const items: SidebarFooterMenuItem[] = [
-			...(hideAppSwitcher ? [] : [{ id: 'home', label: 'Home', icon: BxHome, onClick: () => ConnectionManager.getInstance().emit('shell:switchApp', { appId: homeAppId }) } as SidebarFooterMenuItem]),
+			...(hideAppSwitcher ? [] : [{ id: 'home', label: desktopWords ? 'Desktop' : 'Home', icon: desktopWords ? LayoutGrid : BxHome, onClick: () => ConnectionManager.getInstance().emit('shell:switchApp', { appId: homeAppId }) } as SidebarFooterMenuItem]),
 			// Settings is a global workspace view (shell "General" plus any installed app's
 			// settings), so it's always available. Per-app gating lives in SettingsProvider.
 			// Account is a Settings SECTION (no footer entry of its own since
@@ -174,6 +180,7 @@ export function useSidebarFooterMenu({ account, hideAppSwitcher, onOverlay, isSa
 				: { id: 'settings', label: 'Settings', icon: BxCog, dividerBefore: !hideAppSwitcher, onClick: () => onOverlay('settings') },
 			// Every app that has a guided tour gets this entry, with no code of its own (useAppTour).
 			...(tour.available ? [{ id: 'tour', label: 'Tour', icon: BxPointer, onClick: tour.replay } as SidebarFooterMenuItem] : []),
+			...(onOpenDocs ? [{ id: 'docs', label: 'Documentation', icon: BxBookOpen, onClick: onOpenDocs } as SidebarFooterMenuItem] : []),
 			{
 				id: 'theme', label: 'Theme', icon: BxPalette, dividerBefore: true,
 				submenu: themeOptions.map((t) => ({
@@ -225,8 +232,32 @@ export function useSidebarFooterMenu({ account, hideAppSwitcher, onOverlay, isSa
 			items.push({ id: 'login', label: 'Log in', icon: BxUser, dividerBefore: true, onClick: () => ConnectionManager.getInstance().emit('shell:loginRequest', activeAppId ? { appId: activeAppId } : {}) });
 		}
 
-		return items;
-	}, [themeOptions, prefs.theme, showAppSwitcher, hideAppSwitcher, appManifest, activeAppId, isOnDesktop, account, authUser, handleThemeSelect, onOverlay, isSaas, homeAppId, tour.available, tour.replay, waiting]);
+		if (!desktopWords) return items;
+
+		// Where the menu sits beside the Desktop (the plan foot), it reads as the Desktop's own
+		// account menu does: the two ways out first, then Settings, Connections and Appearance
+		// in that order and under those icons, then the Theme submenu and Sign out. Tour and
+		// Documentation keep the place they have in the plain menu.
+		const openSection = (section: string) => ConnectionManager.getInstance().emit('shell:openOverlay', { id: 'settings', section });
+		const find = (id: string) => items.find((item) => item.id === id);
+		const exits = [find('home'), find('apps')].filter((item): item is SidebarFooterMenuItem => !!item);
+		const settings = find('settings');
+		const tourItem = find('tour');
+		const docs = find('docs');
+		const theme = find('theme');
+		const session = find('logout') ?? find('login');
+		const mirrored = [
+			...exits,
+			...(settings ? [{ ...settings, icon: Settings, dividerBefore: exits.length > 0 }] : []),
+			...(tourItem ? [tourItem] : []),
+			{ id: 'connections', label: 'Connections', icon: Plug, onClick: () => openSection(CONNECTIONS_LANDING_SECTION) },
+			...(docs ? [docs] : []),
+			{ id: 'appearance', label: 'Appearance', icon: Palette, onClick: () => openSection('account:appearance') },
+			...(theme ? [{ ...theme, dividerBefore: false }] : []),
+			...(session ? [session.id === 'logout' ? { ...session, label: 'Sign out', icon: LogOut } : session] : []),
+		] as SidebarFooterMenuItem[];
+		return mirrored;
+	}, [themeOptions, prefs.theme, showAppSwitcher, hideAppSwitcher, appManifest, activeAppId, isOnDesktop, account, authUser, handleThemeSelect, onOverlay, isSaas, homeAppId, tour.available, tour.replay, waiting, desktopWords, onOpenDocs]);
 
 	return { footerMenuItems, homeAppId };
 }

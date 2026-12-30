@@ -657,6 +657,7 @@ interface AppLayoutProps {
 	sidebar?: ReactNode;    // present = the app has a sidebar; absent = one column
 	sidebarViews?: SidebarViewContainer[]; // optional: one activity-rail icon per view; REQUIRED for the rail chromes
 	sidebarMode?: 'rocketride' | 'vscode' | 'cursor'; // chrome projection ('vscode' default when sidebarViews is declared; without sidebarViews always the classic column); a non-'default' General > Sidebar user setting overrides it
+	sidebarFoot?: 'plan';   // classic column only: the signed-in org's plan and tokens at the sidebar's foot, announcements behind it
 	showStatus?: boolean;   // show the status bar (default false)
 	status?: ReactNode;     // status-bar app slot, after the connection identity; implies showStatus
 	statusCenter?: ReactNode; // centred status-bar column (e.g. a mode switch); implies showStatus

@@ -299,7 +299,7 @@ export default function TemplatePickerDialog({ template, onClose, instantiateTem
 		/* Backdrop is inert: dismissal is deliberate-only (close button / Cancel)
 		   per the 2026-07-08 design decision — clicking outside must NOT close. */
 		<div style={styles.backdrop}>
-			<div style={styles.dialog}>
+			<div style={styles.dialog} role="dialog" aria-modal="true" aria-label={template.title}>
 				{/* Top-right close button (same dismissal as Cancel). */}
 				<button style={styles.dialogClose} onClick={onClose} aria-label="Close">
 					&#x2715;

@@ -53,6 +53,7 @@ import DiffProvider from './surfaces/workspace/DiffProvider';
 import { ToolHostProvider } from 'shared/tools/core';
 import type { BuiltinToolServices } from 'shared/tools/core';
 import { appdevFrames } from './surfaces/preview/session/appdevFrames';
+import { PreviewPlace } from './surfaces/preview/AppBuilderProvider';
 import HtmlPageProvider from './surfaces/pages/HtmlPageProvider';
 import { BuilderTour } from './surfaces/tour/BuilderTour';
 import { useDeveloperIdGate } from 'shared/tools/pipelines/components/DeveloperIdGate';
@@ -336,6 +337,8 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 		// step: hand the agent this workspace's view, guides, scaffold, packer and dev sessions
 		// (plus Builder mode's start screen, drawn by an empty conversation)
 		setAgentHost({ ...createRocketAgentHost(client, ws, report), startScreen: builderStartScreen(activeAppId) });
+		// step: the check of restored chats below reads the session store, so name it now
+		AgentSession.configure(activeAppId);
 		// step: restored pending changes refuse auto mode — prompt the user
 		if (ws.pendingBlocksAuto) setModeSwitchBlocked(true);
 		setManualCommit(ws.policy.getMode() === 'manual');
@@ -351,12 +354,25 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 		// form is complete the moment it leaves this list. A discarded tab is
 		// strictly better than a permanent "No content" pane, and this pass is
 		// what lets persisted-state compat retire on a schedule.
+		// step: a restored Agent tab whose chat belongs to another workspace is discarded too. A failed
+		// check discards none: opening such a chat is refused anyway
+		const AGENT_TAB = 'tool:agent/';
+		const restoredChats = Object.values(docs.getState().editors).flatMap((editor) => (editor?.documentUri?.startsWith(AGENT_TAB) ? [editor.documentUri.slice(AGENT_TAB.length)] : []));
+		const foreignChats = await AgentSession.foreignSessions(restoredChats).catch((err) => {
+			console.log('[RocketApp] could not check which workspace the open chats belong to', err);
+			return [] as string[];
+		});
+		if (cancelled) return;
 		{
 			const LIVE_PREFIXES = ['tool:', 'toolreadme:', 'file:', 'diff:', 'intro:', 'html:', 'pipeline:'];
 			const state = docs.getState();
 			for (const editor of Object.values(state.editors)) {
 				const uri = editor?.documentUri;
 				if (!uri) continue;
+				if (uri.startsWith(AGENT_TAB) && foreignChats.includes(uri.slice(AGENT_TAB.length))) {
+					docs.discardDocument(uri);
+					continue;
+				}
 				// Live bare forms: plain VFS paths (the pipeline editor's
 				// content documents — path-shaped, no scheme).
 				const live = /^[a-z][a-zA-Z]*:/.test(uri)
@@ -451,7 +467,16 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 	// Coder mode returns with every module in place.
 	const { mode, ready: modeReady } = useRocketMode();
 	const builder = mode === 'builder';
-	// No views declared draws the shell's one-column sidebar, which SidebarProvider then fills itself
+	// Builder mode only: the mascot's blush is pink. Coder mode and other hosts keep the ink blush.
+	useEffect(() => {
+		if (!builder) return;
+		const tint = document.createElement('style');
+		tint.textContent = '.rr-mascot{--rr-mascot-blush:#f29bb4;--rr-mascot-blush-core:.85;--rr-mascot-blush-mid:.55}';
+		document.head.appendChild(tint);
+		return () => { tint.remove(); };
+	}, [builder]);
+	// No views declared draws the shell's one-column sidebar, which SidebarProvider then fills itself;
+	// its foot shows the org's plan, with the announcements behind it
 	const stageLayout = useBuilderLayout();
 	// Coder mode saves the list as read once the workspace file has loaded
 	// (the mode shares its partition, so it is ready then): an empty or absent
@@ -512,7 +537,7 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 		);
 	}
 	return (
-		<AppLayout sidebar={sidebar} sidebarMode="vscode" {...(stageLayout ? {} : { sidebarViews })} showStatus status={statusNode} statusCenter={MODE_SWITCH}>
+		<AppLayout sidebar={sidebar} sidebarMode="vscode" {...(stageLayout ? { sidebarFoot: 'plan' as const } : { sidebarViews })} showStatus status={statusNode} statusCenter={MODE_SWITCH}>
 			<RocketAppReady docs={getDocs()!} />
 			{/* First visit: the guided tour of this app (nothing once it has been seen) */}
 			<BuilderTour />
@@ -561,6 +586,8 @@ const RocketAppReady: React.FC<{ docs: import('shell').Documents }> = ({ docs })
 	const stageOn = useBuilderLayout();
 	const editorsRoot = useRef<HTMLDivElement>(null);
 	const stage = useBuilderStage(docs, state, stageOn, editorsRoot);
+	// the slot each app was last shown over on the stage: where it stays, undrawn, once it leaves (parkedStyle)
+	const shownAt = useRef<Record<string, Parameters<typeof liftedStyle>[0]>>({});
 
 	/** Opens a fresh Agent conversation in an empty pane's group: in Builder mode its empty view is the start screen. */
 	const openNewSession = useCallback((groupId: string) => openSessionInGroup(docs, groupId, () => AgentSession.newSession()), [docs]);
@@ -623,7 +650,7 @@ const RocketAppReady: React.FC<{ docs: import('shell').Documents }> = ({ docs })
 	// --- Render editor groups layout ------------------------------------------
 
 	return (
-		<div ref={editorsRoot} data-rr-tour="editors" style={stageOn ? { ...styles.container, ...styles.containerStage } : styles.container}>
+		<div ref={editorsRoot} data-rr-tour="editors" data-rr-stage-host={stageOn ? '' : undefined} style={stageOn ? { ...styles.container, ...styles.containerStage } : styles.container}>
 			{stageOn && <BuilderStage stage={stage} onNewSession={() => openNewSession(state.activeGroupId)} />}
 			<DocSplitLayout
 				docs={docs}
@@ -656,6 +683,10 @@ const RocketAppReady: React.FC<{ docs: import('shell').Documents }> = ({ docs })
 										if (!editor) return null;
 										const isActive = idx === group.activeEditorIndex;
 										const lifted = stage.lift[editorId];
+										if (lifted && stageOn && isAppDocument(editor.documentUri)) shownAt.current[editorId] = lifted;
+										// An app that left the stage keeps the box it was shown in, so its preview can stop drawing
+										// (AppBuilderProvider). One never shown there is hidden as in Coder: with no box nothing can stop it
+										const parked = stageOn && !lifted && isAppDocument(editor.documentUri) ? shownAt.current[editorId] : undefined;
 										// On the stage a press or the keyboard makes its editor the active one, as a press on its tab does in Coder
 										const activate = lifted && !(isActive && state.activeGroupId === groupId) ? () => docs.setActiveEditor(groupId, idx) : undefined;
 										return (
@@ -664,7 +695,7 @@ const RocketAppReady: React.FC<{ docs: import('shell').Documents }> = ({ docs })
 												data-rr-editor={editorId}
 												onMouseDownCapture={activate}
 												onFocusCapture={activate}
-												style={lifted ? liftedStyle(lifted, editorId === stage.pick.beside?.id) : {
+												style={lifted ? liftedStyle(lifted, editorId === stage.pick.beside?.id) : parked ? parkedStyle(parked) : {
 													display: isActive ? 'flex' : 'none',
 													flex: 1,
 													minHeight: 0,
@@ -675,12 +706,14 @@ const RocketAppReady: React.FC<{ docs: import('shell').Documents }> = ({ docs })
 													// clips off-screen.
 													minWidth: 0,
 													flexDirection: 'column',
-													// Off the stage a canvas would still show the parts of it that set their own visibility. An app keeps
-													// its layout: the agent may be reading it
+													// Off the stage a canvas would still show the parts of it that set their own visibility. An app is
+													// left to AppBuilderProvider, which knows when its preview must keep running (a build, check_app)
 													...(stageOn && !isAppDocument(editor.documentUri) ? { contentVisibility: 'hidden' } : {}),
 												}}
 											>
-												<GroupEditorPane uri={editor.documentUri} editorId={editorId} />
+												<PreviewPlace.Provider value={parked ? 'parked' : stageOn && !lifted ? 'hidden' : 'shown'}>
+													<GroupEditorPane uri={editor.documentUri} editorId={editorId} onStage={stageOn} />
+												</PreviewPlace.Provider>
 											</div>
 										);
 									})
@@ -699,14 +732,35 @@ const RocketAppReady: React.FC<{ docs: import('shell').Documents }> = ({ docs })
 // =============================================================================
 
 /**
+ * The style of an app that left Builder's stage: the box it was last shown in, not drawn and under the stage.
+ * `display: none` would take its box away, and a frame with no box keeps running its animation frames at full
+ * speed; with its box kept, AppBuilderProvider can stop them (content-visibility). Same size as when shown, so
+ * the app sees no resize when it leaves or comes back.
+ */
+function parkedStyle(rect: Parameters<typeof liftedStyle>[0]): CSSProperties {
+	return { ...liftedStyle(rect, false), visibility: 'hidden', zIndex: -1 };
+}
+
+/**
+ * When an editor may keep its last drawing: only while Builder's stage shows it, whose slots are measured on every
+ * frame of a drag or a sidebar move, and only with the same props. Off the stage this is always false, so Coder
+ * draws its editors as it would with no memo. One component in both modes, so a mode switch remounts no editor.
+ */
+function sameOnStage<P extends { onStage: boolean }>(prev: P, next: P): boolean {
+	const keys = Object.keys(next) as (keyof P)[];
+	return next.onStage && keys.length === Object.keys(prev).length && keys.every((key) => Object.is(prev[key], next[key]));
+}
+
+/**
  * Renders the editor content for a single document URI.  Uses useDocument()
  * to subscribe only to changes in THIS document, not the entire state.
  * This prevents ReactFlow re-renders when unrelated documents change.
  *
  * @param props.uri      - The document URI to render.
  * @param props.editorId - The editor instance ID for per-view state tracking.
+ * @param props.onStage  - Whether Builder's stage is on (sameOnStage).
  */
-const GroupEditorPane: React.FC<{ uri: string; editorId: string }> = ({ uri, editorId }) => {
+const GroupEditorPane = React.memo<{ uri: string; editorId: string; onStage: boolean }>(({ uri, editorId, onStage }) => {
 	const d = getDocs();
 	const state = d!.useStore();
 	const doc = state.documents[uri];
@@ -735,8 +789,9 @@ const GroupEditorPane: React.FC<{ uri: string; editorId: string }> = ({ uri, edi
 
 	if (!doc) return null;
 
-	return <RocketEditorContent uri={doc.uri} content={doc.content} dirty={doc.dirty} isNew={doc.isNew} {...(initialViewStateRef.current ? { initialViewState: initialViewStateRef.current } : {})} onContentChanged={handleContentChanged} onViewStateChange={handleViewStateChange} />;
-};
+	return <RocketEditorContent onStage={onStage} uri={doc.uri} content={doc.content} dirty={doc.dirty} isNew={doc.isNew} {...(initialViewStateRef.current ? { initialViewState: initialViewStateRef.current } : {})} onContentChanged={handleContentChanged} onViewStateChange={handleViewStateChange} />;
+}, sameOnStage);
+GroupEditorPane.displayName = 'GroupEditorPane';
 
 // =============================================================================
 // TOOL DOCUMENTS — frame mounts get the host services the tools read
@@ -781,8 +836,9 @@ function renderToolDocument(appId: string, docKey?: string): React.ReactElement 
  * @param props.initialViewState   - Per-editor saved view state (tab, viewport).
  * @param props.onContentChanged   - Called when the editor modifies the content.
  * @param props.onViewStateChange  - Called when view state changes (tab, viewport).
+ * @param props.onStage            - Whether Builder's stage is on (sameOnStage).
  */
-const RocketEditorContent: React.FC<{
+const RocketEditorContent = React.memo<{
 	uri: string;
 	content: unknown;
 	dirty: boolean;
@@ -790,7 +846,8 @@ const RocketEditorContent: React.FC<{
 	initialViewState?: Record<string, unknown>;
 	onContentChanged: (uri: string, payload: any) => void;
 	onViewStateChange?: (viewState: Record<string, unknown>) => void;
-}> = ({ uri, content, dirty, isNew, initialViewState, onContentChanged, onViewStateChange }) => {
+	onStage: boolean;
+}>(({ uri, content, dirty, isNew, initialViewState, onContentChanged, onViewStateChange }) => {
 	// Stable per-uri content handler. An inline arrow here would hand
 	// PipelineProvider (and ultimately <ReactFlow>) a new onContentChanged every
 	// render, churning every derived node/edge handler and looping StoreUpdater
@@ -833,6 +890,7 @@ const RocketEditorContent: React.FC<{
 
 	// Route pipeline files to PipelineProvider
 	return <PipelineProvider uri={uri} pipeline={pipeline} isDirty={dirty} isNew={isNew} isReadonly={isReadonly} {...(initialViewState ? { initialViewState } : {})} onContentChanged={handleProjectContentChanged} {...(onViewStateChange ? { onViewStateChange } : {})} />;
-};
+}, sameOnStage);
+RocketEditorContent.displayName = 'RocketEditorContent';
 
 export default RocketApp;

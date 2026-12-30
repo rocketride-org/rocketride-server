@@ -41,6 +41,7 @@ import { imageDataUri, isImageName } from 'shared/components/assets/assetsModel'
 import { ensureWorkspaceParents, getWorkspace, getWorkspaceVfs, readWorkspaceBytes, toScopedStorePath, writeWorkspaceBytes } from '../../workspace/vfs/workspace';
 import type { Workspace, WorkspaceScope } from '../../workspace/vfs/workspace';
 import type { IWorkspaceFileSystem } from 'shared/modules/vfs/vfsTypes';
+import { forgetPicture } from '../appPicture';
 import { MAX_README_IMAGE_BYTES, renderTemplate } from 'shared/tools/appdev';
 import type { FrameOptions, PackageJsonLike, TemplateName } from 'shared/tools/appdev';
 
@@ -105,6 +106,8 @@ export interface StoredApp {
 	version: string;
 	/** Listing description (appManifest.description). */
 	description: string;
+	/** The cover its card shows, as recorded (appManifest.cover); read it through readCover, which checks it. */
+	cover?: string;
 }
 
 /**
@@ -132,10 +135,14 @@ export async function listAppFolders(view: IWorkspaceFileSystem = getWorkspaceVf
  * carries an appManifest with an id. Unreadable folders are skipped, not
  * fatal — a half-written scaffold must not hide the rest of the list.
  *
+ * @param options.readAhead - Read every package.json at once first, into the view's cache, so the scan below
+ *   waits for the slowest one and not for each in turn (Builder's stage). The result is the same.
  * @returns The scanned apps, sorted by display name.
  */
-export async function scanApps(): Promise<StoredApp[]> {
+export async function scanApps(options?: { readAhead?: boolean }): Promise<StoredApp[]> {
 	const folders = await listAppFolders();
+	// step: one that cannot be read is told by the scan, which reads it again
+	if (options?.readAhead) await Promise.all(folders.map((folder) => readAppPackage(folder).catch(() => undefined)));
 	const apps: StoredApp[] = [];
 	for (const folder of folders) {
 		try {
@@ -164,6 +171,7 @@ export async function scanApps(): Promise<StoredApp[]> {
 				folder,
 				version: typeof pkg.version === 'string' ? pkg.version : '',
 				description: typeof m.description === 'string' ? m.description : '',
+				...(typeof m.cover === 'string' ? { cover: m.cover } : {}),
 			});
 		} catch (err) {
 			// A half-written scaffold must not hide the rest of the list —
@@ -347,6 +355,9 @@ export async function scaffoldApp(req: ScaffoldRequest, ws: Workspace = getWorks
 	const existing = await listAppFolders(ws.view);
 	const taken = existing.find((name) => name.toLowerCase() === folder.toLowerCase());
 	if (taken !== undefined) throw new Error(`Folder "${APPDEV_DIR}/${taken}" already exists.`);
+
+	// step: a deleted app of this folder may have left its picture
+	void forgetPicture(folder, ws.scope);
 
 	// step: render the shared template set — identical files to the VSCode
 	// scaffold, so the packed source is host-independent

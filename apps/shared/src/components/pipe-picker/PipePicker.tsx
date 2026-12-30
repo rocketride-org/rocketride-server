@@ -76,6 +76,8 @@ export interface IPipePickerProps {
 	title?: string;
 	/** Line under the heading. */
 	subtitle?: string;
+	/** Drawn under Your pipelines in place of the stock empty answer when the caller has none and is not searching. */
+	emptyOwn?: React.ReactNode;
 	/** The node already chosen, drawn as selected. */
 	selected?: { address: string; nodeId: string } | null;
 	/** The client to use (default: the shell connection's). */
@@ -328,7 +330,7 @@ const Tile: React.FC<ITileProps> = ({ name, line, description, action, actionTit
  *
  * @param props - {@link IPipePickerProps}.
  */
-export const PipePicker: React.FC<IPipePickerProps> = ({ interfaceType, interfaceLabel, onChoose, onChoosePipe, writeLink = true, linkNode = false, chooseLabel = 'Open', title = 'Choose a pipeline', subtitle, selected, client: clientOverride, style }) => {
+export const PipePicker: React.FC<IPipePickerProps> = ({ interfaceType, interfaceLabel, onChoose, onChoosePipe, writeLink = true, linkNode = false, chooseLabel = 'Open', title = 'Choose a pipeline', subtitle, emptyOwn, selected, client: clientOverride, style }) => {
 	const shell = useShellConnection();
 	const client: IPipePickerClient | null = clientOverride !== undefined ? clientOverride : shell.isConnected ? shell.client : null;
 
@@ -520,6 +522,8 @@ export const PipePicker: React.FC<IPipePickerProps> = ({ interfaceType, interfac
 					<EmptyState title="Loading your pipelines…" />
 				) : own.error !== null ? (
 					<EmptyState title="Couldn't load your pipelines." description={own.error} action={<Button onClick={() => setOwnSeq((n) => n + 1)}>Retry</Button>} />
+				) : ownVisible.length === 0 && !searching && emptyOwn ? (
+					emptyOwn
 				) : ownVisible.length === 0 ? (
 					<EmptyState title={searching ? 'None of your pipelines match.' : 'No pipelines are published to you or your teams.'} description="Search the store above, or enter an address below." />
 				) : (

@@ -684,6 +684,11 @@ anything other than `default`; on `default` the app's declaration applies.
 The `vscode`/`cursor` choices apply only to apps that declare `sidebarViews`
 — a classic sidebar is never shoehorned onto the rail.
 
+**Sidebar foot.** `sidebarFoot="plan"` on `AppLayout` puts the signed-in
+organization's plan and tokens at the foot of the classic column, with the
+newest announcements behind the card. Where the server sells no plans, or
+nobody is signed in, the foot stays as it is. The rail chromes ignore it.
+
 ---
 
 ## Shell Hooks & APIs

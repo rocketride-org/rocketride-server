@@ -186,18 +186,23 @@ const COMPACT_MAX_PX_PER_UNIT = 1.5;
 const COMPACT_RING_WEIGHT = 1.3;
 
 /** Lower half of the ring ellipse (untilted): the part that passes IN FRONT of the planet's lower limb. */
-const RING_FRONT_D = 'M2.4 12A9.6 2.8 0 0 0 21.6 12';
+export const RING_FRONT_D = 'M2.4 12A9.6 2.8 0 0 0 21.6 12';
 
 /** Visible part of the untilted ring; the back half is hidden behind the planet. The tilt is CSS. */
-const RING_D = 'M6.452 9.715A9.6 2.8 0 1 0 17.548 9.715';
+export const RING_D = 'M6.452 9.715A9.6 2.8 0 1 0 17.548 9.715';
 
 /** Four-point star path, top-right of the planet. */
-const STAR_D = 'M19 3.2Q19.3 4.6 20.7 4.9Q19.3 5.2 19 6.6Q18.7 5.2 17.3 4.9Q18.7 4.6 19 3.2Z';
+export const STAR_D = 'M19 3.2Q19.3 4.6 20.7 4.9Q19.3 5.2 19 6.6Q18.7 5.2 17.3 4.9Q18.7 4.6 19 3.2Z';
 
 /** Blush centres (under and just outside each eye) and the anime hatch strokes over them. */
-const BLUSH_L = { x: 9.25, y: 12.1 };
-const BLUSH_R = { x: 14.75, y: 12.1 };
-const hatch = (x: number, y: number) => [-0.45, 0, 0.45].map((dx) => `M${x + dx - 0.15} ${y + 0.28}L${x + dx + 0.15} ${y - 0.28}`).join('');
+export const BLUSH_L = { x: 9.25, y: 12.1 };
+export const BLUSH_R = { x: 14.75, y: 12.1 };
+export const hatch = (x: number, y: number) => [-0.45, 0, 0.45].map((dx) => `M${x + dx - 0.15} ${y + 0.28}L${x + dx + 0.15} ${y - 0.28}`).join('');
+
+/** The open eyes, the happy ones, and the mouths a still drawing of him also uses (Builder's app covers). */
+export const EYES = { left: 10.2, right: 13.8, y: 10.6, rx: 0.65, ry: 0.85 };
+export const HAPPY_EYES_D = 'M9.5 10.9Q10.2 9.9 10.9 10.9M13.1 10.9Q13.8 9.9 14.5 10.9';
+export const MOUTHS_D = { smile: 'M11 12.5Q12 13.3 13 12.5', small: 'M11.3 12.7Q12 13.1 12.7 12.7', grin: 'M10.7 12.4Q12 13.6 13.3 12.4' };
 
 // =============================================================================
 // MOTION
@@ -245,7 +250,7 @@ export const AgentMascot: React.FC<AgentMascotProps> = ({ state = 'ready', size 
 	const svgClass = `rr-mascot rr-mascot-s-${state}${compact ? ' rr-mascot-compact' : ''}${still ? ' rr-mascot-still' : ''}`;
 	const eye = (side: 'l' | 'r', cx: number) => (
 		<g className={`rr-mascot-t rr-mascot-eye rr-mascot-eye-${side}`}>
-			<ellipse className="rr-mascot-blinker" cx={cx} cy="10.6" rx="0.65" ry="0.85" />
+			<ellipse className="rr-mascot-blinker" cx={cx} cy={EYES.y} rx={EYES.rx} ry={EYES.ry} />
 		</g>
 	);
 	const blush = ({ x, y }: { x: number; y: number }) => (
@@ -267,9 +272,10 @@ export const AgentMascot: React.FC<AgentMascotProps> = ({ state = 'ready', size 
 					</g>
 				</mask>
 				<radialGradient id={blushId}>
-					<stop offset="0" stopColor="currentColor" stopOpacity="0.35" />
-					<stop offset="0.55" stopColor="currentColor" stopOpacity="0.25" />
-					<stop offset="1" stopColor="currentColor" stopOpacity="0" />
+					{/* ink by default; a host may tint the blush by setting --rr-mascot-blush (and its two strengths) */}
+					<stop offset="0" style={{ stopColor: 'var(--rr-mascot-blush, currentColor)', stopOpacity: 'var(--rr-mascot-blush-core, 0.35)' }} />
+					<stop offset="0.55" style={{ stopColor: 'var(--rr-mascot-blush, currentColor)', stopOpacity: 'var(--rr-mascot-blush-mid, 0.25)' }} />
+					<stop offset="1" style={{ stopColor: 'var(--rr-mascot-blush, currentColor)', stopOpacity: 0 }} />
 				</radialGradient>
 			</defs>
 			<g className="rr-mascot-t rr-mascot-root">
@@ -286,19 +292,19 @@ export const AgentMascot: React.FC<AgentMascotProps> = ({ state = 'ready', size 
 						</g>
 						<g className={`rr-mascot-gaze${state === 'thinking' && !still ? ' rr-mascot-glance' : ''}`}>
 							<g className="rr-mascot-lids" fill="currentColor" stroke="none">
-								{eye('l', 10.2)}
-								{eye('r', 13.8)}
+								{eye('l', EYES.left)}
+								{eye('r', EYES.right)}
 							</g>
 						</g>
 						<path className="rr-mascot-p rr-mascot-p-v-closed" d="M9.5 10.4Q10.2 11.3 10.9 10.4M13.1 10.4Q13.8 11.3 14.5 10.4" />
-						<path className="rr-mascot-p rr-mascot-p-v-happy" d="M9.5 10.9Q10.2 9.9 10.9 10.9M13.1 10.9Q13.8 9.9 14.5 10.9" />
+						<path className="rr-mascot-p rr-mascot-p-v-happy" d={HAPPY_EYES_D} />
 						<path className="rr-mascot-p rr-mascot-p-v-flat" d="M9.6 10.8H10.8M13.2 10.8H14.4" />
-						<path className="rr-mascot-detail rr-mascot-p rr-mascot-p-m-smile" d="M11 12.5Q12 13.3 13 12.5" />
-						<path className="rr-mascot-detail rr-mascot-p rr-mascot-p-m-small" d="M11.3 12.7Q12 13.1 12.7 12.7" />
+						<path className="rr-mascot-detail rr-mascot-p rr-mascot-p-m-smile" d={MOUTHS_D.smile} />
+						<path className="rr-mascot-detail rr-mascot-p rr-mascot-p-m-small" d={MOUTHS_D.small} />
 						<circle className="rr-mascot-detail rr-mascot-p rr-mascot-p-m-o" cx="12" cy="13.2" r="0.45" />
 						<path className="rr-mascot-detail rr-mascot-p rr-mascot-p-m-hmm" d="M11.6 12.9H13" />
 						<path className="rr-mascot-detail rr-mascot-p rr-mascot-p-m-flat" d="M11.4 12.95H12.6" />
-						<path className="rr-mascot-detail rr-mascot-p rr-mascot-p-m-grin" d="M10.7 12.4Q12 13.6 13.3 12.4" />
+						<path className="rr-mascot-detail rr-mascot-p rr-mascot-p-m-grin" d={MOUTHS_D.grin} />
 						<path className="rr-mascot-detail rr-mascot-p rr-mascot-p-m-wavy" d="M10.8 13Q11.4 12.5 12 13T13.2 13" />
 						<path className="rr-mascot-detail rr-mascot-p rr-mascot-p-b-raised" d="M9.3 8.9Q10.2 8.3 11.1 8.9M12.9 8.9Q13.8 8.3 14.7 8.9" />
 						<path className="rr-mascot-detail rr-mascot-p rr-mascot-p-b-worried" d="M9.2 9.2L10.9 8.6M14.8 9.2L13.1 8.6" />

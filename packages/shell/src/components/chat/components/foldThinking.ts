@@ -75,6 +75,8 @@ export interface FoldEntry {
 	readonly id: number;
 	readonly kind: 'step' | 'note';
 	readonly text: string;
+	/** How many steps the line stands for (ChatMessage.times). */
+	readonly times: number;
 }
 
 /**
@@ -85,8 +87,8 @@ export interface FoldEntry {
  * @returns The lines in order and the step count.
  */
 export function foldEntries(rows: readonly ChatMessage[]): { entries: FoldEntry[]; steps: number } {
-	const entries = rows.map((m): FoldEntry => ({ id: m.id, kind: m.sseType === STEP_ROW_TYPE ? 'step' : 'note', text: m.text }));
-	const steps = entries.filter((e) => e.kind === 'step').length;
+	const entries = rows.map((m): FoldEntry => ({ id: m.id, kind: m.sseType === STEP_ROW_TYPE ? 'step' : 'note', text: m.text, times: m.times ?? 1 }));
+	const steps = entries.reduce((n, e) => (e.kind === 'step' ? n + e.times : n), 0);
 	return { entries, steps: steps || entries.length };
 }
 
@@ -101,7 +103,8 @@ export function lastSteps(entries: readonly FoldEntry[], keep: number): { shown:
 	const kind = entries.some((e) => e.kind === 'step') ? 'step' : 'note';
 	const at = entries.reduce<number[]>((acc, e, i) => (e.kind === kind ? [...acc, i] : acc), []);
 	if (at.length <= keep) return { shown: [...entries], earlier: 0 };
-	return { shown: entries.slice(at[at.length - keep]), earlier: at.length - keep };
+	const from = at[at.length - keep];
+	return { shown: entries.slice(from), earlier: entries.slice(0, from).reduce((n, e) => (e.kind === kind ? n + e.times : n), 0) };
 }
 
 /** A duration in whole seconds: "38s", "2m 40s"; at least "1s". */

@@ -39,6 +39,9 @@
 // folder is proven its pipeline's bundle (a delete proves it again after the
 // question), and change the workspace the user chose the entry in, never one
 // a team switch made active meanwhile (a rename's two steps share one).
+//
+// Builder's sidebar is drawn anew on a mode switch: keptRows holds its last
+// lists for that, each under the account and workspace it was read for.
 // =============================================================================
 
 import type { Documents, WorkspaceFs } from 'shell';
@@ -295,6 +298,28 @@ export function folderStepOfRename(record: IPipeRenameRecord | null, path: strin
 		throw new Error(`The pipe was renamed to "${record.pipe}", but its folder "${record.folder}" was not: the workspace changed between the two steps. Switch back to that workspace and rename the folder to finish.`);
 	}
 	return bound;
+}
+
+/**
+ * Whose lists the sidebar shows: the person, their organization and the workspace (a team's, or their own).
+ *
+ * @param account - The connected account.
+ * @param workspaceKey - The workspace's scopeKey.
+ * @returns The key their rows are kept under; null while there is no account, when none are kept.
+ */
+export function rowsKeyOf(account: { userId?: string; organization?: { id?: string } | null } | null | undefined, workspaceKey: string): string | null {
+	return account?.userId ? JSON.stringify([account.userId, account.organization?.id ?? '', workspaceKey]) : null;
+}
+
+/** The last rows of one list, under the key they were read for: another key's are never answered. */
+export function keptRows<T>(): { read(key: string | null): T | null; keep(key: string | null, rows: T): void } {
+	let kept: { key: string; rows: T } | null = null;
+	return {
+		read: (key) => (kept && kept.key === key ? kept.rows : null),
+		keep: (key, rows) => {
+			if (key !== null) kept = { key, rows };
+		},
+	};
 }
 
 /** What the feed needs beyond the workspace capability. */

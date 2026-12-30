@@ -49,8 +49,8 @@
 // the foot names those kinds (the shell's ToggleGroup draws text labels only).
 // =============================================================================
 
-import React, { useId, useRef, useState } from 'react';
-import type { CSSProperties, ReactNode } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
+import type { CSSProperties, ReactNode, RefObject } from 'react';
 import { AlertCircle, TriangleAlert } from 'lucide-react';
 import { CONNECTIONS_LANDING_SECTION } from 'rocketride';
 import { addKeyConnection, Button, commonStyles, ConnectionManager, ToggleGroup, useConnections } from 'shell';
@@ -319,9 +319,11 @@ const footStyle = (narrow: boolean): CSSProperties => ({ ...styles.foot, ...(nar
 // =============================================================================
 
 /** What the status line says, and its mark: a warning for something that cannot run, an error for a key not saved. */
-interface Status {
+export interface Status {
 	readonly text: string;
 	readonly mark?: 'warning' | 'error';
+	/** A button at the line's end, for a line that offers a step (a host's keyOwner guess). */
+	readonly action?: ReactNode;
 }
 
 /**
@@ -331,8 +333,8 @@ interface Status {
  * @param props.status - What it says.
  */
 const StatusLine: React.FC<{ status: Status }> = ({ status }) => {
-	const { text, mark } = status;
-	const style: CSSProperties = { ...styles.status, gridTemplateColumns: mark ? 'auto minmax(0, 1fr)' : 'minmax(0, 1fr)', ...(mark === 'error' ? styles.error : {}) };
+	const { text, mark, action } = status;
+	const style: CSSProperties = { ...styles.status, gridTemplateColumns: `${mark ? 'auto ' : ''}minmax(0, 1fr)${action ? ' auto' : ''}`, ...(mark === 'error' ? styles.error : {}) };
 	return (
 		<div role={mark === 'error' ? 'alert' : undefined} data-rr-status="" title={text} style={style}>
 			{mark === 'error' && (
@@ -346,12 +348,71 @@ const StatusLine: React.FC<{ status: Status }> = ({ status }) => {
 				</span>
 			)}
 			<span style={styles.statusText}>{text}</span>
+			{action}
 		</div>
 	);
 };
 
 /** The model menu's first entry while the provider on its left is not the current choice's: nothing is picked until the person chooses. */
 const CHOOSE_MODEL = 'Choose a model';
+
+// =============================================================================
+// ANOTHER LAYOUT
+// =============================================================================
+
+/** What stands between a provider or node and a call on it: nothing, a key, its connection fixed or added, or something no step here gives. */
+export type EntryState = 'ready' | 'key' | 'fix' | 'add' | 'stuck';
+
+/** One provider or node of the shown kind, as a layout of its own lists it. */
+export interface PanelEntry {
+	readonly id: string;
+	readonly title: string;
+	/** Its node's service, whose icon is its logo. */
+	readonly service: string;
+	readonly state: EntryState;
+	/** Its connection, in words, or that it needs none. */
+	readonly connectionText: string;
+}
+
+/** One kind, with what it uses now. */
+export interface PanelKind {
+	readonly id: ModelKind;
+	readonly label: string;
+	/** Its model's title; 'Off' for a media kind turned off. */
+	readonly value: string;
+	/** Why its current choice cannot run (cannotRun). */
+	readonly blocked?: string;
+}
+
+/** What a layout of its own draws (ModelPanelProps.layout): the panel's state and its steps, which stay the panel's. */
+export interface PanelView {
+	/** Goes on the layout's outer element: the panel reads the focus in it. */
+	readonly root: RefObject<HTMLDivElement>;
+	readonly kind: ModelKind;
+	readonly kinds: readonly PanelKind[];
+	/** Shows a kind; nothing while a key is saved. */
+	readonly showKind: (kind: ModelKind) => void;
+	/** The shown kind's providers or nodes; empty while they are read, or when there are none (`status` says which). */
+	readonly entries: readonly PanelEntry[];
+	/** The entry the panel is about, open in the list; undefined while the kind is off. */
+	readonly viewed: string | undefined;
+	/** The entry the kind uses now. */
+	readonly current: string | undefined;
+	/** Turns the shown media kind off; undefined for Coding, or with no node to turn off. */
+	readonly turnOff: (() => void) | undefined;
+	/** The provider menu's choice (its rules, pickMediaOnChoose among them). */
+	readonly choose: (id: string) => void;
+	/** The viewed entry's models, when it can run and lists them; `chosen` is the one the kind uses. */
+	readonly models: { readonly rows: readonly MenuEntry[]; readonly chosen: string | undefined; readonly pick: (model: string) => void } | undefined;
+	/** What the viewed entry needs when `models` is undefined: its key form, its connection button or its model name box. */
+	readonly control: ReactNode;
+	/** The status line, as the panel's own rows would say it. */
+	readonly status: Status;
+	/** Nothing can be chosen now: no connection, or a key is being saved. */
+	readonly locked: boolean;
+	/** Opens the Connections page in Settings. */
+	readonly toConnections: () => void;
+}
 
 // =============================================================================
 // COMPONENT
@@ -379,6 +440,8 @@ export interface ModelPanelProps {
 	 * the provider or node `title`; or a media kind was turned off (`title`: DISABLED_ENTRY).
 	 */
 	onPicked: (kind: ModelKind, title: string) => void;
+	/** The pill shown: on mount, and each time it changes. */
+	onKind?: (kind: ModelKind) => void;
 	/** A key starts being saved (true) or has been (false), even if the panel is gone by then. */
 	onBusy?: (busy: boolean) => void;
 	/** The panel sent the person to Settings. */
@@ -388,6 +451,23 @@ export interface ModelPanelProps {
 	 * the kind is off its status line says why (the request's question).
 	 */
 	ask?: { readonly kind: MediaKind; readonly question: string };
+	/** What the key state's line says of where the key goes, in place of KEY_SAVED_TEXT; absent: that. */
+	keySavedText?: string;
+	/**
+	 * Whose key was typed, for a host that tells (the start screen): the chat provider other than `picked` the key
+	 * looks like, `sure` when its shape is that provider's alone. A sure one moves the Coding row to that provider
+	 * with the key kept; a guess is said in the status line, with a button that moves. Only a provider a key alone
+	 * connects is moved to. Absent: a typed key stays where it is.
+	 */
+	keyOwner?: (providers: readonly ProviderOffer[], picked: ProviderOffer, key: string) => { readonly provider: ProviderOffer; readonly sure: boolean } | undefined;
+	/**
+	 * For a host whose person does not choose models one by one (the start screen): choosing a media provider that
+	 * can run and lists its models sets its default model at once, so the choice is kept without a second menu.
+	 * Absent: nothing is set until a model is chosen.
+	 */
+	pickMediaOnChoose?: boolean;
+	/** Draws the panel another way (the start screen's two panes) from the same state and steps. Absent: the four rows. */
+	layout?: (view: PanelView) => ReactNode;
 }
 
 /** What one field or line of the panel belongs to: a kind's provider or node. */
@@ -402,11 +482,14 @@ type Slot = string;
  * the kind and says so (`onPicked`); Connect saves the key as the person's own connection of the provider's type,
  * then picks its default model.
  */
-export const ModelPanel: React.FC<ModelPanelProps> = ({ providers, media, model, setModel, mediaStore, disabled, narrow = false, onOpenConnection, onPicked, onBusy, onLeave, ask }) => {
+export const ModelPanel: React.FC<ModelPanelProps> = ({ providers, media, model, setModel, mediaStore, disabled, narrow = false, onOpenConnection, onPicked, onKind, onBusy, onLeave, ask, keySavedText = KEY_SAVED_TEXT, keyOwner, pickMediaOnChoose = false, layout }) => {
 	const { types } = useConnections();
 	const { settings, write: writeMedia } = useMediaSettings(mediaStore);
 	const keyId = useId();
 	const [kind, setKind] = useState<ModelKind>(() => ask?.kind ?? 'coding');
+	useEffect(() => {
+		onKind?.(kind);
+	}, [kind, onKind]);
 	// step: the person's menu choice for a kind holds while that kind's current choice stays what it was when they
 	// made it; a pick here or elsewhere (another chat, the start screen) moves the menu back onto the current choice
 	const [menu, setMenu] = useState<Partial<Record<ModelKind, { readonly id: string; readonly over: string | undefined }>>>({});
@@ -467,11 +550,28 @@ export const ModelPanel: React.FC<ModelPanelProps> = ({ providers, media, model,
 	// the entry the row is about; none while the kind is turned off, or nothing is listed
 	const viewed = entries && chosenId !== OFF_ENTRY ? (entries.find((entry) => entry.id === chosenId) ?? startOf(entries, current?.id)) : undefined;
 	const slot: Slot = viewed ? `${kind}/${viewed.id}` : '';
+	// a layout of its own may still be folding one key field away as it opens the next, so each has its own id
+	const fieldId = layout && viewed ? `${keyId}${viewed.id}` : keyId;
 	const keyText = key.slot === slot ? key.text : '';
 	const shownError = error?.slot === slot ? error.text : null;
 	const isCurrent = !!viewed && current?.id === viewed.id;
 	// step: a connection the name finds is fixed on the connection screen, never added again under the same name
 	const keyType: IConnectionType | undefined = viewed && !viewed.ready && viewed.connection === null ? keyTypeOf(viewed, types) : undefined;
+
+	/** The chat provider a key typed on the Coding row looks like, when the host tells (keyOwner) and a key alone connects that provider. */
+	const ownerOf = (text: string): { readonly provider: ProviderOffer; readonly sure: boolean } | undefined => {
+		const picked = kind === 'coding' && keyOwner && viewed ? providerList?.find((provider) => provider.id === viewed.id) : undefined;
+		const owner = picked && providerList && keyOwner ? keyOwner(providerList, picked, text) : undefined;
+		return owner && owner.provider.connection === null && keyTypeOf(owner.provider, types) ? owner : undefined;
+	};
+	/** Moves the Coding row to the provider a typed key belongs to, the key kept; the key field stays, so the focus does. */
+	const moveKey = (provider: ProviderOffer, text: string): void => {
+		setMenu({ ...menu, coding: { id: provider.id, over: currentKey } });
+		setKey({ slot: `coding/${provider.id}`, text });
+		setError(null);
+	};
+	// a guess, never a sure owner: a sure one moved the row as the key was typed
+	const guess = keyType && !busy ? ownerOf(keyText) : undefined;
 
 	/** Sets the shown kind's model on the entry (a media kind's for the person, which turns a kind that was off on), and says so. */
 	const pick = (entry: Entry, name: string): void => {
@@ -499,6 +599,9 @@ export const ModelPanel: React.FC<ModelPanelProps> = ({ providers, media, model,
 			return;
 		}
 		setMenu({ ...menu, [kind]: { id, over: currentKey } });
+		if (!pickMediaOnChoose || kind === 'coding') return;
+		const chosen = entries?.find((entry) => entry.id === id);
+		if (chosen?.ready && chosen.models.kind === 'listed' && current?.id !== chosen.id) pick(chosen, chosen.models.default);
 	};
 
 	/** Saves the key as the person's own connection; the panel keeps what went wrong until it succeeds, then picks the default model. */
@@ -525,7 +628,7 @@ export const ModelPanel: React.FC<ModelPanelProps> = ({ providers, media, model,
 			// step: the focus moves only if it is nowhere or still in the panel, never from where the person went
 			// meanwhile: back to the key field to fix it (pressing Enter there kept it: the field is read-only
 			// while busy, not disabled)
-			if (mayMoveFocus(root.current)) document.getElementById(keyId)?.focus();
+			if (mayMoveFocus(root.current)) document.getElementById(fieldId)?.focus();
 			return;
 		}
 		setKey({ slot: at, text: '' });
@@ -535,16 +638,17 @@ export const ModelPanel: React.FC<ModelPanelProps> = ({ providers, media, model,
 	/** The provider menu's entries, each under its menu heading (SelectMenu draws a run of one group under one heading). */
 	const menuEntries = (list: readonly Entry[]): MenuEntry[] => list.map((entry) => ({ id: entry.id, label: entry.ready && entry.named ? `${entry.title} (connected)` : entry.title, ...(entry.group ? { group: entry.group } : {}) }));
 
-	/**
-	 * The model menu of a provider that can run and lists its models: the current choice shown when the provider
-	 * is the current choice's (a model its node retired kept first, marked deprecated), else "Choose a model", so
-	 * nothing is picked until the person chooses one.
-	 */
-	const modelMenu = (entry: Entry, models: ModelList): ReactNode => {
+	/** A provider's models as rows, and the one in use: the current choice when the provider is its own (a model its node retired kept first, marked deprecated). */
+	const modelRows = (entry: Entry, models: ModelList): { rows: MenuEntry[]; chosen: string | undefined } => {
 		const chosen = isCurrent ? current?.model : undefined;
 		const offered = chosen !== undefined && models.offers.some((offer) => offer.model === chosen);
 		const kept: MenuEntry[] = chosen !== undefined && !offered ? [{ id: chosen, label: modelTitle(entry.models, chosen) ?? chosen }] : [];
-		return <RowMenu key={slot} label={`${entry.title} model`} entries={[...kept, ...models.offers.map((offer) => ({ id: offer.model, label: offer.title }))]} value={chosen} placeholder={CHOOSE_MODEL} disabled={disabled || busy} onChoose={(name) => pick(entry, name)} />;
+		return { rows: [...kept, ...models.offers.map((offer) => ({ id: offer.model, label: offer.title }))], chosen };
+	};
+	/** The model menu of a provider that can run and lists its models: with none in use, "Choose a model", so nothing is picked until the person chooses one. */
+	const modelMenu = (entry: Entry, models: ModelList): ReactNode => {
+		const { rows, chosen } = modelRows(entry, models);
+		return <RowMenu key={slot} label={`${entry.title} model`} entries={rows} value={chosen} placeholder={CHOOSE_MODEL} disabled={disabled || busy} onChoose={(name) => pick(entry, name)} />;
 	};
 
 	/** What the provider needs, beside its menu; nothing for a kind turned off. */
@@ -556,13 +660,15 @@ export const ModelPanel: React.FC<ModelPanelProps> = ({ providers, media, model,
 		if (keyType) {
 			return (
 				<KeyField
-					id={keyId}
+					id={fieldId}
 					provider={entry.title}
 					value={keyText}
 					busy={busy}
 					disabled={disabled}
 					onChange={(text) => {
-						// step: an edited key is a new try: the error it answered goes
+						// step: an edited key is a new try: the error it answered goes; a key of another provider's own shape takes the row there
+						const owner = ownerOf(text);
+						if (owner?.sure) return moveKey(owner.provider, text);
 						setKey({ slot, text });
 						setError(null);
 					}}
@@ -583,7 +689,22 @@ export const ModelPanel: React.FC<ModelPanelProps> = ({ providers, media, model,
 	/** The status line of the entry the row is about. */
 	const entryStatus = (entry: Entry): Status => {
 		if (entry.ready) return { text: isCurrent && current ? usesText(kind, entry, current.model) : chooseText(kind, entry) };
-		if (keyType) return { text: `Paste your ${entry.title} key and press Connect. ${KEY_SAVED_TEXT}` };
+		if (keyType && guess && !guess.sure) {
+			const { provider } = guess;
+			const use = (): void => {
+				moveKey(provider, keyText);
+				document.getElementById(fieldId)?.focus();
+			};
+			return {
+				text: `This looks like ${/^[aeiou]/i.test(provider.title) ? 'an' : 'a'} ${provider.title} key.`,
+				action: (
+					<Button variant="ghost" small disabled={disabled} onClick={use}>
+						{`Use ${provider.title}`}
+					</Button>
+				),
+			};
+		}
+		if (keyType) return { text: `Paste your ${entry.title} key and press Connect. ${keySavedText}` };
 		if (entry.connection) return { text: `${entry.title} cannot run: ${entry.connectionText}. Open its connection to fix it.`, mark: 'warning' };
 		if (!entry.named) return { text: `${entry.title} cannot run: ${entry.connectionText}.`, mark: 'warning' };
 		return { text: `${setupElsewhereText(entry)} Add its connection.` };
@@ -611,6 +732,42 @@ export const ModelPanel: React.FC<ModelPanelProps> = ({ providers, media, model,
 		status = viewed ? entryStatus(viewed) : { text: kind === 'coding' ? '' : ask?.kind === kind ? ask.question : mediaOffText(kind) };
 	}
 	if (shownError) status = { text: shownError, mark: 'error' };
+
+	if (layout) {
+		const locked = disabled || busy;
+		/** What a kind uses now, as a layout names it. */
+		const valueOf = (k: ModelKind): string => {
+			const list = k === 'coding' ? providers : media;
+			if (list === 'reading') return 'Reading…';
+			if (list === 'unreadable') return 'Not available';
+			const now = currentOf(k);
+			if (!now) return k === 'coding' ? CHOOSE_MODEL : 'Off';
+			const from = k === 'coding' ? providerList?.find((offer) => offer.id === now.id) : mediaList?.find((offer) => offer.kind === k && offer.service === now.id);
+			return (from && modelTitle(from.models, now.model)) ?? now.model;
+		};
+		const stateOf = (entry: Entry): EntryState => (entry.ready ? 'ready' : !entry.named ? 'stuck' : entry.connection ? 'fix' : keyTypeOf(entry, types) ? 'key' : 'add');
+		const listed = viewed?.ready && viewed.models.kind === 'listed' ? modelRows(viewed, viewed.models) : undefined;
+		return layout({
+			root,
+			kind,
+			kinds: MODEL_KINDS.map((k) => ({ id: k, label: KIND_TAB[k], value: valueOf(k), blocked: blocked[k] })),
+			showKind: (k) => {
+				if (busy || k === kind) return;
+				setKind(k);
+				clearKey();
+			},
+			entries: (entries ?? []).map((entry) => ({ id: entry.id, title: entry.title, service: entry.service, state: stateOf(entry), connectionText: entry.connectionText })),
+			viewed: viewed?.id,
+			current: current?.id,
+			turnOff: kind === 'coding' || !entries?.length ? undefined : () => void (locked || chooseEntry(OFF_ENTRY)),
+			choose: (id) => void (locked || chooseEntry(id)),
+			models: viewed && listed && { ...listed, pick: (name) => void (locked || pick(viewed, name)) },
+			control: viewed && !listed ? aside(viewed) : null,
+			status,
+			locked,
+			toConnections,
+		});
+	}
 
 	return (
 		<div ref={root} style={styles.panel}>

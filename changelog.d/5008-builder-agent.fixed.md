@@ -1,0 +1,2 @@
+- **rocket-ui (the agent)**: replies that wrap a call or an answer in JSON, or write calls as provider markup, are understood instead of ending the turn. A call the reply only quotes or shows as an example is never run.
+- **rocket-ui (the agent)**: a test run of a pipeline with no response node passes with an empty reply.

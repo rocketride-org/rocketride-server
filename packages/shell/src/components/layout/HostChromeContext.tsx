@@ -77,6 +77,8 @@ export interface SidebarChromeOptions {
 	views?: SidebarViewContainer[] | null;
 	/** Requested sidebar chrome; the frame clamps it to what `views` supports. */
 	mode?: ShellSidebarMode | null;
+	/** What the classic sidebar's foot shows, or null for the host's extras. */
+	foot?: 'plan' | null;
 }
 
 /** The resolved chrome state the shell reads to place content. */
@@ -87,6 +89,8 @@ export interface HostChromeState {
 	sidebarViews: SidebarViewContainer[] | null;
 	/** App-requested sidebar chrome, or null (classic 'rocketride'). */
 	sidebarMode: ShellSidebarMode | null;
+	/** App-requested foot of the classic sidebar, or null (the host's extras). */
+	sidebarFoot: 'plan' | null;
 	/** App-declared status-bar content, or null when none is registered. */
 	statusBarContent: ReactNode | null;
 	/** App-declared status-bar centre content, or null when none is registered. */
@@ -128,7 +132,7 @@ const NOOP_API: HostChromeApi = {
 };
 
 /** Empty state used when the reader is mounted outside a provider. */
-const EMPTY_STATE: HostChromeState = { sidebarContent: null, sidebarViews: null, sidebarMode: null, statusBarContent: null, statusBarCenter: null, hideWatermark: false };
+const EMPTY_STATE: HostChromeState = { sidebarContent: null, sidebarViews: null, sidebarMode: null, sidebarFoot: null, statusBarContent: null, statusBarCenter: null, hideWatermark: false };
 
 const HostChromeApiContext = createContext<HostChromeApi>(NOOP_API);
 const HostChromeStateContext = createContext<HostChromeState>(EMPTY_STATE);
@@ -145,6 +149,8 @@ interface ContentSlot {
 	views?: SidebarViewContainer[] | null;
 	/** Sidebar slot only: requested chrome mode (null elsewhere/legacy). */
 	mode?: ShellSidebarMode | null;
+	/** Sidebar slot only: requested foot (null elsewhere/none). */
+	foot?: 'plan' | null;
 	/** Status-bar slot only: the centred node (null elsewhere/none). */
 	center?: ReactNode | null;
 }
@@ -167,14 +173,15 @@ export const HostChromeProvider: React.FC<{ children: ReactNode }> = ({ children
 	const api = useMemo<HostChromeApi>(() => ({
 		registerSidebarContent: (token, content, chrome) => {
 			// Replace only when the owner changed or any declared identity
-			// changed (node, views array, mode), so a stable declaration
+			// changed (node, views array, mode, foot), so a stable declaration
 			// registered repeatedly does not churn the chrome.
 			const views = chrome?.views ?? null;
 			const mode = chrome?.mode ?? null;
+			const foot = chrome?.foot ?? null;
 			setSidebarSlot((cur) => (
-				cur && cur.token === token && cur.content === content && cur.views === views && cur.mode === mode
+				cur && cur.token === token && cur.content === content && cur.views === views && cur.mode === mode && cur.foot === foot
 					? cur
-					: { token, content, views, mode }
+					: { token, content, views, mode, foot }
 			));
 		},
 		unregisterSidebarContent: (token) => {
@@ -205,6 +212,7 @@ export const HostChromeProvider: React.FC<{ children: ReactNode }> = ({ children
 		sidebarContent: sidebarSlot ? sidebarSlot.content : null,
 		sidebarViews: sidebarSlot?.views ?? null,
 		sidebarMode: sidebarSlot?.mode ?? null,
+		sidebarFoot: sidebarSlot?.foot ?? null,
 		statusBarContent: statusBarSlot ? statusBarSlot.content : null,
 		statusBarCenter: statusBarSlot?.center ?? null,
 		hideWatermark: watermarkHiders.size > 0,
@@ -250,8 +258,8 @@ export function useHostChromeState(): HostChromeState {
  * typically returns null).
  *
  * Mode declaration: the optional `chrome` argument carries the app's view
- * containers and requested sidebar mode (AppLayout's `sidebarViews` /
- * `sidebarMode` props). Omitting it declares the legacy single-node form,
+ * containers, requested sidebar mode and foot (AppLayout's `sidebarViews` /
+ * `sidebarMode` / `sidebarFoot` props). Omitting it declares the legacy single-node form,
  * which the frame renders as the classic 'rocketride' column.
  *
  * @param content - The sidebar node to mount, or null to declare nothing.
@@ -273,9 +281,10 @@ export function useSidebarContent(content: ReactNode | null, chrome?: SidebarChr
 	// The provider dedupes by identity, so stable nodes/arrays register once.
 	const views = chrome?.views ?? null;
 	const mode = chrome?.mode ?? null;
+	const foot = chrome?.foot ?? null;
 	useLayoutEffect(() => {
-		api.registerSidebarContent(tokenRef.current, content ?? null, { views, mode });
-	}, [api, content, views, mode]);
+		api.registerSidebarContent(tokenRef.current, content ?? null, { views, mode, foot });
+	}, [api, content, views, mode, foot]);
 }
 
 /**

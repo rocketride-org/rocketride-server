@@ -7,8 +7,12 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { DocumentsState } from 'shell';
-import { closeBeside, keepBeside, sessionBeside, setStage, stageOf, stageViews } from './stagePlace';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { Documents, type DocumentsState } from 'shell';
+import { createDocs, destroyDocs } from '../../docs';
+import { StageTabs } from './builderStage';
+import { closeBeside, closeDeletedChat, keepBeside, sessionBeside, setStage, stageOf, stageViews } from './stagePlace';
 
 const CHAT = 'tool:agent/one';
 const OTHER = 'tool:agent/two';
@@ -20,6 +24,7 @@ function state(groups: Array<{ uris: string[]; active?: number }>, beside: Recor
 	const uris = groups.flatMap((g) => g.uris);
 	return {
 		activeGroupId: 'g0',
+		documents: {},
 		groups: Object.fromEntries(groups.map((g, i) => [`g${i}`, { id: `g${i}`, editorIds: g.uris, activeEditorIndex: g.active ?? 0 }])),
 		editors: Object.fromEntries(uris.map((uri) => [uri, { id: uri, documentUri: uri, ...(uri in beside ? { viewState: { beside: beside[uri] } } : {}) }])),
 	} as unknown as DocumentsState;
@@ -74,6 +79,8 @@ test('closing closes the document, unless its unsaved edits are kept, and the co
 			closed.push(id);
 			return true;
 		},
+		closeEditor: () => undefined,
+		saveDocument: async () => undefined,
 	};
 	let keep = true;
 	keepBeside(docs, CHAT, APP);
@@ -99,7 +106,7 @@ test('closing closes the document, unless its unsaved edits are kept, and the co
 	setStage(true, CHAT);
 	await closeBeside(docs, PIPE);
 	assert.deepEqual(closed.splice(0), [PIPE], 'a tab that is not shown closes on its own');
-	assert.deepEqual(s.editors[CHAT].viewState?.views, [APP], 'and is no longer a tab, though a Coder pane may still hold it');
+	assert.deepEqual(s.editors[CHAT].viewState?.views, [APP], 'and is no longer a tab');
 	keepBeside(docs, CHAT, PIPE);
 	keepBeside(docs, CHAT, APP);
 	active.length = 0;
@@ -112,6 +119,81 @@ test('closing closes the document, unless its unsaved edits are kept, and the co
 	s = state([{ uris: [APP] }]);
 	await closeBeside(docs);
 	assert.deepEqual(closed, [APP], 'with its conversation deleted, the document itself closes');
+});
+
+test('closing closes every editor of the view: the app open by its id too, and a copy in another pane, but no other document', async () => {
+	const BY_ID = 'tool:apps/acme.invoices';
+	let s = state([{ uris: [CHAT] }, { uris: [BY_ID, APP, PIPE], active: 1 }, { uris: ['copy', 'tool:apps/acme.invoices2'] }], { [CHAT]: APP });
+	s.editors.copy = { ...s.editors.copy, documentUri: APP };
+	const closed: string[] = [];
+	setStage(true, CHAT);
+	await closeBeside({
+		getState: () => s,
+		updateEditorViewState: (id, viewState) => void (s = { ...s, editors: { ...s.editors, [id]: { ...s.editors[id], viewState } } }),
+		setActiveEditor: () => undefined,
+		requestCloseEditor: async (id) => !!closed.push(id),
+		closeEditor: () => undefined,
+		saveDocument: async () => undefined,
+	});
+	setStage(false, undefined);
+	assert.deepEqual(closed, [BY_ID, 'copy', APP], 'the one on the stage last');
+});
+
+/** A real Documents: two chats in one group, `PIPE` with unsaved edits in two groups, and an app. */
+function builderDocs(): { docs: Documents; open(): string[] } {
+	const docs = new Documents();
+	for (const uri of [CHAT, OTHER, APP, 'shared.pipe', PIPE]) docs.openStaticDocument(uri, uri);
+	const { activeGroupId } = docs.getState();
+	docs.splitGroupWithDocument(activeGroupId, 'horizontal');
+	const pipe = docs.getState().documents[PIPE];
+	Object.assign(pipe, { static: false, dirty: true });
+	const keep = (chat: string, views: string[]): void => {
+		const id = Object.values(docs.getState().editors).find((e) => e.documentUri === chat)!.id;
+		for (const view of views) keepBeside(docs, id, view);
+	};
+	keep(CHAT, ['shared.pipe', APP, PIPE]);
+	keep(OTHER, ['shared.pipe']);
+	return { docs, open: () => Object.values(docs.getState().editors).map((e) => e.documentUri).sort() };
+}
+
+test('a cancelled question about unsaved edits leaves every copy open; answered, all of them close', async () => {
+	const { docs, open } = builderDocs();
+	const before = open();
+	const pipe = Object.values(docs.getState().editors).find((e) => e.documentUri === PIPE)!.id;
+	await closeBeside(docs, pipe, async () => false);
+	assert.deepEqual(open(), before);
+	await closeBeside(docs, pipe, async () => true);
+	assert.deepEqual(open(), before.filter((uri) => uri !== PIPE));
+});
+
+test('deleting a chat in Builder closes the documents only it kept, and one with unsaved edits stays when the person cancels; in Coder only the chat closes', async () => {
+	const coder = builderDocs();
+	await closeDeletedChat(coder.docs, CHAT, async () => true);
+	assert.deepEqual(coder.open(), [PIPE, PIPE, 'shared.pipe', OTHER, APP].sort());
+	setStage(true, undefined);
+	for (const answer of [false, true]) {
+		const { docs, open } = builderDocs();
+		await closeDeletedChat(docs, CHAT, async () => answer);
+		assert.deepEqual(open(), [...(answer ? [] : [PIPE, PIPE]), 'shared.pipe', OTHER].sort());
+	}
+	setStage(false, undefined);
+});
+
+test('with two apps in the tabs, what the shown one is doing is said in its own tab, once', () => {
+	const docs = createDocs(null as never);
+	for (const uri of [CHAT, 'tool:apps/first', 'tool:apps/second']) docs.openStaticDocument(uri, uri);
+	const at = (uri: string): number => docs.getState().groups[docs.getState().activeGroupId].editorIds.findIndex((id) => docs.getState().editors[id].documentUri === uri);
+	const { activeGroupId, groups } = docs.getState();
+	const chat = groups[activeGroupId].editorIds[at(CHAT)];
+	docs.updateEditorViewState(chat, { beside: 'tool:apps/first', views: ['tool:apps/first', 'tool:apps/second'] });
+	docs.setActiveEditor(activeGroupId, at('tool:apps/first'));
+	setStage(true, chat);
+	const html = renderToStaticMarkup(createElement(StageTabs, { title: 'First', titleStyle: {}, status: 'Building…' }));
+	setStage(false, undefined);
+	destroyDocs();
+	const said = html.indexOf('>Building…<');
+	assert.ok(said > html.indexOf('>tool:apps/first<') && said < html.indexOf('>tool:apps/second<'), html);
+	assert.equal(html.split('>Building…<').length, 2);
 });
 
 test('with a document or an app shared, the stage means its own', () => {

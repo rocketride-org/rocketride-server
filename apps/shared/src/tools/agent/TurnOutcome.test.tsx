@@ -15,9 +15,9 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { ChatCard, ChatCardAction, ChatMessage } from 'shell';
 
 import { installFakeDom } from '../../../../../packages/shell/src/util/testDom';
-import { CONTINUE, OPEN_CONNECTIONS, UNDO, choiceAction, turnCard } from '../../modules/agent/turn';
-import type { NeedsInputRequest, TurnRecord } from '../../modules/agent/turn';
-import { drawsChecks, proseWithoutChecks, turnOutcome } from './TurnOutcome';
+import { CONTINUE, NOT_CHECKED, OPEN_CONNECTIONS, UNDO, choiceAction, turnCard } from '../../modules/agent/turn';
+import type { NeedsInputRequest, TurnCheck, TurnRecord } from '../../modules/agent/turn';
+import { drawsChecks, plainProse, plainResult, proseWithoutChecks, turnOutcome } from './TurnOutcome';
 
 const load = createRequire(__filename);
 
@@ -105,6 +105,34 @@ test('an ask shows its buttons until it is answered, then folds to one line with
 	assert.doesNotMatch(answered, /<button/);
 	// a pressed choice is on its way: the session shows the card's buttons disabled before the turn records it
 	assert.doesNotMatch(asked(question, { actions: [{ id: choiceAction(0), label: 'Zendesk', disabled: true }] }), /<button/);
+});
+
+test('in plain words: one sentence per ending, no check names or usage in sight, and a way on only under the last answer', () => {
+	const build: TurnCheck = { target: 'x', step: 'build', status: 'pass', summary: 'build OK' };
+	const untried: TurnCheck = { target: 'x.pipe', step: 'test run', status: 'not_run', summary: 'not test run' };
+	const files: TurnRecord['files'] = [{ path: 'a.tsx', change: 'modified' }];
+	const plain = (turn: TurnRecord, last = true, row = rowOf(turn)): string => renderToStaticMarkup(<>{turnOutcome({ message: row, turn, onAction: () => {}, plain: { say: last ? () => {} : undefined } })}</>);
+
+	assert.equal(plainResult([build])?.text, 'The app builds without errors.', 'a check never says the app was opened');
+	assert.equal(plainResult([build, { ...build, step: 'console', summary: 'console: 3 errors' }])?.good, false, 'console errors are no tick');
+	const half = plain(turnOf({ checks: [build, untried], model: 'gpt-x' }));
+	assert.match(half, /The app builds without errors\. The AI steps haven&#x27;t been fully tested yet\.<[^]*>Try it</);
+	assert.doesNotMatch(half, /build OK|gpt-x/);
+
+	const failed = turnOf({ outcome: 'failed', reason: 'error', files, finalText: `I could not finish: the model call failed.\n\nWhat I gathered:\n- read_file: x\n\n${NOT_CHECKED}` });
+	assert.equal(plainProse(rowOf(failed), failed), '');
+	assert.match(plain(failed), /The model stopped answering, so this isn&#x27;t finished\. Your changes are saved\.<[^]*>Keep going</);
+	assert.doesNotMatch(plain(failed, false), /Keep going/);
+	const thrown = { id: 7, sender: 'bot', text: 'No credit left.', isError: true } as ChatMessage;
+	assert.match(plain(turnOf({ outcome: 'failed', reason: 'error' }), true, thrown), /Keep going/);
+	assert.equal(plain(turnOf({ outcome: 'failed', reason: 'refused' }), true, thrown), '', 'a refused message needs another one');
+
+	const stopped = turnOf({ outcome: 'stopped', reason: 'stopped', files });
+	assert.equal(plainProse(rowOf(stopped, {}, 'Stopped by you.\n\nProgress before the stop:\n\n- read_file x — ok'), stopped), 'Stopped. Changes made so far are saved.');
+	assert.doesNotMatch(plain(stopped), /Stopped/);
+
+	const asks = turnOf({ outcome: 'needs_input', reason: 'needs_input', request: connection, checks: [{ ...build, step: 'validate', status: 'fail' }] });
+	assert.equal(plainProse(rowOf(asks, {}, `Which one?\n\nChecked: validate: 1 error\n\n${NOT_CHECKED}`), asks), 'Which one?');
 });
 
 test('the stock card stays: no kept turn, no card, a pasted key, a model key', () => {

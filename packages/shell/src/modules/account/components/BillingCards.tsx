@@ -69,7 +69,7 @@ export function planLine(held: boolean, admin: boolean, workspace: string, statu
  * @param plan - The platform plan.
  * @returns E.g. "1 January", or '' when the period is not known.
  */
-function nextPeriodDay(plan: PlatformPlan): string {
+export function nextPeriodDay(plan: PlatformPlan): string {
 	const a = plan.allowance;
 	if (!a?.periodStart) return '';
 	// A zone-less wire datetime is UTC

@@ -8,12 +8,15 @@
 // always moves while the agent works, and nothing does once it stops.
 // =============================================================================
 
-import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { CSSProperties } from 'react';
 import { Button, EASE } from 'shell';
 import type { ChatMessage } from 'shell';
+import { AgentWatchSlot } from 'shared/components/agent-watch/AgentWatchSlot';
 import type { IAppBuilderHost, WatchStatus } from 'shared/tools/appdev';
+import type { AgentWatchPlace } from 'shared/tools/appdev/types';
 import { AgentMascot } from 'shared/tools/agent/AgentMascot';
+import { useWaitLine } from 'shared/tools/agent/plainThread';
 import { AgentSession } from 'shared/modules/agent/agent';
 import type { AgentMascotState } from 'shared/modules/agent/agentStatus';
 import { getDocs } from '../../docs';
@@ -22,7 +25,6 @@ import { sessionBeside } from '../mode/stagePlace';
 import { useStageHasChat } from '../mode/builderStage';
 import { chatAbout } from '../start/chatAbout';
 import { buildingTitle, buildSteps, firstBuildView, STARTER_MARK } from './firstBuild';
-import { HELD_MESSAGE } from './session/devSession';
 import type { BuildStep, FirstBuildView } from './firstBuild';
 
 // =============================================================================
@@ -32,6 +34,8 @@ import type { BuildStep, FirstBuildView } from './firstBuild';
 const NO_MESSAGES: readonly ChatMessage[] = [];
 const nothing = (): undefined => undefined;
 const noSubscribe = () => nothing;
+/** The longest the first read of App.tsx holds back the bar's buttons. */
+const SETTLE_LIMIT_MS = 2000;
 
 /** The conversation this app is beside, live; idle while there is none. */
 function useBuildingChat(on: boolean, appId: string) {
@@ -40,26 +44,34 @@ function useBuildingChat(on: boolean, appId: string) {
 		(listener) => docs?.subscribe(listener) ?? nothing,
 		() => (on && docs ? sessionBeside(docs.getState(), appId) : undefined)
 	);
-	const [controller, setController] = useState<AgentSession['chat']>();
+	const [loaded, setLoaded] = useState<{ session: AgentSession; controller: AgentSession['chat'] }>();
 	const [unloaded, setUnloaded] = useState(false);
 	useEffect(() => {
-		setController(undefined);
+		setLoaded(undefined);
 		setUnloaded(false);
 		if (!sessionId) return;
 		let live = true;
 		AgentSession.getSession(sessionId).then(
-			(loaded) => live && setController(loaded.chat),
+			(session) => live && setLoaded({ session, controller: session.chat }),
 			() => live && setUnloaded(true)
 		);
 		return () => {
 			live = false;
 		};
 	}, [sessionId]);
+	const session = loaded?.session;
+	const controller = loaded?.controller;
 	const chat = useSyncExternalStore(controller?.subscribe ?? noSubscribe, controller?.snapshot ?? nothing);
+	const subscribeSession = useCallback((listener: () => void) => session?.subscribe(listener) ?? nothing, [session]);
+	const openRequest = useSyncExternalStore(subscribeSession, () => !!session?.hasOpenRequest);
+	const running = !!chat && chat.phase !== 'idle';
 	return {
 		messages: chat?.messages ?? NO_MESSAGES,
-		running: !!chat && chat.phase !== 'idle',
+		running,
+		stopping: chat?.phase === 'stopping',
 		asking: !!chat && chat.asks.length > 0,
+		/** The turn ended on a request (a question, a key, a connection) that no reply has answered. */
+		leftOpen: !running && openRequest,
 		unread: !!sessionId && !chat,
 		unloaded,
 		startedAt: chat?.startedAt,
@@ -75,6 +87,10 @@ export interface FirstBuild {
 	canShow: boolean;
 	/** The first version came up while its building was watched; not when the person asked to see the app early. */
 	finished: boolean;
+	/** Whether the app is still its starter page is known, so what covers it is too. Always true off Builder's stage. */
+	settled: boolean;
+	/** The agent works in the conversation beside the app. */
+	running: boolean;
 	/** Shows the app now, whatever it is. */
 	show(): void;
 	/** Runs the agent's version, the person's own approval: it stays covered until that is up. */
@@ -90,10 +106,13 @@ export interface FirstBuild {
  */
 export function useFirstBuild(on: boolean, appId: string, folder: string | undefined, host: IAppBuilderHost | null, unbuilt: boolean): FirstBuild {
 	const chat = useBuildingChat(on, appId);
+	const wait = useWaitLine(chat.messages, chat.running && !chat.stopping && !chat.asking);
 	const [starter, setStarter] = useState(false);
 	// true from the starter page until the app is shown
 	const [covered, setCovered] = useState(false);
 	const shown = useRef(false);
+	// the folder whose App.tsx was read once, or could not be
+	const [readOf, setReadOf] = useState<string>();
 	const [ran, setRan] = useState(false);
 	const [watch, setWatch] = useState<WatchStatus['state']>('idle');
 
@@ -109,18 +128,22 @@ export function useFirstBuild(on: boolean, appId: string, folder: string | undef
 			void vfs
 				.read(`apps/${folder}/src/App.tsx`)
 				.then((text) => {
+					if (live) setReadOf(folder);
 					// a read that a newer one overtook holds the older file
 					if (!live || mine !== latest) return;
 					const is = String(text).includes(STARTER_MARK);
 					setStarter(is);
 					if (is && !shown.current) setCovered(true);
 				})
-				.catch(() => undefined); // no App.tsx, or unreadable mid-write: what it was stays
+				.catch(() => live && setReadOf(folder)); // no App.tsx, or unreadable mid-write: what it was stays
 		};
 		read();
+		// a read that never answers does not keep the bar without its buttons
+		const limit = setTimeout(() => setReadOf(folder), SETTLE_LIMIT_MS);
 		const off = vfs.subscribe(read);
 		return () => {
 			live = false;
+			clearTimeout(limit);
 			off();
 		};
 	}, [on, folder]);
@@ -133,7 +156,9 @@ export function useFirstBuild(on: boolean, appId: string, folder: string | undef
 		setRan(true);
 		host?.reloadPreview?.();
 	};
-	const view = covered ? firstBuildView({ starter, ...chat, talked: chat.messages.some((m) => m.sender === 'user'), unbuilt, ran, watch }) : null;
+	// a request left open after the turn counts only while there is no version to show: it does not keep a written app covered
+	const asking = chat.asking || (starter && chat.leftOpen);
+	const view = covered ? firstBuildView({ starter, ...chat, asking, talked: chat.messages.some((m) => m.sender === 'user'), unbuilt, ran, watch }) : null;
 	const [done, setDone] = useState(false);
 	const finished = on && covered && view === null;
 	useEffect(() => {
@@ -141,7 +166,7 @@ export function useFirstBuild(on: boolean, appId: string, folder: string | undef
 		setDone(true);
 		show();
 	}, [finished]);
-	return { view: on ? view : null, finished: finished || (on && done), steps: buildSteps(chat.messages, chat.running), startedAt: chat.startedAt, canShow: !starter && !unbuilt && (watch === 'ok' || (ran && watch === 'idle')), show, run };
+	return { view: on ? view : null, finished: finished || (on && done), settled: !on || readOf === folder, running: chat.running, steps: buildSteps(chat.messages, chat.running, wait), startedAt: chat.startedAt, canShow: !starter && !unbuilt && (watch === 'ok' || (ran && watch === 'idle')), show, run };
 }
 
 // =============================================================================
@@ -210,8 +235,11 @@ const STARS: Record<'far' | 'near', readonly (readonly [x: number, y: number])[]
 };
 
 const styles = {
-	root: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, zIndex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 22, padding: 24, overflow: 'hidden', background: 'var(--rr-bg-default)', color: 'var(--rr-text-primary)' },
+	root: { containerType: 'size', position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, zIndex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 22, padding: 24, overflow: 'hidden', background: 'var(--rr-bg-default)', color: 'var(--rr-text-primary)' },
 	planet: { position: 'relative', width: 200, height: 184, flexShrink: 0 },
+	// out of the flow, its foot on the planet's: it grows up and to the sides, as far as the pane has room (60px: the
+	// caption, the frame's edges and a gap), and the words under it stay put
+	agentCopy: { position: 'absolute', left: '50%', bottom: 0, transform: 'translateX(-50%)' },
 	mascot: { position: 'absolute', left: 36, top: 28 },
 	orbit: { position: 'absolute', inset: 0, overflow: 'visible', transform: 'rotate(-12deg)', transformOrigin: '100px 92px' },
 	pulse: { position: 'absolute', left: 36, top: 28, width: 128, height: 128, borderRadius: '50%', border: '1.5px solid var(--rr-accent)' },
@@ -232,10 +260,12 @@ const styles = {
 
 const COPY: Record<FirstBuildView, { title: (name: string) => string; text?: string; mascot: AgentMascotState }> = {
 	working: { title: buildingTitle, mascot: 'thinking' },
-	'needs-you': { title: () => 'Waiting for your OK', text: 'Answer in the chat and the agent carries on.', mascot: 'needs-you' },
-	held: { title: (name) => `${name} is ready to run`, text: HELD_MESSAGE, mascot: 'ready' },
-	failed: { title: (name) => `${name} didn't start`, text: 'Ask the agent to fix it in the chat.', mascot: 'stuck' },
-	stopped: { title: () => 'Nothing to show yet', text: 'The agent stopped before the first version. Tell it to carry on in the chat.', mascot: 'idle' },
+	'needs-you': { title: () => 'Waiting for you', text: 'Answer in the chat and the agent carries on.', mascot: 'needs-you' },
+	// HELD_MESSAGE in Builder's words, which do not name the agent
+	held: { title: (name) => `${name} is ready to run`, text: 'The latest changes are waiting for your approval.', mascot: 'ready' },
+	// the bar's strip, right above, holds the button and the reason
+	failed: { title: (name) => `${name} didn't start`, text: 'Press Fix it above, or ask the agent in the chat.', mascot: 'stuck' },
+	stopped: { title: () => 'Nothing to show yet', text: 'The agent stopped before the first version. Ask it to keep going in the chat.', mascot: 'idle' },
 	empty: { title: (name) => `${name} is empty`, text: 'Tell the agent what to build.', mascot: 'ready' },
 	unread: { title: (name) => name, mascot: 'ready' },
 	unloaded: { title: () => "The chat didn't load", text: 'Reload the page to try again.', mascot: 'stuck' },
@@ -257,9 +287,12 @@ const Clock: React.FC<{ since: number }> = ({ since }) => {
 export interface FirstBuildCoverProps {
 	build: FirstBuild;
 	name: string;
+	/** Where the agent's copy shows while the agent tries the app: in the planet's place. Absent: it does not. */
+	watch?: AgentWatchPlace;
 }
 
-export const FirstBuildCover: React.FC<FirstBuildCoverProps> = ({ build, name }) => {
+export const FirstBuildCover: React.FC<FirstBuildCoverProps> = ({ build, name, watch }) => {
+	const watching = useSyncExternalStore(watch?.subscribe ?? noSubscribe, watch?.watching ?? nothing);
 	// step: when the app takes over, the last view stays for the planet's hop and the fade
 	const [last, setLast] = useState(build.view);
 	if (build.view && build.view !== last) setLast(build.view);
@@ -285,7 +318,14 @@ export const FirstBuildCover: React.FC<FirstBuildCoverProps> = ({ build, name })
 				<Stars layer="far" />
 				<Stars layer="near" />
 			</div>
-			<div style={styles.planet} aria-hidden="true">
+			{watch && watching && !leaving && (
+				<div style={styles.planet}>
+					<div style={{ ...styles.agentCopy, width: `min(560px, 100cqw - 48px, (50cqh - 60px) * ${watching.aspect})` }}>
+						<AgentWatchSlot place={watch} variant="frame" />
+					</div>
+				</div>
+			)}
+			<div style={watching && !leaving ? { display: 'none' } : styles.planet} aria-hidden="true">
 				{working && newest && <span key={newest.id} className="rr-first-pulse" style={styles.pulse} />}
 				<div className={working ? 'rr-first-float' : undefined} style={{ position: 'absolute', inset: 0 }}>
 					<div style={styles.mascot}>

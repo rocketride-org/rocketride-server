@@ -757,3 +757,27 @@ test('while a key is being saved, Manage connections cannot be pressed, so the p
 		assert.equal(find(panel.root, 'BUTTON', ADVANCED_LINK)?.getAttribute('disabled'), null, 'the link is back once the save ends');
 	});
 });
+
+test("a host that tells whose key was typed (the start screen): a sure owner takes the Coding row with the key kept, a guess is offered in the status line with its button, and the key line says the host's words", () => {
+	const gemini = provider('gemini', 'Gemini', { credentialType: 'google', credentialModes: ['apiKey'], connectionName: 'Google API key', typeLabel: 'Google' });
+	const providers = [ANTHROPIC, gemini, OPENAI];
+	// the host's rule, as this test needs it: a Google-shaped key is Gemini's for sure, any other is a guess at the first other provider
+	const keyOwner: ModelPanelProps['keyOwner'] = (all, picked, key) => {
+		const owner = key.startsWith('AIza') ? gemini : all.find((candidate) => candidate.id !== picked.id);
+		return owner && owner.id !== picked.id ? { provider: owner, sure: owner === gemini } : undefined;
+	};
+	const kept = 'Your key is kept somewhere safe.';
+	return withPanel({ providers, model: { provider: 'anthropic', model: 'anthropic-1' }, keyOwner, keySavedText: kept }, async ({ root, models }) => {
+		assert.equal(statusLine(root).textContent, `Paste your Anthropic key and press Connect. ${kept}`);
+		await typeKey(root, 'AIza-key');
+		assert.equal(shownBy(root, 0), 'Gemini', 'the row moved to the provider the key belongs to');
+		assert.equal(propsOf(find(root, 'INPUT') as FakeElement).value, 'AIza-key', 'with the key kept');
+		await typeKey(root, 'another-key');
+		assert.equal(shownBy(root, 0), 'Gemini', 'a guess moves nothing');
+		assert.ok(statusLine(root).textContent.startsWith('This looks like an Anthropic key.'));
+		await press(find(statusLine(root), 'BUTTON', 'Use Anthropic'));
+		assert.equal(shownBy(root, 0), 'Anthropic');
+		assert.equal(propsOf(find(root, 'INPUT') as FakeElement).value, 'another-key');
+		assert.deepEqual(models, [], 'nothing is picked until the key connects');
+	});
+});

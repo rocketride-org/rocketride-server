@@ -45,7 +45,7 @@ import type { HistoryTurn, ResultEntry, ToolSpec } from '../plan';
 import type { CallId, Conversation, Opening, PlannedCall, Reading, Round } from './index';
 
 /** The note that asks for the final answer when the run stops unfinished. */
-const CONCLUDE_NOTE = 'Based on the above, provide a complete and accurate final answer now, without calling tools. The work stopped before it was finished: if something the goal needs is still unknown, say what is missing rather than guessing.';
+const CONCLUDE_NOTE = 'Based on the above, provide a complete and accurate final answer now, without calling tools. The work stopped before it was finished: if something the goal needs is still unknown, say what is missing rather than guessing. Do not put source code or file contents in the answer, and do not ask the user to create, edit or paste files: only you change files. Say briefly what was done, what was not, and what you would do next.';
 
 /** The note after an answer cut at the output limit. */
 const CONTINUE_NOTE = 'Your reply hit the output limit. Continue from exactly where it stopped.';

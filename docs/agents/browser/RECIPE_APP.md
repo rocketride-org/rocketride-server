@@ -33,6 +33,17 @@ async function read(file: File) {
 - For a chat source: `const q = new Question(); q.addQuestion(text); const r = await client.chat({ token, question: q }); Answer.fromResult(r).getText()` (`import { Answer, Question } from 'rocketride'`; check `.error` first).
 - No API reference needed: `send(token, text)` sends text; the reply has one array per response node, under its `laneName` (`result.text?.[0]`, then JSON.parse if it is JSON); `terminate(token)` stops a run.
 - Show progress, the error and a Retry. Always let people correct what the AI read before it is saved, and leave a field empty when it isn't on the photo.
+- A screen that starts its pipeline on opening must not do it from an effect that lists its own "starting" flag, or any state it sets, as a dependency: setting it runs the effect again, which cancels the start, and the screen waits forever. Keep the flag in a ref:
+
+```tsx
+const started = useRef(false);
+useEffect(() => {
+	if (!isConnected) started.current = false; // a reconnect starts or reattaches
+	if (!isConnected || started.current) return;
+	started.current = true;
+	void start(); // shows its own error, with a Retry that calls start() again
+}, [isConnected]);
+```
 
 ## Keep the records
 

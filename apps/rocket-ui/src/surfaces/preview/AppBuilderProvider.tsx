@@ -46,18 +46,21 @@
  * Code pane owns its whole save lifecycle.
  */
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { appSlugOf, devContainerNameOf, registryIdOf } from 'rocketride';
 import type { CSSProperties } from 'react';
 import { keepKeyboard, type KeyboardKeeper } from './releaseFocus';
+import { pauseWhenAway, type PreviewPause } from './framePause';
 import { useShellConnection, ConnectionManager, scopedPrefs, Banner, Button, EmptyState } from 'shell';
+import { AgentWatchSlot } from 'shared/components/agent-watch/AgentWatchSlot';
 import { AppBuilderScreen } from 'shared/tools/appdev/views';
 import type { AppSummary, WatchStatus } from 'shared/tools/appdev';
 import { pickStoredApp, readAppPackage, scanApps } from './session/appStore';
 import { getWorkspaceVfs } from '../workspace/vfs/workspace';
 import type { StoredApp } from './session/appStore';
-import { createWebAppBuilderHost } from './session/webHost';
+import { createWebAppBuilderHost, uploadAppVersion } from './session/webHost';
 import { createDevPreviewPage } from './session/devPreviewPage';
+import { keepPictures, type PictureKeeper } from './appPicture';
 import { builderSession, HELD_MESSAGE, type WebDevSession } from './session/devSession';
 import { documentApprovalSlot, workingCopyGone } from './session/savedApproval';
 import { builderUri } from '../../agent/userView';
@@ -66,9 +69,11 @@ import { appPrefsStore } from '../devtools/devToolPins';
 import { getDocs } from '../../docs';
 import { useBuilderLayout, useRocketMode } from '../mode/rocketMode';
 import { StageBar } from '../mode/builderStage';
+import { useLongWait } from '../mode/stageMotion';
 import { closeBeside } from '../mode/stagePlace';
-import { BuilderPreviewBar, type PreviewFrame } from './BuilderPreviewBar';
+import { BuilderPreviewBar, FixButton, type PreviewFrame } from './BuilderPreviewBar';
 import { FirstBuildCover, useFirstBuild } from './FirstBuildCover';
+import { PublishPanel } from './PublishPanel';
 import { BUILD_FAILED, buildingTitle, failureShownBy, previewCover } from './firstBuild';
 
 // =============================================================================
@@ -95,6 +100,8 @@ const styles: Record<string, CSSProperties> = {
 	},
 	body: { position: 'relative', flex: 1, minHeight: 0, minWidth: 0 },
 	screen: { height: '100%' },
+	// the agent's copy in a corner over the person's app, which stays usable around it
+	agentCopy: { position: 'absolute', right: 12, bottom: 12, zIndex: 2, width: 'min(420px, 70%)' },
 	previewRoot: {
 		position: 'absolute',
 		inset: 0,
@@ -128,6 +135,20 @@ const styles: Record<string, CSSProperties> = {
 		padding: 16,
 		background: 'var(--rr-bg-default)',
 	},
+	// Over a paused app (framePause.ts), and never in the way of the press that wakes it.
+	playHint: {
+		position: 'absolute',
+		left: '50%',
+		bottom: 12,
+		transform: 'translateX(-50%)',
+		padding: '3px 10px',
+		borderRadius: 999,
+		fontSize: 11.5,
+		color: 'var(--rr-text-secondary)',
+		background: 'var(--rr-bg-default)',
+		border: '1px solid var(--rr-border)',
+		pointerEvents: 'none',
+	},
 	// Above the preview, never over it: a failed build told beside the preview's own sign-in (failureShownBy `banner`).
 	failure: { flexShrink: 0, maxHeight: 120, overflowY: 'auto', padding: 8, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' },
 };
@@ -135,6 +156,19 @@ const styles: Record<string, CSSProperties> = {
 // =============================================================================
 // PREVIEW SURFACE
 // =============================================================================
+
+/** How long after a build the app is left running: check_app reads its errors for 1.8 s after one (appCheck.ts). */
+const RUNS_AFTER_BUILD_MS = 3000;
+
+/** How long an app is off Builder's stage before its preview is unloaded. What it held in memory is lost, as in a reload. */
+const UNLOAD_AFTER_MS = 5 * 60_000;
+
+/**
+ * Where this app is on Builder's stage. `parked`: it left the stage and keeps its box there (RocketApp's
+ * parkedStyle), so its preview is not drawn, which stops its animation frames. `hidden`: off the stage with no box,
+ * as it was never shown there. Always `shown` in Coder.
+ */
+export const PreviewPlace = React.createContext<'shown' | 'parked' | 'hidden'>('shown');
 
 /**
  * The preview surface: the same-origin shell iframe on the rrdev
@@ -147,41 +181,63 @@ const styles: Record<string, CSSProperties> = {
  * @param props.held - The held builder's message and Approve and run action, shown over the preview while
  *   it waits for an approval with nothing built (WebDevSession.awaitingApproval); null otherwise. `byChat`:
  *   a Rocket chat's approval may let the changes in too (an agent-opened builder), not only the user's.
+ *   Null too while the agent works in the chat beside the app: its files may be half written, so there is nothing to run yet.
  * @param props.waiting - What the build is doing while no build of the app is in the preview (previewCover:
  *   building, or failed with its reason), shown over the preview shell, which has nothing of the app to show
- *   until one is; null otherwise.
+ *   until one is; null otherwise. Without a title it only covers. `action`: Builder's Fix it, under a failed build told here.
  * @param props.failure - Why the build failed, told in a banner above the preview while nothing covers it and no bar
  *   tells it (Coder, under the preview's own sign-in: failureShownBy `banner`); null otherwise.
  * @param props.keepsKeyboard - Builder's stage, where a chat is beside the app: the app has the keyboard only while the person is in it.
+ *   The held page is in Builder's words there, and the app fades in once it is loaded and nothing covers it.
+ * @param props.name - The app's name, for the held page on Builder's stage.
+ * @param props.unloaded - There is no iframe: the app was off the stage for long (UNLOAD_AFTER_MS).
+ * @param props.runs - A build or a check needs the app running, so it is not paused (framePause.ts).
  */
 const PreviewSurface: React.FC<{
 	liveUrl: string;
 	reloadSeq: number;
 	onIframe: (el: HTMLIFrameElement | null) => void;
 	held: { onReload: () => void; byChat: boolean } | null;
-	waiting: { title: string; description?: string } | null;
+	waiting: { title?: string; description?: string; action?: React.ReactNode } | null;
 	failure: { reason?: string } | null;
 	keepsKeyboard: boolean;
-}> = ({ liveUrl, reloadSeq, onIframe, held, waiting, failure, keepsKeyboard }) => {
+	name: string;
+	runs: boolean;
+	unloaded: boolean;
+}> = ({ liveUrl, reloadSeq, onIframe, held, waiting, failure, keepsKeyboard, name, runs, unloaded }) => {
 	const [loaded, setLoaded] = useState(false);
-	// step: a reload starts hidden again
+	// on Builder's stage the app fades in when its cover lifts (a build has loaded: showsBuild), not under it
+	const up = loaded && !held && !waiting;
+	// step: a reload starts hidden again, and so does an app loaded again after it was unloaded
 	useEffect(() => {
 		setLoaded(false);
-	}, [reloadSeq]);
+		if (unloaded) pause.current?.watch(null);
+	}, [reloadSeq, unloaded]);
 	// step: the app may not take the keyboard by itself, as it loads or reloads: only by a press inside it, or by Tab
 	const rootRef = useRef<HTMLDivElement | null>(null);
 	const keeper = useRef<KeyboardKeeper | null>(null);
+	// step: nor does it draw its animation frames while the person is elsewhere: its last drawing stays
+	const pause = useRef<PreviewPause | null>(null);
+	const [paused, setPaused] = useState(false);
 	useEffect(() => {
 		if (!keepsKeyboard) return;
 		const frame = () => rootRef.current?.querySelector('iframe') ?? null;
 		keeper.current = keepKeyboard(window, frame);
+		pause.current = pauseWhenAway(window, setPaused);
 		// an app that loaded in Coder is already there
 		keeper.current.watch(frame()?.contentWindow ?? null);
+		pause.current.watch(frame()?.contentWindow ?? null);
 		return () => {
 			keeper.current?.stop();
 			keeper.current = null;
+			pause.current?.stop();
+			pause.current = null;
 		};
 	}, [keepsKeyboard]);
+	// step: never under a cover, nor while a build or a check needs it running
+	useEffect(() => {
+		pause.current?.allow(keepsKeyboard && up && !runs);
+	}, [keepsKeyboard, up, runs]);
 	return (
 		<div ref={rootRef} style={styles.previewRoot}>
 			{failure && (
@@ -190,29 +246,31 @@ const PreviewSurface: React.FC<{
 				</div>
 			)}
 			<div style={styles.iframeWrap}>
-				<iframe
+				{!unloaded && <iframe
 					key={reloadSeq}
 					ref={onIframe}
 					src={liveUrl}
 					title="App preview"
-					style={{ ...styles.iframe, visibility: loaded ? 'inherit' : 'hidden' }}
+					style={{ ...styles.iframe, visibility: loaded ? 'inherit' : 'hidden', ...(keepsKeyboard ? { opacity: up ? 1 : 0, transition: up ? 'opacity 200ms' : 'none' } : {}) }}
 					onLoad={(e) => {
 						setLoaded(true);
 						keeper.current?.watch(e.currentTarget.contentWindow);
+						pause.current?.watch(e.currentTarget.contentWindow);
 					}}
-				/>
+				/>}
+				{paused && up && <div style={styles.playHint}>Paused. Click to resume</div>}
 				{held && (
 					<div style={styles.coverOverlay}>
 						<EmptyState
-							title={HELD_MESSAGE}
-							description={held.byChat ? 'Rocket changed this app. Its changes run here once you approve them, or once a Rocket chat does.' : 'Rocket changed this app. Its changes run here once you approve them.'}
+							title={keepsKeyboard ? `${name} is ready to run` : HELD_MESSAGE}
+							description={keepsKeyboard ? undefined : held.byChat ? 'Rocket changed this app. Its changes run here once you approve them, or once a Rocket chat does.' : 'Rocket changed this app. Its changes run here once you approve them.'}
 							action={<Button variant="primary" small onClick={held.onReload}>Approve and run</Button>}
 						/>
 					</div>
 				)}
 				{!held && waiting && (
 					<div style={styles.coverOverlay}>
-						<EmptyState title={waiting.title} description={waiting.description} />
+						{waiting.title && <EmptyState title={waiting.title} description={waiting.description} action={waiting.action} />}
 					</div>
 				)}
 			</div>
@@ -244,8 +302,11 @@ const AppBuilderProvider: React.FC<{
 	const previewOnly = useRocketMode().mode === 'builder';
 	// Builder's stage: this app's bar replaces the preview toolbar, and Publish opens over the app
 	const stageOn = useBuilderLayout();
+	const stageOnRef = useRef(stageOn);
+	stageOnRef.current = stageOn;
 	const [frame, setFrame] = useState<PreviewFrame>('fill');
-	const [publishing, setPublishing] = useState(false);
+	const [publishing, setPublishing] = useState<false | 'panel' | 'history'>(false);
+	const [publishBusy, setPublishBusy] = useState(false);
 
 	// ── Resolve the working copy ─────────────────────────────────────────
 	const [stored, setStored] = useState<StoredApp | null | undefined>(undefined);
@@ -255,7 +316,7 @@ const AppBuilderProvider: React.FC<{
 	useEffect(() => {
 		if (!client || !isConnected) return;
 		let cancelled = false;
-		void scanApps().then((apps) => {
+		void scanApps({ readAhead: stageOnRef.current }).then((apps) => {
 			if (cancelled) return;
 			// step: an open by folder shows that folder only, and only while its manifest still has the id
 			setStored(pickStoredApp(apps, appId, folder));
@@ -343,6 +404,24 @@ const AppBuilderProvider: React.FC<{
 	const [unbuilt, setUnbuilt] = useState(false);
 	const [showsBuild, setShowsBuild] = useState(false);
 	const [watch, setWatch] = useState<WatchStatus>({ state: 'idle' });
+	// step: during a build and just after it the app runs and draws, shown or not: check_app reads its errors then
+	const building = watch.state === 'building' || watch.state === 'installing';
+	const [justBuilt, setJustBuilt] = useState(false);
+	useEffect(() => {
+		if (building) {
+			setJustBuilt(true);
+			return undefined;
+		}
+		const timer = setTimeout(() => setJustBuilt(false), RUNS_AFTER_BUILD_MS);
+		return () => {
+			clearTimeout(timer);
+		};
+	}, [building]);
+	const place = useContext(PreviewPlace);
+	const parked = place === 'parked';
+	// the preview was unloaded; `reloading` lasts until the app is up again, for what its cover says
+	const [asleep, setAsleep] = useState(false);
+	const [reloading, setReloading] = useState(false);
 	useEffect(() => {
 		if (!session) {
 			setAwaitingApproval(false);
@@ -352,7 +431,8 @@ const AppBuilderProvider: React.FC<{
 			return;
 		}
 		const read = (): void => {
-			setAwaitingApproval(session.awaitingApproval);
+			// on Builder's stage the last approved build stays on screen and usable: its bar says that changes wait
+			setAwaitingApproval(session.awaitingApproval && !(stageOn && session.showsBuild));
 			setUnbuilt(session.hasUnbuiltChanges);
 			setShowsBuild(session.showsBuild);
 			setWatch(session.watch);
@@ -365,7 +445,26 @@ const AppBuilderProvider: React.FC<{
 			offUnbuilt();
 			offPreview();
 		};
-	}, [session]);
+	}, [session, stageOn]);
+
+	// ── The app's picture for Builder's start screen (appPicture.ts) ─────
+	const pictures = useRef<PictureKeeper | null>(null);
+	useEffect(() => {
+		if (!session || !previewOnly) return undefined;
+		const keeper = keepPictures(session);
+		pictures.current = keeper;
+		return () => {
+			keeper.stop();
+			pictures.current = null;
+		};
+	}, [session, previewOnly]);
+	// step: a layout effect's cleanup, since the preview is still in the page then, also when the document closes
+	useLayoutEffect(() => {
+		if (place !== 'shown') return undefined;
+		return () => {
+			pictures.current?.leave();
+		};
+	}, [place]);
 
 	/**
 	 * The preview's reload (the held panel's Approve and run, the bar's Run changes and Refresh): on a held
@@ -529,6 +628,31 @@ const AppBuilderProvider: React.FC<{
 	}, [client, stored, appId, liveUrl, session, appdevPrefs, reloadPreview]);
 
 	const firstBuild = useFirstBuild(stageOn, appId, storedFolder, host, unbuilt);
+	const mustRun = building || justBuilt || firstBuild.view !== null || !firstBuild.settled;
+
+	// ── Unloading an app nobody looks at ─────────────────────────────────
+	// Off the stage its frames stop, but its timers, sounds and requests go on. After a while there its iframe goes,
+	// unless the session needs it (unloadPreview), and it is back at the render that shows the app, or that starts
+	// work on it. The document, its session and its unsaved files stay.
+	const idle = stageOn && place !== 'shown' && !mustRun && !firstBuild.running;
+	const unloaded = asleep && (idle || !isConnected);
+	useEffect(() => {
+		if (!idle || asleep || !session || !isConnected) return undefined;
+		// asked again each time around: what refused it once (a check, changes that wait) ends without a word here
+		const timer = setInterval(() => {
+			const win = iframeRef.current?.contentWindow;
+			if (!win || !session.unloadPreview(win)) return;
+			setAsleep(true);
+			setReloading(true);
+		}, UNLOAD_AFTER_MS);
+		return () => clearInterval(timer);
+	}, [idle, asleep, session, isConnected]);
+	useEffect(() => {
+		if (!unloaded) setAsleep(false);
+	}, [unloaded]);
+	useEffect(() => {
+		if (showsBuild) setReloading(false);
+	}, [showsBuild]);
 
 	// ── Live manifest facts for the header ──────────────────────────────
 	// `stored` stays FROZEN on purpose (the dev-session effect keys on its
@@ -536,13 +660,19 @@ const AppBuilderProvider: React.FC<{
 	// a manifest save changes them); the header overlays these instead,
 	// refreshed whenever package.json changes.
 	const [liveMeta, setLiveMeta] = useState<{ name?: string; version?: string; description?: string } | null>(null);
+	const missedMeta = useRef(false);
 	useEffect(() => {
 		if (!client || !stored) return;
+		// step: nobody sees the header of an unloaded app: it is read once when the app is back
+		if (unloaded) {
+			missedMeta.current = true;
+			return;
+		}
 		// Through the view's change stream (staged writes tick it even when
 		// nothing reaches the server); cross-page writes arrive as view
 		// ticks too via the session's bus translation. The re-read is
 		// cache-served except right after an actual change.
-		return getWorkspaceVfs().subscribe(() => {
+		const read = (): void => {
 			void readAppPackage(stored.folder)
 				.then((pkg) => {
 					const m = (pkg.appManifest ?? {}) as Record<string, unknown>;
@@ -553,8 +683,11 @@ const AppBuilderProvider: React.FC<{
 					});
 				})
 				.catch(() => { /* unreadable mid-edit — keep the last header */ });
-		});
-	}, [client, stored]);
+		};
+		if (missedMeta.current) read();
+		missedMeta.current = false;
+		return getWorkspaceVfs().subscribe(read);
+	}, [client, stored, unloaded]);
 
 	// ── App summary for the screen header ────────────────────────────────
 	const app: AppSummary | null = useMemo(() => {
@@ -569,30 +702,44 @@ const AppBuilderProvider: React.FC<{
 		};
 	}, [stored, liveMeta]);
 
+	const loading = stored === undefined || !host || !app || !liveUrl;
+	// on Builder's stage a short load says nothing: the bar alone, then the app
+	const longLoad = useLongWait(stageOn && loading);
+
 	// ── Render ───────────────────────────────────────────────────────────
 	const waiting = (text: string) => <div style={styles.root}>{stageOn && <StageBar />}<div style={styles.loading}>{text}</div></div>;
-	if (!isConnected) return waiting('Connect to a server to open the App Builder.');
+	// on Builder's stage an app that is up stays mounted through a dropped connection, with what was typed in it
+	if (!isConnected && !(stageOn && host && app && liveUrl)) return waiting(stageOn ? 'Connecting…' : 'Connect to a server to open the App Builder.');
 	if (stored === null) return waiting(`No working copy for "${appId}" in your store.`);
-	if (stored === undefined || !host || !app || !liveUrl) return waiting('Loading app…');
+	if (stored === undefined || !host || !app || !liveUrl) return waiting(stageOn && !longLoad ? '' : 'Loading app…');
 	// a preview given no session (previewSessionToken: no sign-in of its own, Inherit Auth off) shows its own sign-in
 	const signsIn = !previewToken && !inheritAuth;
 	const cover = previewCover({ signsIn, awaitingApproval, showsBuild, watch: watch.state });
 	// a failed build is told in one place: the cover, the stage's bar, or (Coder, under the preview's own sign-in) a banner
 	const failureAt = failureShownBy({ signsIn, awaitingApproval, showsBuild, watch: watch.state, firstBuildCover: firstBuild.view !== null, bar: stageOn });
 
+	const publishPanel = stageOn && publishing === 'panel';
+	// off the stage or under the publish panel the app is not drawn, which stops its animation frames; its
+	// timers, sounds and requests go on until it is unloaded
+	const undrawn = stageOn && (parked || publishPanel) && !mustRun;
 	return (
 		<div style={styles.root}>
 			{stageOn && (
 				<BuilderPreviewBar
 					host={host}
+					appId={appId}
 					name={app.name}
+					offline={!isConnected}
 					frame={frame}
-					firstBuild={firstBuild.view !== null}
+					firstBuild={firstBuild.view !== null || !firstBuild.settled}
 					unbuilt={unbuilt}
+					running={firstBuild.running}
+					awaiting={awaitingApproval}
 					tellsFailure={failureAt === 'bar'}
 					onFrame={setFrame}
-					publishing={publishing}
-					onPublishing={setPublishing}
+					publishing={publishing !== false}
+					publishBusy={publishBusy}
+					onPublishing={(open) => setPublishing(open ? 'panel' : false)}
 					onClose={() => {
 						setPublishing(false);
 						const docs = getDocs();
@@ -602,30 +749,51 @@ const AppBuilderProvider: React.FC<{
 			)}
 			{/* One place in both modes, so a mode switch keeps the preview */}
 			<div style={styles.body}>
-				{/* hidden under the cover, never undrawn: the app keeps its size, and keeps loading */}
-				<div style={{ ...styles.screen, visibility: firstBuild.view ? 'hidden' : 'inherit' }}>
+				{/* hidden under the cover or the publish panel with its box kept: the app keeps its size, and keeps loading */}
+				<div style={{ ...styles.screen, visibility: firstBuild.view || publishPanel ? 'hidden' : 'inherit', ...(undrawn ? { contentVisibility: 'hidden' } : {}) }}>
 					<AppBuilderScreen
 						host={host}
 						app={app}
 						previewOnly={previewOnly}
-						show={stageOn && publishing ? 'deploy' : undefined}
+						show={stageOn && publishing === 'history' ? 'deploy' : undefined}
 						previewFrame={stageOn ? frame : undefined}
 						previewPane={
 							<PreviewSurface
+								name={app.name}
 								keepsKeyboard={stageOn}
+								runs={mustRun}
+								unloaded={unloaded}
 								liveUrl={liveUrl}
 								reloadSeq={reloadSeq}
 								onIframe={(el) => {
 									iframeRef.current = el;
 								}}
-								held={cover === 'held' ? { onReload: reloadPreview, byChat: session?.agentOpened === true } : null}
-								waiting={cover === 'building' ? { title: buildingTitle(app.name) } : cover === 'failed' ? { title: BUILD_FAILED, description: watch.reason } : null}
+								held={cover === 'held' && !firstBuild.running ? { onReload: reloadPreview, byChat: session?.agentOpened === true } : null}
+								waiting={unloaded || (reloading && cover === 'building') ? { title: `Loading ${app.name}` } : cover === 'held' && firstBuild.running ? { title: buildingTitle(app.name) } : cover === 'building' ? { title: firstBuild.settled ? buildingTitle(app.name) : undefined } : cover === 'failed' ? { title: BUILD_FAILED, description: watch.reason, action: stageOn ? <FixButton appId={appId} reason={watch.reason} offline={!isConnected} running={firstBuild.running} /> : undefined } : null}
 								failure={failureAt === 'banner' ? { reason: watch.reason } : null}
 							/>
 						}
 					/>
 				</div>
-				<FirstBuildCover build={firstBuild} name={app.name} />
+				{publishPanel && client && (
+					<PublishPanel
+						host={host}
+						name={app.name}
+						orgName={client.getAccountInfo()?.organization?.name}
+						registryId={registryIdOf(appSlugOf(appId), client.getAccountInfo()?.organization?.developerId)}
+						offline={!isConnected}
+						upload={() => uploadAppVersion({ client, folder: stored.folder, session }, '')}
+						onBusy={setPublishBusy}
+						onHistory={() => setPublishing('history')}
+					/>
+				)}
+				{/* it holds the agent's copy itself: the agent tries the app before its first turn ends */}
+				<FirstBuildCover build={firstBuild} name={app.name} watch={stageOn && !publishing ? host.agentWatch : undefined} />
+				{stageOn && !publishing && !firstBuild.view && host.agentWatch && (
+					<div style={styles.agentCopy}>
+						<AgentWatchSlot place={host.agentWatch} variant="frame" />
+					</div>
+				)}
 			</div>
 		</div>
 	);

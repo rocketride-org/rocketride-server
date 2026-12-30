@@ -336,8 +336,8 @@ def _component_problems(name: str, component: Any) -> List[str]:
     """
     if not isinstance(component, dict) or not isinstance(component.get('provider'), str):
         return []
-    if component['provider'] == '...':
-        return []  # a skeleton's elided provider (the docs' field-layout examples), no node to check
+    if component['provider'] == '...' or '<' in component['provider']:
+        return []  # an elided or placeholder provider (a skeleton, or a recipe the reader fills in), no node to check
     schema = node_schema(component['provider'])
     if schema is None:
         return [f'{name} {component.get("id")}: no node serves the provider {component["provider"]!r}']

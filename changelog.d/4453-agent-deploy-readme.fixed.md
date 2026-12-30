@@ -1,0 +1,1 @@
+- **rocket-ui (the agent can deploy a pipeline again)**: the agent uploads a pipeline's README with it and makes it live in one step; when the README is missing, empty or still the starter text, it is told what to write and no unused version is left behind.

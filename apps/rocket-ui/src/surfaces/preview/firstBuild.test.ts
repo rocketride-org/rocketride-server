@@ -31,6 +31,11 @@ test("the steps are the last turn's, without folders", () => {
 		buildSteps(rows, false).map((s) => s.text),
 		['Creating app war', 'Writing Game.tsx and 2 more', 'Starting the app']
 	);
+	assert.deepEqual(
+		buildSteps([...rows, row(7, 'status', 'Writing Game.tsx and 2 more', 'step')], true, 'Working out the next step').map((s) => s.text),
+		['Creating app war', 'Writing Game.tsx and 2 more', 'Working out the next step'],
+		'a repeated step shows once, and the wait after it is the one that spins'
+	);
 });
 
 test("the preview says the app is building from the moment it opens until a build of it is shown, never leaves the preview shell's not-found screen in view, and names a failed first build", () => {

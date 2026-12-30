@@ -90,6 +90,24 @@ function filterByWindow(items: Announcement[]): Announcement[] {
 }
 
 /**
+ * The newest announcements the person has not dismissed, newest first by
+ * `valid_from`. The feed is not in date order; items of the same date keep
+ * the feed's order, and one with no date counts as the oldest.
+ *
+ * @param items - The live announcements, in feed order.
+ * @param dismissed - The ids the person dismissed.
+ * @param max - The most to return.
+ * @returns The announcements to show, in order.
+ */
+export function newestAnnouncements(items: readonly Announcement[], dismissed: readonly string[], max: number): Announcement[] {
+	const from = (a: Announcement): number => Date.parse(a.valid_from ?? '') || 0;
+	return items
+		.filter((a) => !dismissed.includes(a.id))
+		.sort((a, b) => from(b) - from(a))
+		.slice(0, max);
+}
+
+/**
  * Fetch, validate, and cache announcements from GitHub.
  * Deduplicates concurrent calls via a shared promise.
  */

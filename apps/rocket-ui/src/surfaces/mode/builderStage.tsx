@@ -12,14 +12,16 @@
  * written.
  */
 
-import React, { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { CSSProperties } from 'react';
 import { flushSync } from 'react-dom';
 import { Maximize2, Minimize2, X } from 'lucide-react';
 import type { Documents, DocumentsState } from 'shell';
-import { Button, commonStyles, EASE, EmptyState } from 'shell';
+import { Button, commonStyles, EASE, EmptyState, typedPrefs, usePref, useWorkspace } from 'shell';
 import { reducedMotion } from 'shared/components/catalog/catalogStyles';
 import { getDocs } from '../../docs';
+import { appPrefsStore } from '../devtools/devToolPins';
+import { fadeIn, MOVE_MS } from './stageMotion';
 import { closeBeside, isAppDocument, isStageExpanded, keepBeside, setStage, setStageExpanded, stageChat, stageOf, stageViews, subscribeStageExpanded, type StageEditor, type StagePick } from './stagePlace';
 
 /** Where an editor is placed, in viewport pixels. */
@@ -32,8 +34,13 @@ interface Rect {
 type Lift = Record<string, Rect>;
 
 const CHAT_WIDTH = 440;
+const CHAT_MIN = 340;
+const CHAT_MAX = 600;
+/** What a widened conversation leaves the document. */
+const BESIDE_MIN = 480;
+const CHAT_STEP = 16;
+const STRIP_WIDTH = 12;
 const FRAME_RADIUS = 12;
-const FLIGHT_MS = 240;
 
 function rectOf(el: Element | null | undefined): Rect | undefined {
 	if (!el) return undefined;
@@ -43,9 +50,50 @@ function rectOf(el: Element | null | undefined): Rect | undefined {
 
 const sameRect = (a?: Rect, b?: Rect): boolean => a === b || (!!a && !!b && a.left === b.left && a.top === b.top && a.width === b.width && a.height === b.height);
 
+/** The conversation's width in the app's prefs partition, beside the mode's key. */
+interface StagePrefs {
+	builderChatWidth: number;
+}
+
+/** A width the conversation may have. In a narrow window it can still be the default, as it is without a drag. */
+const clampChat = (width: number, stageWidth: number): number => Math.round(Math.max(CHAT_MIN, Math.min(width, CHAT_MAX, Math.max(CHAT_WIDTH, stageWidth - BESIDE_MIN))));
+
 // =============================================================================
 // STYLES
 // =============================================================================
+
+/** Hover and press for the buttons of the stage's two bars, and the line of the strip between the panes. */
+const CSS = `
+[data-rr-stage-bar] button { transition: box-shadow .12s, transform .12s; }
+[data-rr-stage-bar] button:not(:disabled):hover { box-shadow: inset 0 0 0 999px color-mix(in srgb, currentColor 8%, transparent); }
+[data-rr-stage-bar] button:not(:disabled):active { transform: scale(.97); }
+[data-rr-stage-tab] button { background: none; }
+[data-rr-stage-tab] { border: solid transparent; border-width: 1px 1px 0; color: var(--rr-text-secondary); }
+[data-rr-stage-tab]:hover { background: var(--rr-bg-toolbar-hover); color: var(--rr-text-primary); }
+[data-rr-stage-tab="on"], [data-rr-stage-tab="on"]:hover { background: var(--rr-bg-default); border-color: var(--rr-border); color: var(--rr-text-primary); }
+[data-rr-stage-bar] [data-rr-stage-tab] button:not(:disabled):hover { box-shadow: none; }
+[data-rr-stage-bar] [data-rr-stage-tab] button:not(:disabled):active { transform: none; }
+[data-rr-stage-tab] button:focus-visible { outline: 2px solid var(--rr-border-focus); outline-offset: -2px; }
+[data-rr-stage-tab] [data-rr-tab-close] { opacity: 0; }
+[data-rr-stage-tab="on"] [data-rr-tab-close], [data-rr-stage-tab]:hover [data-rr-tab-close], [data-rr-tab-close]:focus-visible { opacity: 1; }
+[data-rr-stage-tab] [data-rr-tab-close]:hover { background: color-mix(in srgb, currentColor 12%, transparent); }
+@media (hover: none) { [data-rr-stage-tab] [data-rr-tab-close] { opacity: 1; } }
+[data-rr-stage-strip]::after { content: ''; position: absolute; top: 0; bottom: 0; left: 5px; width: 2px; background: transparent; }
+[data-rr-stage-strip]:hover::after, [data-rr-stage-strip]:focus-visible::after { background: var(--rr-border-hover); }
+[data-rr-stage-strip]:focus { outline: none; }
+/* The shell's Modal draws in place, inside its editor's layer: while one is open, its editor goes over the other one,
+   (!important: its place sets z-index inline), and the stage's host (RocketApp) over the sidebar's plan card, at the layer
+   of the shell's own dialogs (.rr-ovl-scrim), under popups and toasts */
+[data-rr-editor]:has([role="dialog"][aria-modal="true"]) { z-index: 4 !important; }
+[data-rr-stage-host]:has([data-rr-editor] [role="dialog"][aria-modal="true"]) { z-index: 200; }
+@media (prefers-reduced-motion: reduce) {
+	[data-rr-stage-bar] button { transition: none; }
+	[data-rr-stage-bar] button:not(:disabled):active { transform: none; }
+}
+@media (forced-colors: active) {
+	[data-rr-stage-strip]:hover::after, [data-rr-stage-strip]:focus-visible::after { background: Highlight; }
+}
+`;
 
 const styles = {
 	stage: {
@@ -58,11 +106,18 @@ const styles = {
 		display: 'flex',
 		background: 'var(--rr-bg-default)',
 	} as CSSProperties,
-	chatBeside: { width: CHAT_WIDTH, flexShrink: 0 } as CSSProperties,
+	chatBeside: { flexShrink: 0 } as CSSProperties,
+	// over both editors, which are placed at 1; the layer is over everything while the strip is dragged
+	strip: { position: 'absolute', top: 0, bottom: 0, width: STRIP_WIDTH, zIndex: 2, cursor: 'col-resize', touchAction: 'none' } as CSSProperties,
+	dragLayer: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, zIndex: 3, cursor: 'col-resize' } as CSSProperties,
 	chatAlone: { flex: 1, minWidth: 0 } as CSSProperties,
-	tabs: { display: 'flex', alignItems: 'center', gap: 4, flex: '0 1 auto', minWidth: 0, overflowX: 'auto', scrollbarWidth: 'none' } as CSSProperties,
-	tab: { display: 'flex', flexShrink: 0 } as CSSProperties,
-	tabLabel: { ...commonStyles.textEllipsis, maxWidth: 140 } as CSSProperties,
+	// over the bar's bottom line, so the selected tab runs into the document below it
+	tabs: { display: 'flex', alignItems: 'flex-end', alignSelf: 'stretch', gap: 2, flex: '0 1000 auto', minWidth: 110, marginBottom: -1, overflowX: 'auto', overflowY: 'hidden', scrollbarWidth: 'none' } as CSSProperties,
+	tab: { display: 'flex', alignItems: 'center', flexShrink: 0, boxSizing: 'border-box', height: 33, paddingRight: 4, borderRadius: '8px 8px 0 0' } as CSSProperties,
+	tabName: { ...commonStyles.textEllipsis, height: '100%', maxWidth: 164, padding: '0 4px 0 12px', border: 'none', borderRadius: '8px 0 0 0', color: 'inherit', fontFamily: 'inherit', fontSize: 12, fontWeight: 500, cursor: 'pointer' } as CSSProperties,
+	// a flex item of its tab, or of the bar: it gives way and is cut, never pushed out over what is next to it
+	status: { ...commonStyles.textEllipsis, flex: '0 1 auto', minWidth: 0, maxWidth: 180, marginLeft: 6, fontSize: 12, fontWeight: 400, color: 'var(--rr-text-secondary)' } as CSSProperties,
+	tabClose: { display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, width: 24, height: 24, padding: 0, border: 'none', borderRadius: 6, color: 'inherit', cursor: 'pointer' } as CSSProperties,
 	frameCell: { flex: 1, display: 'flex', minWidth: 0, minHeight: 0 } as CSSProperties,
 	frame: {
 		flex: 1,
@@ -72,7 +127,6 @@ const styles = {
 		background: 'var(--rr-bg-card)',
 		border: '1px solid var(--rr-border)',
 		borderRadius: FRAME_RADIUS,
-		boxShadow: 'var(--rr-shadow-idle)',
 		overflow: 'hidden',
 	} as CSSProperties,
 	frameSlot: { flex: 1, minHeight: 0 } as CSSProperties,
@@ -89,7 +143,7 @@ export const ExpandButton: React.FC = () => {
 	const expanded = useStageExpanded();
 	const label = expanded ? 'Show the chat' : 'Expand';
 	return (
-		<Button variant="ghost" small ariaLabel={label} title={label} onClick={() => setStageExpanded(!expanded)}>
+		<Button variant="ghost" small iconOnly ariaLabel={label} title={label} onClick={() => setStageExpanded(!expanded)}>
 			{expanded ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
 		</Button>
 	);
@@ -100,6 +154,7 @@ function useStageViews(): { views: StageEditor[]; hasChat: boolean; shown?: stri
 	const docs = getDocs();
 	const state = useSyncExternalStore(
 		(listener) => docs?.subscribe(listener) ?? (() => undefined),
+		() => docs?.getState(),
 		() => docs?.getState()
 	); // not docs.useStore(): there may be no Documents yet
 	const { chat, beside } = state ? stageOf(state, stageChat()) : ({} as StagePick);
@@ -116,31 +171,64 @@ function useStageViews(): { views: StageEditor[]; hasChat: boolean; shown?: stri
 /** Whether a conversation is on the stage: a document opened with none has it alone. */
 export const useStageHasChat = (): boolean => useStageViews().hasChat;
 
-/** The name of the document in the frame; with more than one to go between, a tab for each. */
-export const StageTabs: React.FC<{ title: string; titleStyle: CSSProperties }> = ({ title, titleStyle }) => {
+/**
+ * The name of the document in the frame; with more than one to go between, a tab for each.
+ *
+ * @param props.status - What the document in the frame is doing, said right after its own name: after the row of tabs
+ *   it would read as the last tab's. Empty: nothing now, with its place kept for a screen reader to hear the next one.
+ */
+export const StageTabs: React.FC<{ title: string; titleStyle: CSSProperties; status?: string }> = ({ title, titleStyle, status }) => {
 	const { views, shown, labelOf, go, close } = useStageViews();
+	// in a narrow bar the tabs scroll: the selected one stays in view
+	const shownTab = useRef<HTMLSpanElement>(null);
+	const count = views.length;
+	// braces on purpose: newer browsers return a Promise from scrollIntoView, and React would call it as the effect's cleanup
+	useEffect(() => {
+		shownTab.current?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+	}, [shown, count, status]);
+	const said = status === undefined ? null : (
+		<span role="status" title={status || undefined} style={status ? styles.status : undefined}>
+			{status}
+		</span>
+	);
 	if (views.length < 2)
 		return (
-			<span style={titleStyle} title={title}>
-				{title}
-			</span>
+			<>
+				<span style={titleStyle} title={title}>
+					{title}
+				</span>
+				{said}
+			</>
 		);
 	return (
-		<div role="group" aria-label="Open in this session" style={styles.tabs}>
+		<div role="group" aria-label="Open in this chat" style={styles.tabs}>
 			{views.map((view) => {
 				const on = view.id === shown;
 				return (
-					<span key={view.id} style={styles.tab}>
-						<Button variant={on ? 'secondary' : 'ghost'} small pressed={on} title={labelOf(view.id)} onClick={() => go(view)}>
-							<span style={styles.tabLabel}>{labelOf(view.id)}</span>
-						</Button>
-						<Button variant="ghost" small iconOnly ariaLabel={`Close ${labelOf(view.id)}`} title="Close" onClick={() => close(view)}>
-							<X size={12} />
-						</Button>
+					<span key={view.id} ref={on ? shownTab : undefined} data-rr-stage-tab={on ? 'on' : ''} style={styles.tab}>
+						<button type="button" aria-pressed={on} title={labelOf(view.id)} style={styles.tabName} onClick={() => go(view)}>
+							{labelOf(view.id)}
+						</button>
+						{on && said}
+						<button type="button" data-rr-tab-close="" aria-label={`Close ${labelOf(view.id)}`} title={`Close ${labelOf(view.id)}`} style={styles.tabClose} onClick={() => close(view)}>
+							<X size={13} />
+						</button>
 					</span>
 				);
 			})}
 		</div>
+	);
+};
+
+/** The bar's own Close, for a document alone in it: with tabs, each closes from its own. */
+export const StageClose: React.FC<{ name: string; onClose: () => void }> = ({ name, onClose }) => {
+	const { views } = useStageViews();
+	if (views.length > 1) return null;
+	const label = name ? `Close ${name}` : 'Close';
+	return (
+		<Button variant="ghost" small iconOnly ariaLabel={label} title={label} onClick={onClose}>
+			<X size={14} />
+		</Button>
 	);
 };
 
@@ -149,13 +237,11 @@ export const StageBar: React.FC = () => {
 	const { hasChat, shown, labelOf } = useStageViews();
 	const docs = getDocs();
 	return (
-		<div style={styles.bar}>
+		<div data-rr-stage-bar="" style={styles.bar}>
 			<StageTabs title={shown ? labelOf(shown) : ''} titleStyle={styles.title} />
 			<span style={{ marginLeft: 'auto' }} />
 			{hasChat && <ExpandButton />}
-			<Button variant="ghost" small ariaLabel="Close" title="Close" onClick={() => docs && void closeBeside(docs)}>
-				<X size={14} />
-			</Button>
+			<StageClose name={shown ? labelOf(shown) : ''} onClose={() => docs && void closeBeside(docs)} />
 		</div>
 	);
 };
@@ -191,7 +277,7 @@ interface BuilderStageState {
 /** Builder with no document open, on the stage and in an empty pane of the split layout. */
 export const NothingOpen: React.FC<{ onNewSession: () => void }> = ({ onNewSession }) => (
 	<div style={styles.empty}>
-		<EmptyState title="Nothing open" description="Start a new session to build something." action={<Button onClick={onNewSession}>New session</Button>} />
+		<EmptyState title="Nothing open" description="Start a new chat to build something." action={<Button onClick={onNewSession}>New chat</Button>} />
 	</div>
 );
 
@@ -200,6 +286,22 @@ export const BuilderStage: React.FC<{ stage: BuilderStageState; onNewSession: ()
 	const { chat, beside } = pick;
 	const expanded = useStageExpanded();
 	const chatShown = !!chat && !(expanded && beside);
+	// step: the conversation's width: the one being dragged, else the saved one, else the default
+	const { activeAppId } = useWorkspace();
+	const prefs = useMemo(() => typedPrefs<StagePrefs>(appPrefsStore(activeAppId)), [activeAppId]);
+	const saved = usePref(prefs, 'builderChatWidth');
+	const [dragged, setDragged] = useState<number | null>(null);
+	const grab = useRef<{ x: number; from: number; to?: number } | null>(null);
+	const chatWidth = dragged ?? (typeof saved === 'number' && saved >= CHAT_MIN && saved <= CHAT_MAX ? saved : CHAT_WIDTH);
+	// a width saved in a wider window still leaves the document its room in this one
+	const chatCss = `min(${chatWidth}px, max(${CHAT_WIDTH}px, 100% - ${BESIDE_MIN}px))`;
+	/** The conversation's width on screen, and the stage's. */
+	const measured = (): [chat: number, stage: number] => [chatSlot.current?.offsetWidth ?? chatWidth, chatSlot.current?.parentElement?.offsetWidth ?? 0];
+	const endDrag = (): void => {
+		if (grab.current?.to !== undefined) prefs.set('builderChatWidth', grab.current.to);
+		grab.current = null;
+		setDragged(null);
+	};
 	if (!chat && !beside) {
 		return (
 			<div style={styles.stage}>
@@ -209,7 +311,44 @@ export const BuilderStage: React.FC<{ stage: BuilderStageState; onNewSession: ()
 	}
 	return (
 		<div data-rr-stage="builder" style={styles.stage}>
-			{chatShown && <div ref={chatSlot} style={beside ? styles.chatBeside : styles.chatAlone} />}
+			<style>{CSS}</style>
+			{chatShown && <div ref={chatSlot} style={beside ? { ...styles.chatBeside, width: chatCss } : styles.chatAlone} />}
+			{chatShown && beside && (
+				<div
+					role="separator"
+					aria-orientation="vertical"
+					aria-label="Resize the chat"
+					aria-valuenow={chatWidth}
+					aria-valuemin={CHAT_MIN}
+					aria-valuemax={CHAT_MAX}
+					tabIndex={0}
+					data-rr-stage-strip=""
+					style={{ ...styles.strip, left: `calc(${chatCss} - ${STRIP_WIDTH / 2}px)` }}
+					onPointerDown={(e) => {
+						if (e.button !== 0) return;
+						e.preventDefault();
+						e.currentTarget.setPointerCapture(e.pointerId);
+						grab.current = { x: e.clientX, from: measured()[0] };
+					}}
+					onPointerMove={(e) => {
+						const held = grab.current;
+						if (!held || (held.to === undefined && e.clientX === held.x)) return;
+						held.to = clampChat(held.from + e.clientX - held.x, measured()[1]);
+						setDragged(held.to);
+					}}
+					onPointerUp={endDrag}
+					onPointerCancel={endDrag}
+					onDoubleClick={() => prefs.set('builderChatWidth', CHAT_WIDTH)}
+					onKeyDown={(e) => {
+						if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+						e.preventDefault();
+						const [width, stageWidth] = measured();
+						prefs.set('builderChatWidth', clampChat(width + (e.key === 'ArrowRight' ? CHAT_STEP : -CHAT_STEP), stageWidth));
+					}}
+				/>
+			)}
+			{/* keeps the pointer from the app's iframe during a drag */}
+			{chatShown && beside && dragged !== null && <div style={styles.dragLayer} />}
 			{beside && (
 				<div style={{ ...styles.frameCell, padding: chatShown ? '16px 16px 16px 0' : 16 }}>
 					<div style={styles.frame}>
@@ -263,6 +402,22 @@ export function useBuilderStage(docs: Documents, state: DocumentsState, on: bool
 		else if (!fromCoder.current?.has(chatId) && docs.getState().editors[chatId]?.viewState?.beside === undefined) keepBeside(docs, chatId, null);
 	}, [docs, on, chatId, besideUri]);
 
+	// step: a file dropped where nothing takes it would open in place of the page
+	useEffect(() => {
+		if (!on) return;
+		const refuse = (e: DragEvent): void => {
+			if (e.defaultPrevented || !e.dataTransfer?.types.includes('Files')) return;
+			e.preventDefault();
+			if (e.type === 'dragover') e.dataTransfer.dropEffect = 'none';
+		};
+		window.addEventListener('dragover', refuse);
+		window.addEventListener('drop', refuse);
+		return () => {
+			window.removeEventListener('dragover', refuse);
+			window.removeEventListener('drop', refuse);
+		};
+	}, [on]);
+
 	const chatSlot = useRef<HTMLDivElement>(null);
 	const frameSlot = useRef<HTMLDivElement>(null);
 	const [slots, setSlots] = useState<{ chat?: Rect; frame?: Rect }>({});
@@ -295,22 +450,41 @@ export function useBuilderStage(docs: Documents, state: DocumentsState, on: bool
 
 	// step: where the two editors are just before the switch. Read during render, while the DOM is still the
 	// old mode's; a flight under way is part of it, so a second switch starts from where the first one got to
-	// (also read when a document joins or leaves the stage, so the conversation glides instead of jumping)
-	const place = on ? `stage ${chatId} ${hasBeside}` : 'coder';
+	// (also read when a document joins or leaves the stage or takes all of it, so the conversation glides instead of jumping)
+	const place = on ? `stage ${chatId} ${hasBeside} ${expanded && hasBeside}` : 'coder';
 	const was = useRef(place);
 	const from = useRef<Lift | null>(null);
 	const within = useRef(false);
+	const wasShown = useRef({ chat: false, frame: false });
+	// another conversation came on the stage, and whether another document came with it
+	const swapped = useRef<{ beside: boolean } | null>(null);
+	const lastBeside = useRef(besideId);
 	if (was.current !== place) {
 		within.current = on && was.current.startsWith(`stage ${chatId} `);
 		const switched = within.current || !on || was.current === 'coder';
 		was.current = place;
+		wasShown.current = { chat: !!chatSlot.current, frame: !!frameSlot.current };
 		const seen: Lift = {};
 		for (const id of [chatId, besideId]) {
 			const rect = rectOf(editorEl(id));
 			if (id && rect) seen[id] = rect;
 		}
 		from.current = switched ? seen : null;
+		swapped.current = switched ? null : { beside: lastBeside.current !== besideId };
 	}
+	lastBeside.current = besideId;
+
+	// step: another conversation has no place to slide from: it fades in, and what is beside it only when that changed too
+	useLayoutEffect(() => {
+		const swap = swapped.current;
+		swapped.current = null;
+		if (!on || !swap) return;
+		fadeIn(editorEl(chatId));
+		if (!swap.beside) return;
+		fadeIn(editorEl(besideId));
+		if (!wasShown.current.frame) fadeIn(frameSlot.current?.parentElement);
+		// eslint-disable-next-line react-hooks/exhaustive-deps -- once a switch; the ids are read as of it
+	}, [place]);
 
 	useLayoutEffect(() => {
 		// step: back on the stage during a flight to Coder: the slots place the editors again
@@ -334,6 +508,8 @@ export function useBuilderStage(docs: Documents, state: DocumentsState, on: bool
 			return;
 		}
 		from.current = null;
+		// step: the frame drawn for a document that joins the conversation fades in with it
+		if (on && within.current && !wasShown.current.frame) fadeIn(frameSlot.current?.parentElement);
 		const flights: Animation[] = [];
 		for (const [id, a] of Object.entries(start)) {
 			const el = editorEl(id);
@@ -344,16 +520,19 @@ export function useBuilderStage(docs: Documents, state: DocumentsState, on: bool
 			const b = rectOf(el);
 			if (!b || b.width === 0 || b.height === 0) continue;
 			// within the stage a slide only: scaling the text by so much would smear it
-			const slide = id === chatId ? a.left + a.width / 2 - (b.left + b.width / 2) : 24;
+			// (the conversation back from behind an expanded document has no place to slide from: it fades in)
+			const glides = id === chatId && wasShown.current.chat;
+			const slide = glides ? a.left + a.width / 2 - (b.left + b.width / 2) : id === chatId ? -24 : 24;
+			const seen = glides || (id === besideId && wasShown.current.frame);
 			const frames: Keyframe[] = within.current
 				? [
-						{ transform: `translateX(${slide}px)`, opacity: id === chatId ? 1 : 0 },
+						{ transform: `translateX(${slide}px)`, opacity: seen ? 1 : 0 },
 						{ transform: 'none', opacity: 1 },
 					]
 				: a.width > 0 && a.height > 0
 					? [{ transform: `translate(${a.left - b.left}px, ${a.top - b.top}px) scale(${a.width / b.width}, ${a.height / b.height})` }, { transform: 'none' }]
 					: [{ opacity: 0 }, { opacity: 1 }];
-			flights.push(el.animate(frames, { duration: FLIGHT_MS, easing: EASE }));
+			flights.push(el.animate(frames, { duration: MOVE_MS, easing: EASE }));
 		}
 		if (!on) {
 			const mine = landing;

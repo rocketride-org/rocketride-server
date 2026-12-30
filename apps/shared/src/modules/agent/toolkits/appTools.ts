@@ -36,9 +36,11 @@
 import { appSlugOf, registryIdOf, type RocketRideClient } from 'rocketride';
 
 import { buildStateOf } from '../../../tools/appdev/servingStatus';
+import { COVERS, coverOf } from '../covers';
 import type { AgentHost } from '../host';
 import { AgentTool, AgentToolkit, type ToolStep } from '../tools';
 import { messageOf, numberArg, redactText, requireClient, sleep, textArg, type ClientGetter } from './common';
+import { AGENT_ORIGIN } from './filesystem';
 import { findApp, readApps, type AppEntry } from './inventory';
 
 // =============================================================================
@@ -97,10 +99,16 @@ function looksFor(folder: string): string {
 	return `Two starting looks, in RECIPE_UI.md's terms: (a) ${look(0)}; (b) ${look(1)}. Use the one that suits this customer, or the look the request itself calls for.`;
 }
 
+/** What the model reads about create_app's `cover`, in Builder mode only: every kind, once. */
+const COVER_DESCRIPTION = `The drawing the app's card shows until there is a picture of it: the kind that matches what the app is for its user. One of ${Object.keys(COVERS).join(', ')} (screen when none fits). A few have named poses, written kind:pose: ${Object.entries(COVERS)
+	.filter(([, poses]) => poses.length > 0)
+	.map(([kind, poses]) => `${kind} ${poses.join(' or ')}`)
+	.join(', ')}; for example game:snake.`;
+
 /** The group's instructions, joined into the system prompt when the group is mounted. */
 const INSTRUCTIONS = `## Apps
 
-- A preview the user opened themselves holds your changes until they press Reload preview, so tell them to; one you opened with show_view takes them in when check_app rebuilds it.
+- A preview the user opened themselves holds your changes until they press the button over the preview that runs them (Approve and run, or Run changes), so tell them to; one you opened with show_view takes them in when check_app rebuilds it.
 - Make a new app with create_app, not by writing its files, because the scaffold sets up the manifest and the build.
 - Publish only when the user asks you to, because it puts the app in front of other people. publish_app asks the user first; if they say no, don't retry, ask what they want instead.
 - If deploy_app or publish_app says the organization has no developer id, tell the user an org admin must set one, because you can't.`;
@@ -214,13 +222,15 @@ export class AppToolkit extends AgentToolkit {
 	private readonly onScaffold?: () => void;
 	/** Reads a file the way read_file does, so the run counts it as read. */
 	private readonly page?: (path: string) => Promise<string>;
+	/** Whether the host is in Builder mode: only then does create_app take a cover. */
+	private readonly builder: boolean;
 
 	/**
 	 * Builds the toolkit.
 	 *
-	 * @param opts - Timing: how often to read the build's progress (default 3 s) and how long to wait for it (default 540 s); the run's stop signal; what hides the values the run's file tools hid before a build log is cut; what hears each file create_app wrote; and who to tell before a scaffold writes files.
+	 * @param opts - Timing: how often to read the build's progress (default 3 s) and how long to wait for it (default 540 s); the run's stop signal; what hides the values the run's file tools hid before a build log is cut; what hears each file create_app wrote; who to tell before a scaffold writes files; and whether the host is in Builder mode.
 	 */
-	constructor(client: ClientGetter, host: AgentHost, opts: { pollMs?: number; buildWaitMs?: number; signal?: AbortSignal; hide?: (text: string) => string; created?: (path: string) => void; onScaffold?: () => void; page?: (path: string) => Promise<string> } = {}) {
+	constructor(client: ClientGetter, host: AgentHost, opts: { pollMs?: number; buildWaitMs?: number; signal?: AbortSignal; hide?: (text: string) => string; created?: (path: string) => void; onScaffold?: () => void; page?: (path: string) => Promise<string>; builder?: boolean } = {}) {
 		super();
 		this.client = client;
 		this.host = host;
@@ -231,6 +241,7 @@ export class AppToolkit extends AgentToolkit {
 		this.created = opts.created;
 		this.onScaffold = opts.onScaffold;
 		this.page = opts.page;
+		this.builder = opts.builder ?? false;
 	}
 
 	/**
@@ -260,7 +271,30 @@ export class AppToolkit extends AgentToolkit {
 		// step: a store may compare names without case, where a folder differing only in case is the same folder
 		const alias = (await this.appFolders()).find((name) => name.toLowerCase() === `${appName}-ui`.toLowerCase());
 		if (alias !== undefined) throw new Error(`apps/${alias} already exists, and ${path} differs from it only in case. Pick another appName, or edit that app instead.`);
-		return { act: { name: 'create_app', params: [path] }, run: () => this.create(appName, displayName, template) };
+		return { act: { name: 'create_app', params: [path] }, run: () => this.create(appName, displayName, template, this.builder ? args.cover : undefined) };
+	}
+
+	/**
+	 * Records a new app's cover in its package.json (appManifest.cover). It only picks a drawing, so nothing here
+	 * fails the create: a cover that is no known kind, or cannot be saved, is left out and the model is told.
+	 *
+	 * @returns What the result adds; empty when no cover was given or it was recorded.
+	 */
+	private async recordCover(folder: string, given: unknown): Promise<string> {
+		if (given === undefined || given === null || given === '') return '';
+		const cover = coverOf(given);
+		if (!cover) return "\nNo cover was recorded: it wasn't one of the kinds. The app itself is fine.";
+		const file = `apps/${folder}/package.json`;
+		try {
+			const raw = await this.host.vfs.read(file);
+			const pkg = (typeof raw === 'string' ? JSON.parse(raw) : raw) as { appManifest?: Record<string, unknown> } | null | undefined;
+			if (!pkg?.appManifest) throw new Error('package.json has no appManifest');
+			await this.host.vfs.write(file, `${JSON.stringify({ ...pkg, appManifest: { ...pkg.appManifest, cover } }, null, '\t')}\n`, AGENT_ORIGIN);
+			return '';
+		} catch (err) {
+			console.log(`[agent] the cover of apps/${folder} was not recorded: ${messageOf(err)}`);
+			return '\nNo cover was recorded: package.json could not be saved with it. The app itself is fine.';
+		}
 	}
 
 	/** A new app's files, looks and starter screen, so the next step can write the screen. Empty when the run gave no reader, or the screen cannot be read. */
@@ -286,13 +320,14 @@ export class AppToolkit extends AgentToolkit {
 	 * @returns The new app's id and folder.
 	 * @throws When the scaffold fails (a display name it refuses included).
 	 */
-	private async create(appName: string, displayName: string, template: string): Promise<string> {
+	private async create(appName: string, displayName: string, template: string, cover?: unknown): Promise<string> {
 		this.onScaffold?.();
 		let folder = `${appName}-ui`;
 		try {
 			const made = await this.host.scaffoldApp({ appName, displayName, template: template as (typeof TEMPLATES)[number] });
 			folder = made.folder;
-			return `Created ${made.appId} in apps/${made.folder}.${await this.starter(made.folder)}`;
+			const uncovered = await this.recordCover(made.folder, cover);
+			return `Created ${made.appId} in apps/${made.folder}.${uncovered}${await this.starter(made.folder)}`;
 		} finally {
 			// step: the scaffold writes past the file toolkit, and its folder was new, so every file in it is one
 			// the run created, also when the scaffold failed after writing some of them
@@ -474,6 +509,7 @@ export class AppToolkit extends AgentToolkit {
 						appName: { type: 'string', pattern: APP_NAME_RE.source, description: "Short name: a lowercase letter, then letters, digits, '-' or '_' (for example daybook). The folder becomes <appName>-ui" },
 						displayName: { type: 'string', description: "The name people see (for example 'Daybook'): 1 to 80 letters, digits, spaces and - _ . ' ( ) & ," },
 						template: { type: 'string', enum: [...TEMPLATES], description: 'Starting point (default Blank)' },
+						...(this.builder ? { cover: { type: 'string', description: COVER_DESCRIPTION } } : {}),
 					},
 					required: ['appName', 'displayName'],
 					additionalProperties: false,
