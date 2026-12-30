@@ -1,0 +1,1 @@
+- **Luxor Sandbox**: Python and JavaScript snippets, commands with a working directory and Git operations now work on both versions of the sandbox base image.
