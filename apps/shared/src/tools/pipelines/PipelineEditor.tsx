@@ -280,7 +280,11 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 	const projectIdRef = useRef(projectId);
 	useEffect(() => {
 		projectIdRef.current = projectId;
-		// Another project's runs say nothing of this one's sources
+		// Another project's runs say nothing of this one's sources. Their
+		// statuses go too: a source of the same id in the project shown now
+		// would be drawn with the other project's run, and its Stop, which
+		// names the control its status carries, would end that run
+		setStatusMap({});
 		setRunningBySource(new Map());
 		setSentRunEnds(NO_SENT_RUN_ENDS);
 		setPublishedRuns(new Map());
