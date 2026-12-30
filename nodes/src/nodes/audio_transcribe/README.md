@@ -84,7 +84,8 @@ language and the decoding and VAD values travel with each request instead.
 
 ISO 639-1 code of the spoken language, or `auto` (the default) to let
 Whisper detect it from the audio. A code that does not match the audio
-produces garbled, half-translated text.
+produces garbled, half-translated text. Detection runs again for each chunk,
+so set the code when you know the language.
 
 ### Compute Type
 
