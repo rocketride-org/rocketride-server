@@ -244,7 +244,8 @@ class CrewManager(CrewBase):
             sub_context = AgentContext(
                 invoker=d.invoke,
                 llm=sub_host.llm,
-                tools=sub_host.tools,
+                # Its own tools, and the run's get_file, so it can ask for a file it was not sent
+                tools=self.run_tools(context, sub_host.tools),
                 memory=sub_host.memory,
                 run_id=context.run_id,
                 pipe_id=context.pipe_id,

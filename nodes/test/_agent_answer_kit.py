@@ -331,25 +331,26 @@ class DelegatingLane(Lane):
         param.agents.append(self.describe(component_id, self.delegates[component_id]))
 
 
-def draw_on_delegate(driver: Any, context: Any, delegate: Any) -> None:
+def delegate_context(driver: Any, context: Any, delegate: Any, llm: Any = None) -> Any:
     """
-    Call the media tool on a delegate, as the CrewAI manager's crew member or a Deep Agent's sub-agent does.
+    A delegate's context, built as the CrewAI manager builds a crew member's and the Deep Agent a sub-agent's.
 
-    The delegate's context is built as those drivers build one: its own tools channel, the run's tally and
-    the run's files shared, so the file its tool makes is the run's.
+    Its own tools channel, passed through the driver's ``run_tools`` (so it is offered the run's ``get_file``),
+    and the run's tally, produced files and question media shared.
 
     Args:
         driver: The agent driver running.
         context: The run's context.
         delegate: The delegate's node instance.
+        llm: The delegate's model channel, when the case asks its model.
     """
     from ai.common.agent import AgentContext
     from ai.common.agent._internal.host import AgentHostServices
 
-    sub_context = AgentContext(
+    return AgentContext(
         invoker=delegate,
-        llm=None,
-        tools=AgentHostServices.Tools(delegate),
+        llm=llm,
+        tools=driver.run_tools(context, AgentHostServices.Tools(delegate)),
         memory=None,
         run_id=context.run_id,
         pipe_id=context.pipe_id,
@@ -359,7 +360,20 @@ def draw_on_delegate(driver: Any, context: Any, delegate: Any) -> None:
         media=context.media,
         question_media=context.question_media,
     )
-    driver.call_tool(sub_context, MEDIA_TOOL, {'prompt': 'a tiger'})
+
+
+def draw_on_delegate(driver: Any, context: Any, delegate: Any) -> None:
+    """
+    Call the media tool on a delegate, as the CrewAI manager's crew member or a Deep Agent's sub-agent does.
+
+    The file its tool makes is the run's: the delegate's context shares the run's files (``delegate_context``).
+
+    Args:
+        driver: The agent driver running.
+        context: The run's context.
+        delegate: The delegate's node instance.
+    """
+    driver.call_tool(delegate_context(driver, context, delegate), MEDIA_TOOL, {'prompt': 'a tiger'})
 
 
 class Run:

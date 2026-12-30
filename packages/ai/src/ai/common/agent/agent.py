@@ -34,8 +34,16 @@ from ai.common.llm_tools import tmp_location
 from ai.common.util import ExplainedError
 from ai.common.utils import parse_bool, safe_str
 
-from ._internal.answer import ANSWER_FORMAT, has_media_tools, items_reply, json_reply, reply_items
-from ._internal.host import AgentContext, AgentHostServices, QuestionMedia, binding_of
+from ._internal.answer import ANSWER_FORMAT, makes_files, items_reply, json_reply, reply_items
+from ._internal.host import (
+    FILE_SENDS_PER_RUN,
+    FILES_PER_REQUEST,
+    AgentContext,
+    AgentHostServices,
+    QuestionMedia,
+    RunTools,
+    binding_of,
+)
 from ._internal.utils import (
     extract_text,
     messages_to_transcript,
@@ -287,7 +295,9 @@ class AgentBase(ABC):
                 context = AgentContext(
                     invoker=iInstance,
                     llm=host.llm,
-                    tools=host.tools,
+                    # The host's tools, and the agent's own get_file when the run has a file to fetch:
+                    # its question carries media, or a tool that makes files is wired
+                    tools=RunTools(host.tools, bool(question_media) or makes_files(host.tools)),
                     memory=host.memory,
                     run_id=run_id,
                     pipe_id=iInstance.instance.pipeId if iInstance.instance else 0,
@@ -302,7 +312,7 @@ class AgentBase(ABC):
                 # The structured reply is asked for only when a media tool can reach the run (its own,
                 # or a delegate's the driver names): with none there is nothing to list but text. A JSON
                 # question is answered with its JSON value
-                structured = not expect_json and any(has_media_tools(tools) for tools in self.answer_tools(context))
+                structured = not expect_json and any(makes_files(tools) for tools in self.answer_tools(context))
                 attached = _attached_files(question_media)
                 # Add this call's instructions to a copy: the lane hands this same
                 # Question to every listener, so the next agent must not see them
@@ -722,6 +732,28 @@ class AgentBase(ABC):
         yield context.tools
 
     # =========================================================================
+    # A DELEGATE'S TOOLS
+    # =========================================================================
+    def run_tools(self, context: AgentContext, tools: Any) -> RunTools:
+        """
+        The tools channel of a delegate of this run: its own tools, and the agent's ``get_file`` as the run offers it.
+
+        A driver that builds a delegate's context by hand (the CrewAI manager's crew members, a Deep
+        Agent's sub-agents) passes the delegate's tools through here, so the delegate's model can ask
+        for a file of the run as the run's own model can: the question's files, and those any tool of
+        the run produced, are shared with it (``question_media``, ``media``).
+
+        Args:
+            context: The run's context.
+            tools: The delegate's own tools channel (``AgentHostServices(delegate).tools``).
+
+        Returns:
+            The channel for the delegate's context.
+        """
+        offered = isinstance(context.tools, RunTools) and context.tools.offers_files
+        return RunTools(tools, offered or makes_files(tools))
+
+    # =========================================================================
     # HOOK: THE QUESTION'S OWN MEDIA TO THE AGENT'S MODEL
     # =========================================================================
     def attach_question_media(self, context: AgentContext, prompt: Question) -> Question:
@@ -732,14 +764,22 @@ class AgentBase(ABC):
         (`call_llm`, `call_llm_json`), so every framework gets this at once. The
         run's question media (``context.question_media``) go with the first prompt
         of the run, as items the LLM node reads from the caller's ``.tmp`` and sends
-        its model: that prompt takes them (``QuestionMedia.take``), and
+        its model: that prompt leases them (``QuestionMedia.lease``), and
         sub-agent contexts share the same ``QuestionMedia``, so they are handed on
         once per run. Every later prompt is sent without media items: a framework
         that copies the caller's Question into each prompt (agent_rocketride's
-        planner) would otherwise send the files with every call. A turn-mode prompt
-        (``messages``) takes no items and is sent as it is, leaving the media for
-        the next prompt. The files also reach a tool by their paths (the context
-        ``run_agent`` adds).
+        planner) would otherwise send the files with every call. The files also
+        reach a tool by their paths (the context ``run_agent`` adds).
+
+        The lease is settled by the adapter that sends the prompt (``_ask``): the
+        files count as sent once that request came back, and a request that failed
+        gives them back for the next prompt, once.
+
+        A turn-mode prompt (``messages``) takes no items and is sent as it is,
+        leaving the media, and any file the model asked for (``get_file``), for the
+        next prompt that is not one. No agent type sends turn-mode prompts today; one
+        that does must carry a file as a content block of its last user message,
+        which nothing here does yet.
 
         Args:
             context: The run's context.
@@ -752,7 +792,7 @@ class AgentBase(ABC):
             return prompt
         held = [item for item in prompt.items if not is_media_item(item)]
         carries_media = len(held) != len(prompt.items)
-        media = context.question_media.take()
+        media = context.question_media.lease()
         if media:
             # A copy of the caller's Question already holds its media, in the caller's order
             return prompt if carries_media else prompt.model_copy(update={'items': [*prompt.items, *media]})
@@ -806,18 +846,13 @@ class AgentBase(ABC):
             transcript = messages_to_transcript(prompt)
             q = Question(role=role or '')
             q.addQuestion(transcript)
-        q = self.attach_question_media(context, q)
 
         # Forward stop words to the provider API (via the node's ask handler) so the model
         # actually stops generating at e.g. "\nObservation:", and keep the post-hoc
         # truncation below as a defense-in-depth net against any marker drift.
-        result = _uncancelled(
-            context,
-            lambda: _asked(
-                context.llm.invoke(IInvokeLLM.Ask(question=q, stop=stop_words, **{EXPLAINED_AS_ANSWER: True}))
-            ),
+        result = self._ask(
+            context, q, lambda sent: IInvokeLLM.Ask(question=sent, stop=stop_words, **{EXPLAINED_AS_ANSWER: True})
         )
-        _note_model_stop(context, result)
         return truncate_at_stop_words(extract_text(result), stop_words)
 
     def call_llm_json(
@@ -858,13 +893,47 @@ class AgentBase(ABC):
             transcript = messages_to_transcript(prompt)
             q = Question(role=role or '')
             q.addQuestion(transcript)
-        q = self.attach_question_media(context, q)
 
-        result = _uncancelled(
-            context, lambda: _asked(context.llm.invoke(IInvokeLLM.Ask(question=q, **{EXPLAINED_AS_ANSWER: True})))
-        )
-        _note_model_stop(context, result)
+        result = self._ask(context, q, lambda sent: IInvokeLLM.Ask(question=sent, **{EXPLAINED_AS_ANSWER: True}))
         return result.getJson()
+
+    def _ask(self, context: AgentContext, prompt: Question, envelope: Any) -> Any:
+        """
+        Send one prompt to the run's model with the files it is due, and settle them by how the call ended.
+
+        The prompt carries the question's own media when no prompt of the run has (``attach_question_media``),
+        and the files this context's model asked for since its last request (``get_file``). Both count as sent
+        only when the request came back. One that failed gives the question's media back for the next prompt,
+        once, and puts the asked-for files back on the waiting list: a request that failed for something
+        else (a chat too long for the model, which the driver shortens and sends again) must not leave every
+        later request without them. Neither comes back after a failure the model node explains as the caller's
+        to fix (``invalid_request``, a file it refuses among them): sent again, it is refused again.
+
+        Args:
+            context: The run's context.
+            prompt: The Question to send.
+            envelope: Builds the engine's Ask from the Question as it is sent.
+
+        Returns:
+            The model node's reply.
+
+        Raises:
+            AgentCancelled: The request is cancelled.
+            ExplainedError: The model node explained a failure.
+        """
+        sent = self.attach_question_media(context, prompt)
+        sent, asked_for = _with_waiting_files(context, sent)
+        try:
+            result = _uncancelled(context, lambda: _asked(context.llm.invoke(envelope(sent))))
+        except Exception as exc:
+            to_fix = isinstance(exc, ExplainedError) and exc.code == 'invalid_request'
+            context.question_media.settle(False, callers_to_fix=to_fix)
+            if asked_for and not to_fix:
+                context.waiting_media[:0] = asked_for
+            raise
+        context.question_media.settle(True)
+        _note_model_stop(context, result)
+        return result
 
     def call_tool(
         self,
@@ -898,6 +967,11 @@ class AgentBase(ABC):
         # A cancelled request invokes nothing more: the person stopped the run
         if _cancelled(context.invoker):
             raise AgentCancelled(_CANCELLED)
+
+        # The agent's own tool: answered here, for every agent type. It reaches no node, and it is
+        # not the run grounding itself in a tool (the require_tool_call guard does not count it)
+        if isinstance(context.tools, RunTools) and context.tools.owns(tool_name):
+            return _get_file(context, args)
 
         # Record the invocation for the require_tool_call guard.  This adapter
         # is the single choke point every framework driver routes real tool
@@ -1036,6 +1110,93 @@ def _uncancelled(context: AgentContext, call: Any) -> Any:
     if _cancelled(context.invoker):
         raise AgentCancelled(_CANCELLED)
     return result
+
+
+def _reachable_files(context: AgentContext) -> List[str]:
+    """The paths ``get_file`` serves: the question's own files, then those this run's tools produced."""
+    paths = context.question_media.paths()
+    return [*paths, *(path for path in context.media.paths() if path not in paths)]
+
+
+def _refused(note: str) -> Dict[str, Any]:
+    """What ``get_file`` answers when it sends nothing: words for the model, never an exception."""
+    return {'sent': False, 'note': note}
+
+
+def _get_file(context: AgentContext, args: Any) -> Dict[str, Any]:
+    """
+    Answer the agent's own ``get_file`` tool: put one file of the run on the caller's next request to its model.
+
+    The file is not returned: a model reads an image, audio or video as a media item of a request, not as
+    text. It goes on this context's waiting list, and this context's next prompt carries it (``_ask``).
+
+    Only two sets of files are reachable, each by the exact path it was given under: the question's own
+    (``context.question_media``) and those this run's tools produced (``context.media``). Nothing else
+    under a ``.tmp``, and no other path, is looked at. Every answer that sends nothing is words the model
+    reads, built from those two sets alone: the path it asked for is not repeated, and nothing of the
+    server's is named.
+
+    Three bounds keep a model that asks in a loop from being served: a file already waiting is not queued
+    twice, one request carries at most ``FILES_PER_REQUEST`` asked-for files, and one file is sent again at
+    most ``FILE_SENDS_PER_RUN`` times in the run, its delegates included.
+
+    Args:
+        context: The context of the agent whose model called the tool.
+        args: The tool's arguments: ``{"path": "<exact path>"}``.
+
+    Returns:
+        ``{"sent": bool, "note": str}``.
+    """
+    path = args.get('path') if isinstance(args, dict) else None
+    item: Any = context.question_media.at(path) if isinstance(path, str) else None
+    if item is None and isinstance(path, str):
+        made = context.media.at(path)
+        if made is not None:
+            value = {name: made[name] for name in made if name != 'type'}
+            item = _MEDIA_ITEMS[made['type']](value=MediaValue(**value))
+    if item is None:
+        reachable = _reachable_files(context)
+        listed = ', '.join(reachable) if reachable else 'none'
+        return _refused(f'That is not a file of this conversation. Give the exact path of one of these: {listed}.')
+
+    if any(waiting.value.path == path for waiting in context.waiting_media):
+        return _refused('That file is already going with your next request.')
+    if len(context.waiting_media) >= FILES_PER_REQUEST:
+        return _refused(
+            f'{FILES_PER_REQUEST} files are already going with your next request. Ask for this one after it.'
+        )
+    if not context.question_media.may_send_again(path):
+        return _refused(
+            f'That file was already sent to you again {FILE_SENDS_PER_RUN} times in this conversation. '
+            'It is not sent again.'
+        )
+
+    context.waiting_media.append(item)
+    return {'sent': True, 'note': 'The file goes with your next request. You will see it there.'}
+
+
+def _with_waiting_files(context: AgentContext, prompt: Question) -> Tuple[Question, List[Any]]:
+    """
+    The prompt with the files this context's model asked for, and those files, taken off the waiting list.
+
+    A file the prompt already carries (the question's own, on the run's first prompt) is not added a second
+    time. A turn-mode prompt takes no items: it is returned as it is and the files go on waiting.
+
+    Args:
+        context: The run's context.
+        prompt: The Question about to be sent.
+
+    Returns:
+        ``(prompt, asked_for)``: the Question to send (a copy when it gains items), and the files taken
+        off the waiting list, for ``_ask`` to put back when the request fails.
+    """
+    if not context.waiting_media or prompt.isTurn():
+        return prompt, []
+    asked_for = list(context.waiting_media)
+    context.waiting_media.clear()
+    carried = {item.value.path for item in prompt.items if is_media_item(item)}
+    added = [item for item in asked_for if item.value.path not in carried]
+    return (prompt.model_copy(update={'items': [*prompt.items, *added]}) if added else prompt), asked_for
 
 
 #: How many cut-off replies a run's context keeps (``AgentContext.cut_off_replies``): the newest ones.

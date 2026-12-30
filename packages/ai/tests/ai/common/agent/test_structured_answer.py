@@ -35,7 +35,7 @@ from ai.common.agent import AgentBase, AgentContext
 from ai.common.agent._internal.answer import (
     ANSWER_FORMAT,
     MediaRegistry,
-    has_media_tools,
+    makes_files,
     items_reply,
     json_reply,
     media_values,
@@ -313,9 +313,9 @@ def test_a_sub_context_shares_the_parents_registry():
 
 
 def test_a_tool_whose_output_declares_a_mime_type_is_a_media_tool():
-    assert has_media_tools(_Tools((PLAIN_TOOL, MEDIA_TOOL))) is True
-    assert has_media_tools(_Tools((PLAIN_TOOL,))) is False
-    assert has_media_tools(object()) is False
+    assert makes_files(_Tools((PLAIN_TOOL, MEDIA_TOOL))) is True
+    assert makes_files(_Tools((PLAIN_TOOL,))) is False
+    assert makes_files(object()) is False
 
 
 def test_an_agent_wired_as_a_tool_is_a_media_tool():
@@ -329,7 +329,7 @@ def test_an_agent_wired_as_a_tool_is_a_media_tool():
         'outputSchema': AGENT_TOOL_OUTPUT_SCHEMA,
     }
 
-    assert has_media_tools(_Tools((PLAIN_TOOL, agent_tool))) is True
+    assert makes_files(_Tools((PLAIN_TOOL, agent_tool))) is True
 
 
 def test_the_agent_tool_output_schema_holds_a_file_to_its_fields_and_nothing_else():

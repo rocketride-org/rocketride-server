@@ -11,7 +11,7 @@ builds an agent's Answer from:
 
 - `MediaRegistry`: the files tools produced during one run, filled at the
   `call_tool` choke point from tool results that carry media values.
-- `has_media_tools`: whether a wired tool declares media in its output schema,
+- `makes_files`: whether a wired tool declares media in its output schema,
   which is when the base asks the model for the structured reply.
 - `ANSWER_FORMAT`: the instruction that asks for it.
 - `items_reply` / `reply_items`: read the model's final reply as that list and
@@ -192,6 +192,26 @@ class MediaRegistry:
             found += 1
         return found
 
+    def at(self, path: str) -> Optional[Dict[str, str]]:
+        """
+        The registered file at exactly this path, with no other way to name it.
+
+        Args:
+            path: The path a tool returned for the file.
+
+        Returns:
+            A copy of the entry, ``{type, mimeType, path, url?, urlExpires?}``; None when this
+            run produced no file at that path.
+        """
+        with self._lock:
+            entry = self._files.get(path) if isinstance(path, str) else None
+            return dict(entry) if entry else None
+
+    def paths(self) -> List[str]:
+        """The paths of the registered files, in the order they were produced."""
+        with self._lock:
+            return list(self._files)
+
     def find(self, ref: Any) -> Optional[Dict[str, str]]:
         """
         The registered file a final reply names, by its path (or the link a tool gave for it).
@@ -234,9 +254,12 @@ def _declares_media(schema: Any, depth: int = 0) -> bool:
     return False
 
 
-def has_media_tools(tools: Any) -> bool:
+def makes_files(tools: Any) -> bool:
     """
-    Whether a media tool is wired: one whose ``outputSchema`` declares a ``mimeType`` property.
+    Whether a tool that makes files is wired: one whose ``outputSchema`` declares a ``mimeType`` property.
+
+    A run with such a tool can come to hold a file its model has to look at again, so the agent
+    offers its own ``get_file`` there (``RunTools``).
 
     Args:
         tools: The run's tools channel (its ``list`` of descriptors).
