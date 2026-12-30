@@ -439,19 +439,25 @@ public:
 
         // If it is a string
         if (py::isinstance<py::str>(obj)) {
+            int index = 0;
             try {
                 const std::string text = py::cast<py::str>(obj);
                 std::size_t used = 0;
-                if (const auto index = std::stoi(text, &used);
-                    used == text.size() &&
-                    !std::isspace(static_cast<unsigned char>(text[0])))
-                    return index;
+                index = std::stoi(text, &used);
+
+                if (used != text.size() ||
+                    std::isspace(static_cast<unsigned char>(text[0])))
+                    throw std::invalid_argument("text around the number");
             } catch (...) {
                 throw std::runtime_error("list indices must be an integer");
             }
+
+            // A negative index is out of range, whatever the size
+            if (index >= 0) return index;
+            throw std::invalid_argument("list index out of range");
         }
 
-        // Something else, or text before or after the number...
+        // Something else...
         throw std::runtime_error("list indices must be an integer");
     }
 
