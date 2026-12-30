@@ -626,7 +626,7 @@ def test_render_holds_only_the_chunks_it_read():
         Doc(page_content=content, metadata=DocMetadata(objectId='a', chunkId=chunk_id))
         for chunk_id, content in ((2, 'three'), (0, 'one '), (1, 'two '))
     ]
-    store.get = lambda _docFilter: chunks
+    store.get = lambda _docFilter, **_kwargs: chunks
 
     out, peak = render_with_peak(store, 'a')
 
@@ -642,12 +642,14 @@ class _QueryLimitedIndex:
             {'score': 1.0, 'metadata': {'objectId': 'a', 'chunkId': chunk_id, 'isDeleted': False, 'content': content}}
             for chunk_id, content in reversed(list(enumerate(contents)))
         ]
+        self.queries = 0
 
     def describe_index_stats(self):
         return {'dimension': 2}
 
     def query(self, vector, top_k, filter, include_metadata, include_values):
         assert top_k <= 10000
+        self.queries += 1
         bounds = {op: value for clause in filter['$and'] for op, value in clause.get('chunkId', {}).items()}
         low, high = bounds.get('$gte', 0), bounds.get('$lte', float('inf'))
         matches = [r for r in self.records if low <= r['metadata']['chunkId'] <= high][:top_k]
@@ -688,3 +690,22 @@ def test_a_render_reads_past_a_gap_of_a_whole_group_of_chunk_ids():
     out, _peak = render_with_peak(store, 'a')
 
     assert ''.join(out) == 'first last'
+
+
+def test_a_render_s_queries_follow_the_chunks_stored_not_the_gap_between_them():
+    """Chunks 0 and 1,048,576 render with a few dozen queries and one collection check, not one query per empty group."""
+    store = _store()
+    checks = []
+    store.doesCollectionExist = lambda *_args, **_kwargs: checks.append(1) or True
+    store.renderChunkSize = type(store).renderChunkSize
+    index = _QueryLimitedIndex(['first '])
+    index.records.insert(
+        0, {'score': 1.0, 'metadata': {'objectId': 'a', 'chunkId': 1048576, 'isDeleted': False, 'content': 'last'}}
+    )
+    store._index = lambda: index
+
+    out, _peak = render_with_peak(store, 'a')
+
+    assert ''.join(out) == 'first last'
+    assert index.queries <= 25
+    assert len(checks) == 1

@@ -809,21 +809,24 @@ class Store(DocumentStoreBase):
         # Return them
         return docs
 
-    def _hasChunkFrom(self, objectId: str, chunkId: int) -> bool:
-        """Return whether the object has a stored chunk at or after chunkId (one match, no metadata)."""
+    def _chunkIdIn(self, objectId: str, minChunkId: int, maxChunkId: int | None = None) -> int | None:
+        """Return the chunk id of one stored chunk of the object within the bounds, or None (one match)."""
         docFilter = DocFilter()
         docFilter.objectIds = [objectId]
-        docFilter.minChunkId = chunkId
+        docFilter.minChunkId = minChunkId
+        docFilter.maxChunkId = maxChunkId
         index = self._index()
         vector_size = int(index.describe_index_stats()['dimension'])
         matches = index.query(
             vector=[1] * vector_size,
             top_k=1,
             filter=self._convertFilter(docFilter=docFilter),
-            include_metadata=False,
+            include_metadata=True,
             include_values=False,
         )['matches']
-        return len(matches) > 0
+        if len(matches) == 0:
+            return None
+        return int(matches[0]['metadata']['chunkId'])
 
     def get(self, docFilter: DocFilter, checkCollection: bool = True) -> List[Doc]:
         """
@@ -1106,7 +1109,7 @@ class Store(DocumentStoreBase):
             chunk_range_objectId_filter.maxChunkId = offset + self.renderChunkSize - 1
 
             # Perform the query
-            chunks_in_range = self.get(chunk_range_objectId_filter)
+            chunks_in_range = self.get(chunk_range_objectId_filter, checkCollection=False)
 
             # Chunks by their place in the group: one entry per chunk read, a missing one is skipped
             text: Dict[int, str] = {}
@@ -1138,8 +1141,20 @@ class Store(DocumentStoreBase):
 
             # An empty group ends the document only when no later chunk is stored
             if numberOfItems < 1:
-                if not self._hasChunkFrom(objectId, offset + self.renderChunkSize):
+                found = self._chunkIdIn(objectId, offset + self.renderChunkSize)
+                if found is None:
                     break
+                # Bisect the gap to the group holding its first chunk: queries grow with log(gap), not with gap
+                low, high = offset + self.renderChunkSize, found
+                while high - low >= self.renderChunkSize:
+                    middle = (low + high) // 2
+                    found = self._chunkIdIn(objectId, low, middle)
+                    if found is None:
+                        low = middle + 1
+                    else:
+                        high = found
+                offset = low
+                continue
             else:
                 # Join it together and call the output function
                 callback(''.join(text[index] for index in sorted(text)))
