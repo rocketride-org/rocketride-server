@@ -156,16 +156,17 @@ function opensslPortDrift(overlay, stock) {
 /**
  * Fail when one of the engine's own ports no longer fits the vcpkg checkout.
  *
+ * @param {string} overlayPortsDir - the engine's own ports
+ * @param {string} stockPortsDir - the ports of the vcpkg checkout
  * @throws {Error} When python3 differs (`pythonPortDrift`) or openssl is no longer needed (`opensslPortDrift`)
  */
-async function checkOverlayPorts() {
+async function checkOverlayPorts(overlayPortsDir = OVERLAY_PORTS_DIR, stockPortsDir = path.join(VCPKG_DIR, 'ports')) {
 	const manifest = async (portsDir, port) => {
 		const file = path.join(portsDir, port, 'vcpkg.json');
 		return (await exists(file)) ? readJson(file) : null;
 	};
-	const stockPortsDir = path.join(VCPKG_DIR, 'ports');
 	for (const [port, portDrift] of Object.entries({ python3: pythonPortDrift, openssl: opensslPortDrift })) {
-		const drift = portDrift(await manifest(OVERLAY_PORTS_DIR, port), await manifest(stockPortsDir, port));
+		const drift = portDrift(await manifest(overlayPortsDir, port), await manifest(stockPortsDir, port));
 		if (drift) throw new Error(drift);
 	}
 }
@@ -329,4 +330,5 @@ module.exports.getVcpkgCmakeArgs = getVcpkgCmakeArgs;
 module.exports.getPythonVersion = getPythonVersion;
 module.exports.pythonPortDrift = pythonPortDrift;
 module.exports.opensslPortDrift = opensslPortDrift;
+module.exports.checkOverlayPorts = checkOverlayPorts;
 module.exports.getPatchelf = getPatchelf;
