@@ -468,8 +468,9 @@ def test_a_full_document_keeps_its_best_chunk_score():
     store = _FakeStore(create_result=True)
     store.searchSemantic = MagicMock(
         return_value=[
-            Doc(page_content='a', metadata=DocMetadata(objectId='obj', chunkId=0), score=0.9),
-            Doc(page_content='b', metadata=DocMetadata(objectId='obj', chunkId=1), score=0.6),
+            Doc(page_content='a', metadata=DocMetadata(objectId='obj', chunkId=0), score=0.6),
+            Doc(page_content='b', metadata=DocMetadata(objectId='obj', chunkId=1), score=0.9),
+            Doc(page_content='c', metadata=DocMetadata(objectId='obj', chunkId=2), score=0.3),
         ]
     )
     question = _semantic_question([0.1, 0.2, 0.3], 'test-model')
