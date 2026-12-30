@@ -31,7 +31,7 @@ import * as vscode from 'vscode';
 // the extension host's no-DOM compile. 'shell/core' carries the op bus,
 // the workspace model and their pure helpers, and reaches no React.
 import { CLIENT_EVENT_OP, CLIENT_LOGOUT_OP, createBusRouter, createOpBus, createRetainedRegistry, encodeMessageData, registerOpHandlers } from 'shell/core';
-import type { ClientOpMap, IBusEndpoint, IBusRouter, IOpBus, IRetainedRegistry, SummonLookup, WorkspaceStore } from 'shell/core';
+import type { ClientOpMap, IBusRouter, IOpBus, IRetainedRegistry, SummonLookup, WorkspaceStore } from 'shell/core';
 import type { DAPMessage } from 'rocketride';
 import type { ConnectionManager } from '../../connection/connection';
 import { isCloudConnected } from '../../connection/connection';
@@ -43,6 +43,7 @@ import { startPrefsMirror } from './prefsMirror';
 import { FIRST_CONNECT_BACKSTOP_MS, FirstConnectWatch } from '../../connection/firstConnect';
 import { createSignOutEdge, credentialPresent } from '../../shared/util/signOutEdge';
 import { MonitorBroker } from './monitorBroker';
+import { createWebviewEndpoint } from './webviewEndpoint';
 
 /** The bus envelope key (must match shell busBridge.ts). */
 const BUS_ENVELOPE = '__rrbus';
@@ -126,27 +127,23 @@ export class BusHost {
 			const bits = [kind, b.op ?? '', b.id ?? '', b.ops ? (b.ops as string[]).join(',') : '', b.ok === undefined ? '' : (b.ok ? 'ok' : `ERR:${String(b.error)}`)];
 			return bits.filter(Boolean).join(' ');
 		};
-		const subs = new Set<(m: unknown) => void>();
+		// The endpoint of the document the webview shows NOW (webviewEndpoint.ts):
+		// detached, it posts nothing more, so a document served next in this
+		// webview never receives an answer meant for this one.
+		const { endpoint, deliver, close } = createWebviewEndpoint((m) => {
+			if (this.traceEnabled) this.logger.output(`[bus -> ${label}] ${describe(m)}`);
+			void webview.postMessage(m);
+		});
 		const listener = webview.onDidReceiveMessage((message) => {
 			if (!message || typeof message !== 'object' || typeof (message as Record<string, unknown>)[BUS_ENVELOPE] !== 'string') return;
 			if (this.traceEnabled) this.logger.output(`[bus <- ${label}] ${describe(message)}`);
-			for (const cb of subs) cb(message);
+			deliver(message);
 		});
-		const endpoint: IBusEndpoint = {
-			post: (m) => {
-				if (this.traceEnabled) this.logger.output(`[bus -> ${label}] ${describe(m)}`);
-				void webview.postMessage(m);
-			},
-			subscribe: (cb) => {
-				subs.add(cb);
-				return () => subs.delete(cb);
-			},
-		};
 		const detachRealm = this.router.addRealm(endpoint, label);
 		return () => {
 			detachRealm();
 			listener.dispose();
-			subs.clear();
+			close();
 		};
 	}
 
