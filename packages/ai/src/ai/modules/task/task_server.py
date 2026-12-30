@@ -125,6 +125,7 @@ from ai.constants import (
     CONST_TTL_MIN_SLEEP,
     CONST_MAX_UNAUTHED_CONNS_PER_IP,
     CONST_MAX_UNAUTHED_IPS,
+    CONST_SPEND_SWEEP_SECONDS,
 )
 from ai.common.parameters import validate_parameters
 from ai.common.retired_tokens import is_credential_shaped_token
@@ -175,6 +176,7 @@ from ai.account.server_bus import (
 from .task_conn import TaskConn
 from .trace_owner import TraceOwners
 from . import credential_scrub, node_store, store_gate
+from .credit_watch import credit_watch
 from .run_log import end_live_runs, live_writer, record_moves, unrecorded_move
 from .task_control import (
     OWNER_KINDS,
@@ -195,6 +197,7 @@ from .task_control import (
     control_key,
     is_control_id,
     mint_control_id,
+    parse_threads,
     parse_ttl,
 )
 from .engine_key import (
@@ -1603,7 +1606,15 @@ class TaskServer(DAPBase):
             asyncio.create_task(self._cleanup_tasks()),
             # TTL monitoring
             asyncio.create_task(self._monitor_ttl()),
+            # Credit: each paying org of the open work, looked at again as it comes due
+            asyncio.create_task(self._watch_credit()),
         ]
+
+        # The engines still to be told that an org paying for their work ran out of credit (_stop_spend).
+        # The credit watch is this process's one record of the paying orgs: it starts empty with the
+        # server and tells this server when an org stops
+        self._credit_stops: Set[TaskEngine] = set()
+        credit_watch.reset(on_stop=self._stop_spend)
 
         # Store reference to parent server for statistics integration
         self._server = server
@@ -5418,17 +5429,125 @@ class TaskServer(DAPBase):
         Args:
             control: The control about to launch (or a restart's ``identity_copy``).
 
+        Read from the credit watch, the server's one record of each paying
+        org's credit: the account is asked only when the org is due.
+
         Raises:
             OutOfCreditsError: The account refused the spend.
         """
-        from ai.account import account
-
         org_id = control.billing.org_id
         if not org_id:
             return
-        refusal = await account.check_spend(org_id)
+        refusal = await credit_watch.verdict(org_id)
         if refusal:
             raise OutOfCreditsError(f'{refusal} ({control.address})')
+
+    # ==== The credit sweep ========================================================
+
+    def _paying_orgs(self) -> Set[str]:
+        """
+        The orgs that pay for this server's open work: one balance each, however many controls draw on it.
+
+        Returns:
+            The paying org of every live control (running, idle or dormant),
+            and the owner org of every live private engine: work a private
+            engine opens itself (a scan, a listener) is its owner's.
+        """
+        orgs = {control.billing.org_id for control in self._task_control.values() if control.live}
+        orgs.update(engine.org_id for engine in self._engines.values() if engine.is_live and not engine.shared)
+        orgs.discard('')
+        return orgs
+
+    def _engines_paid_by(self, org_id: str) -> List[TaskEngine]:
+        """
+        The engines running work ``org_id`` pays for.
+
+        Args:
+            org_id: The paying org.
+
+        Returns:
+            Every engine a control the org pays for holds (its own, and each
+            one it still finishes earlier requests on after a move), and each
+            private engine the org owns, once each.
+        """
+        engines: Dict[int, TaskEngine] = {}
+        for control in self._task_control.for_org(org_id):
+            for engine in control.held_engines():
+                engines[id(engine)] = engine
+        for engine in self._engines.values():
+            if not engine.shared and engine.org_id == org_id:
+                engines[id(engine)] = engine
+        return list(engines.values())
+
+    def _stop_spend(self, org_id: str) -> None:
+        """
+        An org just ran out of credit: have the engines running its work forget their allows.
+
+        Called by the credit watch when a paying org that was allowed is
+        refused. From here the org's requests are not routed
+        (``DataCommands._require_credit``) and its starts are refused
+        (``_require_start_credit``); this covers the pipes the server never
+        sees, which a task opens itself on an allow it still holds. The
+        engines are told in the background; one that could not be told is
+        told again by the sweep's next pass.
+
+        Args:
+            org_id: The paying org.
+        """
+        for engine in self._engines_paid_by(org_id):
+            self._credit_stops.add(engine)
+        self._send_credit_stops()
+
+    def _send_credit_stops(self) -> None:
+        """Tell every engine still waiting for it to forget its credit allows, in the background."""
+        for engine in list(self._credit_stops):
+            self._credit_stops.discard(engine)
+            task = asyncio.ensure_future(self._tell_credit_stop(engine))
+            self._release_tasks.add(task)
+            task.add_done_callback(self._release_tasks.discard)
+
+    async def _tell_credit_stop(self, engine: TaskEngine) -> None:
+        """
+        Tell one engine to forget its credit allows; an engine that could not be told waits for the next pass.
+
+        Args:
+            engine: The engine.
+        """
+        if not await engine.forget_credit():
+            self._credit_stops.add(engine)
+
+    async def _watch_credit(self) -> None:
+        """
+        Background sweep: look again at each paying org of the open work as its verdict comes due.
+
+        One read of the account per org, however many controls and engines
+        the org pays for, and only when the org is due: within seconds for an
+        org nearly out of credit or refused, minutes apart for one with
+        plenty (``CreditWatch``). An org found out of credit is stopped by
+        the watch (``_stop_spend``).
+
+        This method runs as a background async task throughout server lifetime.
+        """
+        while True:
+            await asyncio.sleep(CONST_SPEND_SWEEP_SECONDS)
+            try:
+                self.sweep_credit()
+            except Exception as e:  # noqa: BLE001 - the sweep outlives one failed pass
+                self.debug_message(f'Error during the credit sweep: {e}')
+
+    def sweep_credit(self) -> List['asyncio.Future[Optional[str]]']:
+        """
+        One pass of the credit sweep: the engines still to be told, then a read of each org that is due.
+
+        The pass waits for nothing: each org's read runs on its own, so a
+        slow answer about one org never delays the look at another, or the
+        next pass.
+
+        Returns:
+            The reads this pass started (``CreditWatch.sweep``).
+        """
+        self._send_credit_stops()
+        return credit_watch.sweep(self._paying_orgs())
 
     @staticmethod
     async def _concurrency_limit_of(control: TaskControl) -> Optional[int]:
@@ -8429,6 +8548,9 @@ class TaskServer(DAPBase):
         # threads, and its args unless the server set them for a deployment's
         # run, are not applied, and the reply names them
         control.isolated = wants_isolation(args.get('args') or [])
+        if control.isolated and args.get('threads') is not None:
+            # Refused before any launch work: a thread count the engine cannot take
+            parse_threads(args['threads'])
         if not control.isolated:
             if args.get('threads') is not None:
                 ignored.append('threads')
@@ -9593,7 +9715,7 @@ class TaskServer(DAPBase):
         if control.isolated:
             requested_threads = launch_args.get('threads')
             if requested_threads is not None:
-                threads = requested_threads
+                threads = parse_threads(requested_threads)
             engine_args = list(launch_args.get('args') or [])
             properties = properties_digest(threads, engine_args, control.orgId)
             owner_id = control.caller_id or control.owner_id
@@ -11113,6 +11235,8 @@ class TaskServer(DAPBase):
             str: A message beginning 'No available ports'.
         """
         if first_port > last_port:
+            if window < 1:
+                return f'No available ports: configured port_window {window} must be at least 1.'
             return f'No available ports: configured base_port {base_port} leaves no ports at or below 65535.'
 
         # On a tie, dict order would silently always pick the same cause.

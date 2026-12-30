@@ -1,0 +1,4 @@
+- **agent connections (a sign-in rewrote what the connection allows)**: signing in to a provider no longer saves an access allowed "All" as a list of levels, and no longer drops the settings the sign-in does not ask for, such as a vision model. A connection saved before this fix keeps what it stored: tick "All" again and save.
+- **plan box (the balance did not follow)**: the token balance updates after each credit and debit, without reloading the page.
+- **dropdowns (a long label was cut short)**: a dropdown's list is as wide as its longest row, and never narrower than its field.
+- **upgrade dialog (the selected plan's outline was clipped)**: the outline of the selected plan card is drawn whole.

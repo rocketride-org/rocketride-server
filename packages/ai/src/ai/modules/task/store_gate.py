@@ -177,6 +177,43 @@ def _publication_of(control: 'TaskControl') -> Optional[tuple]:
     return deployment.org_id, deployment.project_id
 
 
+def _asked_publication(control: 'TaskControl') -> Optional[tuple]:
+    """
+    The paid publication a control's caller must hold a subscription to, or None when no subscription is asked for.
+
+    Args:
+        control: The resolved control; its org is the calling org.
+
+    Returns:
+        ``(publisher org, registry name)``, or None: the control serves no
+        publication, its listing is not paid, or this caller needs none
+        (``needs_subscription``: the publisher's own org, a rung that is the caller's own).
+    """
+    publication = _publication_of(control)
+    if publication is None or not control.listing.paid:
+        return None
+    publisher_org, _pipe_name = publication
+    if not needs_subscription(control.listing, control.rung, control.orgId, publisher_org):
+        return None
+    return publication
+
+
+def asks_subscription(control: 'TaskControl') -> bool:
+    """
+    Whether a control's bindings are asked for a subscription at all (``control_refusal`` would ask the account).
+
+    The credit check's answer carries this gate's verdict too, so an allow
+    for such a control stands only for the subscription's own window.
+
+    Args:
+        control: The resolved control.
+
+    Returns:
+        True when a subscription is asked for.
+    """
+    return _asked_publication(control) is not None
+
+
 async def control_refusal(control: 'TaskControl') -> Optional[SubscriptionRequiredError]:
     """
     Why a control's caller may not use its paid listing, or None: the cached subscription verdict.
@@ -190,12 +227,10 @@ async def control_refusal(control: 'TaskControl') -> Optional[SubscriptionRequir
     Returns:
         The refusal, or None.
     """
-    publication = _publication_of(control)
-    if publication is None or not control.listing.paid:
+    publication = _asked_publication(control)
+    if publication is None:
         return None
     publisher_org, pipe_name = publication
-    if not needs_subscription(control.listing, control.rung, control.orgId, publisher_org):
-        return None
     # Step 1: a recent confirmation answers without asking
     now = time.monotonic()
     if control.subscription_allowed(now):

@@ -73,7 +73,7 @@ from ai.account.audience import compose_owner, parse_audience
 from ai.account.roots import KIND_ORG, KIND_PUBLIC, KIND_TEAM, KIND_USER
 from ai.common import node_config
 from ai.common.parameters import resolve_call_params
-from ai.constants import CONST_SPEND_ALLOW_SECONDS
+from ai.constants import CONST_DEFAULT_MAX_THREADS, CONST_SPEND_ALLOW_SECONDS
 
 from .engine_key import EngineContent, IndexMap, index_map_of
 from . import state_key
@@ -168,6 +168,23 @@ def parse_ttl(value: Any) -> float:
             TaskError.INVALID_ARGUMENT,
             'ttl must be a finite number of seconds, 0 or more (0: no idle limit)',
             field='ttl',
+        )
+    return value
+
+
+def parse_threads(value: Any) -> int:
+    """
+    A ``threads`` argument as the engine's thread count: a whole number from 1 to ``CONST_DEFAULT_MAX_THREADS``.
+
+    Raises:
+        TaskError: ``TASK_INVALID_ARGUMENT`` (``field='threads'``) when the value is
+            not an integer (a bool, float, string, ...) or outside 1..CONST_DEFAULT_MAX_THREADS.
+    """
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1 or value > CONST_DEFAULT_MAX_THREADS:
+        raise TaskError(
+            TaskError.INVALID_ARGUMENT,
+            f'threads must be a whole number from 1 to {CONST_DEFAULT_MAX_THREADS}',
+            field='threads',
         )
     return value
 
@@ -1159,13 +1176,10 @@ class TaskControl:
     # first use and dropped when the pipeline changes (``index_map``)
     index_cache: Optional[IndexMap] = field(default=None, repr=False, compare=False)
 
-    # When the paying unit last answered "allowed" (monotonic); a request within
-    # CONST_SPEND_ALLOW_SECONDS of it asks no question (the engine's own gate
-    # trusts an allow for the same window). A refusal is never cached.
-    credit_allowed_at: float = 0.0
-
-    # The same window for the subscription to a paid listing (plan 8.4): one
-    # question per control per window, and a refusal is never cached
+    # When the caller's org was last confirmed to hold the subscription to a paid
+    # listing (monotonic, plan 8.4): a request within CONST_SPEND_ALLOW_SECONDS of
+    # it asks no question, and a refusal is never cached. (The paying org's credit
+    # is not kept per control: the server's credit watch holds it per org.)
     subscription_allowed_at: float = 0.0
 
     # The control's own idle clock and its idle-expiry heap entry: activity
@@ -2221,18 +2235,6 @@ class TaskControl:
         self.parameters = dict((self.pipeline or {}).get('parameters') or {})
         self.param_views.clear()
         self.index_cache = None
-
-    def credit_allowed(self, now: float) -> bool:
-        """
-        Whether a recent credit check already allowed this control's paying unit.
-
-        Args:
-            now: ``time.monotonic()``.
-
-        Returns:
-            True within ``CONST_SPEND_ALLOW_SECONDS`` of the last allow.
-        """
-        return now - self.credit_allowed_at < CONST_SPEND_ALLOW_SECONDS
 
     def subscription_allowed(self, now: float) -> bool:
         """

@@ -202,3 +202,20 @@ def _reset_builtin_schema_cache():
     node_config = sys.modules.get('ai.common.node_config')
     if node_config is not None:
         node_config._BUILTIN_SCHEMA_CACHE.clear()
+
+
+@pytest.fixture(autouse=True)
+def _reset_credit_watch():
+    """Start and end every test with a credit watch that knows no org and tells nobody.
+
+    The watch is one per process and remembers what the account said about each paying org; tests give
+    different answers for the same org ids. A test that builds a server gets the watch that server resets.
+    Only reset when the module is loaded: nothing could have filled it otherwise.
+    """
+    module = sys.modules.get('ai.modules.task.credit_watch')
+    if module is not None:
+        module.credit_watch.reset()
+    yield
+    module = sys.modules.get('ai.modules.task.credit_watch')
+    if module is not None:
+        module.credit_watch.reset()

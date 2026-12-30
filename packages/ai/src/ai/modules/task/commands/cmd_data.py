@@ -33,7 +33,6 @@ This module works in conjunction with TaskServer to:
 """
 
 import asyncio
-import time
 import uuid
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Dict, Optional, Set, Tuple
@@ -420,6 +419,10 @@ class DataCommands(DAPConn):
             if subcommand == 'process' and pipe_id is not None:
                 raise ValueError('A process request names no pipeId: it opens, writes and closes its own')
 
+            # An open starts a binding of its own: it never names an existing pipe
+            if subcommand == 'open' and pipe_id is not None:
+                raise ValueError('An open request names no pipeId: it opens a new pipe')
+
             # A stream frame belongs to an open pipe, never to a binding of its own
             if subcommand == 'write_stream' and pipe_id is None:
                 raise ValueError('A write_stream frame names the pipeId of an open pipe')
@@ -480,8 +483,14 @@ class DataCommands(DAPConn):
                 dispatch = getattr(self, 'deploy_dispatch', False) is True
                 self._server.admit_binding(control, frame.engine, frame.correlation_id, info, dispatch=dispatch)
             else:
+                require_trace = getattr(self, '_protocol', 1) >= 2
                 frame = self._attached_binding(
-                    control, pipe_id, arguments.get('traceId'), caller, answered=subcommand != 'write_stream'
+                    control,
+                    pipe_id,
+                    arguments.get('traceId'),
+                    caller,
+                    require_trace=require_trace,
+                    answered=subcommand != 'write_stream',
                 )
 
             # Step 3: forward with the caller stamped, as activity of this
@@ -642,6 +651,18 @@ class DataCommands(DAPConn):
                 self._release_unanswered_open(control, frame, body)
                 raise ConnectionError(
                     f'The connection closed before the open was answered: pipe {body["pipeId"]} was released'
+                )
+
+            # Step 6a: an open answered after its control began stopping or was
+            # unregistered (e.g. terminated while the open waited for a free slot
+            # on a shared engine): no later frame can address this control, so
+            # release the pipe and its engine slot at once and report TASK_STOPPED.
+            if kept and (control.stopping or self._server._task_control.get(control.key) is not control):
+                self._release_unanswered_open(control, frame, body)
+                raise TaskError(
+                    TaskError.STOPPED,
+                    f'Task "{control.id}" stopped before the open was answered: pipe {body["pipeId"]} was released',
+                    address=control.address,
                 )
 
             # Protocol-1 SDKs keep sending the address they passed to open on later
@@ -868,6 +889,7 @@ class DataCommands(DAPConn):
         trace_id: Any,
         caller: Tuple[str, str, str],
         *,
+        require_trace: bool = False,
         answered: bool = False,
     ) -> '_Frame':
         """
@@ -908,6 +930,8 @@ class DataCommands(DAPConn):
             pipe_id: The slot the frame names.
             trace_id: The ``traceId`` the frame names, or None.
             caller: Who the frame is from (``caller_stamp.caller_identity``).
+            require_trace: Whether a frame naming no tree is refused when the open answered with one
+                (protocol 2 connections).
             answered: Whether the engine answers the frame. One naming a pipe whose slot was handed on then
                 goes to that pipe's engine, which refuses it under its own request id and knows why the pipe
                 ended (``PIPE_RECLAIMED`` for one it reaped idle).
@@ -933,8 +957,15 @@ class DataCommands(DAPConn):
         if not records:
             raise PermissionError(f'Pipe {pipe_id} is not open on your control for {control.address!r}')
 
-        # Step 2: a frame naming no tree resolves by slot alone, and only to the slot's one pipe
+        # Step 2: a frame naming no tree resolves by slot alone on protocol 1
+        # (1.x SDKs), and only to the slot's one pipe; protocol 2 requires traceId
+        # whenever the open answered with one so a stale handle cannot reach a reused slot
         if trace_id is None:
+            if require_trace and any(record.trace_id for record in records):
+                raise PermissionError(
+                    f'Pipe {pipe_id} on your control for {control.address!r} requires the traceId '
+                    'the open answered with'
+                )
             if len(records) > 1:
                 raise PermissionError(
                     f'Pipe {pipe_id} names a pipe on each of {len(records)} engines of your control for '
@@ -1611,10 +1642,12 @@ class DataCommands(DAPConn):
         """
         Refuse a request on a control whose paying unit is out of credit (plan 0 S9).
 
-        One ledger question per control per allow window, not one per request:
-        an allow is trusted for ``CONST_SPEND_ALLOW_SECONDS`` (the engine's
-        own gate uses the same window); a refusal is never cached, so a topped
-        up account is admitted on its next request.
+        Read from the server's credit watch (``credit_watch``): one record
+        per paying org, which the account is asked about only as the org
+        comes due, not once per request or per control. A request of an org
+        the watch holds as refused is not routed to its engine. A refused org
+        is read again within ``CONST_SPEND_ALLOW_SECONDS``, so a topped up
+        account is admitted within that time.
 
         Args:
             control: The resolved control; its org is the paying unit.
@@ -1622,14 +1655,8 @@ class DataCommands(DAPConn):
         Raises:
             OutOfCreditsError: The account refused the spend.
         """
-        from ai.account import account
+        from ..credit_watch import credit_watch
 
-        # Step 1: a recent allow answers without asking
-        now = time.monotonic()
-        if control.credit_allowed(now):
-            return
-        # Step 2: ask the account for the paying unit; remember an allow only
-        refusal = await account.check_spend(control.billing.org_id)
+        refusal = await credit_watch.verdict(control.billing.org_id)
         if refusal:
             raise OutOfCreditsError(f'{refusal} ({control.address})')
-        control.credit_allowed_at = now

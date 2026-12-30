@@ -48,6 +48,7 @@ import pytest
 from ai.account.base import OutOfCreditsError
 from ai.account.models import AccountInfo, RequestContext
 from ai.account.store import Store
+from ai.constants import CONST_SPEND_ALLOW_MAX_SECONDS, CONST_SPEND_ALLOW_SECONDS
 from ai.modules.task import caller_stamp
 from ai.modules.task.commands.cmd_data import DataCommands
 from ai.modules.task.task_conn import TaskConn
@@ -954,6 +955,43 @@ async def test_a_handle_whose_slot_a_later_open_took_is_refused_by_the_engine_th
     await _frame(conn, subcommand='write', pipeId=1, data=b'x')
     assert len(sent) == forwarded + 2
 
+    # On protocol 2, a frame omitting traceId (or sending None) is refused when the open returned one
+    conn._protocol = 2
+    for subcommand in ('write', 'tool', 'cancel', 'close'):
+        with pytest.raises(PermissionError, match='requires the traceId'):
+            await _frame(conn, subcommand=subcommand, pipeId=1, data=b'x', tool='execute')
+    assert len(sent) == forwarded + 2
+    await _frame(conn, subcommand='write', pipeId=1, traceId='1.1.8', data=b'x')
+    assert len(sent) == forwarded + 3
+
+
+@pytest.mark.asyncio
+async def test_open_with_pipe_id_is_refused_without_retiring_live_pipe(catalog, engines, engine_log):
+    """An open naming a pipeId is refused before forwarding and leaves the live pipe and control counts untouched."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    conn = _data_conn(ts, control)
+    slot = await _opened(ts, conn)
+    record = control.open_pipes[slot][0]
+    await _frame(conn, subcommand='write', pipeId=slot, traceId=record.trace_id, data=b'abc')
+    sent_before = len(engine_log)
+
+    with pytest.raises(ValueError, match='An open request names no pipeId'):
+        await _frame(
+            conn,
+            subcommand='open',
+            pipeId=slot,
+            traceId=record.trace_id,
+            object={'name': 'x'},
+            mimeType='text/plain',
+        )
+
+    assert len(engine_log) == sent_before
+    assert control.open_pipes[slot] == [record]
+    assert (control.stats.totalCount, control.stats.failedCount) == (1, 0)
+    await _frame(conn, subcommand='close', pipeId=slot, traceId=record.trace_id)
+    assert (control.stats.totalCount, control.stats.completedCount, control.stats.failedCount) == (1, 1, 0)
+
 
 @pytest.mark.asyncio
 async def test_frames_of_an_open_pipe_stay_on_the_engine_it_opened_on(catalog, engines, engine_log):
@@ -1110,8 +1148,10 @@ async def test_the_node_schema_is_resolved_once_per_control(catalog, engines, en
 
 
 @pytest.mark.asyncio
-async def test_out_of_credit_is_refused_before_any_bytes_reach_the_engine(catalog, engines, engine_log, monkeypatch):
-    """The paying unit is asked on the open; a refusal is out_of_credits and nothing is forwarded."""
+async def test_out_of_credit_is_refused_before_any_bytes_reach_the_engine(
+    catalog, engines, engine_log, monkeypatch, clock
+):
+    """A request of an org the server holds as out of credit is refused out_of_credits; nothing of it is forwarded."""
     import ai.account
 
     check = AsyncMock(return_value=None)
@@ -1119,16 +1159,22 @@ async def test_out_of_credit_is_refused_before_any_bytes_reach_the_engine(catalo
     ts = _server()
     control = await _start(ts, _pipeline())
     conn = _data_conn(ts, control)
-    # The account ran dry after the start (which asked once, plan 0 S9)
+    # The account ran dry after the start (which asked once, plan 0 S9), and the sweep looked at the org again
     check.return_value = 'no credit left'
+    clock.advance(CONST_SPEND_ALLOW_MAX_SECONDS)
+    await asyncio.gather(*ts.sweep_credit())
+    await asyncio.gather(*ts._release_tasks)
     with pytest.raises(OutOfCreditsError):
         await _opened(ts, conn)
-    assert engine_log == []
+    # The engine was sent the one frame that makes its task forget its allows; nothing of the request reached it
+    assert engine_log == [{'engine': control.task}]
 
 
 @pytest.mark.asyncio
-async def test_an_allow_is_trusted_for_the_window_and_a_refusal_never_is(catalog, engines, engine_log, monkeypatch):
-    """One ledger question per control per allow window; a refusal is asked again on the next request."""
+async def test_the_account_is_asked_once_per_org_and_again_only_when_the_org_is_due(
+    catalog, engines, engine_log, monkeypatch, clock
+):
+    """The org's credit is the server's one record of it: requests read it, and only the org coming due asks the account."""
     import ai.account
 
     asked = AsyncMock(return_value=None)
@@ -1137,20 +1183,25 @@ async def test_an_allow_is_trusted_for_the_window_and_a_refusal_never_is(catalog
     control = await _start(ts, _pipeline())
     conn = _data_conn(ts, control)
 
-    # The start asked once for the dev run's org (plan 0 S9); the data path's
-    # own questions are what the window bounds
+    # The start asked once for the dev run's org (plan 0 S9): that answer stands for every request
     asked.reset_mock()
     for _ in range(3):
         await _opened(ts, conn)
-    assert asked.await_count == 1
+    assert asked.await_count == 0
 
-    # The window lapsed: asked again; a refusal is remembered by nobody
-    control.credit_allowed_at = time.monotonic() - 3600
+    # The org came due and the account now refuses: read once, and every request is refused from that
+    clock.advance(CONST_SPEND_ALLOW_MAX_SECONDS)
     asked.return_value = 'broke'
     for _ in range(2):
         with pytest.raises(OutOfCreditsError):
             await _opened(ts, conn)
-    assert asked.await_count == 3
+    assert asked.await_count == 1
+
+    # A refused org is read again after the shortest wait, so a topped up org is admitted
+    clock.advance(CONST_SPEND_ALLOW_SECONDS)
+    asked.return_value = None
+    await _opened(ts, conn)
+    assert asked.await_count == 2
 
 
 # =============================================================================
@@ -2382,6 +2433,41 @@ async def test_an_open_granted_after_its_connection_closed_is_released_at_once(
     assert session_end == [opened['correlationId']]
     assert ts.trace_owners.opened_by(1) == []
     # The engine got the release its idle reaper would have sent a minute later
+    record = SimpleNamespace(engine=opened['engine'], trace_id='1.1.7', correlation_id=opened['correlationId'])
+    _assert_released(engine_log[1:], record, 1)
+
+
+@pytest.mark.asyncio
+async def test_an_open_granted_after_its_control_was_terminated_is_released_at_once(
+    catalog, engines, engine_log, monkeypatch
+):
+    """An open whose control is terminated while waiting fails TASK_STOPPED and frees its slot."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    conn = _session_data_conn(ts, control)
+    conn._transport.is_connected = MagicMock(return_value=True)
+    failed = control.stats.failedCount
+    session_end: List[str] = []
+    monkeypatch.setattr(TaskEngine, 'end_binding', lambda self, correlation_id: session_end.append(correlation_id))
+
+    answer = TaskEngine._send_data
+
+    async def granted_after_terminate(self, request, **kwargs):
+        if request['arguments'].get('subcommand') == 'open':
+            ts._unregister_control(control, keep_hold=True)
+        return await answer(self, request, **kwargs)
+
+    monkeypatch.setattr(TaskEngine, '_send_data', granted_after_terminate)
+
+    with pytest.raises(TaskError) as excinfo:
+        await _opened(ts, conn)
+    await _engine_releases()
+
+    assert excinfo.value.code == TaskError.STOPPED
+    opened = engine_log[0]
+    assert control.open_pipes == {}
+    assert control.stats.failedCount == failed + 1
+    assert session_end == [opened['correlationId']]
     record = SimpleNamespace(engine=opened['engine'], trace_id='1.1.7', correlation_id=opened['correlationId'])
     _assert_released(engine_log[1:], record, 1)
 
