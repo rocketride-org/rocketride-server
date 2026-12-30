@@ -78,7 +78,15 @@ PIN = SimpleNamespace(version=4, deployment=SimpleNamespace(org_id='org-1', team
 
 
 def _client(
-    monkeypatch, apps=(HOME,), servable=(7,), pin=PIN, pipe_servable=(4,), files=None, capture=None, store=None
+    monkeypatch,
+    apps=(HOME,),
+    servable=(7,),
+    pin=PIN,
+    pipe_servable=(4,),
+    files=None,
+    capture=None,
+    store=None,
+    previews=None,
 ):
     """A TestClient over the shell module's artifact routes with the resolvers faked.
 
@@ -86,12 +94,13 @@ def _client(
         monkeypatch:   pytest fixture.
         apps:          Manifest entries _apps_for_token should resolve.
         servable:      App registry versions the caller may fetch (what
-                       _version_dirs_for reports for kind 'app').
+                       _verdict_for reports for kind 'app').
         pin:           The pin resolve_pipe_version answers (None = nothing serves).
         pipe_servable: Pipe registry versions the caller may fetch.
         files:         {store path: bytes} the fake store serves.
         capture:       Optional list collecting the tokens resolution saw.
         store:         A store backend to serve from in place of ``files``.
+        previews:      {app version: files shown to people the app is withheld from}.
     """
 
     async def fake_apps_for_token(token: str) -> list:
@@ -99,11 +108,11 @@ def _client(
             capture.append(token)
         return list(apps)
 
-    async def fake_version_dirs_for(
+    async def fake_verdict_for(
         token: str, kind: str, artifact_id: str, want: int | None = None, path: str | None = None
-    ) -> dict:
+    ) -> tuple:
         versions = servable if kind == 'app' else pipe_servable
-        return {version: f'{kind}/{artifact_id}/v{version}/dir' for version in versions}
+        return {version: f'{kind}/{artifact_id}/v{version}/dir' for version in versions}, previews or {}
 
     async def fake_resolve_pipe_version(info, pipe_id):
         return pin
@@ -135,7 +144,7 @@ def _client(
     )
 
     monkeypatch.setattr(shell_mod, '_apps_for_token', fake_apps_for_token)
-    monkeypatch.setattr(shell_mod, '_version_dirs_for', fake_version_dirs_for)
+    monkeypatch.setattr(shell_mod, '_verdict_for', fake_verdict_for)
     monkeypatch.setattr(pipe_deploy_mod, 'resolve_pipe_version', fake_resolve_pipe_version)
     monkeypatch.setattr(account_singleton, 'deployments_versions', fake_versions, raising=False)
     monkeypatch.setattr(Store, 'instance', staticmethod(lambda: SimpleNamespace(_store=backend)))
@@ -384,11 +393,8 @@ def test_a_versioned_file_answers_one_byte_range(monkeypatch, headers, status, b
 def test_a_range_or_head_of_an_html_file_is_still_a_sandboxed_download(
     monkeypatch, url, key, method, headers, status, content_range
 ):
-    """The 206 and the HEAD answer carry the same protective headers as the whole file.
-
-    The app's file gets them here because no verdict is cached: the resolver is a stand-in.
-    """
-    client = _client(monkeypatch, files={key: b'<h1>hello</h1>\n'})
+    """The 206 and the HEAD answer carry the same protective headers as the whole file."""
+    client = _client(monkeypatch, files={key: b'<h1>hello</h1>\n'}, previews={7: {'page.html'}})
 
     resp = client.request(method, url, headers=headers)
 
@@ -591,9 +597,10 @@ def _source_folder_client(tmp_path, monkeypatch):
     )
 
     async def registered_only(token, kind, artifact_id, want=None, path=None):
-        return {7: f'app/{artifact_id}/v7/dir'} if (kind, artifact_id) == ('app', 'rocketride.home') else {}
+        served = {7: f'app/{artifact_id}/v7/dir'} if (kind, artifact_id) == ('app', 'rocketride.home') else {}
+        return served, {}
 
-    monkeypatch.setattr(shell_mod, '_version_dirs_for', registered_only)
+    monkeypatch.setattr(shell_mod, '_verdict_for', registered_only)
     client.app.add_api_route('/shell/{file_path:path}', shell_mod.shell_static, methods=['GET'])
     return client
 

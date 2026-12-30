@@ -500,12 +500,13 @@ _PIPE_INLINE_TYPES = frozenset({'image/png', 'image/jpeg', 'image/gif', 'image/w
 # with the shell's origin and the signed-in user's storage. An app's own script
 # runs there anyway once the app is opened, so its page-type files open as pages
 # for the people the app is served to (the home page shows some in frames). The
-# exception is a file shown to people the app is withheld from
-# (_shown_without_the_app). That one, a pipe's page-type file, and any file whose
-# extension the table below does not list are served as a download in an
-# opaque-origin sandbox. The file keeps its real type, so an <img> still shows an
-# SVG icon. The inline types get no sandbox: a worker takes its CSP from its
-# script's response. nosniff comes from the server's global middleware.
+# exception is a file shown to people the app is withheld from: the icon and
+# readme of a subscription app (ServingGrant.previews). That one, a pipe's
+# page-type file, and any file whose extension the table below does not list are
+# served as a download in an opaque-origin sandbox. The file keeps its real type,
+# so an <img> still shows an SVG icon. The inline types get no sandbox: a worker
+# takes its CSP from its script's response. nosniff comes from the server's
+# global middleware.
 _INLINE_BUNDLE_TYPES = frozenset(
     {
         'text/javascript',
@@ -578,7 +579,10 @@ def _bundle_headers(media_type: str, pages_open: bool = False) -> dict:
     inline = media_type in _INLINE_BUNDLE_TYPES or (
         media_type.startswith(_INLINE_BUNDLE_PREFIXES) and 'svg' not in media_type
     )
-    if not inline and not (pages_open and media_type in _PAGE_BUNDLE_TYPES):
+    if pages_open and media_type in _PAGE_BUNDLE_TYPES:
+        # Another caller may get the same file sandboxed: a browser keeps one answer per sign-in
+        headers['Vary'] = 'Service-Worker, Cookie'
+    elif not inline:
         headers.update(_SANDBOXED_DOWNLOAD_HEADERS)
     return headers
 
@@ -611,7 +615,15 @@ _VERSION_MISS_REFRACTORY = 5.0
 async def _version_dirs_for(
     token: str, kind: str, artifact_id: str, want: Optional[int] = None, path: Optional[str] = None
 ) -> dict:
-    """Hard-expiry cached: registry version -> servable dir for a caller, per kind.
+    """Registry version -> servable dir for a caller, per kind: :func:`_verdict_for` without the previews."""
+    dirs, _previews = await _verdict_for(token, kind, artifact_id, want=want, path=path)
+    return dirs
+
+
+async def _verdict_for(
+    token: str, kind: str, artifact_id: str, want: Optional[int] = None, path: Optional[str] = None
+) -> Tuple[dict, Optional[dict]]:
+    """Hard-expiry cached: registry version -> servable dir for a caller, per kind, and the previews of that verdict.
 
     SaaS resolves the caller's entitled set (anonymous = public only);
     OSS resolves every servable version (open serving — single-tenant).
@@ -638,6 +650,11 @@ async def _version_dirs_for(
     ``path`` is the file the caller asks for under ``want`` (``/``-joined
     segments): a subscription version's icon and readme are served without
     the subscription (``ServingGrant.previews``).
+
+    The previews (version -> those files) come from the very verdict the dirs
+    do, never from a second look at the cache, which a deploy change may have
+    dropped or replaced meanwhile. None when the token could not be checked:
+    which files are previews is not known then.
     """
     key = hashlib.sha256(f'{token}.{kind}.{artifact_id}'.encode('utf-8')).hexdigest()
     now = time.time()
@@ -649,7 +666,7 @@ async def _version_dirs_for(
         # key's current floor answers stale to keep the miss path from
         # becoming a per-request walk.
         if want is None or want in hit['dirs'] or now - hit['resolvedAt'] < hit['floor']:
-            return await _subscribed_dirs(hit, artifact_id, want, path)
+            return await _subscribed_dirs(hit, artifact_id, want, path), hit.get('previews') or {}
 
     from ai.account.app_deploy import ServingGrant, entitled_serving, entitled_version_dirs, open_version_dirs
 
@@ -659,7 +676,7 @@ async def _version_dirs_for(
         except _AuthUnavailable:
             # Not a verdict: the anonymous (public only) map, uncached, so the
             # caller's own map is resolved again as soon as authentication answers
-            return await entitled_version_dirs(None, artifact_id, kind)
+            return await entitled_version_dirs(None, artifact_id, kind), None
         grant = await entitled_serving(info, artifact_id, kind)
     else:
         # OSS serving is open: no binding walk and no subscription
@@ -692,7 +709,7 @@ async def _version_dirs_for(
             overflow = len(_version_dir_cache) - 4096
             for k in sorted(_version_dir_cache, key=lambda k: _version_dir_cache[k]['expiry'])[:overflow]:
                 _version_dir_cache.pop(k, None)
-    return await _subscribed_dirs(entry, artifact_id, want, path)
+    return await _subscribed_dirs(entry, artifact_id, want, path), entry['previews']
 
 
 async def serving_dirs(token: str, kind: str, artifact_id: str, want: Optional[int] = None) -> dict:
@@ -769,18 +786,6 @@ async def _subscribed_dirs(
                 _subscription_allowed.pop(stale, None)
         _subscription_allowed[allow_key] = now
     return entry['dirs']
-
-
-def _shown_without_the_app(token: str, artifact_id: str, version: int, path: str) -> bool:
-    """Whether an app's file is also served to people the app itself is withheld from.
-
-    That is the icon and readme of a subscription version
-    (``ServingGrant.previews``), for a subscriber too: the answer is the
-    file's, not the caller's. True as well when no verdict is cached (the
-    token could not be checked), so the stricter headers stand.
-    """
-    entry = _version_dir_cache.get(hashlib.sha256(f'{token}.app.{artifact_id}'.encode('utf-8')).hexdigest())
-    return entry is None or path in (entry.get('previews') or {}).get(version, ())
 
 
 def invalidate_app_serving(artifact_id: str) -> None:
@@ -976,10 +981,11 @@ async def _serve_versioned(request: Request, kind: str, artifact_id: str, versio
     # requests after the version is revoked. Same oracle-free 404 as a miss.
     if 'service-worker' in request.headers:
         raise HTTPException(status_code=404, detail='Not found', headers={'Vary': 'Service-Worker'})
-    token, path = request.cookies.get(_APP_COOKIE, ''), '/'.join(rest)
-    dirs = await _version_dirs_for(token, kind, artifact_id, want=version, path=path)
-    # Asked here, beside the verdict it reads: a deploy change may drop that during the reads below
-    pages_open = kind == 'app' and not _shown_without_the_app(token, artifact_id, version, path)
+    path = '/'.join(rest)
+    dirs, previews = await _verdict_for(
+        request.cookies.get(_APP_COOKIE, ''), kind, artifact_id, want=version, path=path
+    )
+    pages_open = kind == 'app' and previews is not None and path not in previews.get(version, ())
     serving_dir = dirs.get(version)
     if not serving_dir:
         # Never stored: what refuses a caller now (no binding yet, no

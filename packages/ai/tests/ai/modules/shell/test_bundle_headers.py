@@ -39,7 +39,6 @@ middleware), so every header asserted here is set by the route itself.
 
 from __future__ import annotations
 
-import hashlib
 import mimetypes
 from types import SimpleNamespace
 
@@ -64,15 +63,17 @@ def _client(monkeypatch, files, previews=()):
     Args:
         monkeypatch: pytest fixture.
         files:       serving-tree-relative path -> bytes the store holds.
-        previews:    the app's files that are served without the app itself.
+        previews:    the app's files that are served without the app itself; None when the
+                     caller's token could not be checked.
 
     Returns:
         TestClient with GET /apps/{path} and /pipelines/{path} wired to the real handler.
     """
 
-    async def fake_version_dirs_for(token, kind, artifact_id, want=None, path=None):
+    async def fake_verdict_for(token, kind, artifact_id, want=None, path=None):
         """The caller may fetch v3 of acme.brandy, app or pipe, and nothing else."""
-        return {3: _SERVING} if artifact_id == _ID else {}
+        shown = None if previews is None else {3: frozenset(previews)}
+        return ({3: _SERVING} if artifact_id == _ID else {}), shown
 
     async def read_bytes(path):
         """The store's raw read: only the seeded files exist."""
@@ -81,9 +82,7 @@ def _client(monkeypatch, files, previews=()):
             raise FileNotFoundError(path)
         return files[path[len(prefix) :]]
 
-    monkeypatch.setattr(shell_mod, '_version_dirs_for', fake_version_dirs_for)
-    verdict = hashlib.sha256(f'.app.{_ID}'.encode()).hexdigest()  # no cookie: the anonymous caller's
-    monkeypatch.setattr(shell_mod, '_version_dir_cache', {verdict: {'previews': {3: frozenset(previews)}}})
+    monkeypatch.setattr(shell_mod, '_verdict_for', fake_verdict_for)
     monkeypatch.setattr(shell_mod, 'read_store_object', read_bytes)
     monkeypatch.setattr(
         Store, 'instance', classmethod(lambda cls: SimpleNamespace(_store=SimpleNamespace(read_bytes=read_bytes)))
@@ -124,6 +123,8 @@ def test_an_apps_page_type_files_open_as_pages(monkeypatch, name):
     assert resp.status_code == 200
     assert 'content-disposition' not in resp.headers
     assert 'content-security-policy' not in resp.headers
+    # Someone else may get this file sandboxed: the browser must not answer them from its cache
+    assert 'cookie' in [v.strip().lower() for v in resp.headers['vary'].split(',')]
 
 
 @pytest.mark.parametrize('name', _PAGES)
@@ -135,12 +136,9 @@ def test_a_file_shown_without_the_app_is_a_sandboxed_download(monkeypatch, name)
     assert not _is_sandboxed_download(client.get(f'/apps/{_ID}/v3/other.html'))
 
 
-def test_without_a_cached_verdict_a_page_is_a_sandboxed_download(monkeypatch):
-    """The caller's token could not be checked: which files the app withholds is not known."""
-    client = _client(monkeypatch, {'index.html': b'x'})
-    monkeypatch.setattr(shell_mod, '_version_dir_cache', {})
-
-    assert _is_sandboxed_download(client.get(f'/apps/{_ID}/v3/index.html'))
+def test_without_a_verdict_a_page_is_a_sandboxed_download(monkeypatch):
+    """The caller's token could not be checked: which files are shown without the app is not known."""
+    assert _is_sandboxed_download(_get(monkeypatch, 'index.html', previews=None))
 
 
 @pytest.mark.parametrize(
