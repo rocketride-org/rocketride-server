@@ -164,6 +164,12 @@ def test_inference_auto_language_lets_whisper_detect_it():
     assert _run_inference(bundle_language='en', language='auto').captured['language'] is None
 
 
+def test_inference_language_ignores_case_and_spaces():
+    """The field is free text: faster-whisper refuses 'Auto' and 'EN' as language codes."""
+    assert _run_inference(language='Auto').captured['language'] is None
+    assert _run_inference(language=' EN ').captured['language'] == 'en'
+
+
 def test_postprocess_does_not_clobber_the_request_language():
     """Regression: decoding in `fr` must not be reported as the loaded `de`."""
     bundle = {'model': _FakeWhisperModel(), 'language': 'de'}

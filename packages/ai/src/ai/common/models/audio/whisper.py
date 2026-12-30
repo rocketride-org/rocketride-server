@@ -866,7 +866,8 @@ class WhisperLoader(BaseLoader):
         if language is None:
             language = preprocessed.get('language', models.get('language', 'en'))
         # faster-whisper detects the language itself when it is given None
-        decode_language = None if not language or language == 'auto' else language
+        decode_language = (language or '').strip().lower()
+        decode_language = None if decode_language in ('', 'auto') else decode_language
 
         # Merge, not replace: setting only `threshold` must keep our 500ms min-silence
         # instead of inheriting upstream's 2000ms. `is None`, not truthiness — 0 is real.
