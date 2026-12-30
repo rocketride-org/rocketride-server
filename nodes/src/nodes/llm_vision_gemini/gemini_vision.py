@@ -55,8 +55,8 @@ from google.genai.types import Part, Content
 #: How long a call waits for its worker thread, in seconds.
 _HARD_TIMEOUT = 30
 
-#: Each request's own limit, in milliseconds (HttpOptions.timeout): a little past
-#: _HARD_TIMEOUT, so a request its call gave up on still ends and frees its connection.
+#: Each request's own limit, in milliseconds (HttpOptions.timeout): a call that gave
+#: up on its worker after _HARD_TIMEOUT waits this long more for the request to end.
 _REQUEST_TIMEOUT_MS = 35_000
 
 
@@ -99,9 +99,9 @@ class Chat(ChatBase):
 
         Each request is bounded at _REQUEST_TIMEOUT_MS. google-genai sends
         HttpOptions.timeout with every request (none by default, which httpx
-        takes as no limit). A call gives up on its worker thread after
-        _HARD_TIMEOUT, but the thread's request goes on: a request bound a
-        little past that ends on its own and frees its connection.
+        takes as no limit). A call that gives up on its worker thread after
+        _HARD_TIMEOUT waits for the request to end on this limit, and uses
+        an answer that arrives meanwhile.
 
         Returns:
             The client.
@@ -229,13 +229,15 @@ class Chat(ChatBase):
             try:
                 result = [None]
                 exc = [None]
+                still_out = False
 
-                def _invoke():
+                def _invoke(client, result, exc):
+                    # The attempt's client and slots come in as arguments: a closure would read
+                    # the loop's names, which the retry rebinds before a request given up on ends
                     try:
-                        # Fresh SDK client per call, so concurrent calls from multiple
-                        # threads share no SDK state; both its HTTP clients, the sync one
-                        # (by the with) and the async one, are closed here when the request ends
-                        with self._genai_client() as client:
+                        # Both its HTTP clients, the sync one (by the with) and the async one,
+                        # are closed here when the request ends
+                        with client:
                             try:
                                 result[0] = client.models.generate_content(
                                     model=model,
@@ -247,13 +249,27 @@ class Chat(ChatBase):
                     except Exception as e:
                         exc[0] = e
 
-                t = self._process.thread(_invoke, daemon=True)
+                # Fresh SDK client per attempt, so concurrent calls from multiple threads share no SDK state
+                client = self._genai_client()
+                try:
+                    t = self._process.thread(_invoke, client, result, exc, daemon=True)
+                except BaseException:
+                    # No thread owns the client, so nothing else would close it
+                    client.close()
+                    close_async_client(client.aio)
+                    raise
                 t.join(timeout=hard_timeout)
                 if t.is_alive():
-                    warning(
-                        f'Gemini Vision: inference timed out after {hard_timeout}s (attempt {attempt + 1}/{max_retries + 1}) — daemon thread still running'
-                    )
-                    raise TimeoutError(f'Vision inference timed out after {hard_timeout}s (attempt {attempt + 1})')
+                    # Wait for the request to end on its own limit, so a retry never overlaps it; the
+                    # worker closes its client, and an answer that arrives meanwhile is used below
+                    t.join(timeout=_REQUEST_TIMEOUT_MS / 1000)
+                    still_out = t.is_alive()
+                    if still_out:
+                        warning(
+                            f'Gemini Vision: inference timed out after {hard_timeout}s (attempt {attempt + 1}/{max_retries + 1}); '
+                            'its request is still out, not retrying'
+                        )
+                        raise TimeoutError(f'Vision inference timed out after {hard_timeout}s (attempt {attempt + 1})')
                 if exc[0]:
                     raise exc[0]
 
@@ -265,7 +281,7 @@ class Chat(ChatBase):
             except Exception as e:
                 last_error = e
                 # Don't spin on repeated timeouts — a second 30s wait is enough.
-                if isinstance(e, TimeoutError) and attempt >= 1:
+                if isinstance(e, TimeoutError) and (attempt >= 1 or still_out):
                     break
                 if attempt < max_retries and self._shouldRetry(e):
                     delay = base_delay * (2**attempt)

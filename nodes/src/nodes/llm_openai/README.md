@@ -133,7 +133,7 @@ reasoning models ignore it, because OpenAI's Responses API controls sampling sep
 
 ### Validation and errors
 
-Saving the node checks its configuration against the schema (and a custom context limit above 0) and no longer test-calls OpenAI: a connection's key is tested in Agent Connections. At run time, authentication errors fail immediately with `Invalid API key.`, and every other openai API error fails immediately with `An error occurred with the OpenAI API.` That includes rate-limit and connection errors: `RateLimitError` and `APIConnectionError` are subclasses of `APIError` in the openai SDK, and the node checks `APIError` first, so neither is retried.
+Saving the node checks its configuration against the schema (and a custom context limit above 0) and no longer test-calls OpenAI: a connection's key is tested in Agent Connections. At run time, a rate limit (`RateLimitError`) and a dropped connection (`APIConnectionError`) are tried again with growing waits, up to five attempts in all. Inside each attempt the OpenAI SDK also retries by itself, a server error (5xx) included. Any other error fails at once. A failure is reported in one of the shared failure sentences, which name what went wrong and where to fix it (a refused key, a model OpenAI does not have, a service that could not be reached, a rate limit, or any other answer by its HTTP status), never in OpenAI's own text.
 
 ### Testing
 

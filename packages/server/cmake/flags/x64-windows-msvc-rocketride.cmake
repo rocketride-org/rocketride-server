@@ -65,11 +65,17 @@ set(ROCKETRIDE_TOOLCHAIN_DEFINITIONS "${ROCKETRIDE_TOOLCHAIN_DEFINITIONS} /we471
 # NOTE: /DEBUG is retained for production crash analysis and /OPT:REF,ICF override debug defaults impacting performance
 set(RELEASE_LINKER_FLAGS "/DEBUG /PDBSTRIPPED /INCREMENTAL:NO /OPT:REF /OPT:ICF")
 
-# RelWithDebInfo: full (non-stripped) pdbs
-set(RELWITHDEBINFO_LINKER_FLAGS "/DEBUG:FULL /INCREMENTAL:NO")
-
 # Debug link flags, full debug info
 set(DEBUG_LINKER_FLAGS "/DEBUG:FULL")
+
+# Without this an unoptimized build dies of a stack overflow before the bound
+# on the recursive property expansion (IServices::expandProperties and
+# expandProperty, services.cpp) can refuse a deeply nested definition: its 64
+# levels cost ~985KB of the 1MB default
+set(DEBUG_LINKER_FLAGS "${DEBUG_LINKER_FLAGS} /STACK:4194304")
+
+# RelWithDebInfo: full (non-stripped) pdbs
+set(RELWITHDEBINFO_LINKER_FLAGS "${DEBUG_LINKER_FLAGS} /INCREMENTAL:NO")
 
 # Release: stripped pdbs (shipping). RelWithDebInfo: full pdbs (C++ debugging).
 set(CMAKE_SHARED_LINKER_FLAGS_RELEASE "${CMAKE_STATIC_LINKER_FLAGS_RELEASE} ${RELEASE_LINKER_FLAGS}" CACHE STRING "" FORCE)

@@ -263,8 +263,14 @@ export interface ShellConnectionEventMap {
 	 * controls); it no longer changes the destination. `auto` marks a request
 	 * the shell raised itself (the auth gate of an app that requires sign-in)
 	 * rather than a click; it is reported on the auth:start telemetry fact.
+	 * Optional `idp` names an external identity provider to go straight to,
+	 * skipping the IdP's own login page; it is ignored when the shell has no
+	 * id configured for that provider (see ShellApiConfig.RR_ZITADEL_IDP_*).
+	 * Optional `createAccount` asks for the IdP's registration form instead of
+	 * its login page. That form has no link back to the login page, so only a
+	 * page that is nothing but sign-up sends it.
 	 */
-	'shell:loginRequest': { appId?: string; register?: boolean; auto?: boolean; signupProperties?: SignupProperties };
+	'shell:loginRequest': { appId?: string; register?: boolean; auto?: boolean; signupProperties?: SignupProperties; idp?: 'google' | 'microsoft'; createAccount?: boolean };
 
 	/** Sign-out request initiated by the UI (e.g. "Sign Out" button). */
 	'shell:logoutRequest': Record<string, never>;

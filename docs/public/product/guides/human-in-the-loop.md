@@ -69,12 +69,13 @@ async def main():
         )
         question.addQuestion('Customer says order A-1001 arrived damaged. Propose a refund of 45 dollars.')
         result = await client.chat(token=task['token'], question=question)
-        answer = Answer(expectJson=True)
-        answer.setAnswer(result['answers'][0])
+        answer = Answer.fromResult(result)
         proposal = answer.getJson()
         await client.terminate(task['token'])
 
-        if proposal.get('action') == 'issue_refund' and ask_reviewer(proposal):
+        if answer.error:
+            print('No answer to act on:', answer.error.message)
+        elif proposal.get('action') == 'issue_refund' and ask_reviewer(proposal):
             issue_refund(proposal['order_id'], proposal['amount_usd'])
         else:
             print('Rejected. Nothing ran.')

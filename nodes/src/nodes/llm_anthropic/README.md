@@ -141,6 +141,13 @@ extended thinking counts against it). The custom defaults are 200,000 total
 tokens and 128,000 output tokens; set both to the actual limits of the model you
 enter.
 
+### Images in a question
+
+A question may carry images (items naming a file in the caller's `.tmp/`). Every model in
+the selector takes them except the retired `claude-sonnet-4-5` and `claude-opus-4-1`; a
+custom model takes text only. One image may hold at most 7,500,000 bytes (Claude's 10 MB
+limit, base64 included). Audio and video are refused before anything is read or sent.
+
 ### Extended thinking
 
 The `extendedThinking` toggle (off by default) requests the model's reasoning

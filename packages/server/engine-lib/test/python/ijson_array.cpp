@@ -355,7 +355,7 @@ TEST_CASE("python::pyjson and IJson handle integers across int64, uint64, and do
         d["u64_max"] = evalPy("2**64 - 1");
         d["big_pos"] = evalPy("10**20");
         d["big_neg"] = evalPy("-10**20");
-        d["below_i64"] = evalPy("-(2**63) - 1");
+        d["below_i64"] = evalPy("-(2**63) - 2048");
 
         py::object wrapped = build(d);
         json::Value &val = stored(wrapped);
@@ -371,6 +371,7 @@ TEST_CASE("python::pyjson and IJson handle integers across int64, uint64, and do
         REQUIRE(val["big_neg"].type() == json::realValue);
         REQUIRE(val["big_neg"].asDouble() == -1e20);
         REQUIRE(val["below_i64"].type() == json::realValue);
+        REQUIRE(val["below_i64"].asDouble() == -9223372036854777856.0);
 
         py::dict hugeDict;
         hugeDict["huge"] = evalPy("10**400");
@@ -381,6 +382,57 @@ TEST_CASE("python::pyjson and IJson handle integers across int64, uint64, and do
             raisedOverflow = e.matches(PyExc_OverflowError);
         }
         REQUIRE(raisedOverflow);
+    }
+
+    SECTION("IJson refuses a whole number a double would change, pyjson rounds it") {
+        // Two order ids 1 apart past 64 bits came back from the json lane as
+        // one rounded number. IJson keeps a double only when it is the number
+        const auto overflows = [](const auto &call) {
+            try {
+                call();
+            } catch (py::error_already_set &e) {
+                return e.matches(PyExc_OverflowError);
+            }
+            return false;
+        };
+        for (const char *expr : {"2**64 + 1", "12345678901234567890123",
+                                 "-(2**63) - 1", "-(2**64) - 1", "10**30"}) {
+            py::dict one;
+            one["n"] = evalPy(expr);
+            std::string message;
+            try {
+                (void)py::type::of<engine::python::IJson>()(one);
+            } catch (py::error_already_set &e) {
+                REQUIRE(e.matches(PyExc_OverflowError));
+                message = py::str(e.value()).cast<std::string>();
+            }
+            REQUIRE(message.find("send it as a string") != std::string::npos);
+            REQUIRE(message.find(
+                        py::str(evalPy(expr)).cast<std::string>().substr(0, 8)) ==
+                    std::string::npos);
+
+            // Appended or assigned, the same
+            py::object array = py::type::of<engine::python::IJson>()(py::list());
+            REQUIRE(overflows([&] { array.attr("append")(evalPy(expr)); }));
+            py::object object = py::type::of<engine::python::IJson>()(py::dict());
+            REQUIRE(overflows(
+                [&] { object.attr("__setitem__")("n", evalPy(expr)); }));
+
+            // pyjson::dictToJson feeds traces and keeps rounding
+            REQUIRE(engine::python::pyjson::dictToJson(evalPy(expr)).type() ==
+                    json::realValue);
+        }
+
+        // A double that is the number itself is kept, at any size
+        for (const char *expr : {"2**64", "-(2**64)", "2**200", "10**22"}) {
+            py::dict one;
+            one["n"] = evalPy(expr);
+            py::object wrapped = py::type::of<engine::python::IJson>()(one);
+            json::Value &val =
+                *wrapped.cast<engine::python::IJson &>().getJsonValue();
+            REQUIRE(val["n"].type() == json::realValue);
+            REQUIRE(py::float_(val["n"].asDouble()).equal(evalPy(expr)));
+        }
     }
 }
 

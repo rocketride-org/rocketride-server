@@ -1,0 +1,5 @@
+- **shell**: Escape pressed while a dialog is working no longer closes the Settings window under it.
+- **nodes (`llm_gemini`)**: two models' replies were cut at 4,096 tokens; the limit is 65,536.
+- **nodes (`llm_deepseek`)**: a question with tools or an image sends the output limit under the name DeepSeek reads, so a long reply is no longer cut short, and the context size of DeepSeek-V4.1-Flash is stated correctly.
+- **nodes (`llm_openai`)**: a rate limit and a dropped connection are tried again, as the README said.
+- **nodes (`llm_anthropic`)**: Claude Opus 5.6 and Sonnet 5.6 are marked as reading images.
