@@ -59,7 +59,7 @@ means pgvector is not available in the selected database.
 
 ### Table
 
-The Table field names the table used for vectors; its default is `rocketride`. It must be a valid unquoted PostgreSQL identifier: at most 63 characters, starting with a letter or underscore, and thereafter containing only letters, digits, or underscores. It is stored under the `collection` key.
+The Table field names the table used for vectors; its default is `rocketride`. It must be a valid unquoted PostgreSQL identifier: at most 63 characters, starting with a letter or underscore, and thereafter containing only letters, digits, or underscores. It is stored under the `collection` key. PostgreSQL keeps the name in lower case, so `MyDocs` and `mydocs` name the same table.
 
 Change the table when a corpus needs its own physical store. The runtime uses the
 name in its SQL statements and does not quote it, which is why punctuation,
