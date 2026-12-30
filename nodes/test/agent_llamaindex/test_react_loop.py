@@ -97,3 +97,13 @@ def test_large_tool_results_are_capped_in_later_prompts():
     assert prompts[-1].count('(truncated, 994000 more characters)') == 3
     # The stack keeps the whole result.
     assert stack[0]['observation'] == body
+
+
+def test_a_long_rejected_reply_is_capped_in_the_format_error():
+    """The parser's error quotes the whole reply; the observation keeps the cap and the format instructions."""
+    rejected = 'Thought: ' + 'y' * 7000 + '\nAction: search'
+    _, _, prompts, _ = _run([rejected, 'Thought: done\nAnswer: ok'])
+
+    assert 'more characters)' in prompts[1]
+    assert '"Action Input:"' in prompts[1]
+    assert len(prompts[1]) < len(prompts[0]) + li._MAX_OBSERVATION_CHARS + 500

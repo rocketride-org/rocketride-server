@@ -127,8 +127,10 @@ class LlamaIndexDriver(AgentBase):
             try:
                 step = parser.parse(raw)
             except Exception as e:
-                # Plain prose parses as an answer, so this is a broken call: send the error back.
-                current_reasoning.append(ObservationReasoningStep(observation=_FORMAT_ERROR.format(error=e)))
+                # Plain prose parses as an answer, so this is a broken step: send the error back.
+                # The error quotes the whole reply, so it is capped like a tool result.
+                error = _FORMAT_ERROR.format(error=_cap_observation(str(e)))
+                current_reasoning.append(ObservationReasoningStep(observation=error))
                 continue
 
             if step.is_done:
