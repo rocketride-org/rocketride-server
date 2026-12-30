@@ -471,7 +471,8 @@ def test_a_listed_file_is_in_the_answer_at_its_place_with_a_fresh_link():
     assert ii.files.links == [('', 'a.png', 3600)]
     assert answer.stopReason == 'end_turn' and answer.error is None
     # The parent agent's tool result: the text, and the items so its registry finds the file
-    assert payload['content'] == 'Here it is:Enjoy.'
+    # The text a parent agent reads: the two text items, a blank line apart
+    assert payload['content'] == 'Here it is:\n\nEnjoy.'
     assert payload['items'][1] == {'type': 'image', 'value': image.model_dump()}
 
 
@@ -533,6 +534,41 @@ def test_an_entry_in_wire_form_or_by_link_names_its_file_too():
     _, answer, _ = _run(_generate_then_reply(1, reply), results=[result])
 
     assert [item.value.path for item in answer.media()] == [A, A]
+
+
+def test_text_items_stand_apart_for_whatever_reads_the_answer_as_text():
+    """
+    Discord, text to speech and a parent agent read the answer with ``getText``, which joins the text items.
+
+    Each item is a thing of its own for the person, so the agent puts a blank line after every text item
+    another one follows; "Step one." and "Step two." never reach a reader as "Step one.Step two.".
+    """
+    reply = json.dumps(
+        [
+            {'type': 'text', 'text': 'Step one.'},
+            {'type': 'image', 'path': A},
+            {'type': 'text', 'text': 'Step two.'},
+            {'type': 'text', 'text': 'Ends on its own line break.\n'},
+            {'type': 'text', 'text': 'Last.'},
+        ]
+    )
+
+    payload, answer, _ = _run(_generate_then_reply(1, reply), results=[_image_result(A)])
+
+    assert answer.getText() == 'Step one.\n\nStep two.\n\nEnds on its own line break.\nLast.'
+    # The tool result a parent agent's model reads is the same text
+    assert payload['content'] == answer.getText()
+    # The items are the list's, in its order: nothing merged, and the last text as written
+    assert [item.type for item in answer.items()] == ['text', 'image', 'text', 'text', 'text']
+    assert answer.items()[-1].value == 'Last.'
+
+
+def test_one_text_item_is_as_written():
+    reply = json.dumps([{'type': 'image', 'path': A}, {'type': 'text', 'text': 'Here it is.'}])
+
+    _, answer, _ = _run(_generate_then_reply(1, reply), results=[_image_result(A)])
+
+    assert answer.getText() == 'Here it is.'
 
 
 def test_a_reply_that_is_not_the_list_is_one_text_item_as_written():
@@ -615,6 +651,69 @@ def test_a_json_question_whose_reply_is_not_json_fails():
     assert 'not valid JSON' in answer.error.message
     assert answer.items() == []
     assert payload['meta']['stop_reason'] == 'error'
+
+
+@pytest.mark.parametrize('reason', ['max_iterations', 'max_waves', 'max_steps'])
+def test_a_json_reply_the_run_stopped_on_at_its_step_limit_says_so(reason):
+    """The run ran out of steps mid-way: its last reply is half a reply, not badly formatted JSON."""
+    ii = _IInstance(_Tools())
+
+    _driver(lambda d, c, q: ('{"animal": "ti', {'stop_reason': reason})).run_agent(ii, _question(expect_json=True))
+
+    error = ii.instance.written[0].error
+    assert error is not None and error.code == 'provider_error'
+    assert f'stopped at its step limit ({reason})' in error.message
+    # What was wrong with the reply is still said
+    assert 'not valid JSON' in error.message
+
+
+class _Model:
+    """The model channel: one reply, and why the model stopped on it."""
+
+    def __init__(self, text: str, stop: str) -> None:
+        self._text, self._stop = text, stop
+
+    def invoke(self, _ask: Any) -> Answer:
+        answer = Answer()
+        answer.setAnswer(self._text)
+        answer.stopReason = self._stop
+        return answer
+
+
+def _json_run_with(model: _Model) -> Answer:
+    """A JSON question answered by a run whose final reply is the model's one reply."""
+    ii = _IInstance(_Tools())
+    ii._agent_host.llm = model
+
+    _driver(lambda d, c, q: (d.call_llm(c, 'Answer in JSON.'), {'stop_reason': 'done'})).run_agent(
+        ii, _question(expect_json=True)
+    )
+
+    return ii.instance.written[0]
+
+
+def test_a_json_reply_the_model_cut_off_at_its_output_limit_says_so():
+    """The model ran out of output mid-object: the reply is incomplete, and the error names that."""
+    error = _json_run_with(_Model('{"animals": ["tiger", "li', 'max_tokens')).error
+
+    assert error is not None and error.code == 'provider_error'
+    assert 'cut off at its output limit' in error.message
+    assert 'not valid JSON' in error.message
+
+
+def test_a_complete_reply_that_is_not_json_is_only_that():
+    """The model finished its reply and it is not JSON: nothing was cut short, and nothing says so."""
+    error = _json_run_with(_Model('A tiger.', 'end_turn')).error
+
+    assert error is not None and 'not valid JSON' in error.message
+    assert 'cut off' not in error.message and 'step limit' not in error.message
+
+
+def test_a_cut_off_reply_that_is_still_json_is_the_answer():
+    """Why the model stopped matters only for a reply that cannot be the answer."""
+    answer = _json_run_with(_Model('{"animal": "tiger"}', 'max_tokens'))
+
+    assert answer.error is None and answer.getJson() == {'animal': 'tiger'}
 
 
 @pytest.mark.parametrize('reply', ['5', '"text"', 'null'])

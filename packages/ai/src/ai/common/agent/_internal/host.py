@@ -413,6 +413,12 @@ class AgentContext:
             (``QuestionMedia``), for ``AgentBase.attach_question_media``, which
             hands them to the run's first prompt. A sub-agent context passes the
             parent's, so they are handed on once per run.
+        model_stop: Why the model stopped on the last reply ``call_llm`` or
+            ``call_llm_json`` got on this context (the Answer's ``stopReason``:
+            ``end_turn``, ``max_tokens``, ...), as its one entry; empty before
+            the first reply, and for a reply that did not say. The run's final
+            reply is the last one, so a reply that cannot be the answer asked
+            for can say it was cut off at the model's output limit.
     """
 
     invoker: Any
@@ -444,6 +450,10 @@ class AgentContext:
     # The files the run's tools produced, and the question's own media (see docstring)
     media: MediaRegistry = field(default_factory=MediaRegistry, compare=False)
     question_media: QuestionMedia = field(default_factory=QuestionMedia, compare=False)
+
+    # Why the model stopped on the last reply this context's adapters got (see docstring): empty
+    # before the first, then the one reason. A list because the context is frozen
+    model_stop: List[str] = field(default_factory=list, compare=False)
 
 
 def binding_of(invoker: Any) -> Optional[Any]:

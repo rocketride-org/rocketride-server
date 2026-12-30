@@ -122,6 +122,26 @@ class MediaTools:
         }
 
 
+class CancelledDuringTheTool(MediaTools):
+    """
+    The image generator on a request the person stops while it generates.
+
+    Its first call marks the request cancelled, as the engine does, and fails as a node's failure reaches
+    an agent across the engine's invoke: a plain ``Exception`` with the node's words, nothing that says
+    it was a cancel. An ``Invoker`` built with it gives it the request's lane (``lane``).
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.lane: Any = None
+
+    def invoke(self, tool_name: str, args: Dict[str, Any]) -> Dict[str, Any]:
+        """Cancel the request and fail; a call after the cancel is recorded too, and is a test's failure."""
+        self.invocations.append((tool_name, args))
+        self.lane.cancelled = True
+        raise Exception('the request was cancelled')
+
+
 class TmpFiles:
     """The invoker's files door (``self.files``): its ``.tmp`` folder makes links, and records any delete."""
 
@@ -187,12 +207,17 @@ class Settings(dict):
 
 
 class Lane:
-    """Stands in for ``iInstance.instance``: the answers lane, the status stream, no controller nodes."""
+    """Stands in for ``iInstance.instance``: the answers lane, the status stream, the request's cancel flag, no controller nodes."""
 
     def __init__(self) -> None:
         self.pipeId = 7
         self.written: List[Any] = []
         self.sse: List[Any] = []
+        self.cancelled = False
+
+    def isRequestCancelled(self) -> bool:
+        """Whether the caller cancelled the request (the engine's flag)."""
+        return self.cancelled
 
     def writeAnswers(self, answer: Any) -> None:
         """Record an answer written to the answers lane."""
@@ -226,6 +251,9 @@ class Invoker:
         self._agent_host.tools = self.tools
         self._agent_host.memory = memory
         self.instance = Lane()
+        if isinstance(self.tools, CancelledDuringTheTool):
+            # The tool cancels the request it is called on: this one
+            self.tools.lane = self.instance
         self.settings = Settings(settings or {})
         self.files = TmpFiles()
 
@@ -384,8 +412,9 @@ class AgentAnswerContract:
     """
     The cases every agent driver passes. A driver's test class subclasses this and defines:
 
-    - ``run(replies, *, question=None, settings=None) -> Run``: run the real driver through
-      ``run_agent`` on an ``Invoker`` with the model scripted to send ``replies``;
+    - ``run(replies, *, question=None, settings=None, tools=None) -> Run``: run the real driver through
+      ``run_agent`` on an ``Invoker`` with the model scripted to send ``replies``; ``tools`` replaces
+      the image generator as the host's tools channel;
     - ``call(prompt)``: the reply in which its framework's model calls ``MEDIA_TOOL`` once;
     - ``final(answer)``: the reply in which its model gives ``answer`` (text, or JSON text) as the final answer;
     - ``limit_replies()``: replies that run the driver into its step limit while it still answers,
@@ -398,7 +427,14 @@ class AgentAnswerContract:
 
     # Hooks -----------------------------------------------------------------
 
-    def run(self, replies: Sequence[Any], *, question: Any = None, settings: Optional[Dict[str, Any]] = None) -> Run:
+    def run(
+        self,
+        replies: Sequence[Any],
+        *,
+        question: Any = None,
+        settings: Optional[Dict[str, Any]] = None,
+        tools: Any = None,
+    ) -> Run:
         """Run the driver; defined by the driver's test class."""
         raise NotImplementedError
 
@@ -444,7 +480,8 @@ class AgentAnswerContract:
         assert value.mimeType == 'image/png'
         assert value.url == f'https://files.test/gen1.png?ttl={LINK_SECONDS}'
         assert value.urlExpires and value.urlExpires.endswith('Z')
-        assert run.answer.getText() == 'Here is the tiger.It is orange.'
+        # Read as text, the two text items stand a blank line apart
+        assert run.answer.getText() == 'Here is the tiger.\n\nIt is orange.'
         assert run.invoker.files.links == [('gen1.png', LINK_SECONDS)]
         # A media tool is wired, so the base asked the model for the list: the instruction reached it
         assert any('JSON array of items' in str(prompt) for prompt in run.prompts)
@@ -527,6 +564,25 @@ class AgentAnswerContract:
         assert run.answer.items() == []
         assert run.answer.stopReason is None
         assert run.payload['meta']['stop_reason'] == 'error'
+
+    def test_a_request_cancelled_during_a_tool_ends_the_run(self) -> None:
+        """
+        The person stops the request while the media tool generates: the run ends there.
+
+        The driver takes the tool's failure for an observation, and its model, asked what next, calls the
+        tool again and then answers. None of that happens to the person's request: the tool is not invoked
+        a second time, no answer is written, and ``run_agent`` raises the cancel, which the engine fails
+        as the cancelled request it is.
+        """
+        from ai.common.agent import AgentCancelled
+
+        tools = CancelledDuringTheTool()
+
+        with pytest.raises(AgentCancelled):
+            self.run([self.call('a tiger'), self.call('a tiger again'), self.final('I drew it.')], tools=tools)
+
+        assert len(tools.invocations) == 1
+        assert tools.lane.written == []
 
     def test_the_step_limit_stops_with_max_tokens(self) -> None:
         """A run that reaches its step limit and still answers maps to max_tokens."""

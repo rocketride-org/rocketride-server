@@ -101,6 +101,24 @@ class AgentRunError(ExplainedError):
         self.trace = trace
 
 
+#: What a cancelled run says, in the log and to a parent agent's own check.
+_CANCELLED = 'the request was cancelled'
+
+
+class AgentCancelled(Exception):
+    """The caller cancelled the request while the agent ran: the run ends here and answers nothing.
+
+    Raised out of ``call_llm``, ``call_llm_json`` and ``call_tool`` once the engine says the request is
+    cancelled (``instance.isRequestCancelled()``), and out of ``run_agent`` for a run that ended, by a return
+    or a failure, on a cancelled request. No Answer is written: the engine refuses lane writes after a
+    cancel and fails the request as cancelled, as it does for a media node (``MediaCancelled``).
+
+    A driver that takes a tool's failure for an observation may catch it like any other exception. That
+    costs nothing: the host adapters refuse every later call of the run, and ``run_agent`` reads the engine's
+    flag itself, whatever the driver made of the exception.
+    """
+
+
 class ToolCallRequiredError(RuntimeError):
     """Raised by ``run_agent`` when the optional ``require_tool_call`` guard is
     enabled but the driver produced an answer without invoking any tool.
@@ -310,6 +328,11 @@ class AgentBase(ABC):
                     question=question,
                 )
 
+                # A run that came back on a cancelled request (its driver took the cancelled tool's
+                # failure for an observation, and gave a reply) has no answer: the person stopped it
+                if _cancelled(iInstance):
+                    raise AgentCancelled(_CANCELLED)
+
                 # Fabrication guardrail — before accepting the answer, assert the
                 # run actually grounded itself in at least one tool call when the
                 # operator required it.  A weak planning model can narrate a tool
@@ -401,6 +424,17 @@ class AgentBase(ABC):
                     self._send_stop_status(iInstance, run_id, 'Answer refused: no tool was called.')
 
             except Exception as e:
+                # A run that failed on a cancelled request was stopped, not broken, whatever the driver
+                # or its framework made of the cancel on the way (a wrapped error, a retry that gave up).
+                # The engine's flag decides, never the exception's class or words. Nothing is answered:
+                # the engine refuses the lane and fails the request as cancelled. A sub-agent raises
+                # the same, so its parent, on the same request, ends too
+                if isinstance(e, AgentCancelled) or _cancelled(iInstance):
+                    debug(f'agent base run_id={run_id}: the request was cancelled; the run ends with no answer')
+                    if isinstance(e, AgentCancelled):
+                        raise
+                    raise AgentCancelled(_CANCELLED) from e
+
                 error_type = type(e).__name__
                 error_message = str(e)
                 # The provider's raw text can echo the key it refused: what is logged is sanitized
@@ -549,7 +583,7 @@ class AgentBase(ABC):
             try:
                 value = json_reply(content)
             except ValueError as exc:
-                raise AgentAnswerError(str(exc)) from exc
+                raise AgentAnswerError(_not_the_json_asked_for(str(exc), reason, context)) from exc
             answer.setItems([JsonItem(value=value)])
             return answer, content
 
@@ -562,7 +596,7 @@ class AgentBase(ABC):
         items, dropped = reply_items(entries, context.media)
         for why in dropped:
             warning(f'agent base run_id={context.run_id}: dropped from the answer: {why}')
-        answer.setItems([self._item_of(context, item) for item in items])
+        answer.setItems(_spaced([self._item_of(context, item) for item in items]))
         return answer, answer.getText()
 
     def _item_of(self, context: AgentContext, item: Dict[str, Any]) -> Any:
@@ -777,7 +811,13 @@ class AgentBase(ABC):
         # Forward stop words to the provider API (via the node's ask handler) so the model
         # actually stops generating at e.g. "\nObservation:", and keep the post-hoc
         # truncation below as a defense-in-depth net against any marker drift.
-        result = _asked(context.llm.invoke(IInvokeLLM.Ask(question=q, stop=stop_words, **{EXPLAINED_AS_ANSWER: True})))
+        result = _uncancelled(
+            context,
+            lambda: _asked(
+                context.llm.invoke(IInvokeLLM.Ask(question=q, stop=stop_words, **{EXPLAINED_AS_ANSWER: True}))
+            ),
+        )
+        _note_model_stop(context, result)
         return truncate_at_stop_words(extract_text(result), stop_words)
 
     def call_llm_json(
@@ -820,7 +860,10 @@ class AgentBase(ABC):
             q.addQuestion(transcript)
         q = self.attach_question_media(context, q)
 
-        result = _asked(context.llm.invoke(IInvokeLLM.Ask(question=q, **{EXPLAINED_AS_ANSWER: True})))
+        result = _uncancelled(
+            context, lambda: _asked(context.llm.invoke(IInvokeLLM.Ask(question=q, **{EXPLAINED_AS_ANSWER: True})))
+        )
+        _note_model_stop(context, result)
         return result.getJson()
 
     def call_tool(
@@ -847,7 +890,15 @@ class AgentBase(ABC):
 
         Returns:
             The raw tool output (whatever the tool returned).
+
+        Raises:
+            AgentCancelled: The request is cancelled: before the tool is invoked (it is not,
+                and not counted), or once it failed or returned on a cancelled request.
         """
+        # A cancelled request invokes nothing more: the person stopped the run
+        if _cancelled(context.invoker):
+            raise AgentCancelled(_CANCELLED)
+
         # Record the invocation for the require_tool_call guard.  This adapter
         # is the single choke point every framework driver routes real tool
         # calls through, so counting here covers all agent frameworks at once.
@@ -856,7 +907,7 @@ class AgentBase(ABC):
         # (Local reads such as memory.peek never reach this adapter and so are
         # correctly excluded from "did the agent ground itself in a tool".)
         context.invoked_tools.append(tool_name)
-        result = context.tools.invoke(tool_name, args)
+        result = _uncancelled(context, lambda: context.tools.invoke(tool_name, args))
 
         # The files this tool produced: the answer may list only these. Best effort:
         # a result that cannot be scanned costs only its files' place in the answer
@@ -935,6 +986,120 @@ def _attached_files(media: List[MediaItem]) -> str:
     if not lines:
         return ''
     return 'Files given with this question. A tool that takes a file takes its path:\n' + '\n'.join(lines)
+
+
+def _cancelled(invoker: Any) -> bool:
+    """
+    Whether the caller cancelled the request `invoker` serves: one read of the engine's flag.
+
+    The flag is the request's (``instance.isRequestCancelled()``): the agent, the model node it asks and
+    every tool node it calls run on the one request, so a cancel seen by any of them is seen here. A
+    node's failure crosses the engine's invoke as a plain ``Exception`` with its words alone, so the
+    flag, never the exception, says a failure was a cancel.
+
+    Only the engine's own True counts. A binding without the flag (an older engine, a run with no
+    instance) answers False, as ``ai.common.media.job`` takes it.
+
+    Args:
+        invoker: The node instance (``IInstance``) of the run, or None.
+    """
+    asked = getattr(getattr(invoker, 'instance', None), 'isRequestCancelled', None)
+    return asked is not None and asked() is True
+
+
+def _uncancelled(context: AgentContext, call: Any) -> Any:
+    """
+    Make one host call (the model, a tool) of a run, unless its request is cancelled.
+
+    Refused before it starts on a cancelled request. A call that fails, or returns, on a request that was
+    cancelled meanwhile raises ``AgentCancelled``: the failure is the cancel reaching the node that
+    worked, and a result that arrived after the person stopped the run is not acted on.
+
+    Args:
+        context: The run's context.
+        call: The call, taking nothing.
+
+    Returns:
+        What `call` returned.
+
+    Raises:
+        AgentCancelled: The request is cancelled.
+    """
+    if _cancelled(context.invoker):
+        raise AgentCancelled(_CANCELLED)
+    try:
+        result = call()
+    except Exception as exc:
+        if _cancelled(context.invoker):
+            raise AgentCancelled(_CANCELLED) from exc
+        raise
+    if _cancelled(context.invoker):
+        raise AgentCancelled(_CANCELLED)
+    return result
+
+
+def _note_model_stop(context: AgentContext, result: Any) -> None:
+    """
+    Keep why the model stopped on this reply (``AgentContext.model_stop``): the last reply's reason alone.
+
+    Args:
+        context: The run's context.
+        result: What the model node answered; anything but an Answer with a ``stopReason`` clears the note.
+    """
+    stop = getattr(result, 'stopReason', None)
+    context.model_stop[:] = [stop] if isinstance(stop, str) and stop else []
+
+
+def _not_the_json_asked_for(detail: str, reason: Any, context: AgentContext) -> str:
+    """
+    The sentence for a JSON question whose final reply is not JSON, saying why when the run was cut short.
+
+    A reply that stopped at the run's step limit, or that the model cut off at its output limit, is
+    half a reply: read as plain "not valid JSON" it sends the caller looking for a formatting fault that
+    is not there. The step limit is the driver's (``stop_reason`` in its trace); the output limit is the
+    model's, on the last reply the run got (``AgentContext.model_stop``).
+
+    Args:
+        detail: What ``json_reply`` said of the reply.
+        reason: The driver's ``stop_reason``, or None.
+        context: The run's context.
+
+    Returns:
+        The sentence for the Answer's error.
+    """
+    if isinstance(reason, str) and _STOP_REASONS.get(reason) == 'max_tokens':
+        return f'the agent stopped at its step limit ({reason}) before it finished, so its last reply is not the answer: {detail}'
+    if context.model_stop == ['max_tokens']:
+        return f"the model's reply was cut off at its output limit, so it is incomplete: {detail}"
+    return detail
+
+
+def _spaced(items: List[Any]) -> List[Any]:
+    """
+    The answer's items with a blank line after every text item that another text item follows.
+
+    Each text item is a thing of its own for the person ("Step one.", then "Step two."), and what reads
+    an answer as text (``Answer.getText``: Discord, text to speech, a caller that prints it) joins the
+    text items with nothing between them: "Step one.Step two.". The break is put where the agent
+    builds the items, so every reader has it, and the SDKs' join, which every other answer uses too,
+    is left as it is. A blank line is a paragraph in a chat, a pause in speech, and plain to a model
+    that reads the text as a tool result. Two text items already apart are left as written: one that
+    ends on a line break, or whose next text item starts with one (a driver that lays out its own
+    findings, as the CrewAI manager does).
+
+    Args:
+        items: The answer's item models, in order.
+
+    Returns:
+        The items; a text item is replaced by a copy only when it gains the break.
+    """
+    texts = [index for index, item in enumerate(items) if isinstance(item, TextItem)]
+    spaced = list(items)
+    for index, following in zip(texts, texts[1:]):
+        value, then = items[index].value, items[following].value
+        if isinstance(value, str) and isinstance(then, str) and not value.endswith('\n') and not then.startswith('\n'):
+            spaced[index] = TextItem(value=value + '\n\n')
+    return spaced
 
 
 def _asked(result: Any) -> Any:
