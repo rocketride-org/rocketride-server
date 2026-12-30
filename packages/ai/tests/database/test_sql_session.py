@@ -168,7 +168,7 @@ def test_table_from_data_builds_the_create_without_sending_it():
     built = table_from_data('w', [{'n': 1, 'label': 'a', 'when': '2026-12-04'}, {'n': 2.5, 'label': None}])
     sql_table, columns = built
     assert [column.name for column in sql_table.columns] == ['id', 'n', 'label', 'when']
-    assert columns == {'n': ('FLOAT', ''), 'label': ('VARCHAR(255)', ''), 'when': ('DATETIME', '')}
+    assert columns == {'n': ('DOUBLE', ''), 'label': ('VARCHAR(255)', ''), 'when': ('DATETIME', '')}
     assert table_from_data('w', []) is None and table_from_data('w', [['a']]) is None
 
 
