@@ -94,6 +94,8 @@ export function pauseWhenAway(win: Window, onPaused: (paused: boolean) => void):
 				const cancel = next.cancelAnimationFrame;
 				const native = (callback: FrameRequestCallback): number => own.call(next, callback);
 				const paced = (callback: FrameRequestCallback): number => {
+					// an animation that ended long ago: this request starts a new run. Not while one is kept back, or a timer would wake it
+					if (!kept.size && next.performance.now() - lastFrame > SAME_RUN_MS) run = 0;
 					if (away() && run >= FIRST_FRAMES) {
 						kept.set(--nextId, callback);
 						if (!told) onPaused((told = true));

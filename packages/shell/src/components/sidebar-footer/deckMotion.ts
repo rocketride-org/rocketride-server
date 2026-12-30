@@ -104,7 +104,7 @@ interface Move {
 // =============================================================================
 
 /** The deck's elements, and what it tells its owner. */
-export interface DeckParts {
+interface DeckParts {
 	/** Holds the deck and the plan card: a pointer anywhere on it keeps the deck open. */
 	root: HTMLElement;
 	/** Holds the cards. */
@@ -267,7 +267,7 @@ export class DeckMotion {
 		});
 	}
 
-	/** Focus the first of these controls the front card has. */
+	/** Focus the first of these controls the front card has, else the deck's edge. */
 	private focusFront(...selectors: string[]): void {
 		for (const selector of selectors) {
 			const control = this.cards[0]?.querySelector<HTMLElement>(selector);
@@ -276,6 +276,7 @@ export class DeckMotion {
 				return;
 			}
 		}
+		this.parts.edge.focus({ preventScroll: true });
 	}
 
 	// ── What the deck does ───────────────────────────────────────────────────

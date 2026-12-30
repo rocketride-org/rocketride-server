@@ -3327,18 +3327,18 @@ test('use_app enforces its limits with the fix in each refusal: at most 20 actio
 	await use.execute({ app: 'daybook-ui', actions: [wait(999), wait(), wait(0), ...Array.from({ length: 17 }, () => wait())] });
 	const waits = page.uses[0].actions.map((action) => (action.kind === 'wait_for' ? action.timeoutMs : null));
 	assert.equal(waits.length, 20, '20 actions are taken');
-	assert.deepEqual(waits.slice(0, 3), [30_000, 5_000, 1_000], 'wait_for is held to 30 s at most, 5 s by default and 1 s at least');
+	assert.deepEqual(waits.slice(0, 3), [30_000, 10_000, 1_000], 'wait_for is held to 30 s at most, 10 s by default and 1 s at least');
 });
 
 test('an app the agent changed this turn gets one use_app try per change: a repeat is answered without a card or the page, what the try opened and a try after a fix still run, and an app it did not change has no limit', async () => {
-	const button = (ref: 'e1' | 'e2'): OutlineLine => ({ depth: 0, role: 'button', name: ref, ref, states: [] });
+	const button = (ref: 'e1' | 'e2' | 'e3'): OutlineLine => ({ depth: 0, role: 'button', name: ref, ref, states: [] });
 	let clicks = 0;
 	const page = fakePage(async (actions) => {
 		if (actions.length) clicks += 1;
-		return { outcomes: actions.map(() => ({ status: 'done', changed: true, notes: [] })), outline: clicks ? [button('e1'), button('e2')] : [button('e1')], problems: [] };
+		return { outcomes: actions.map(() => ({ status: 'done', changed: true, notes: [] })), outline: [button('e1'), ...(clicks ? [button('e2')] : []), ...(clicks > 6 ? [button('e3')] : [])], problems: [] };
 	});
 	const ws = new MemoryWorkspace(DAYBOOK);
-	const asked = fakeAsk(Array.from({ length: 9 }, () => 'approve' as const));
+	const asked = fakeAsk(Array.from({ length: 11 }, () => 'approve' as const));
 	const approvals = new Approvals({ client: () => null, vfs: ws, ask: asked.ask, signal: new AbortController().signal });
 	let changed = true;
 	const toolkit = new AppUseToolkit(hostFor(ws, { openAppPage: opener(page).open }), { ended: new AbortController().signal, conversationId: 'conv-1', hide: (text) => text, changed: () => changed });
@@ -3370,6 +3370,13 @@ test('an app the agent changed this turn gets one use_app try per change: a repe
 	await play('e1');
 	await play('e1');
 	assert.equal(page.uses.length, 7, 'with no change of its own this turn, the agent plays as much as asked');
+
+	changed = true;
+	toolkit.userWrote();
+	await use.execute({ app: 'daybook-ui', actions: [{ action: 'click', ref: 'e1' }] });
+	await use.execute({ app: 'daybook-ui' });
+	await play('e3');
+	assert.equal(page.uses.length, 10, 'a read in between keeps what the try opened usable');
 });
 
 test('use_app asks before it acts on the page: past the boot card a read or a wait runs free, a click asks with the use_app card, a declined card never reaches the page, after a failed action the rest are not run, Always allow turns on the appUse grant, and Auto asks nothing', async () => {

@@ -16,7 +16,7 @@
 // which a team shares and a deploy packs. Under it each workspace has a folder of its own.
 
 import { useEffect, useState } from 'react';
-import { getClient } from 'shell';
+import { ConnectionManager, getClient } from 'shell';
 import { bytesToBase64 } from 'shared/components/assets/assetsModel';
 import { getWorkspace, stagingScopeKey, type WorkspaceScope } from '../workspace/vfs/workspace';
 import type { WebDevSession } from './session/devSession';
@@ -42,8 +42,11 @@ const picturePath = (folder: string, scope: WorkspaceScope): string => `.preview
 /** The pictures read or taken since the page loaded, by path: null for an app that has none. */
 const known = new Map<string, string | null>();
 const listeners = new Set<() => void>();
+let forgetting: (() => void) | undefined;
 
 function learn(path: string, picture: string | null): void {
+	// a personal path names no account, so the next person to sign in on this page must not find them
+	forgetting ??= ConnectionManager.getInstance().on('shell:logout', () => known.clear());
 	known.set(path, picture);
 	for (const listener of [...listeners]) listener();
 }

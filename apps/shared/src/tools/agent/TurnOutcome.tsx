@@ -450,10 +450,12 @@ export function turnOutcome({ message, turn, undo, onAction, plain }: TurnOutcom
 				body = checks(turn.checks);
 				break;
 			}
-			body = (result || (shownText && canCopy())) && (
+			// the row above shows only the time taken, so Details also opens for a turn that checked nothing
+			const details = result || usageMeta(turn) ? { turn, id: detailsId } : undefined;
+			body = (details || (shownText && canCopy())) && (
 				<>
 					{result && <PlainLine good={result.good} text={result.text} />}
-					<TurnFoot action={result?.untried ? sayButton('Try it', TRY_IT_TEXT) : undefined} copy={shownText} details={result ? { turn, id: detailsId } : undefined} />
+					<TurnFoot action={result?.untried ? sayButton('Try it', TRY_IT_TEXT) : undefined} copy={shownText} details={details} />
 				</>
 			);
 			break;

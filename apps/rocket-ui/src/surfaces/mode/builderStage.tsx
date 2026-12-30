@@ -82,9 +82,10 @@ const CSS = `
 [data-rr-stage-strip]:hover::after, [data-rr-stage-strip]:focus-visible::after { background: var(--rr-border-hover); }
 [data-rr-stage-strip]:focus { outline: none; }
 /* The shell's Modal draws in place, inside its editor's layer: while one is open, its editor goes over the other one,
-   and the stage over the sidebar's plan card, at the layer of the shell's own dialogs (.rr-ovl-scrim), under popups and toasts */
+   (!important: its place sets z-index inline), and the stage's host (RocketApp) over the sidebar's plan card, at the layer
+   of the shell's own dialogs (.rr-ovl-scrim), under popups and toasts */
 [data-rr-editor]:has([role="dialog"][aria-modal="true"]) { z-index: 4 !important; }
-div:has(> [data-rr-stage="builder"]):has([data-rr-editor] [role="dialog"][aria-modal="true"]) { z-index: 200; }
+[data-rr-stage-host]:has([data-rr-editor] [role="dialog"][aria-modal="true"]) { z-index: 200; }
 @media (prefers-reduced-motion: reduce) {
 	[data-rr-stage-bar] button { transition: none; }
 	[data-rr-stage-bar] button:not(:disabled):active { transform: none; }
