@@ -229,10 +229,11 @@ A local build only checks that the app compiles. Nothing serves `./dist/`, and h
 
 #### How a built version is served
 
-The shell loads a version's build output as subresources, so the server serves each file by its extension:
+The server serves each file of a version's build output by its extension:
 
-- These types are served inline: scripts, CSS, JSON, source maps, WebAssembly, plain text, and a fixed set of font, raster image, audio and video formats.
-- Every other file is served as a download, in a sandbox: page-type files (HTML, SVG, XML and PDF) and any extension outside the inline set, such as `.bmp` or `.flac`. An `<img>` still shows an SVG, but opening the file's URL does not render it.
+- These types are served inline: scripts, CSS, JSON, source maps, WebAssembly, plain text, HTML, SVG, XML, PDF, and a fixed set of font, raster image, audio and video formats.
+- A file with any other extension, such as `.bmp` or `.flac`, is served as a download, in a sandbox.
+- The icon and readme of an app that needs a subscription are shown to people who have not subscribed. If one of them is an HTML, SVG, XML or PDF file, it is served as a download, in a sandbox. An `<img>` still shows an SVG icon, but opening the file's URL does not render it.
 - A request to register a file as a service worker gets a 404. An app cannot install a service worker from its build output.
 
 Files are cached by the browser for at most an hour.

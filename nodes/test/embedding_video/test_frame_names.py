@@ -62,6 +62,12 @@ class _FakeCapture:
         self._pos += 1
         return True, object()  # an opaque "frame"; nothing here inspects pixels
 
+    def grab(self):
+        return self.read()[0]
+
+    def retrieve(self):
+        return True, object()
+
     def release(self):
         pass
 
@@ -77,6 +83,7 @@ class _FakeCv2:
     CAP_PROP_FPS = 5
     CAP_PROP_FRAME_COUNT = 7
     CAP_PROP_POS_FRAMES = 1
+    CAP_PROP_POS_MSEC = 0
 
     @staticmethod
     def VideoCapture(path):  # noqa: N802 (OpenCV factory name)
@@ -228,9 +235,221 @@ def test_a_single_video_is_unchanged(node):
     assert [doc.metadata.name for doc in node.instance.docs] == ['clip.frame0', 'clip.frame1']
 
 
+def test_the_frame_limit_warns_when_it_cuts_the_video(node, monkeypatch):
+    """`max_frames` stopping before the end says where it stopped (#4315)."""
+    import embedding_video.IInstance as mod
+
+    messages = []
+    monkeypatch.setattr(mod, 'warning', messages.append)
+    monkeypatch.setattr(_FakeCv2, 'VideoCapture', staticmethod(lambda path: _FakeCapture(5)))
+    node._settings.max_frames = 2
+
+    _video(node)
+    assert len(node.instance.docs) == 2
+    assert len(messages) == 1 and '2-frame limit at 2.0s' in messages[0]
+
+
+def test_the_frame_limit_is_silent_when_the_duration_ends_there(node, monkeypatch):
+    """The limit reached at the end of `duration` cut nothing that was asked for."""
+    import embedding_video.IInstance as mod
+
+    messages = []
+    monkeypatch.setattr(mod, 'warning', messages.append)
+    monkeypatch.setattr(_FakeCv2, 'VideoCapture', staticmethod(lambda path: _FakeCapture(5)))
+    node._settings.max_frames = 2
+    node._settings.duration = 2.0
+
+    _video(node)
+    assert len(node.instance.docs) == 2
+    assert messages == []
+
+
 def test_a_video_without_a_descriptor_emits_no_name(node):
     """Nothing to derive a stem from, so `attach_name` stays a no-op."""
     _video(node, payload=b'')
 
     assert node.instance.docs, 'frames are still embedded without a descriptor'
     assert all(getattr(doc.metadata, 'name', None) is None for doc in node.instance.docs)
+
+
+class _NoCountCapture(_FakeCapture):
+    """A container that plays but reports no frame count, as browser-recorded WebM does.
+
+    As OpenCV does for such a file: the fps is the timebase (1000), a frame is 1 s apart on the stream's clock, and a
+    seek after the first read leaves the position where it was and ends the stream.
+    """
+
+    def __init__(self, frames):
+        super().__init__(frames)
+        self._broken = False
+
+    def get(self, prop):
+        if prop == _FakeCv2.CAP_PROP_POS_MSEC:
+            return (self._pos - 1) * 1000.0
+        return 1000.0 if prop == _FakeCv2.CAP_PROP_FPS else 0.0
+
+    def set(self, prop, value):
+        if self._pos > 0:
+            self._broken = True
+        return True
+
+    def read(self):
+        return (False, None) if self._broken else super().read()
+
+
+def _uncounted(monkeypatch, frames):
+    """Make the next videos uncounted ones of ``frames`` frames; returns the warnings list."""
+    import embedding_video.IInstance as mod
+
+    messages = []
+    monkeypatch.setattr(mod, 'warning', messages.append)
+    monkeypatch.setattr(_FakeCv2, 'VideoCapture', staticmethod(lambda path: _NoCountCapture(frames)))
+    return messages
+
+
+def _frames(node):
+    return [(doc.metadata.frame_number, doc.metadata.time_stamp) for doc in node.instance.docs]
+
+
+def test_a_video_reporting_no_frame_count_is_read_to_the_end(node, monkeypatch):
+    """A video without a frame count cannot seek, so it is read forward, one frame per interval (#4324)."""
+    messages = _uncounted(monkeypatch, 5)
+    node._settings.interval = 2.0
+
+    _video(node)
+    assert _frames(node) == [(0, 0.0), (2, 2.0), (4, 4.0)]
+    assert messages == []
+
+
+def test_an_uncounted_video_starts_at_start_time(node, monkeypatch):
+    """The first frame is the one at `start_time`, and its time is that frame's own."""
+    _uncounted(monkeypatch, 5)
+    node._settings.interval = 2.0
+    node._settings.start_time = 1.0
+
+    _video(node)
+    assert _frames(node) == [(1, 1.0), (3, 3.0)]
+
+
+def test_an_uncounted_video_ends_at_start_time_plus_duration(node, monkeypatch):
+    """`duration` still bounds a video that has no end of its own."""
+    _uncounted(monkeypatch, 10)
+    node._settings.interval = 2.0
+    node._settings.start_time = 1.0
+    node._settings.duration = 4.0
+
+    _video(node)
+    assert _frames(node) == [(1, 1.0), (3, 3.0)]
+
+
+def test_the_frame_limit_warns_when_it_cuts_an_uncounted_video(node, monkeypatch):
+    """A frame due after the limit is a cut, and the warning says when."""
+    messages = _uncounted(monkeypatch, 5)
+    node._settings.interval = 2.0
+    node._settings.max_frames = 2
+
+    _video(node)
+    assert _frames(node) == [(0, 0.0), (2, 2.0)]
+    assert len(messages) == 1 and '2-frame limit at 4.0s' in messages[0]
+
+
+def test_a_frame_limit_on_the_last_frame_of_an_uncounted_video_is_silent(node, monkeypatch):
+    """No frame count means no end time, so only a frame left unread is a cut."""
+    messages = _uncounted(monkeypatch, 2)
+    node._settings.max_frames = 2
+
+    _video(node)
+    assert len(node.instance.docs) == 2
+    assert messages == []
+
+
+class _TimedCapture(_NoCountCapture):
+    """An uncounted video whose frames carry the given stream times, in seconds; counts its grabs."""
+
+    def __init__(self, times):
+        super().__init__(len(times))
+        self._times = times
+        self.grabs = 0
+
+    def get(self, prop):
+        if prop == _FakeCv2.CAP_PROP_POS_MSEC:
+            return self._times[self._pos - 1] * 1000.0
+        return super().get(prop)
+
+    def grab(self):
+        self.grabs += 1
+        return super().grab()
+
+
+def _timed(monkeypatch, times):
+    capture = _TimedCapture(times)
+    monkeypatch.setattr(_FakeCv2, 'VideoCapture', staticmethod(lambda path: capture))
+    return capture
+
+
+def test_a_frame_stamped_far_ahead_ends_the_read_at_once(node, monkeypatch):
+    """The next due time was counted up one interval at a time, so a frame at 10^12 s kept the worker busy for hours."""
+    _timed(monkeypatch, [0.0, 1.0, 1e12])
+
+    reader = threading.Thread(target=_video, args=(node,), daemon=True)
+    reader.start()
+    reader.join(timeout=10)
+    assert not reader.is_alive(), 'the read did not finish'
+    assert _frames(node) == [(0, 0.0), (1, 1.0), (2, 1e12)]
+
+
+def test_a_fractional_interval_keeps_every_due_frame(node, monkeypatch):
+    """10 fps read every 0.1 s: float rounding put the next due time just past the frame at 0.3 s."""
+    _timed(monkeypatch, [0.0, 0.1, 0.2, 0.3, 0.4])
+    node._settings.interval = 0.1
+
+    _video(node)
+    assert [number for number, _ in _frames(node)] == [0, 1, 2, 3, 4]
+
+
+def test_duration_stops_the_read_between_due_frames(node, monkeypatch):
+    """With an interval longer than the duration, the read went on to the next due frame or the end of the video."""
+    capture = _timed(monkeypatch, [float(second) for second in range(100)])
+    node._settings.interval = 3600.0
+    node._settings.duration = 2.0
+
+    _video(node)
+    assert _frames(node) == [(0, 0.0)]
+    assert capture.grabs == 3
+
+
+@pytest.mark.parametrize(
+    'start_time, expected',
+    [(0.0, [(0, 0.0), (10, 5.0), (20, 10.0)]), (3.0, [(6, 3.0), (16, 8.0)])],
+)
+def test_a_real_webm_without_a_duration_gives_a_frame_per_interval(node, monkeypatch, start_time, expected):
+    """The real OpenCV on a WebM muxed live (no duration, no cues): 12 s at 2 fps, read at the default 5 s interval."""
+    monkeypatch.undo()  # back to the real OpenCV, so the fake cannot drift from it here
+    monkeypatch.setattr(ai.common.image, 'ImageProcessor', _FakeImageProcessor)
+    from ai.common.opencv import cv2
+
+    fixture = Path(__file__).parent / 'data' / 'no_frame_count.webm'
+    capture = cv2.VideoCapture(str(fixture))
+    assert capture.get(cv2.CAP_PROP_FRAME_COUNT) <= 0, 'the fixture must report no frame count'
+    capture.release()
+    node._settings.interval = 5.0
+    node._settings.start_time = start_time
+    data = fixture.read_bytes()
+
+    node.writeVideo(AVI_ACTION.BEGIN, 'video/webm', _descriptor_payload())
+    node.writeVideo(AVI_ACTION.WRITE, 'video/webm', data)
+    node.writeVideo(AVI_ACTION.END, 'video/webm', b'')
+    assert _frames(node) == expected
+
+
+def test_a_video_with_no_frames_warns(node, monkeypatch):
+    """Nothing to write used to end the video without a word."""
+    import embedding_video.IInstance as mod
+
+    messages = []
+    monkeypatch.setattr(mod, 'warning', messages.append)
+    monkeypatch.setattr(_FakeCv2, 'VideoCapture', staticmethod(lambda path: _NoCountCapture(0)))
+
+    _video(node)
+    assert node.instance.docs == []
+    assert messages == ['Video yielded no frames, nothing was embedded']
