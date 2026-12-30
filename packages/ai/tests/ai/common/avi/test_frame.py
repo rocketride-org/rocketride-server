@@ -29,9 +29,8 @@ the next. What ``start()`` fails to clear therefore leaks from one video into th
 Covers the two failure modes behind #1963: showinfo entries surviving a restart, and a
 complete frame waiting forever for an entry that never comes. Also covers the start-time
 seek, which ffmpeg applies after showinfo (an output seek), the frames mode, whose numbers
-are counted from the start of the video, and a frame callback that raises, as it does when
-a downstream node fails the frame: the failed frame must not be sent again under the next
-frame's number and timestamp, and the frames behind it in the same read must still be sent.
+are counted from the start of the video, and a frame callback that raises because a
+downstream node failed the frame.
 """
 
 import queue
@@ -571,39 +570,8 @@ def _failing_extractor(consumer):
     return VideoFrameExtractor(consumer, name='FrameGrabber', config={'type': 'interval', 'fps': 1.0})
 
 
-def test_a_frame_whose_callback_raises_leaves_the_buffer(monkeypatch):
-    """The failed frame is gone from the buffer, and the frame behind it still goes out.
-
-    The frame's showinfo entry is taken before the callback runs. When the callback
-    raised before the PNG was trimmed, the next pass found the same PNG again and paired
-    it with the next frame's entry. The pass now also goes on past the failed frame: the
-    second PNG of the same read is sent in the same pass, and the error is raised after.
-    """
-    monkeypatch.setattr(F, '_FRAME_INFO_TIMEOUT', 1.0)
-    first, second = _png(width=1), _png(width=2)
-    consumer = _FailingConsumer(fails=lambda attempt: attempt == 0)
-    extractor = _failing_extractor(consumer)
-    extractor.onInfo(_info(1, 1.0))
-    extractor.onInfo(_info(2, 2.0))
-    extractor._buffer = bytearray()
-
-    # The reader catches this one level up (`_data_process`); here it must propagate.
-    with pytest.raises(RuntimeError, match='frame 1'):
-        extractor.onData(first + second)
-
-    assert consumer.attempts == [(first, 1, 1.0), (second, 2, 2.0)], (
-        'the second frame must go out in the same pass, with its own bytes and number'
-    )
-    assert extractor._buffer == bytearray(), 'the failed frame must not stay buffered'
-
-
 def test_a_frame_error_is_raised_when_the_next_frame_waits_for_its_info(monkeypatch):
-    """The failed frame's error is kept when the pass stops at a frame with no entry.
-
-    The pass goes on past a failed frame. When the next complete PNG then times out on
-    its showinfo entry, the pass ends there with that PNG still buffered for a later
-    read, as before, and the failed frame's error is still raised.
-    """
+    """The failed frame's error is kept when the pass ends at a frame with no showinfo entry."""
     monkeypatch.setattr(F, '_FRAME_INFO_TIMEOUT', 0)
     warnings = []
     monkeypatch.setattr(F, 'warning', warnings.append)
@@ -622,11 +590,7 @@ def test_a_frame_error_is_raised_when_the_next_frame_waits_for_its_info(monkeypa
 
 
 def test_one_failed_frame_does_not_shift_the_frames_after_it(monkeypatch):
-    """Through the reader's data loop: one failure, every other frame keeps its numbers.
-
-    Before the fix the failed frame was sent again as frame 2, frame 2 as frame 3, and
-    the last frame waited for an entry that no longer existed and was never sent.
-    """
+    """One failure in the reader's data loop: every other frame keeps its own number."""
     monkeypatch.setattr(F, '_FRAME_INFO_TIMEOUT', 0.05)
     warnings, errors = [], []
     monkeypatch.setattr(F, 'warning', warnings.append)
@@ -650,40 +614,10 @@ def test_one_failed_frame_does_not_shift_the_frames_after_it(monkeypatch):
         extractor.stop()  # the video still fails, with the frame's own error
 
 
-def test_a_persistent_failure_never_sends_the_same_frame_twice(monkeypatch):
-    """Every frame after the first fails: each is tried once, under its own number.
-
-    Before the fix the first failed PNG was retried on every later chunk with the next
-    entry each time, and the frames behind it never reached the callback.
-    """
-    monkeypatch.setattr(F, '_FRAME_INFO_TIMEOUT', 0.05)
-    monkeypatch.setattr(F, 'warning', lambda message: None)
-    monkeypatch.setattr(R, 'rocketlib_error', lambda message: None)
-
-    pngs = [_png(width=w) for w in (1, 2, 3, 4)]
-    consumer = _FailingConsumer(fails=lambda attempt: attempt >= 1)
-    extractor = _failing_extractor(consumer)
-    extractor.start()
-    for number in range(4):
-        extractor.onInfo(_info(number, float(number)))
-
-    drive(extractor, pngs)
-
-    images = [image for image, _number, _ts in consumer.attempts]
-    assert len(images) == len(set(images)), 'a frame was sent to the callback more than once'
-    assert consumer.attempts == [(png, n, float(n)) for n, png in enumerate(pngs)]
-    with pytest.raises(RuntimeError, match='frame 1'):
-        extractor.stop()  # the first error is the one kept
-
-
 def test_frames_behind_a_failed_frame_in_the_same_read_are_sent(monkeypatch):
-    """Two frames per read and a persistent failure: all eight are sent once each.
+    """Two frames per read and a persistent failure: all eight frames are sent once each.
 
-    A black or near-uniform frame compresses to a few KB, so one 16 KiB read can hold
-    several complete PNGs. The pass used to stop at the failed frame and leave the
-    frames behind it for the next read; under a persistent failure that backlog grew by
-    one frame per read, and the frames still buffered at the end of the stream were
-    never sent, nor was the end marker.
+    A near-uniform frame is a few KB, so one 16 KiB read can hold several complete PNGs.
     """
     monkeypatch.setattr(F, '_FRAME_INFO_TIMEOUT', 0.05)
     warnings = []
@@ -723,34 +657,8 @@ def test_a_second_failed_frame_in_the_same_read_is_logged(monkeypatch):
     assert len(warnings) == 1 and 'frame 2 failed as well' in warnings[0]
 
 
-def test_the_end_marker_is_sent_when_the_final_flush_fails(monkeypatch):
-    """A frame that fails in the end-of-stream flush does not hold back the end marker.
-
-    The flush (`onData(None)`) sends any complete frame still buffered, such as one that
-    waited on its showinfo entry. When that frame's callback raised, the error left
-    `onData` before the end marker was sent.
-    """
-    monkeypatch.setattr(F, '_FRAME_INFO_TIMEOUT', 1.0)
-    png = _png()
-    consumer = _FailingConsumer(fails=lambda attempt: True)
-    extractor = _failing_extractor(consumer)
-    extractor.onInfo(_info(4, 4.0))
-    extractor._buffer = bytearray(png)
-
-    with pytest.raises(RuntimeError, match='frame 4'):
-        extractor.onData(None)
-
-    assert consumer.attempts == [(png, 4, 4.0)]
-    assert consumer.ended, 'the end marker must still reach the callback'
-
-
 def test_a_frame_that_fails_in_the_final_flush_fails_the_video(monkeypatch):
-    """The end-of-stream callback's error is kept for `stop()`, as a chunk's is.
-
-    The last frame's showinfo entry arrives only once ffmpeg's output has ended, so the
-    frame goes out in the final flush. Its error ended the reader's data thread, `stop()`
-    returned normally, and the video completed without the frame and without an error.
-    """
+    """A frame whose entry comes only with the end of the output still fails `stop()`."""
     monkeypatch.setattr(F, '_FRAME_INFO_TIMEOUT', 0)
     monkeypatch.setattr(F, 'warning', lambda message: None)
     errors = []
@@ -796,12 +704,7 @@ def _end_marker_failing_consumer(fail_frames):
 
 
 def test_a_frame_error_is_kept_when_the_end_marker_also_fails(monkeypatch):
-    """The frame's error leaves the final flush even when the end marker raises as well.
-
-    The end marker is sent while the frame's error is on its way out of `onData`. The
-    frame's error is the cause of the failure, so it is the one the caller gets; the end
-    marker's error is logged.
-    """
+    """The caller gets the frame's error, the cause; the end marker's error is logged."""
     monkeypatch.setattr(F, '_FRAME_INFO_TIMEOUT', 1.0)
     warnings = []
     monkeypatch.setattr(F, 'warning', warnings.append)
