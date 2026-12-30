@@ -40,9 +40,9 @@ pipeline as the language code, so select a voice with the appropriate prefix
 for the language you need. The default `af_heart` starts with `a`; change it
 when the desired voice or its language-code prefix differs.
 
-The first Japanese (`j`) or Mandarin (`z`) voice that loads installs that
-language's text-to-phoneme packages (Japanese installs about 600 MB of
-dictionaries), so that first start takes longer.
+The first text spoken with a Japanese (`j`) or Mandarin (`z`) voice installs
+that language's text-to-phoneme packages (Japanese installs about 600 MB of
+dictionaries), so that first text takes longer.
 
 ## Notes
 
