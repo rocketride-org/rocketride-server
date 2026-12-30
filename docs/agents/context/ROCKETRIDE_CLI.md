@@ -94,6 +94,15 @@ loop is a command.
   when the catalog step or the check before the package and docs writes
   finds it) before it writes anything more, with the same exit code and
   `catalog: {refused}` with the reason.
+  A download from the server that fails (`shell.tgz`, `rocketride.tgz` or
+  the docs bundle) also exits 1. The Python CLI carries on with the other
+  steps and its `--json` result adds `downloads: {failed: {<file>: <reason>}}`,
+  keyed `shell.tgz`, `rocketride.tgz` or `docs.zip`, with the error of the
+  download or of writing it as the reason. When the server answers with an
+  error code the reason reads, for example, `<server> does not serve the
+  platform package (shell.tgz) (HTTP 404)`. The TypeScript CLI stops at the
+  first failed download, and its `--json` result is `{error: {message}}`
+  with the same sentence.
 - `rocketride login [--deploy] [--apikey <key>]` — (re)authenticate and
   save credentials to `.env` (and make `.env` git-ignored in the same
   step). OSS servers take an API key; saas servers open the browser to

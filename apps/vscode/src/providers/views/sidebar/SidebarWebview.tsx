@@ -518,8 +518,8 @@ const SidebarViewWebview: React.FC = () => {
 		[connection.state, developmentMode, devProgressMessage, devProgressLog, deployConnectionState, deployTargetMode, deployProgressMessage, deployProgressLog, cloudConnected, subscribed, runCommand]
 	);
 
-	/** A locked dev tool's "Choose a plan": this realm has no checkout, so it opens Settings at Account > Billing, as the footer's Subscribe does. */
-	const onChoosePlan = useCallback(() => runCommand('rocketride.page.settings.open', ['account:billing']), [runCommand]);
+	/** A locked dev tool's "Choose a plan": this realm has no checkout, so it opens Settings at Account > Billing and has that page open the plan selector. */
+	const onChoosePlan = useCallback(() => runCommand('rocketride.page.settings.open', ['account:billing', 'subscribe']), [runCommand]);
 
 	const footerSlot = <SidebarFooter collapsed={false} userName={userName} userEmail={userEmail} onOpenDocs={onOpenDocs} menuItems={footerMenuItems} extras={<SidebarFooterExtras onOpenDocs={onOpenDocs} />} />;
 

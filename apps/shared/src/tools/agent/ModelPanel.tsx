@@ -38,7 +38,9 @@
 // settings (AgentHost.media), the same in every chat: their node menu starts
 // with Disabled, which turns the kind off for the agent. The provider menu
 // lists the chat providers in the start screen's order for Coding, and a
-// kind's media nodes by title for the others. Beside it: the key field and
+// kind's media nodes by title for the others. The row, its menu and its key
+// field are ProviderKeyRow's, the ones the key card draws too. Beside the
+// menu: the key field and
 // Connect for a provider a key alone connects, Add connection… for one that
 // needs more, Open connection… for one whose connection cannot serve, the
 // model menu for one that can and lists its models, the model name box for
@@ -51,12 +53,13 @@ import React, { useId, useRef, useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import { AlertCircle, TriangleAlert } from 'lucide-react';
 import { CONNECTIONS_LANDING_SECTION } from 'rocketride';
-import { addKeyConnection, Button, commonStyles, ConnectionManager, InputField, SelectMenu, ToggleGroup, useConnections } from 'shell';
+import { addKeyConnection, Button, commonStyles, ConnectionManager, ToggleGroup, useConnections } from 'shell';
 import type { IConnectionType } from 'shell';
-import { keyNotSavedText, keyTypeOf, providerMenu } from '../../modules/agent/connectModel';
+import { keyNotSavedText, keyTypeOf } from '../../modules/agent/connectModel';
 import type { MediaSettingsStore } from '../../modules/agent/host';
 import { MEDIA_KINDS, MEDIA_NOUNS, mediaAmong, mediaReady, type MediaKind, type MediaOffer, type MediaSettings, type ModelChoice, type ModelList, type OfferConnection, type ProviderId, type ProviderModels, type ProviderOffer } from '../../modules/agent/model';
 import { modelTitle, type OfferRead, pickerStyles, TypedModel, useMediaSettings } from './PickerParts';
+import { FIRST, KeyField, type MenuEntry, ProviderKeyRow, providersInMenuOrder, RowMenu } from './ProviderKeyRow';
 
 // =============================================================================
 // THE KINDS
@@ -83,13 +86,6 @@ export const NO_PROVIDER = 'Add a connection to use the agent';
 
 /** The link to the Connections page, where every connection is managed. */
 export const ADVANCED_LINK = 'Manage connections in Settings';
-
-/** Connect's words while a key is saved. */
-export const CONNECTING = 'Connecting...';
-
-/** The provider menu's headings for the providers after the featured ones. */
-const MORE_PROVIDERS = 'More providers';
-const OWN_SERVER = 'Your own server';
 
 /** Each media kind as a sentence opens on it, with its verb: the person's setting holds in every chat. */
 const KIND_SUBJECT: Readonly<Record<MediaKind, string>> = { image: 'Images are', audio: 'Audio is', video: 'Video is' };
@@ -179,7 +175,6 @@ interface Entry {
 
 /** The chat providers in the start screen's order: the featured ones, then the rest, then those on a server of the person's own. */
 function providerEntries(providers: readonly ProviderOffer[]): Entry[] {
-	const { featured, more } = providerMenu(providers);
 	const entry = (p: ProviderOffer, group?: string): Entry => ({
 		id: p.id,
 		title: p.title,
@@ -194,7 +189,7 @@ function providerEntries(providers: readonly ProviderOffer[]): Entry[] {
 		ready: p.connection?.ready === true,
 		group,
 	});
-	return [...featured.map((p) => entry(p)), ...more.map((p) => entry(p, p.models.kind === 'typed' ? OWN_SERVER : MORE_PROVIDERS))];
+	return providersInMenuOrder(providers).map(({ provider, group }) => entry(provider, group));
 }
 
 /** A kind's media nodes, by title as readMediaOffers serves them. */
@@ -281,9 +276,6 @@ export function mayMoveFocus(within: Element | null): boolean {
 	return !active || active === document.body || active === document.documentElement || (!!within && within.contains(active));
 }
 
-/** Marks what a panel that just opened focuses: an input or the provider menu, or a wrapper of a button. */
-const FIRST = 'data-rr-panel-first';
-
 const CONTROL = 'input:not([disabled]), button:not([disabled]), select:not([disabled])';
 
 /**
@@ -302,18 +294,11 @@ export function focusFirstIn(root: HTMLElement): void {
 // STYLES
 // =============================================================================
 
-/** The row's height: the shell Button's, its tallest control, so the row is as tall in every state. */
-const ROW_HEIGHT = 34;
-
 /** The status line's height: two lines of its text, so a one-line and a two-line state leave the foot where it is. */
 const STATUS_LINE = 18;
 
 const styles: Record<string, CSSProperties> = {
 	panel: { display: 'grid', rowGap: 10, minWidth: 0 },
-	// a menu's grid item: no minimum width, so the row's left column can shrink to fit
-	menu: { display: 'block', minWidth: 0 },
-	aside: { display: 'grid', alignItems: 'center', minHeight: ROW_HEIGHT, minWidth: 0 },
-	keyRow: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto', columnGap: 8, alignItems: 'center' },
 	status: { display: 'grid', columnGap: 6, alignItems: 'start', height: 2 * STATUS_LINE, margin: 0, fontSize: 12, lineHeight: `${STATUS_LINE}px`, color: 'var(--rr-text-secondary)', overflow: 'hidden' },
 	// the text in the primary colour (the error colour is too faint on paper in some themes), marked by an
 	// icon and a bar in the error colour
@@ -326,45 +311,12 @@ const styles: Record<string, CSSProperties> = {
 	footWarning: { display: 'flex', alignItems: 'center', columnGap: 6, minWidth: 0, fontSize: 12, color: 'var(--rr-text-secondary)' },
 };
 
-/**
- * The provider row: who on the left, what it needs on the right; one column in a narrow pane. The left column
- * is as wide as its menu's longest entry needs, up to 65% of the row (a menu at 100% width gives no minimum, so
- * it shrinks before the row overflows); the right column takes the rest.
- */
-const rowStyle = (narrow: boolean): CSSProperties => (narrow ? { display: 'grid', rowGap: 6 } : { display: 'grid', gridTemplateColumns: 'fit-content(65%) minmax(0, 1fr)', columnGap: 8, alignItems: 'center', minHeight: ROW_HEIGHT });
-
 /** The foot: the link at the left, the warning at the right; the warning goes under the link in a narrow pane. */
 const footStyle = (narrow: boolean): CSSProperties => ({ ...styles.foot, ...(narrow ? { flexWrap: 'wrap', rowGap: 4 } : {}) });
 
 // =============================================================================
 // PARTS
 // =============================================================================
-
-/** One entry of a panel menu: its id, what it shows, and the heading it sits under (none for most). */
-interface MenuEntry {
-	readonly id: string;
-	readonly label: string;
-	readonly group?: string;
-}
-
-/**
- * One of the panel's two menus, the provider's and the model's: the shell's SelectMenu (its field look, its list
- * with group headings, its keyboard, type-ahead and focus ring), the entry `value` names shown, else `placeholder`.
- * Its wrapper is the row's grid item, with no minimum width, so the left column shrinks before the row overflows.
- *
- * @param props.label - Its accessible name.
- * @param props.entries - Its entries, in order.
- * @param props.value - The entry shown; undefined for none.
- * @param props.placeholder - What it shows with none ("Choose a model").
- * @param props.disabled - Nothing can be chosen.
- * @param props.first - It is what the panel focuses when it opens.
- * @param props.onChoose - An entry was chosen.
- */
-const PanelMenu: React.FC<{ label: string; entries: readonly MenuEntry[]; value: string | undefined; placeholder?: string; disabled: boolean; first?: boolean; onChoose: (id: string) => void }> = ({ label, entries, value, placeholder, disabled, first = false, onChoose }) => (
-	<span style={styles.menu} {...(first ? { [FIRST]: '' } : {})}>
-		<SelectMenu aria-label={label} value={entries.find((entry) => entry.id === value)?.label} placeholder={placeholder} options={entries.map((entry) => ({ id: entry.id, label: entry.label, selected: entry.id === value, ...(entry.group ? { group: entry.group } : {}) }))} disabled={disabled} onSelect={onChoose} />
-	</span>
-);
 
 /** What the status line says, and its mark: a warning for something that cannot run, an error for a key not saved. */
 interface Status {
@@ -592,7 +544,7 @@ export const ModelPanel: React.FC<ModelPanelProps> = ({ providers, media, model,
 		const chosen = isCurrent ? current?.model : undefined;
 		const offered = chosen !== undefined && models.offers.some((offer) => offer.model === chosen);
 		const kept: MenuEntry[] = chosen !== undefined && !offered ? [{ id: chosen, label: modelTitle(entry.models, chosen) ?? chosen }] : [];
-		return <PanelMenu key={slot} label={`${entry.title} model`} entries={[...kept, ...models.offers.map((offer) => ({ id: offer.model, label: offer.title }))]} value={chosen} placeholder={CHOOSE_MODEL} disabled={disabled || busy} onChoose={(name) => pick(entry, name)} />;
+		return <RowMenu key={slot} label={`${entry.title} model`} entries={[...kept, ...models.offers.map((offer) => ({ id: offer.model, label: offer.title }))]} value={chosen} placeholder={CHOOSE_MODEL} disabled={disabled || busy} onChoose={(name) => pick(entry, name)} />;
 	};
 
 	/** What the provider needs, beside its menu; nothing for a kind turned off. */
@@ -603,43 +555,19 @@ export const ModelPanel: React.FC<ModelPanelProps> = ({ providers, media, model,
 		}
 		if (keyType) {
 			return (
-				<form
-					style={styles.keyRow}
-					onSubmit={(e) => {
-						e.preventDefault();
-						void connect(entry, keyType);
+				<KeyField
+					id={keyId}
+					provider={entry.title}
+					value={keyText}
+					busy={busy}
+					disabled={disabled}
+					onChange={(text) => {
+						// step: an edited key is a new try: the error it answered goes
+						setKey({ slot, text });
+						setError(null);
 					}}
-				>
-					<label htmlFor={keyId} style={commonStyles.srOnly}>
-						{entry.title} API key
-					</label>
-					{/* step: never filled from, nor offered for saving as, a login: password managers ignore autocomplete off on a password field */}
-					<InputField
-						id={keyId}
-						{...{ [FIRST]: '' }}
-						name="provider-api-key"
-						type="password"
-						autoComplete="new-password"
-						data-1p-ignore=""
-						data-lpignore="true"
-						data-form-type="other"
-						spellCheck={false}
-						placeholder={`Paste your ${entry.title} key`}
-						value={keyText}
-						disabled={disabled}
-						readOnly={busy}
-						aria-busy={busy}
-						style={{ width: '100%' }}
-						onChange={(e) => {
-							// step: an edited key is a new try: the error it answered goes
-							setKey({ slot, text: e.target.value });
-							setError(null);
-						}}
-					/>
-					<Button variant="primary" disabled={disabled || busy || !keyText.trim()} onClick={() => void connect(entry, keyType)}>
-						{busy ? CONNECTING : 'Connect'}
-					</Button>
-				</form>
+					onConnect={() => void connect(entry, keyType)}
+				/>
 			);
 		}
 		if (!entry.named) return null;
@@ -664,7 +592,7 @@ export const ModelPanel: React.FC<ModelPanelProps> = ({ providers, media, model,
 	// step: the row and the line for the state the kind is in; the row is drawn in every state, its menu off when there is nothing to choose
 	const read = kind === 'coding' ? providers : media;
 	const menuLabel = kind === 'coding' ? 'Provider' : `${KIND_TAB[kind]} node`;
-	const nothing = (text: string): ReactNode => <PanelMenu label={menuLabel} entries={[]} value={undefined} placeholder={text} disabled onChoose={() => undefined} />;
+	const nothing = (text: string): ReactNode => <RowMenu label={menuLabel} entries={[]} value={undefined} placeholder={text} disabled onChoose={() => undefined} />;
 	let select: ReactNode;
 	let status: Status;
 	if (read === 'reading') {
@@ -679,7 +607,7 @@ export const ModelPanel: React.FC<ModelPanelProps> = ({ providers, media, model,
 	} else {
 		// a service is a dotted name, so the entry of a kind turned off cannot be any node's
 		const offEntry: MenuEntry[] = kind === 'coding' ? [] : [{ id: OFF_ENTRY, label: DISABLED_ENTRY }];
-		select = <PanelMenu label={menuLabel} entries={[...offEntry, ...menuEntries(entries)]} first={!viewed || (!keyType && (viewed.ready || !viewed.named))} value={viewed ? viewed.id : OFF_ENTRY} disabled={disabled || busy} onChoose={chooseEntry} />;
+		select = <RowMenu label={menuLabel} entries={[...offEntry, ...menuEntries(entries)]} first={!viewed || (!keyType && (viewed.ready || !viewed.named))} value={viewed ? viewed.id : OFF_ENTRY} disabled={disabled || busy} onChoose={chooseEntry} />;
 		status = viewed ? entryStatus(viewed) : { text: kind === 'coding' ? '' : ask?.kind === kind ? ask.question : mediaOffText(kind) };
 	}
 	if (shownError) status = { text: shownError, mark: 'error' };
@@ -697,10 +625,9 @@ export const ModelPanel: React.FC<ModelPanelProps> = ({ providers, media, model,
 					clearKey();
 				}}
 			/>
-			<div style={rowStyle(narrow)} data-rr-row="">
-				{select}
-				<div style={styles.aside}>{viewed && aside(viewed)}</div>
-			</div>
+			<ProviderKeyRow menu={select} narrow={narrow}>
+				{viewed && aside(viewed)}
+			</ProviderKeyRow>
 			<StatusLine status={status} />
 			<div style={footStyle(narrow)}>
 				<Button variant="ghost" small disabled={disabled || busy} onClick={toConnections}>

@@ -460,6 +460,137 @@ async def test_unknown_subcommand_errors(registry):
 
 
 # =============================================================================
+# A BARE SLUG — the caller's own app, under the name its upload stored
+# =============================================================================
+
+
+@pytest.fixture
+def named_rail(registry, monkeypatch):
+    """The rail answers under acme.brandy only, as both real stores key it, and records each name it is asked for.
+
+    The shared fake's rail answers any name with the same rows, so it cannot tell a slug from the name the upload
+    stored.
+    """
+    asked = []
+    versions, entries = account_singleton.deployments_versions, account_singleton.deployments_version_entries
+
+    async def deployments_versions(org_id, project_id):
+        asked.append(project_id)
+        return await versions(org_id, project_id) if project_id == 'acme.brandy' else []
+
+    async def deployments_version_entries(wanted):
+        asked.extend(project_id for _, project_id, _ in wanted)
+        return await entries([w for w in wanted if w[1] == 'acme.brandy'])
+
+    monkeypatch.setattr(account_singleton, 'deployments_versions', deployments_versions, raising=False)
+    monkeypatch.setattr(account_singleton, 'deployments_version_entries', deployments_version_entries, raising=False)
+    return SimpleNamespace(registry=registry, asked=asked)
+
+
+@pytest.mark.asyncio
+async def test_versions_where_and_build_log_read_a_bare_slug_as_the_callers_app(named_rail, content_store):
+    """`app deploy brandy` stores acme.brandy: versions, where and build_log of `brandy` answer as acme.brandy's do."""
+    named_rail.registry.add_version(1, '1.0.0', publisher_id='u1', state='private')
+    named_rail.registry.seed_publish(AUD_USER, 1)
+    dev = _FakeConn(teams=_TEAMS)
+
+    answers = {}
+    for sub, args in (('versions', {}), ('where', {}), ('build_log', {'version': 1})):
+        full = await handle_deploy_app(dev, _request(sub, **args))
+        bare = await handle_deploy_app(dev, _request(sub, appId='brandy', **args))
+        assert full['success'] is True and bare == full, sub
+        answers[sub] = bare['body']
+
+    assert [v['registryVersion'] for v in answers['versions']['versions']] == [1]
+    assert [(p['rung'], p['version']) for p in answers['where']['pins']] == [('personal', 1)]
+    assert answers['build_log']['appId'] == 'acme.brandy'
+    assert set(named_rail.asked) == {'acme.brandy'}
+
+
+@pytest.mark.asyncio
+async def test_publish_disable_and_remove_take_a_bare_slug(named_rail, quiet_push, monkeypatch):
+    """`app deploy brandy --publish @me` publishes by the slug it sent: the pin lands on acme.brandy, disable and
+    remove find it, and each change is announced under the registry name an open App Builder listens for.
+    """
+    from ai.modules.task import deploy_events
+
+    announced = []
+
+    async def broadcast_app_changed(server, org_id, app_id, action):
+        announced.append((app_id, action))
+
+    monkeypatch.setattr(deploy_events, 'broadcast_app_changed', broadcast_app_changed)
+    named_rail.registry.add_version(1, '1.0.0', publisher_id='u1', state='private')
+    dev = _FakeConn(teams=_TEAMS)
+
+    published = await handle_deploy_app(dev, _request('publish', appId='brandy', version=1, target='@me'))
+    assert published['success'] is True, published
+    assert published['body']['publish']['appId'] == 'acme.brandy'
+    for sub in ('disable', 'remove'):
+        changed = await handle_deploy_app(dev, _request(sub, appId='brandy', target='@me'))
+        assert changed['success'] is True, (sub, changed)
+
+    assert named_rail.registry.publishes[('acme.brandy', named_rail.registry._key(AUD_USER))]['state'] == 'removed'
+    assert announced == [('acme.brandy', 'publish'), ('acme.brandy', 'disable'), ('acme.brandy', 'remove')]
+
+
+@pytest.mark.asyncio
+async def test_submit_withdraw_and_reply_take_a_bare_slug(named_rail, quiet_push):
+    """The review verbs find the version by the slug too, and the reply thread is the registry name's."""
+    named_rail.registry.add_version(1, '1.0.0', publisher_id='u1', state='private')
+    dev = _FakeConn(teams=_TEAMS)
+
+    submitted = await handle_deploy_app(dev, _request('submit', appId='brandy', version=1))
+    assert submitted['success'] is True, submitted
+    assert named_rail.registry.versions[0]['state'] == 'submit'
+    withdrawn = await handle_deploy_app(dev, _request('withdraw', appId='brandy', version=1))
+    assert withdrawn['success'] is True, withdrawn
+    assert named_rail.registry.versions[0]['state'] == 'private'
+    replied = await handle_deploy_app(dev, _request('reply', appId='brandy', message='Icon fixed', version=1))
+    assert replied['body'] == {'replied': True, 'appId': 'acme.brandy'}
+    assert named_rail.registry.history[-1]['projectId'] == 'acme.brandy'
+    assert set(named_rail.asked) == {'acme.brandy'}
+
+
+@pytest.mark.asyncio
+async def test_a_dotted_app_id_is_used_as_sent(named_rail):
+    """A full id, the caller's own or another organization's, is never composed again."""
+    dev = _FakeConn(teams=_TEAMS)
+    for app_id in ('acme.brandy', 'other.brandy'):
+        result = await handle_deploy_app(dev, _request('versions', appId=app_id))
+        assert result['success'] is True
+    assert set(named_rail.asked) == {'acme.brandy', 'other.brandy'}
+
+
+@pytest.mark.asyncio
+async def test_a_bare_slug_is_read_in_the_callers_own_namespace_only(named_rail, quiet_push):
+    """Another organization's caller sending the same slug reads its own name, never acme.brandy."""
+    named_rail.registry.add_version(1, '1.0.0', publisher_id='u1', state='private')
+    beta = _FakeConn(user_id='u2', org_id='org2', teams=_TEAMS, developer_id='beta')
+
+    listed = await handle_deploy_app(beta, _request('versions', appId='brandy'))
+    assert listed == {'success': True, 'body': {'versions': []}}
+    refused = await handle_deploy_app(beta, _request('publish', appId='brandy', version=1, target='@me'))
+    assert refused['success'] is False
+    assert named_rail.registry.set_calls == []
+    assert set(named_rail.asked) == {'beta.brandy'}
+
+
+@pytest.mark.asyncio
+async def test_without_a_developer_id_a_bare_slug_gets_todays_answers(named_rail, quiet_push):
+    """An organization with no developer id has no namespace to compose: the slug is read as sent, as before."""
+    named_rail.registry.add_version(1, '1.0.0', publisher_id='u1', state='private')
+    conn = _FakeConn(teams=_TEAMS, developer_id=None)
+
+    listed = await handle_deploy_app(conn, _request('versions', appId='brandy'))
+    assert listed == {'success': True, 'body': {'versions': []}}
+    refused = await handle_deploy_app(conn, _request('publish', appId='brandy', version=1, target='@me'))
+    assert refused['success'] is False
+    assert refused['message'].startswith(developer_id_required('Deploying or publishing an app'))
+    assert set(named_rail.asked) == {'brandy'}
+
+
+# =============================================================================
 # ADD — the generic rail door's app branch (zip transport)
 # =============================================================================
 
@@ -1866,7 +1997,7 @@ async def test_submit_is_latest_only(registry, quiet_push):
 async def test_submit_and_withdraw_take_a_pipe_whose_json_carries_no_kind(registry, quiet_push):
     """A pipe's JSON has no kind (the backend defaults it to 'pipe'): it walks the ladder like an app (plan S8), with no BUILT gate.
 
-    The registry key is the SHORT id; the namespace check uses the derived full name (plan 2.1).
+    The bare id names the caller's own pipe, read under its full name acme.proj-1 (plan 2.1).
     """
     registry.add_version(1, '1.0.0', publisher_id='u1', kind=None, state='private', build=None)
     dev = _FakeConn(teams=_TEAMS, developer_id='acme')
@@ -1886,7 +2017,8 @@ async def test_submit_refuses_inflight_upload_and_ladderless_private(registry, q
 
     registry.add_version(1, '1.0.0', publisher_id='u1', kind='node', state='private', build=None)
     dev = _FakeConn(teams=_TEAMS, developer_id='acme')
-    key = ('org1', 'proj-1', 1)
+    # The upload marks the version under the registry name (cmd_deploy's _registry_id)
+    key = ('org1', 'acme.proj-1', 1)
     _UPLOADING_VERSIONS.add(key)
     try:
         refused = await handle_deploy_app(dev, _request('submit', version=1, appId='proj-1'))

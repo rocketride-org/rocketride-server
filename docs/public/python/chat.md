@@ -54,14 +54,14 @@ final answer is in the result body.
 
 `Answer` extracts structure from AI text, which often arrives wrapped in markdown or
 code fences. The client does **not** attach an `Answer` to the result — you read the
-body and feed it in:
+entry under `answers` with `Answer.fromResult`:
 
 ```python
 from rocketride.schema import Answer
 
-answer_text = (response.get('answers') or [None])[0]
-answer = Answer(expectJson=True)
-answer.setAnswer(answer_text or '')
+answer = Answer.fromResult(response)
+if answer.error:
+    raise RuntimeError(answer.error.message)
 if answer.isJson():
     structured = answer.getJson()
 else:

@@ -48,6 +48,8 @@ class CrewAgent(CrewBase):
     """Standalone single-agent CrewAI driver."""
 
     FRAMEWORK = 'crewai'
+    # They go in the backstory, part of the system prompt, which stays when CrewAI summarizes a long conversation
+    INSTRUCTIONS_ON_QUESTION = False
 
     def __init__(self, iGlobal: Any, *, process: Any = None):
         """Initialise the driver; the persona and task are each call's (``settings``).
@@ -87,9 +89,8 @@ class CrewAgent(CrewBase):
         llm = self._build_crew_llm(context, role)
         tools_for_agent = self._build_crew_tools(context, tool_descriptors)
 
-        # Weave the agent's `instructions` into the backstory.  Without this,
-        # the instructions never reach CrewAI — Crew only sees
-        # Agent(backstory=...) and Task(description=...).
+        # The only place the agent's `instructions` reach CrewAI: the question
+        # does not hold them (INSTRUCTIONS_ON_QUESTION).
         agent_backstory = self._merge_instructions(
             backstory or self._DEFAULT_BACKSTORY, self.instructions_of(context.invoker)
         )

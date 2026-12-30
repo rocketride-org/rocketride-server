@@ -160,6 +160,36 @@ def test_a_whole_number_too_large_in_a_json_item_does_not_fail_the_answer():
     result['answers'] = [entry]
 
 
+def test_a_whole_number_a_double_would_change_is_none_and_one_it_holds_is_kept():
+    """Past 64 bits the result object keeps only a double that is the number itself; the answer is still written."""
+    node = _response_node()
+    answer = Answer()
+    value = {
+        'id': 12345678901234567890123,
+        'below': -(2**63) - 1,
+        'low': -(2**63) + 1,
+        'top': 2**64 - 1,
+        'exact': 2**64,
+    }
+    answer.addItem({'type': 'json', 'value': value})
+
+    node.writeAnswers(answer)
+
+    [entry] = node.instance.currentObject.response['answers']
+    [item] = entry['answer']
+    assert item['value'] == {'id': None, 'below': None, 'low': -(2**63) + 1, 'top': 2**64 - 1, 'exact': 2**64}
+    # And the engine's result object takes the entry, the exact double as that double
+    result = rocketlib.IJson()
+    result['answers'] = [entry]
+    assert result['answers'][0]['answer'][0]['value'].toDict() == {
+        'id': None,
+        'below': None,
+        'low': -(2**63) + 1,
+        'top': 2**64 - 1,
+        'exact': 2.0**64,
+    }
+
+
 def test_the_sum_of_many_large_counts_stays_within_what_the_result_holds():
     """Each count may be as large as a count can be; their sum is held at that bound."""
     node = _response_node()

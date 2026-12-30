@@ -30,7 +30,7 @@
  * Actions:
  *   shell:test    — run node:test against co-located TypeScript tests
  *   shell:bundle  — run rsbuild build
- *   shell:copy    — sync build/shell → dist/server/static/shell
+ *   shell:copy    — sync build/shell → dist/server/static/shell, list shell.tgz for packaging
  *   shell:build   — full build: client-typescript → bundle → copy
  *   shell:dev     — start rsbuild dev server on port 3000
  *   shell:clean   — remove build artifacts
@@ -63,6 +63,7 @@ const SERVER_STATIC_DIR = path.join(DIST_ROOT, 'server', 'static', 'shell');
 // consumers install from there, so the platform package tracks the
 // CONNECTED server.
 const SERVER_CLIENTS_DIR = path.join(DIST_ROOT, 'server', 'static', 'clients', 'shell');
+const SERVED_SHELL_TGZ = path.join(SERVER_CLIENTS_DIR, 'shell.tgz');
 
 // Source directories and files that affect the shell build output.
 const SRC_DIR = path.join(APP_ROOT, 'src');
@@ -141,13 +142,20 @@ function makeBundleAction() {
 			// the pre-install stub (marked by the shell.tgz.stub file the
 			// bootstrap writes beside it), and only pack-shell replaces it
 			// with the real package — an unchanged source hash must not
-			// strand the workspace on the stub.
+			// strand the workspace on the stub. Nor on a dist that lost the
+			// served package: shell:copy needs it there.
 			const rootShell = path.join(path.dirname(DIST_ROOT), '.rocketride', 'shell');
 			const fs = require('fs');
 			const localShellReal =
 				fs.existsSync(path.join(rootShell, 'shell.tgz')) &&
 				!fs.existsSync(path.join(rootShell, 'shell.tgz.stub'));
-			if (!ctx.options.force && !changed && (await exists(BUILD_DIR)) && localShellReal) {
+			if (
+				!ctx.options.force &&
+				!changed &&
+				(await exists(BUILD_DIR)) &&
+				localShellReal &&
+				(await exists(SERVED_SHELL_TGZ))
+			) {
 				task.output = 'No changes detected';
 				return;
 			}
@@ -189,7 +197,8 @@ function makeBundleAction() {
 }
 
 /**
- * Copy the built shell bundle to dist/server/static/shell/.
+ * Copy the built shell bundle to dist/server/static/shell/ and list the
+ * shell package pack-shell left in static/clients/shell/ for packaging.
  *
  * @returns {object} Action with run function.
  */
@@ -206,6 +215,17 @@ function makeCopyAction() {
 				ignore: ['**/__pycache__/**', 'apps/**'],
 				package: true,
 			});
+			// pack-shell writes shell.tgz into static/clients/shell itself, outside
+			// any sync, and server:package packs only listed files: list it here,
+			// and stop the build without it rather than ship an archive that
+			// answers 404 on /client/shell
+			if (!(await exists(SERVED_SHELL_TGZ))) {
+				throw new Error(`${SERVED_SHELL_TGZ} is missing: shell:bundle packs it (./builder shell:build)`);
+			}
+			await setState(
+				['package', SERVED_SHELL_TGZ],
+				[path.relative(path.join(DIST_ROOT, 'server'), SERVED_SHELL_TGZ)]
+			);
 			task.output = formatSyncStats(stats);
 		},
 	};

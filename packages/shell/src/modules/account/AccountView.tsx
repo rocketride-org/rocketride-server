@@ -18,6 +18,7 @@
  */
 
 import React, { useContext, useMemo, useCallback, useState } from 'react';
+import type { PlanChangeResult } from '../billing/planChange';
 import type { CSSProperties } from 'react';
 import { TabPanel } from '../../components/tab-panel/TabPanel';
 import { TabControl } from '../../components/tab-control/TabControl';
@@ -181,7 +182,7 @@ export interface IAccountViewProps {
 	/** Reads the prices again after a failed read. */
 	onRetryPrices?: () => void;
 	/** Called when the user confirms a plan upgrade/downgrade from the billing panel. */
-	onUpgradeSubscription?: (appId: string, newPriceId: string) => Promise<void>;
+	onUpgradeSubscription?: (appId: string, newPriceId: string) => Promise<PlanChangeResult | void>;
 	/**
 	 * The on-demand billing reads (token lots, usage by day and by month,
 	 * history, earnings, payouts), bound by the host to its client and org.

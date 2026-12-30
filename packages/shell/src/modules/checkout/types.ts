@@ -224,6 +224,12 @@ export interface CheckoutModalBaseProps {
 	 */
 	preselectedPromo?: PromoValidation | null;
 
+	/** A sentence above the rows of RocketRide's own plans: the plan held now. */
+	planNote?: string;
+
+	/** True when the host shows what a plan of RocketRide's own brought: the modal then closes without a receipt. */
+	noReceipt?: boolean;
+
 	/** Fetches available subscription plans from the server. */
 	onFetchPlans: () => Promise<CheckoutPlan[]>;
 
@@ -256,8 +262,11 @@ export interface CheckoutModalBaseProps {
 	 */
 	onConfirmPending: (subscriptionId: string, priceId: string) => Promise<void>;
 
-	/** Called after a successful payment — host should close the modal. */
-	onSuccess: () => void;
+	/**
+	 * Called after a successful payment — host should close the modal. True when
+	 * the modal already told the person the result (its receipt).
+	 */
+	onSuccess: (told?: boolean) => void;
 
 	/** Called when the user dismisses the modal without completing checkout. */
 	onClose: () => void;

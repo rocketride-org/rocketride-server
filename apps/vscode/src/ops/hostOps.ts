@@ -55,11 +55,13 @@ export function registerVscodeHostOps(bus: IOpBus, deps: IVscodeHostOpsDeps): vo
 		// so an overlay request degrades to the page (by design).
 		'host.openPage': async (p) => {
 			// 'account' is legacy vocabulary: it is a Settings section now —
-			// deep-link through the settings open args (focus, authError).
+			// deep-link through the settings open args (the focus section).
 			if (p.page === 'account') {
 				const sub = typeof p.args?.[0] === 'string' ? p.args[0] : '';
 				const focus = sub === 'billing' ? 'account:billing' : sub === 'api-keys' ? 'account:keys' : 'account';
-				if (!FrameworkProvider.openPage('settings', [focus])) {
+				// A second argument 'subscribe' is the settings open action: open the plan selector there
+				const action = p.args?.[1] === 'subscribe' ? ['subscribe'] : [];
+				if (!FrameworkProvider.openPage('settings', [focus, ...action])) {
 					throw new Error('Settings page unavailable');
 				}
 				return;

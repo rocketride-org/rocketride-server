@@ -455,7 +455,12 @@ The prefix `lane/<name>` bypasses detection and targets a lane directly.
 On the `json` lane the body is one JSON object or one JSON array; a body whose
 top level is a bare number, string, boolean or `null` fails the request, as a
 body that does not parse does. A body nested deeper than 256 levels (objects
-and arrays inside one another) fails the request.
+and arrays inside one another) fails the request. A number written without a
+fraction or exponent from -9223372036854775808 to 18446744073709551615 (the
+64-bit ranges) is kept exactly; one outside them is kept only when a 64-bit
+double holds it exactly (it then comes back in floating-point form), and any
+other fails the request. A number with a fraction or exponent is a double. Send
+identifiers as strings.
 
 On the `text` lane the body is decoded as UTF-8 and delivered as **one** text when
 the pipe closes, however many `write` calls carried it. A node such as `question`

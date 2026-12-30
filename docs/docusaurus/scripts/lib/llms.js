@@ -27,7 +27,8 @@ const SITE_ABOUT =
 const SITE_CONNECT = [
 	'Connect:',
 	'',
-	'- Hosted MCP server: https://api.rocketride.ai/mcp. Send a RocketRide API key (it starts with `rr_`) as ' +
+	'- Hosted MCP server: https://api.rocketride.ai/mcp. Sign in through your browser when your MCP client ' +
+		'prompts you. If the client cannot open a browser, send a RocketRide API key (it starts with `rr_`) as ' +
 		'`Authorization: Bearer rr_...`. Create the key on the API Keys page of the RocketRide web app.',
 	'- Claude Code: run `/mcp` first and use the RocketRide claude.ai connector if it is listed. Otherwise ' +
 		'`claude mcp add --transport http rocketride --scope user https://api.rocketride.ai/mcp`, then run `/mcp` to sign in.',

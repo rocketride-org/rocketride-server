@@ -7,13 +7,20 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { isWebviewHostMessage } from '../providers/views/hooks/webviewHostMessage';
-import type { IWebviewWindowRef } from '../providers/views/hooks/webviewHostMessage';
+import type { IWebviewFrameRef, IWebviewWindowRef } from '../providers/views/hooks/webviewHostMessage';
 
-function makeWebview(origin: string): { host: object; child: object; win: IWebviewWindowRef } {
+/**
+ * A webview window as VS Code presents it to the page: one child frame (the
+ * preview iframe) with a frame of its own, and no way to reach the host frame
+ * (VS Code sets `window.parent = window`, so the host is known only as a
+ * message's source).
+ */
+function makeWebview(origin: string): { host: object; child: IWebviewFrameRef; grandchild: IWebviewFrameRef; win: IWebviewWindowRef } {
 	const host = { name: 'vscode-webview-host' };
-	const child = { name: 'preview-iframe' };
-	const win: IWebviewWindowRef = { origin, parent: host };
-	return { host, child, win };
+	const grandchild: IWebviewFrameRef = { length: 0 };
+	const child: IWebviewFrameRef = { length: 1, 0: grandchild };
+	const win: IWebviewWindowRef = { origin, length: 1, 0: child };
+	return { host, child, grandchild, win };
 }
 
 test('accepts messages from the outer VS Code host frame on desktop (vscode-webview://) and web (https://)', () => {
@@ -23,23 +30,28 @@ test('accepts messages from the outer VS Code host frame on desktop (vscode-webv
 	}
 });
 
+test('accepts the host frame in a webview with no child frames', () => {
+	const origin = 'vscode-webview://0a1b2c3d-4e5f';
+	assert.equal(isWebviewHostMessage(origin, { name: 'vscode-webview-host' }, { origin, length: 0 }), true);
+});
+
 test('rejects messages from a cross-origin child iframe (e.g. App Builder preview)', () => {
 	const { child, win } = makeWebview('vscode-webview://0a1b2c3d-4e5f');
 	assert.equal(isWebviewHostMessage('https://evil.example', child, win), false);
 	assert.equal(isWebviewHostMessage('http://127.0.0.1:4173', child, win), false);
 });
 
-test('rejects messages from a same-origin child iframe, self, detached frame, or unknown source', () => {
+test('rejects messages from a same-origin frame below the webview, self, or a missing source', () => {
 	const origin = 'vscode-webview://0a1b2c3d-4e5f';
-	const { child, win } = makeWebview(origin);
+	const { child, grandchild, win } = makeWebview(origin);
 	assert.equal(isWebviewHostMessage(origin, child, win), false, 'same-origin child frame');
+	assert.equal(isWebviewHostMessage(origin, grandchild, win), false, 'same-origin frame below a child frame');
 	assert.equal(isWebviewHostMessage(origin, win, win), false, 'self-posted message');
 	assert.equal(isWebviewHostMessage(origin, null, win), false, 'null source');
 	assert.equal(isWebviewHostMessage(origin, undefined, win), false, 'undefined source');
-	assert.equal(isWebviewHostMessage(origin, { name: 'sibling' }, win), false, 'sibling/opener frame');
 });
 
-test('rejects messages from parent when origin does not match (including empty or opaque)', () => {
+test('rejects messages from the host frame when origin does not match (including empty or opaque)', () => {
 	const { host, win } = makeWebview('vscode-webview://0a1b2c3d-4e5f');
 	assert.equal(isWebviewHostMessage('https://evil.example', host, win), false);
 	assert.equal(isWebviewHostMessage('vscode-webview://other-webview', host, win), false);
@@ -47,14 +59,8 @@ test('rejects messages from parent when origin does not match (including empty o
 	assert.equal(isWebviewHostMessage('null', host, win), false);
 });
 
-test('rejects all messages when the webview itself is top-level or has an empty/opaque origin or missing parent', () => {
+test('rejects all messages when the webview has an empty or opaque origin', () => {
 	const host = { name: 'vscode-webview-host' };
-	const topLevel = { origin: 'vscode-webview://0a1b2c3d-4e5f', parent: undefined as unknown };
-	topLevel.parent = topLevel;
-	assert.equal(isWebviewHostMessage(topLevel.origin, topLevel, topLevel), false, 'top-level window');
-
-	assert.equal(isWebviewHostMessage('', host, { origin: '', parent: host }), false, 'empty window.origin');
-	assert.equal(isWebviewHostMessage('null', host, { origin: 'null', parent: host }), false, 'opaque window.origin');
-	assert.equal(isWebviewHostMessage('vscode-webview://a', null, { origin: 'vscode-webview://a', parent: null }), false, 'null parent');
-	assert.equal(isWebviewHostMessage('vscode-webview://a', undefined, { origin: 'vscode-webview://a', parent: undefined }), false, 'undefined parent');
+	assert.equal(isWebviewHostMessage('', host, { origin: '', length: 0 }), false, 'empty window.origin');
+	assert.equal(isWebviewHostMessage('null', host, { origin: 'null', length: 0 }), false, 'opaque window.origin');
 });

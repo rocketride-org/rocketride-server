@@ -1,0 +1,3 @@
+- **shell (sign in with Google or Microsoft)**: `shell:loginRequest` takes `idp: 'google' | 'microsoft'` and sends the visitor straight to that provider. The provider ids are set before the shell is built, as `.config` describes beside `RR_ZITADEL_IDP_URL`; without them the field is ignored.
+- **shell (a page that is only sign-up)**: `shell:loginRequest` takes `createAccount: true`, which opens the identity provider's registration form instead of its login page. `register` is unchanged.
+- **nodes (Gemini and DeepSeek take tools)**: `llm_gemini` and `llm_deepseek` run agent tool loops. `llm_gemini` gains `thinking_level` (not used by Gemini 2 models) and `llm_deepseek` gains `reasoning_effort`, which set how long the model thinks; unset, the provider's default applies.

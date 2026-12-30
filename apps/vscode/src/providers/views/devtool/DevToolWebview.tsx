@@ -50,6 +50,7 @@ import type { DevToolWebviewToHost } from '../../types/devToolTypes';
 import type { DevToolViewPayload } from 'shared/ops/hostOps';
 import { useDeveloperIdGate } from 'shared/tools/pipelines/components/DeveloperIdGate';
 import { devToolViewOf } from '../developerGateViews';
+import { primeArtifactCookie } from './artifactCookie';
 
 // =============================================================================
 // STYLES
@@ -211,6 +212,14 @@ const DevToolWebview: React.FC = () => {
 				// connection here, ever: frames are controller-routed — their
 				// ops cross the tool channel to the sidebar controller, which
 				// owns the tool's single socket.
+				// The engine serves a tool that needs a plan only to a request
+				// carrying the artifact cookie: ask for it before the script tag
+				await primeArtifactCookie(
+					data.engineHttpUrl,
+					() => (cm.request('host.devtools.artifactCredential', {}) as Promise<{ credential: string | null; engineHttpUrl: string }>).then((r) => (r.credential ? { credential: r.credential, engineHttpUrl: r.engineHttpUrl } : null)),
+					(url, init) => fetch(url, init)
+				);
+				if (mountedRef.current !== mountKey) return;
 				registerRemotes([{ name: app.moduleId, entry: entryUrl(data.engineHttpUrl, app.id, app.registryVersion) }], { force: true });
 				const mod = (await loadRemote(`${app.moduleId}/AppDescriptor`)) as { default: AppDescriptor } | null;
 				const descriptor = mod?.default;
@@ -227,7 +236,7 @@ const DevToolWebview: React.FC = () => {
 				setPhase({ kind: 'error', name: app.name, message: err instanceof Error ? err.message : String(err) });
 			}
 		})();
-	}, [data]);
+	}, [data, cm]);
 
 	// ── DevToolProps (stable identity per tool) ──────────────────────────────
 	// The frame-side BUS peer (shell busPeer): subscribing replays the host

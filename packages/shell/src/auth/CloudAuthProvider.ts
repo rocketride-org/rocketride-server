@@ -72,6 +72,7 @@ export class CloudAuthProvider implements IAuthProvider {
 
 	/** Zitadel OAuth2 authority URL. */
 	private zitadelUrl = '';
+	private idps: { google?: string; microsoft?: string } = {};
 
 	/** Zitadel OAuth2 client ID. */
 	private clientId = '';
@@ -91,10 +92,21 @@ export class CloudAuthProvider implements IAuthProvider {
 	 * @param config - Zitadel OAuth2 configuration; `relayOrigin` arms the
 	 *                 dev relay (top-level dev shells only — see signIn).
 	 */
-	public initialize(config: { zitadelUrl: string; clientId: string; relayOrigin?: string }): void {
+	public initialize(config: { zitadelUrl: string; clientId: string; relayOrigin?: string; idps?: { google?: string; microsoft?: string } }): void {
 		this.zitadelUrl = config.zitadelUrl;
+		this.idps = config.idps ?? {};
 		this.clientId = config.clientId;
 		this.relayOrigin = config.relayOrigin ?? '';
+	}
+
+	/**
+	 * Whether a sign-in asked to go to `idp` is really sent there.
+	 *
+	 * @param idp - The provider a caller named.
+	 * @returns True for a known provider this shell has an id for.
+	 */
+	public hasIdp(idp: string | undefined): boolean {
+		return (idp === 'google' || idp === 'microsoft') && !!this.idps[idp];
 	}
 
 	/**
@@ -122,8 +134,11 @@ export class CloudAuthProvider implements IAuthProvider {
 	 *                   destination. All flows land on Zitadel's login page,
 	 *                   which offers a Register link for new users.
 	 * @param signup - Optional signup analytics; retained only for registration with active consent.
+	 * @param to - Optional: `idp` is an external identity provider to go straight to, ignored
+	 *             when no id is configured for it, so the visitor gets the IdP's own page;
+	 *             `createAccount` asks for Zitadel's registration form instead of its login page.
 	 */
-	public async signIn(appId?: string, register?: boolean, signup?: SignupProperties | null): Promise<void> {
+	public async signIn(appId?: string, register?: boolean, signup?: SignupProperties | null, to?: { idp?: 'google' | 'microsoft'; createAccount?: boolean }): Promise<void> {
 		if (!this.zitadelUrl || !this.clientId) {
 			throw new Error('CloudAuthProvider not initialized — call initialize() first.');
 		}
@@ -170,6 +185,8 @@ export class CloudAuthProvider implements IAuthProvider {
 			challenge,
 			register,
 			state,
+			// Only a provider this shell has an id for; any other value gets the normal page
+			{ idpId: this.hasIdp(to?.idp) ? this.idps[to?.idp as 'google' | 'microsoft'] : undefined, createAccount: to?.createAccount },
 		);
 
 		// assign() (not replace()) so the landing page stays in history — the

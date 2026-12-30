@@ -555,6 +555,8 @@ jobs:
       - run: node --test scripts/lib/registerApp.test.js
       # Every file ai:sync stages is listed for the release archive
       - run: node --test packages/ai/scripts/tasks.test.js
+      # The shell package pack-shell writes is listed for the release archive
+      - run: node --test packages/shell/scripts/tasks.test.js
       # Each pytest target's arguments, and ai:run-pytest's slow phase
       - run: node --test scripts/lib/pytest-targets.test.js
       # The engine's python3 port is held to the vcpkg checkout's version

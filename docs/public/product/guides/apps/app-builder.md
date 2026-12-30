@@ -181,6 +181,14 @@ value is only an environment reference such as `${NPM_TOKEN}`. The server build 
 Credentials live in Agent Connections; public build-time settings go in the
 app's own source, such as a config module.
 
+The server build uses the platform's own toolchain: TypeScript is the
+platform's version, `.npmrc` files and pnpmfiles are removed, install scripts
+do not run, and postcss, tailwind and babel configs are not applied. A
+dependency that resolves to a local path (`link:`, `file:` or `git+file:`)
+outside the build workspace fails the build. The server places the platform's
+`shell` and `rocketride` packages inside that workspace, so the paths the
+scaffold writes to them work.
+
 ```bash
 rocketride app deploy ./apps/reports-ui --comment "first version"
 ```

@@ -83,6 +83,9 @@ export default defineConfig(({ command }) => {
 
 	// Helper: JSON.stringify a single env var for use in `define` substitution.
 	const e = (key: string) => JSON.stringify(env[key] ?? '');
+	// Identity provider ids mean something only to the Zitadel instance they came from.
+	const instance = (key: string) => env[key]?.replace(/\/$/, '');
+	const idp = (key: string) => (instance('RR_ZITADEL_IDP_URL') === instance('RR_ZITADEL_URL') ? e(key) : '""');
 
 	return {
 		// The dev flavor deliberately defines process.env.NODE_ENV as
@@ -274,6 +277,11 @@ export default defineConfig(({ command }) => {
 
 				// Zitadel OAuth2 client ID registered for this SPA.
 				'process.env.RR_ZITADEL_CLIENT_ID': e('RR_ZITADEL_CLIENT_ID'),
+
+				// Ids of the Google and Microsoft identity providers in Zitadel;
+				// empty when they belong to another instance than RR_ZITADEL_URL.
+				'process.env.RR_ZITADEL_IDP_GOOGLE': idp('RR_ZITADEL_IDP_GOOGLE'),
+				'process.env.RR_ZITADEL_IDP_MICROSOFT': idp('RR_ZITADEL_IDP_MICROSOFT'),
 
 				// OAuth broker root URL — read at module load by shared/config/oauth.ts;
 				// the shell bundles shared from source so it must define this (like rslib/vscode).

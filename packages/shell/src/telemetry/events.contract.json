@@ -123,6 +123,11 @@
 				"auto": {
 					"type": "boolean"
 				},
+				"idp": {
+					"type": "string",
+					"enum": ["google", "microsoft"],
+					"description": "The identity provider the visitor chose on the site's sign-in page; absent for email."
+				},
 				"is_authed": {
 					"type": "boolean",
 					"const": false,

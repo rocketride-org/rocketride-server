@@ -8,20 +8,20 @@ The same steps for people, with commands, are in the agent onboarding skill: htt
 
 - RocketRide Cloud serves MCP over streamable HTTP at `https://api.rocketride.ai/mcp`. A request with no credential gets HTTP 401 with a `WWW-Authenticate: Bearer` header whose `resource_metadata` names the OAuth protected-resource metadata, which is where an OAuth-capable MCP client starts sign-in.
 - A local engine serves MCP at `http://localhost:5565/mcp` and takes the key set on the engine with `RR_APIKEY`.
-- Credentials are `rr_` API keys. A request carries one as `Authorization: Bearer rr_...`.
+- The hosted MCP server takes browser sign-in (OAuth) first: the client opens the browser and a person signs in. A client that cannot open a browser sends an `rr_` API key as `Authorization: Bearer rr_...`. The CLI and SDKs use an `rr_` key.
 
 ## Pick a method
 
 | Method | Who acts | Use when |
 | ------ | -------- | -------- |
-| API key from the web app | A person creates it, the agent receives it as `ROCKETRIDE_APIKEY` | Any agent, including headless ones |
-| `rocketride login` | A person signs in in a browser on the same machine | The agent runs on a machine with a browser |
-| OAuth from an MCP client | A person signs in when the client opens the browser | Claude, Cursor and VS Code on a desktop |
+| OAuth from an MCP client | A person signs in when the client opens the browser | An MCP client that can open a browser, such as Claude, Cursor or VS Code |
+| API key from the web app | A person creates it, the agent receives it as `ROCKETRIDE_APIKEY` | Headless agents, CI, scripts, the CLI and SDKs |
+| `rocketride login` | A person signs in in a browser on the same machine | The agent uses the CLI or an SDK on a machine with a browser |
 | Local engine key | The person or agent that starts the engine chooses `RR_APIKEY` | A local engine, no RocketRide Cloud account |
 
 ## Register
 
-An agent cannot create a RocketRide Cloud account or its own key. A person signs in at https://cloud.rocketride.ai. There is no anonymous or keyless way to run a pipeline on RocketRide Cloud.
+An agent cannot create a RocketRide Cloud account or its own key. A person signs in at https://cloud.rocketride.ai. There is no way to run a pipeline on RocketRide Cloud without a sign-in or a key.
 
 Reading these public docs needs no credential. Running a pipeline does.
 
@@ -45,7 +45,7 @@ An agent does not trade a claim token for a key, because RocketRide offers no su
 
 ## Use the credential
 
-- MCP over HTTP: `Authorization: Bearer $ROCKETRIDE_APIKEY` on requests to `https://api.rocketride.ai/mcp`.
+- MCP over HTTP: after browser sign-in, the client sends its own token to `https://api.rocketride.ai/mcp`. With a key, send `Authorization: Bearer $ROCKETRIDE_APIKEY` instead.
 - CLI and SDKs: `ROCKETRIDE_APIKEY`, plus `ROCKETRIDE_URI` for a local engine.
 - A pipeline that calls a model provider takes the provider key from a connection, not from the RocketRide key. The model node names the connection in its config (`"connection": "Anthropic"`), and the person adds a connection by that name in **Settings > Agent Connections**.
 
@@ -53,7 +53,7 @@ An agent does not trade a claim token for a key, because RocketRide offers no su
 
 | Response | Meaning |
 | -------- | ------- |
-| HTTP 401 from `/mcp` with `{"error": "authentication required: send an rr_ API key or an OAuth token in the Authorization header"}` | No `Authorization` header. Other 401 bodies on `/mcp` name the reason, for example a key in the query string or a token that failed verification |
+| HTTP 401 from `/mcp` with `{"status":"Error","error":{"error":"Access denied"}}` | No credential, or one that was refused. The `WWW-Authenticate` header tells them apart: with no credential it has no `error`; for a refused one it has `error="invalid_token"` and the reason in `error_description`, which is `Invalid or revoked API key` for a bad key on RocketRide Cloud |
 | HTTP 401 with `Access denied` from `/task`, `/task/data` or `/webhook` | No key, an empty key, or a key that is not valid for this engine |
 | `Invalid API key` when `rocketride login` sends a key to a local engine | The engine did not accept the key; nothing was saved |
 | `Sign-in was rejected: <reason>` from `rocketride login` against RocketRide Cloud | The browser sign-in failed or was declined; nothing was saved |

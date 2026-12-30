@@ -371,6 +371,10 @@ export interface ShellApiConfig {
 	RR_ZITADEL_URL?: string;
 	/** Zitadel application client ID. */
 	RR_ZITADEL_CLIENT_ID?: string;
+	/** Zitadel id of the Google identity provider; set = a sign-in can go straight to Google. */
+	RR_ZITADEL_IDP_GOOGLE?: string;
+	/** Zitadel id of the Microsoft identity provider; set = a sign-in can go straight to Microsoft. */
+	RR_ZITADEL_IDP_MICROSOFT?: string;
 	/** Additional runtime settings from .workspace/settings.json. */
 	[key: string]: string | undefined;
 }
@@ -589,10 +593,12 @@ export interface ShellEventMap {
 	'shell:login': { user: ConnectResult };
 	'shell:logout': Record<string, never>;
 	/**
-	 * `register` marks a sign-up intent ("Get Started"); `auto` is set by the
-	 * shell's own auth gate, so apps leave it unset.
+	 * `register` marks a sign-up intent ("Get Started"); `idp` goes straight to
+	 * that identity provider; `createAccount` asks for the registration form
+	 * instead of the login page; `auto` is set by the shell's own auth gate, so
+	 * apps leave it unset.
 	 */
-	'shell:loginRequest': { appId?: string; register?: boolean; auto?: boolean; signupProperties?: SignupProperties };
+	'shell:loginRequest': { appId?: string; register?: boolean; auto?: boolean; signupProperties?: SignupProperties; idp?: 'google' | 'microsoft'; createAccount?: boolean };
 	/**
 	 * A telemetry fact the shell observed. `auth:start` is never delivered
 	 * here (the OAuth redirect follows at once): it is held, and handed over

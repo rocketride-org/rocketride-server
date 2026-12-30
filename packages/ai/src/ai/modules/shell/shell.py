@@ -71,7 +71,7 @@ from fastapi import HTTPException
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 
 from ai.web import Request
-from ai.web.middleware import route_path
+from ai.web.middleware import is_editor_webview_origin, route_path
 
 from rocketlib import warning
 
@@ -1056,6 +1056,15 @@ async def artifacts_session(request: Request):
     this is defense in depth, not the only gate. Called by the shell right
     after a successful connect, so a valid session always mints cleanly. The
     cookie's path is '/': it rides /apps/* and /pipelines/* alike.
+
+    An editor webview (the VS Code extension's pages, ``is_editor_webview_origin``)
+    is not served by this server, so its bundle fetches are cross-site and a
+    ``SameSite=Lax`` cookie would never be sent with them: a gated app could not
+    load there at all. For that origin alone the cookie is ``SameSite=None``,
+    which a browser keeps only with ``Secure`` (and accepts ``Secure`` on
+    ``https`` and on ``localhost``). It is that webview's own cookie jar: a
+    website in the user's browser can neither send that origin nor reach that
+    jar, so every browser session keeps ``Lax`` exactly as before.
     """
     auth = request.headers.get('authorization', '')
     token = auth[7:].strip() if auth[:7].lower() == 'bearer ' else auth.strip()
@@ -1074,14 +1083,15 @@ async def artifacts_session(request: Request):
     # comma-joined header (client, proxy1, proxy2).
     forwarded = request.headers.get('x-forwarded-proto', '').split(',')[0].strip().lower()
     secure = request.url.scheme == 'https' or forwarded == 'https'
+    webview = is_editor_webview_origin(request.headers.get('origin', ''))
     resp = JSONResponse({'ok': True})
     resp.set_cookie(
         key=_APP_COOKIE,
         value=token,
         path='/',
         httponly=True,
-        secure=secure,
-        samesite='lax',
+        secure=secure or webview,
+        samesite='none' if webview else 'lax',
     )
     return resp
 

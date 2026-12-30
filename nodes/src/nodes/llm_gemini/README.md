@@ -118,6 +118,20 @@ its combined input and output token limit, and its output token limit. The custo
 defaults are 1,114,112 total tokens and 65,536 output tokens; set both to the actual
 limits of the model you select. A custom model takes text only.
 
+### Thinking level
+
+**Thinking Level** (`thinking_level`) sets how long the model thinks before it replies:
+`minimal`, `low`, `medium`, `high` or `xhigh`. Left unset, the model uses its own default
+(high for Gemini Helium). `low` and `high` work on every Gemini 3 model; Google refuses
+`minimal` and `xhigh` on the models that lack them. The level is not sent to Gemini 2
+models, which do not take it.
+
+### Tools
+
+The node takes questions with tools (native tool calling). Gemini signs its tool calls with
+its encrypted reasoning, and the node sends each signature back with the call, as the API
+requires.
+
 ### Media in a question
 
 Each model's branch names the media it takes (its `mediaInput` constant). Images, audio
@@ -172,6 +186,7 @@ on both paths).
 | `custom.customModel` | `string` | **Model id**<br/>Model id exactly as the provider names it |  |
 | `custom.modelTotalTokens` | `number` | **Total Tokens**<br/>Maximum number of input + output tokens | `1114112` |
 | `custom.modelOutputTokens` | `integer` | **Output Tokens**<br/>Maximum number of output tokens | `65536` |
+| `thinking_level` | `string` | **Thinking Level**<br/>How long the model thinks before it replies: minimal, low, medium, high or xhigh. Every Gemini 3 model takes low and high; minimal and xhigh only some. It is not sent to Gemini 2 models, which do not take it. Leave unset to use the model's own default. |  |
 
 ## Dependencies
 

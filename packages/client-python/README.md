@@ -23,7 +23,7 @@ The RocketRide Python SDK starts and calls AI agents from Python. Start an agent
 
 **Full documentation: [docs.rocketride.ai/clients/python](https://docs.rocketride.ai/clients/python)** — guides, the complete API reference, and worked examples.
 
-**Using a coding agent?** Start at the [coding-agents start page](https://docs.rocketride.ai/quickstart/coding-agents/): the MCP connect command, the API key and the address your agent needs.
+**Using a coding agent?** Start at the [coding-agents start page](https://docs.rocketride.ai/quickstart/coding-agents/): the MCP connect command, the address, and how to sign in through your browser or with an API key.
 
 ## Quick Start
 

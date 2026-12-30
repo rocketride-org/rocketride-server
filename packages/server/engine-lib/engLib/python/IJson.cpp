@@ -126,9 +126,20 @@ static void setJsonValueDepth(json::Value &target, const py::object &value,
     else if (py::isinstance<py::bool_>(value))
         target = value.cast<bool>();
     else if (py::isinstance<py::int_>(value)) {
-        // Fit into int64, then uint64, then double (matching JsonCpp's parser
-        // and pyjson::dictToJson), raising Python's OverflowError past double.
+        // Fit into int64, then uint64, then double. A double is kept only
+        // when it IS the number (float == int is exact in Python): an IJson is
+        // data handed back, and a rounded id would be another id.
+        // pyjson::dictToJson still rounds: it also builds the traces of a tool
+        // call that has already run, where refusing would lose its result
         target = pyIntToJson(value);
+        if (target.type() == json::realValue &&
+            !py::float_(target.asDouble()).equal(value)) {
+            PyErr_SetString(PyExc_OverflowError,
+                            "A whole number outside the 64-bit range that a "
+                            "double does not hold exactly would change: send "
+                            "it as a string");
+            throw py::error_already_set();
+        }
     }
     else if (py::isinstance<py::float_>(value))
         target = value.cast<double>();

@@ -28,8 +28,9 @@
 //   - EVENTS (`receiveEvent`) — nothing requested them, so no request op can
 //     carry them; the root pushes.
 //   - LIFECYCLE and the CREDENTIAL — the root's to own.
-//   - `pipe`/`send` WITH an SSE callback — a local callback the root's socket
-//     would have to dispatch into.
+//   - ONE-FRAME REQUESTS (`_oneFrame`) — the server names such a request by
+//     the number the socket sent it under, and the root numbers the frame, so
+//     a realm takes the pipe instead.
 //
 // WHAT A REALM USED TO GET INSTEAD: `null`. `useShellConnection().client` is
 // `ConnectionManager.getInstance().getClient()`, and a bus-mirrored realm has
@@ -45,7 +46,7 @@
 // =============================================================================
 
 import { RocketRideClient } from 'rocketride';
-import type { ConnectResult, DAPMessage, DataPipe, PIPELINE_RESULT, RocketRideClientConfig } from 'rocketride';
+import type { ConnectResult, DAPMessage, RocketRideClientConfig } from 'rocketride';
 import { decodeMessageData, encodeMessageData } from './binaryWire';
 import { isWireError, openEnvelope, rehydrateError } from './errorWire';
 
@@ -350,33 +351,33 @@ export class RocketRideClientProxy extends RocketRideClient {
 		throw rootOnly('clearAllMonitors', 'Call removeMonitor(key, types) for the monitors this realm added.');
 	}
 
-	// ── The one thing request() cannot carry: SSE callbacks ─────────────────
+	// ── SSE callbacks: by the request tree, never by the request's number ───
 	//
-	// A pipe opened with `onSSE` registers the callback in a LOCAL
-	// `_ssePipeCallbacks` map keyed by the request's traceId (`client.ts`,
-	// dispatched in `onEvent`) and asks the server for SSE events. Those events arrive as
-	// EVENTS on the root's socket, dispatched by the ROOT's client — they
-	// never reach this realm's map, so the callback would simply never fire.
+	// A pipe opened with `onSSE` registers the callback in THIS client, under
+	// the traceId its open answered with. The pipe's SSE events arrive on the
+	// root's socket (the server sends a tree's events to the connection that
+	// opened it), the root broadcasts them to every realm, and `receiveEvent`
+	// feeds them into the SDK's own dispatch, which finds the callback by that
+	// traceId. So `pipe()` and `send()` are the SDK's own, with every argument.
 	//
-	// Pipes WITHOUT a callback work: they are pure request/response and ride
-	// the override above. So the refusal is narrowed to the argument that
-	// cannot be honoured, rather than the whole method. Routing engine events
-	// into a realm's dispatch is Phase 3, alongside monitors.
+	// A ONE-FRAME request is the case that cannot work here. Its events and its
+	// cancel name it by the number the frame was sent under, and the root
+	// numbers the frame from its own counter: this client never learns that
+	// number, so the callback it registered would never be found and its cancel
+	// would name a request the server does not have.
 
-	override pipe(token: string, objinfo: Record<string, unknown> = {}, mimeType?: string, provider?: string, onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>): Promise<DataPipe> {
-		if (onSSE) throw rootOnly('pipe(…, onSSE)', 'Engine events are not yet routed into realms; open the pipe without onSSE.');
-		return super.pipe(token, objinfo, mimeType, provider, onSSE);
-	}
-
-	override send(
-		token: string,
-		data: string | Uint8Array,
-		objinfo: Record<string, unknown> = {},
-		mimetype?: string,
-		onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>
-	): Promise<PIPELINE_RESULT | undefined> {
-		if (onSSE) throw rootOnly('send(…, onSSE)', 'Engine events are not yet routed into realms; send without onSSE.');
-		return super.send(token, data, objinfo, mimetype, onSSE);
+	/**
+	 * Always false in a realm, also when the root's server runs one-frame requests.
+	 *
+	 * Overridden because the inherited version reads the mirrored
+	 * `serverFeatures`: a `send()`, and a `submit()` or `chat()` with an SSE
+	 * callback, would go in one frame, named by a number only the root knows.
+	 * They open a pipe instead, whose events and cancel go by the pipe.
+	 *
+	 * @returns False.
+	 */
+	override get _oneFrame(): boolean {
+		return false;
 	}
 
 	// ── Root-only: the credential ───────────────────────────────────────────

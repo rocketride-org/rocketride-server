@@ -43,8 +43,8 @@ export interface ModuleAccessEntry {
 export interface ModuleAccessAccount {
 	/** The org's platform plan; absent on a server that sells no plans. */
 	platformPlan?: PlatformPlan | null;
-	/** The caller's org: its developer id names the apps it publishes. */
-	organization?: { developerId?: string | null } | null;
+	/** The caller's org: its developer id names the apps it publishes, and the caller's permissions in it say whether they may choose its plan. */
+	organization?: { developerId?: string | null; permissions?: readonly string[] } | null;
 	/** The apps the sign-in reply carries, each with the status the server serves it under. */
 	apps?: readonly ModuleAccessEntry[] | null;
 }
@@ -102,4 +102,16 @@ export function isModuleUsableOnPlan(module: ModuleAccessTarget, account: Module
 
 	// Any other org: served while it holds the plan
 	return holdsPlatformPlan(plan);
+}
+
+/**
+ * Whether the caller may choose their organization's plan: an admin of it. A
+ * module that needs a plan offers the plan only to them; anyone else is told
+ * to ask an admin.
+ *
+ * @param account - The sign-in reply (or its mirror); null or undefined when there is none.
+ * @returns True for an organization admin.
+ */
+export function mayChoosePlan(account: ModuleAccessAccount | null | undefined): boolean {
+	return account?.organization?.permissions?.includes('org.admin') ?? false;
 }

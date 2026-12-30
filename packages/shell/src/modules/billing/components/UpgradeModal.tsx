@@ -13,18 +13,23 @@
  * Escape-closes-topmost-layer behavior. This file supplies only the body
  * content and the footer actions.
  *
- * Reuses the PlanPicker card grid to display available plans for the
- * current app. The user's current plan is highlighted and disabled.
+ * RocketRide's own plans show as rows (PlanRows), with one line that says
+ * what the chosen one does (planChange.ts). A store app's plans show in the
+ * PlanPicker card grid, the user's current plan highlighted and disabled.
  * On confirmation, calls the host's upgrade callback which swaps the
  * Stripe subscription item server-side with proration.
  */
 
 import React, { useState, useMemo, type CSSProperties } from 'react';
 import { Modal } from '../../../components/modal/Modal';
-import { PlanPicker, planAmount } from '../../checkout/PlanPicker';
+import { PlanPicker, PlanRows, planAmount, plansFitRows } from '../../checkout/PlanPicker';
 import type { CheckoutPlan } from '../../checkout/types';
 import { useShellLook } from '../../../components/workspace/WorkspaceContext';
 import { injectCheckoutStyles, lookClass } from '../../checkout/checkoutStyles';
+import { parseWireDate } from '../../account/components/shared';
+import { PLATFORM_APP_ID, isPlatformAppId } from '../platform';
+import { changeBlocked, changeLabel, changeLine, changeReceipt, planChangeDirection } from '../planChange';
+import type { PlanChangeResult } from '../planChange';
 
 // =============================================================================
 // STYLES
@@ -127,10 +132,24 @@ export interface UpgradeModalProps {
 	 * confirm. Ignored if it equals the current plan. Defaults to no selection.
 	 */
 	preselectedPriceId?: string;
-	/** Called when the user confirms the plan change. */
-	onUpgrade: (newPriceId: string) => Promise<void>;
+	/** Called when the user confirms the plan change. Returns the server's result where the host has it. */
+	onUpgrade: (newPriceId: string) => Promise<PlanChangeResult | void>;
 	/** Called when the modal is dismissed. */
 	onClose: () => void;
+	/** The app whose plan changes; needed only when its plans may have failed to load. */
+	appId?: string;
+	/** When the current period ends (ISO); without it the dialog names no date. */
+	renewsAt?: string | null;
+	/** The current plan's period, to open on when that plan is no longer sold. */
+	currentInterval?: string | null;
+	/** The subscription's status; a past-due or trialing plan cannot be changed. */
+	status?: string;
+	/** True when the plan is set to end at the period's end; it cannot be changed then. */
+	cancelAtPeriodEnd?: boolean;
+	/** Why the plans could not be read, or null. */
+	plansError?: string | null;
+	/** Reads the plans again. */
+	onRetryPlans?: () => void;
 }
 
 // =============================================================================
@@ -150,13 +169,140 @@ const isVisibleSubscriptionPlan = (p: CheckoutPlan): boolean =>
 	p.isActive !== false;
 
 /**
- * Modal dialog for upgrading or downgrading a subscription plan.
+ * A renewal date as the dialog says it ("Jan 19").
+ *
+ * @param iso - The wire date, or nothing.
+ * @returns The day, or null when there is none to read.
+ */
+function dayOf(iso: string | null | undefined): string | null {
+	const date = iso ? parseWireDate(iso) : null;
+	return date && !Number.isNaN(date.getTime()) ? date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : null;
+}
+
+/**
+ * Modal dialog for changing a subscription plan: rows for RocketRide's own
+ * plans, cards for a store app's.
+ */
+export const UpgradeModal: React.FC<UpgradeModalProps> = (props) => {
+	const visible = props.plans.filter(isVisibleSubscriptionPlan);
+	const rows = visible.length > 0 ? plansFitRows(visible.find((p) => p.appId !== PLATFORM_APP_ID)?.appId ?? PLATFORM_APP_ID, visible) : props.appId === PLATFORM_APP_ID;
+	return rows ? <RowsUpgradeModal {...props} /> : <CardsUpgradeModal {...props} />;
+};
+
+/**
+ * Change plan for RocketRide's own plans. The rows open on the current plan;
+ * the line under them, the button and the receipt say what the server does.
+ */
+const RowsUpgradeModal: React.FC<UpgradeModalProps> = ({ plans, currentPriceId, currentPlanName, preselectedPriceId, onUpgrade, onClose, renewsAt, currentInterval, status, cancelAtPeriodEnd = false, plansError, onRetryPlans }) => {
+	const [selectedId, setSelectedId] = useState(preselectedPriceId || currentPriceId);
+	const [changing, setChanging] = useState(false);
+	// Worked out once, when the server answers: the host's refresh then moves the current plan
+	const [receipt, setReceipt] = useState<string | null>(null);
+	const [error, setError] = useState<string | null>(null);
+
+	const visible = useMemo(() => plans.filter(isVisibleSubscriptionPlan), [plans]);
+	// Among all the plans: the current one may be a plan that is no longer offered
+	const current = plans.find((p) => p.stripePriceId === currentPriceId) ?? null;
+	const selected = visible.find((p) => p.stripePriceId === selectedId) ?? null;
+	const day = dayOf(renewsAt);
+	const blocked = changeBlocked(status, cancelAtPeriodEnd, day);
+	const canConfirm = !!selected && selected.stripePriceId !== currentPriceId && !blocked && !changing;
+	// Opened for one plan (the pricing page): that plan alone, without the rows
+	const compact = !!preselectedPriceId && preselectedPriceId !== currentPriceId && !!selected;
+	const line = blocked ?? (selected ? changeLine(current, selected, day) : null);
+
+	/** Changes the plan, then keeps what was done on screen until it is dismissed. */
+	const handleConfirm = async () => {
+		if (!selected || !canConfirm) return;
+		setChanging(true);
+		setError(null);
+		try {
+			const result = await onUpgrade(selected.stripePriceId);
+			setReceipt(changeReceipt(current, selected, dayOf(result?.effectiveDate) ?? day, result?.direction));
+		} catch (e: any) {
+			setError(e?.message ?? 'Plan change failed. Please try again.');
+		} finally {
+			setChanging(false);
+		}
+	};
+
+	const desk = useShellLook() === 'desktop';
+	injectCheckoutStyles();
+
+	let body: React.ReactElement;
+	if (receipt) {
+		body = <div className="rr-co-tu-ok" role="status">{receipt}</div>;
+	} else if (visible.length === 0 && plansError) {
+		body = (
+			<>
+				<div className="rr-co-tu-error" role="alert">{plansError}</div>
+				{onRetryPlans && <button type="button" className="rr-co-btn is-retry" onClick={onRetryPlans}>Try again</button>}
+			</>
+		);
+	} else {
+		body = (
+			<div className="rr-co-tu-body">
+				{compact && selected ? (
+					<>
+						<div style={S.currentPlan}>
+							<span style={S.currentLabel}>Switch to</span>
+							<span style={S.planName}>{selected.nickname} &middot; {planAmount(selected)}</span>
+						</div>
+						<p className="rr-co-note is-line">{line}</p>
+					</>
+				) : (
+					<PlanRows
+						plans={visible}
+						selectedPlan={selected}
+						onSelectPlan={(plan) => {
+							setSelectedId(plan.stripePriceId);
+							setError(null);
+						}}
+						currentPriceId={currentPriceId}
+						defaultInterval={(current?.interval || currentInterval) === 'year' ? 'year' : 'month'}
+						busy={changing}
+						intro={current ? null : currentPlanName && `You are on ${currentPlanName}.`}
+						consequence={line}
+					/>
+				)}
+				{error && <div className="rr-co-tu-error" role="alert">{error}</div>}
+			</div>
+		);
+	}
+
+	return (
+		/* As the token purchase: no corner ✕, and nothing dismisses the dialog while the change is in flight. */
+		<Modal
+			title="Change plan"
+			onClose={onClose}
+			width={600}
+			showClose={false}
+			className={lookClass(desk, 'rr-co-dlg is-rows')}
+			closeOnEscape={!changing}
+			footer={receipt ? (
+				<button type="button" className="rr-co-btn is-primary" onClick={onClose} autoFocus>Done</button>
+			) : (
+				<>
+					<button type="button" className="rr-co-btn" onClick={onClose} disabled={changing}>Cancel</button>
+					<button type="button" className={canConfirm ? 'rr-co-btn is-primary' : 'rr-co-btn is-primary is-wait'} onClick={handleConfirm} disabled={!canConfirm}>
+						{changing ? 'Changing plan…' : selected ? changeLabel(current, selected) : 'Select a plan'}
+					</button>
+				</>
+			)}
+		>
+			{body}
+		</Modal>
+	);
+};
+
+/**
+ * Change plan for a store app's plans.
  *
  * Displays the PlanPicker grid with the current plan disabled. The user
  * selects a new plan and clicks Confirm to trigger the server-side
  * Stripe subscription modification with proration.
  */
-export const UpgradeModal: React.FC<UpgradeModalProps> = ({
+const CardsUpgradeModal: React.FC<UpgradeModalProps> = ({
 	plans,
 	currentPriceId,
 	currentPlanName,
@@ -188,20 +334,12 @@ export const UpgradeModal: React.FC<UpgradeModalProps> = ({
 	 */
 	const compact = !!preselectedPriceId && isValidSelection;
 
-	/**
-	 * Determine if the selected plan is an upgrade or downgrade. Matches the
-	 * server (change_subscription_plan), which compares RAW price amounts: a
-	 * higher amount is an immediate prorated upgrade, a lower one is scheduled
-	 * for the next renewal. (Comparing normalized monthly cost mislabels
-	 * cross-interval switches, e.g. monthly→annual.)
-	 */
+	/** Upgrade (applied now) or downgrade (waits for the renewal), by the server's rule; 'change' when the current plan is not among the plans, or is the one chosen. */
 	const changeDirection = useMemo(() => {
 		if (!selectedPlan) return null;
 		const currentPlan = subscriptionPlans.find((p) => p.stripePriceId === currentPriceId);
-		if (!currentPlan) return 'change';
-		if (selectedPlan.amountCents > currentPlan.amountCents) return 'upgrade';
-		if (selectedPlan.amountCents < currentPlan.amountCents) return 'downgrade';
-		return 'change';
+		if (!currentPlan || currentPlan.stripePriceId === selectedPlan.stripePriceId) return 'change';
+		return planChangeDirection(currentPlan, selectedPlan, isPlatformAppId(currentPlan.appId));
 	}, [selectedPlan, currentPriceId, subscriptionPlans]);
 
 	/** Handle plan selection -- skip if it's the current plan. */
