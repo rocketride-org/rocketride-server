@@ -93,17 +93,21 @@ async def test_transport_websocket_client_send_writes_strict_json():
 @pytest.mark.asyncio
 async def test_transport_websocket_fastapi_send_writes_strict_json(monkeypatch: pytest.MonkeyPatch):
     """Server-side FastAPI WebSocket frames use send_text with strict JSON instead of send_json."""
+    from rocketride.core import transport_websocket as tw
+
     sent_text: List[str] = []
-    sock = MagicMock()
 
-    async def _send_text(data: str) -> None:
-        sent_text.append(data)
+    class _FakeFastAPIWebSocket:
+        """Stands in for FastAPI's WebSocket: send() reads the socket's kind from its class, as for a real one."""
 
-    sock.send_text = _send_text
+        async def send_text(self, data: str) -> None:
+            sent_text.append(data)
+
+    monkeypatch.setattr(tw, 'fastapi', True)
+    monkeypatch.setattr(tw, 'WebSocket', _FakeFastAPIWebSocket)
     transport = TransportWebSocket()
-    transport._websocket = sock
+    transport._websocket = _FakeFastAPIWebSocket()
     transport._connected = True
-    monkeypatch.setattr(transport, '_is_fastapi_websocket', lambda: True)
 
     await transport.send({'type': 'event', 'event': 'apaevt_sse', 'body': {'i': float('inf'), 'n': float('nan')}})
     assert len(sent_text) == 1
