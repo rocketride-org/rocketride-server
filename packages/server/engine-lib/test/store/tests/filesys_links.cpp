@@ -60,6 +60,11 @@ TEST_CASE("store::filesys::scan::links") {
     const auto rootLink = base / "root-link";
     REQUIRE(::symlink("root", rootLink.plat().c_str()) == 0);
 
+    // Reading a definition loads the services, and the load completes the url
+    // mapper the scan uses. Without it this test passes only after another
+    // one that loaded them
+    REQUIRE(IServices::getServiceDefinition("rocketride.filesys"));
+
     IFilterEndpoint::FactoryArgs args;
     IFilterEndpoint endpoint(args);
 
