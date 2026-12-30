@@ -67,11 +67,37 @@ test('a held subscription is released also when another was refused', async () =
 	monitors.add(server);
 	await answered();
 	monitors.release(server);
+	await answered();
 
 	assert.deepEqual(server.removed, ['published', 'global']);
 	// Released once: a second release asks nothing
 	monitors.release(server);
+	await answered();
 	assert.equal(server.removed.length, 2);
+});
+
+test('a view that goes while its add is on its way removes it once taken, and removes nothing when it was refused', async () => {
+	// Each add answers when the test says so
+	const answers = new Map<string, (taken: boolean) => void>();
+	const removed: string[] = [];
+	const server = {
+		addMonitor: (key: string): Promise<void> => new Promise((resolve, reject) => answers.set(key, (taken) => (taken ? resolve() : reject(new Error('refused'))))),
+		removeMonitor: async (key: string): Promise<void> => void removed.push(key),
+	};
+	const monitors = heldMonitors(WANTED);
+
+	monitors.add(server);
+	monitors.release(server);
+	await answered();
+	// Nothing is removed before the adds answer: a remove queued behind an add that is then refused
+	// would take the reference of another view that holds the same key
+	assert.deepEqual(removed, []);
+
+	answers.get('dev')?.(true);
+	answers.get('published')?.(false);
+	answers.get('global')?.(true);
+	await answered();
+	assert.deepEqual(removed, ['dev', 'global']);
 });
 
 test('every subscription held is released, with its own types', async () => {
@@ -82,6 +108,7 @@ test('every subscription held is released, with its own types', async () => {
 	monitors.add(server);
 	await answered();
 	monitors.release(server);
+	await answered();
 
 	assert.deepEqual(removed, [
 		['dev', ['summary', 'task']],

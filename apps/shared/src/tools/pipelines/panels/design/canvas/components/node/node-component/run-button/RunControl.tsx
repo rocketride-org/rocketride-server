@@ -16,18 +16,16 @@
  * `@me` run, by the control id its status names (never whatever run a lookup
  * by source finds).
  *
- * One press at a time: while a press's save and run are on their way, or a
- * Stop has been pressed and neither its answer nor the run's end has come,
- * the button is disabled. A Stop the server refuses says why and gives the
- * button back.
+ * One press at a time: while a press's save and run are on their way, or the
+ * drawn run's own Stop is out and not yet answered, the button is disabled. A
+ * Stop the server refuses says why and gives the button back.
  */
 
-import { ReactElement, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ReactElement, useCallback, useEffect, useRef, useState } from 'react';
 import { Button } from 'shell';
 import { useFlowProject } from '../../../../context/FlowProjectContext';
 import { useFlowGraph } from '../../../../context/FlowGraphContext';
-import { ITaskState } from '../../../../types';
-import { controlIdOf } from 'shared/tools/pipelines/servingRun';
+import { controlIdOf, isLive } from 'shared/tools/pipelines/servingRun';
 import { useRunSource } from './useRunSource';
 import { NO_STOP, runControlOf, stopAnswered, stopFacts, stopObserved, stopPressed } from './runControlState';
 import type { IStopState } from './runControlState';
@@ -66,17 +64,11 @@ export default function RunControl({ nodeId, hasStartButton }: IRunControlProps)
 	// The run the node draws, by its control id (none on a status that names none)
 	const controlId = controlIdOf(taskStatuses?.[nodeId]);
 
-	// Its status says it is starting or running
-	const isLive = useMemo(() => {
-		if (!currentProject?.project_id) return false;
-		const taskStatus = taskStatuses?.[nodeId];
-		if (!taskStatus) return false;
-		const runningStates = [ITaskState.STARTING, ITaskState.INITIALIZING, ITaskState.RUNNING];
-		return runningStates.includes(taskStatus.state) && !taskStatus.completed;
-	}, [taskStatuses, currentProject, nodeId]);
+	// Its status says it is starting or running (the one rule the canvas picks its run by: servingRun.ts)
+	const live = Boolean(currentProject?.project_id) && isLive(taskStatuses?.[nodeId]);
 
 	// Running unless the server answered its Stop; stopping while its own Stop is out
-	const { running: isRunning, stopping: isStopping } = stopFacts(stop, { controlId, live: isLive });
+	const { running: isRunning, stopping: isStopping } = stopFacts(stop, { controlId, live });
 
 	// One press at a time: while the save and run of a press are on their way,
 	// a second press sends nothing
@@ -103,10 +95,10 @@ export default function RunControl({ nodeId, hasStartButton }: IRunControlProps)
 		);
 	}, [isStopping, onStopPipeline, nodeId, controlId, setConfigSnackbar]);
 
-	// A pressed Stop is also over once the node no longer draws that run live
+	// A stop by source has no answer to end it: it is over once the node no longer draws that run live
 	useEffect(() => {
-		setStop((pressed) => stopObserved(pressed, { controlId, live: isLive }));
-	}, [controlId, isLive]);
+		setStop((pressed) => stopObserved(pressed, { controlId, live }));
+	}, [controlId, live]);
 
 	const control = runControlOf({ connected: !!isConnected, running: isRunning, stopping: isStopping, pending: isPending, hasStartButton });
 	if (!control) return null;

@@ -116,17 +116,39 @@ export function foldPublishedRuns(published: PublishedBySource, event: unknown, 
 }
 
 /**
+ * Whether a source's sent run is live: its status says so, and the task
+ * channel has not said its control ended.
+ *
+ * A sent run that shares its engine ends with a task `end` and no last
+ * status, so its status goes on saying live. The lifecycle channel is what
+ * knows: once it has told the source anything, a status whose control is not
+ * among the source's running ones is an ended run's.
+ *
+ * @param status - The sent run's status.
+ * @param runningControls - The source's running dev controls as the task
+ *   channel last told them; undefined before it told the source anything.
+ * @returns True while the sent run serves the source.
+ */
+function isSentRunLive(status: ITaskStatus | undefined, runningControls: readonly string[] | undefined): boolean {
+	if (!isLive(status)) return false;
+	const controlId = controlIdOf(status);
+	return runningControls === undefined || controlId === null || runningControls.includes(controlId);
+}
+
+/**
  * The status the canvas draws for each source: the sent run's, or the
  * published `@me` run's while it is live and the sent one is not.
  *
  * @param dev - The sent runs' statuses, by source.
  * @param published - The published `@me` runs, by source.
+ * @param running - Each source's running dev controls, from the task channel
+ *   (runningControls.ts); absent, a sent run is as live as its status says.
  * @returns The statuses to draw, by source.
  */
-export function servingStatuses(dev: Readonly<Record<string, ITaskStatus>>, published: PublishedBySource): Record<string, ITaskStatus> {
+export function servingStatuses(dev: Readonly<Record<string, ITaskStatus>>, published: PublishedBySource, running?: ReadonlyMap<string, readonly string[]>): Record<string, ITaskStatus> {
 	const serving = new Map(Object.entries(dev));
 	for (const [source, status] of published) {
-		if (isLive(status) && !isLive(serving.get(source))) serving.set(source, status);
+		if (isLive(status) && !isSentRunLive(serving.get(source), running?.get(source))) serving.set(source, status);
 	}
 	return Object.fromEntries(serving);
 }

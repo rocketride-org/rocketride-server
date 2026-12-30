@@ -70,9 +70,28 @@ test("the Play run's Stop never disables the published run the node draws next",
 	// The Play run ended before its Stop answered, and the node draws the live published run
 	assert.deepEqual(stopFacts(pressed, PUBLISHED), { running: true, stopping: false });
 	const observed = stopObserved(pressed, PUBLISHED);
-	assert.equal(observed.pending, null);
 	// The Play run's answer, arriving now, says nothing of the published run
 	assert.deepEqual(stopFacts(stopAnswered(observed, PLAY.controlId, true), PUBLISHED), { running: true, stopping: false });
+});
+
+test('a Stop still out is still out when the node draws its run again: no second press', () => {
+	// Play, then the published run for a while, then the Play run again, its Stop not yet answered
+	let state = stopPressed(NO_STOP, PLAY.controlId);
+	state = stopObserved(state, PUBLISHED);
+	state = stopObserved(state, PLAY);
+	assert.deepEqual(stopFacts(state, PLAY), { running: true, stopping: true });
+	// A source drawn as not live in between changes nothing either
+	state = stopObserved(state, { controlId: null, live: false });
+	assert.deepEqual(stopFacts(state, PLAY), { running: true, stopping: true });
+	// Its own answer ends it
+	assert.deepEqual(stopFacts(stopAnswered(state, PLAY.controlId, false), PLAY), { running: true, stopping: false });
+});
+
+test('every run the server answered a Stop of stays over, not only the last', () => {
+	let state = stopAnswered(stopPressed(NO_STOP, PLAY.controlId), PLAY.controlId, true);
+	state = stopAnswered(stopPressed(state, PUBLISHED.controlId), PUBLISHED.controlId, true);
+	assert.deepEqual(stopFacts(state, PLAY), { running: false, stopping: false });
+	assert.deepEqual(stopFacts(state, PUBLISHED), { running: false, stopping: false });
 });
 
 test('an answer for one run leaves a Stop pressed since on another out', () => {
@@ -87,9 +106,10 @@ test('a stop by source waits for the status, and is over once the run is not liv
 	// Its answer says nothing of the run: the wait goes on
 	assert.deepEqual(stopFacts(stopAnswered(pressed, null, true), unnamed), { running: true, stopping: true });
 	const ended = stopObserved(pressed, { controlId: null, live: false });
-	assert.equal(ended.pending, null);
 	// The next run of the source starts with its own button
 	assert.deepEqual(stopFacts(ended, unnamed), { running: true, stopping: false });
+	// A refusal gives the button back at once
+	assert.deepEqual(stopFacts(stopAnswered(pressed, null, false), unnamed), { running: true, stopping: false });
 });
 
 test('observing the same run changes nothing', () => {

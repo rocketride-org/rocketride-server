@@ -86,6 +86,19 @@ test('the canvas draws the published run only while it is live and the Play run 
 	assert.equal(controlIdOf(servingStatuses({ chat_1: stoppedPlay }, over).chat_1), PLAY);
 });
 
+test('a Play run the task channel says ended does not hide the published run, though its status still says live', () => {
+	// A sent run that shares its engine ends with a task end and no last status
+	const published = foldAll(publishedUpdate());
+	const stalePlay = status({ runKind: 'dev', controlId: PLAY });
+
+	// The channel told the source, and the Play control is not among its running ones
+	assert.equal(controlIdOf(servingStatuses({ chat_1: stalePlay }, published, new Map([['chat_1', []]])).chat_1), PUBLISHED);
+	// Still running by the channel: the Play run is the one drawn
+	assert.equal(controlIdOf(servingStatuses({ chat_1: stalePlay }, published, new Map([['chat_1', [PLAY]]])).chat_1), PLAY);
+	// A source the channel has told nothing of is as live as its status says
+	assert.equal(controlIdOf(servingStatuses({ chat_1: stalePlay }, published, new Map()).chat_1), PLAY);
+});
+
 test('the node names what is running', () => {
 	assert.equal(servingLabel(status({ runKind: 'dev' })), 'Play run');
 	assert.equal(servingLabel(status({ runKind: 'deploy', rung: 'me', version: 3 })), 'Published v3 · @me');

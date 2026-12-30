@@ -14,9 +14,16 @@
  * reference to those already held, and each one held is released, whatever
  * became of the others.
  *
- * A subscription counts as held from the moment it is asked for (the server
- * may have recorded it before a failure answers), and stops counting when
- * its request fails.
+ * A release takes back only what its own add took. An add still on its way
+ * when the view goes is waited for: answered, its subscription is removed;
+ * refused, nothing is removed, because the client or the broker that refused
+ * it has already put its count back, and a remove sent then would take the
+ * reference of another view that holds the same key.
+ *
+ * An add that fails is taken as refused. A webview's add that only ran out of
+ * time on the bus, and that its host completes later, is not told apart from
+ * one here (the bus reports both as a plain error): its reference stays with
+ * the host until the connection ends.
  *
  * Pure (no shell import, no DOM): node:test covers it directly.
  */
@@ -35,9 +42,9 @@ export interface IMonitorClient<K> {
 
 /** The subscriptions of one view. */
 export interface IHeldMonitors<K> {
-	/** Asks for every subscription not held; one whose request fails is not held, and is asked for again next time. */
+	/** Asks for every subscription neither held nor on its way; one whose request fails is not held, and is asked for again next time. */
 	add(client: IMonitorClient<K>): void;
-	/** Removes every subscription held. */
+	/** Removes every subscription held, and each one still on its way once it is answered and only if it was taken. */
 	release(client: IMonitorClient<K>): void;
 }
 
@@ -48,22 +55,32 @@ export interface IHeldMonitors<K> {
  * @returns Their holder.
  */
 export function heldMonitors<K>(wanted: readonly IWantedMonitor<K>[]): IHeldMonitors<K> {
-	const held = wanted.map(() => false);
+	// Each subscription's add, as its outcome (true: taken): null while it is neither held nor on its way
+	const asked: Array<Promise<boolean> | null> = wanted.map(() => null);
 	return {
 		add(client) {
 			wanted.forEach((monitor, index) => {
-				if (held[index]) return;
-				held[index] = true;
-				void client.addMonitor(monitor.key, monitor.types).catch(() => {
-					held[index] = false;
+				if (asked[index]) return;
+				const taken = client.addMonitor(monitor.key, monitor.types).then(
+					() => true,
+					() => false
+				);
+				asked[index] = taken;
+				// Refused: asked for again at the next connection, unless a release has taken it over since
+				void taken.then((ok) => {
+					if (!ok && asked[index] === taken) asked[index] = null;
 				});
 			});
 		},
 		release(client) {
 			wanted.forEach((monitor, index) => {
-				if (!held[index]) return;
-				held[index] = false;
-				void client.removeMonitor(monitor.key, monitor.types).catch(() => undefined);
+				const taken = asked[index];
+				if (!taken) return;
+				asked[index] = null;
+				// Only what this add took is given back, and only once the add has answered
+				void taken.then((ok) => {
+					if (ok) void client.removeMonitor(monitor.key, monitor.types).catch(() => undefined);
+				});
 			});
 		},
 	};

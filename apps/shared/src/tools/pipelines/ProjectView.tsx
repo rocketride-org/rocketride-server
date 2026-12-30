@@ -534,7 +534,7 @@ const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, serv
 
 	// What each canvas node draws: its Play run, or the person's published
 	// @me run while that one serves the source
-	const canvasStatuses = useMemo(() => (publishedRuns ? servingStatuses(statusMap, publishedRuns) : statusMap), [statusMap, publishedRuns]);
+	const canvasStatuses = useMemo(() => (publishedRuns ? servingStatuses(statusMap, publishedRuns, runningBySource) : statusMap), [statusMap, publishedRuns, runningBySource]);
 
 	// --- Save ----------------------------------------------------------------
 

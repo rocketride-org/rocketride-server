@@ -34,22 +34,30 @@ export interface IRunControlFacts {
 //
 // A Stop belongs to the run it was pressed on, named by its control id. The
 // node can come to draw another run of the same source while that Stop is
-// out (the person's published run, once their Play run has ended): the wait
-// is the pressed run's alone and never disables the other's button.
+// out (the person's published run, once their Play run has ended), and come
+// back to the first: the wait is the pressed run's alone. It never disables
+// another run's button, and it lasts until that run's own Stop is answered,
+// whatever the node drew meanwhile.
 
 /** What the button remembers of the Stops pressed on it. */
 export interface IStopState {
+	/** The controls whose Stop is out: each leaves when its own request is answered. */
+	pending: readonly string[];
 	/**
-	 * The run whose Stop is out: its control id, `''` for a run whose status
-	 * names none (stopped by its source, which answers nothing), null for none.
+	 * A stop by source is out: the Stop of a run whose status names no control.
+	 * It answers nothing of the run, so it lasts until the node no longer draws
+	 * such a run live.
 	 */
-	pending: string | null;
-	/** The last control the server answered a Stop of: over, also while its last status is on its way. */
-	stopped: string | null;
+	bySource: boolean;
+	/** The controls the server answered a Stop of: over, also while their last status is on its way. */
+	stopped: readonly string[];
 }
 
 /** No Stop pressed. */
-export const NO_STOP: IStopState = { pending: null, stopped: null };
+export const NO_STOP: IStopState = { pending: [], bySource: false, stopped: [] };
+
+/** `ids` with `id` in it once, last. */
+const withId = (ids: readonly string[], id: string): string[] => [...ids.filter((held) => held !== id), id];
 
 /** The run the node draws, as far as its Stop reads it. */
 export interface IDrawnRun {
@@ -67,7 +75,7 @@ export interface IDrawnRun {
  * @returns The state with that run's Stop out.
  */
 export function stopPressed(state: IStopState, controlId: string | null): IStopState {
-	return { ...state, pending: controlId ?? '' };
+	return controlId ? { ...state, pending: withId(state.pending, controlId) } : { ...state, bySource: true };
 }
 
 /**
@@ -84,22 +92,27 @@ export function stopPressed(state: IStopState, controlId: string | null): IStopS
  * @returns The state after.
  */
 export function stopAnswered(state: IStopState, controlId: string | null, stopped: boolean): IStopState {
-	const wasPending = state.pending === (controlId ?? '');
-	if (stopped && !controlId) return state;
-	return { pending: wasPending ? null : state.pending, stopped: stopped ? controlId : state.stopped };
+	if (!controlId) return stopped ? state : { ...state, bySource: false };
+	return {
+		...state,
+		pending: state.pending.filter((held) => held !== controlId),
+		stopped: stopped ? withId(state.stopped, controlId) : state.stopped,
+	};
 }
 
 /**
- * The node draws this run now: a Stop that is out for a run it no longer
- * draws live is over.
+ * The node draws this run now: a stop by source is over once the node no
+ * longer draws a live run that names no control. A Stop that named its
+ * control is not ended here: its own answer ends it, so a node that draws
+ * another run for a while and then the first again still shows it stopping.
  *
  * @param state - The state before.
  * @param drawn - The run the node draws.
  * @returns The state after; the same object when nothing changes.
  */
 export function stopObserved(state: IStopState, drawn: IDrawnRun): IStopState {
-	if (state.pending === null) return state;
-	return drawn.live && state.pending === (drawn.controlId ?? '') ? state : { ...state, pending: null };
+	if (!state.bySource) return state;
+	return drawn.live && drawn.controlId === null ? state : { ...state, bySource: false };
 }
 
 /**
@@ -110,8 +123,8 @@ export function stopObserved(state: IStopState, drawn: IDrawnRun): IStopState {
  * @returns `running` (false for a run the server answered a Stop of) and `stopping`.
  */
 export function stopFacts(state: IStopState, drawn: IDrawnRun): Pick<IRunControlFacts, 'running' | 'stopping'> {
-	const running = drawn.live && !(drawn.controlId !== null && drawn.controlId === state.stopped);
-	return { running, stopping: running && state.pending !== null && state.pending === (drawn.controlId ?? '') };
+	const running = drawn.live && !(drawn.controlId !== null && state.stopped.includes(drawn.controlId));
+	return { running, stopping: running && (drawn.controlId !== null ? state.pending.includes(drawn.controlId) : state.bySource) };
 }
 
 /** One state of the run control's button. */
