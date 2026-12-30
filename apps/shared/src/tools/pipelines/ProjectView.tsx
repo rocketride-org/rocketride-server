@@ -49,7 +49,7 @@ import { SourcePanel } from './panels/development/SourcePanel';
 import type { TaskEventMessage, TaskEventSession, TaskTimeline } from './panels/development/hooks/useTaskEvents';
 import { isSourceRunning } from './runningControls';
 import type { RunningBySource } from './runningControls';
-import { servingStatuses } from './servingRun';
+import { NO_PUBLISHED_RUNS, servingStatuses } from './servingRun';
 import type { ISentRunEnds, PublishedBySource } from './servingRun';
 import { createLiveEventStore, type LiveEventStore } from './panels/development/hooks/liveEventSession';
 import type { ProjectViewMode, ViewState, TaskStatus } from './types';
@@ -536,7 +536,8 @@ const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, serv
 
 	// What each canvas node draws: its Play run, or the person's published
 	// @me run while that one serves the source
-	const canvasStatuses = useMemo(() => (publishedRuns ? servingStatuses(statusMap, publishedRuns, sentRunEnds) : statusMap), [statusMap, publishedRuns, sentRunEnds]);
+	// and never a status of another project the editor showed before this one
+	const canvasStatuses = useMemo(() => servingStatuses(statusMap, publishedRuns ?? NO_PUBLISHED_RUNS, sentRunEnds, projectIdForRequests), [statusMap, publishedRuns, sentRunEnds, projectIdForRequests]);
 
 	// --- Save ----------------------------------------------------------------
 

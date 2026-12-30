@@ -139,6 +139,23 @@ test("the ended sent runs are this project's sent runs only, and a control that 
 	assert.deepEqual([...endsAfter(lifecycle('begin', PLAY), lifecycle('end', PLAY), lifecycle('restart', PLAY)).ended], []);
 });
 
+test("another project's status is never drawn, so its run cannot be stopped from this canvas", () => {
+	// The editor showed project A, then came to show this one without being made again: A's status is still held
+	const others = status({ project_id: 'projectA', runKind: 'dev', controlId: '=control/of-a' });
+	const own = status({ runKind: 'dev', controlId: PLAY });
+	const ownPublished = foldAll(publishedUpdate());
+
+	// A source of the same id: nothing of A is drawn for it
+	assert.deepEqual(servingStatuses({ chat_1: others }, new Map(), NO_SENT_RUN_ENDS, PROJECT), {});
+	// This project's statuses are drawn as before, beside A's left-over of another source
+	assert.deepEqual(Object.keys(servingStatuses({ chat_1: own, webhook_1: others }, new Map(), NO_SENT_RUN_ENDS, PROJECT)), ['chat_1']);
+	// A published run of another project is not drawn either, and this project's is
+	assert.deepEqual(servingStatuses({}, new Map([['chat_1', others]]), NO_SENT_RUN_ENDS, PROJECT), {});
+	assert.equal(controlIdOf(servingStatuses({ chat_1: others }, ownPublished, NO_SENT_RUN_ENDS, PROJECT).chat_1), PUBLISHED);
+	// A status that names no project (an older server's) is drawn
+	assert.equal(controlIdOf(servingStatuses({ chat_1: status({ project_id: undefined, controlId: PLAY }) }, new Map(), NO_SENT_RUN_ENDS, PROJECT).chat_1), PLAY);
+});
+
 test('the node names what is running', () => {
 	assert.equal(servingLabel(status({ runKind: 'dev' })), 'Play run');
 	assert.equal(servingLabel(status({ runKind: 'deploy', rung: 'me', version: 3 })), 'Published v3 · @me');

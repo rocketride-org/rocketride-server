@@ -29,6 +29,9 @@ import type { ITaskStatus } from 'shell';
 /** Each source's published `@me` run, as its last status update told it. */
 export type PublishedBySource = ReadonlyMap<string, ITaskStatus>;
 
+/** No published run told. */
+export const NO_PUBLISHED_RUNS: PublishedBySource = new Map();
+
 /** What every task event body says of its run (the server's control identity), as far as this module reads it. */
 interface IRunFields {
 	runKind?: unknown;
@@ -113,6 +116,25 @@ export function foldPublishedRuns(published: PublishedBySource, event: unknown, 
 	}
 	const next = new Map([...published].filter(([, status]) => !over(controlIdOf(status) ?? '')));
 	return next.size === published.size ? null : next;
+}
+
+/**
+ * Whether a status is the shown project's own.
+ *
+ * An editor can come to show another project without being made again, and
+ * the statuses it was told stay (a project shown again has what it was last
+ * told). A source of the same id in the project shown now must not be drawn
+ * with the other project's run: the node's Stop names the control its status
+ * carries, and would end that run. A status that names no project (an older
+ * server's) is taken as the shown project's.
+ *
+ * @param status - The status.
+ * @param projectId - The project the host shows; undefined when the caller holds one project's statuses only.
+ * @returns True when the canvas may draw it.
+ */
+function isOfProject(status: ITaskStatus, projectId: string | undefined): boolean {
+	const named = (status as IRunFields).project_id;
+	return projectId === undefined || typeof named !== 'string' || named === '' || named === projectId;
 }
 
 /**
@@ -204,11 +226,14 @@ function isSentRunLive(status: ITaskStatus | undefined, ended: ReadonlySet<strin
  * @param published - The published `@me` runs, by source.
  * @param ends - The sent runs the task channel said ended
  *   ({@link foldSentRunEnds}); absent, a sent run is as live as its status says.
+ * @param projectId - The project the host shows: a status that names another
+ *   project is not drawn. Absent, every status given is drawn.
  * @returns The statuses to draw, by source.
  */
-export function servingStatuses(dev: Readonly<Record<string, ITaskStatus>>, published: PublishedBySource, ends: ISentRunEnds = NO_SENT_RUN_ENDS): Record<string, ITaskStatus> {
-	const serving = new Map(Object.entries(dev));
+export function servingStatuses(dev: Readonly<Record<string, ITaskStatus>>, published: PublishedBySource, ends: ISentRunEnds = NO_SENT_RUN_ENDS, projectId?: string): Record<string, ITaskStatus> {
+	const serving = new Map(Object.entries(dev).filter(([, status]) => isOfProject(status, projectId)));
 	for (const [source, status] of published) {
+		if (!isOfProject(status, projectId)) continue;
 		if (isLive(status) && !isSentRunLive(serving.get(source), ends.ended)) serving.set(source, status);
 	}
 	return Object.fromEntries(serving);

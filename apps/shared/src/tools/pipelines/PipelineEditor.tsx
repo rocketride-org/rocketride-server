@@ -280,14 +280,12 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 	const projectIdRef = useRef(projectId);
 	useEffect(() => {
 		projectIdRef.current = projectId;
-		// Another project's runs say nothing of this one's sources. Their
-		// statuses go too: a source of the same id in the project shown now
-		// would be drawn with the other project's run, and its Stop, which
-		// names the control its status carries, would end that run
-		setStatusMap({});
+		// Another project's runs say nothing of this one's sources. The
+		// statuses, sent and published, are kept (a project shown again has
+		// what it was last told), and the canvas draws only those of the
+		// project it shows (servingRun.ts, servingStatuses)
 		setRunningBySource(new Map());
 		setSentRunEnds(NO_SENT_RUN_ENDS);
-		setPublishedRuns(new Map());
 	}, [projectId]);
 
 	useEffect(() => {
