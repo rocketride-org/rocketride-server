@@ -19,6 +19,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from ai.common.agent._internal.answer import MediaRegistry
+
 # A word no prompt or reply contains unless a test puts it there
 MARK = 'zqxmarker42'
 
@@ -49,7 +51,9 @@ def _plan(wave, model):
     question.addQuestion(f'How many rows mention {MARK}?')
     question.addDocuments(f'Quarterly notes for {MARK}.')
     waves = [{'results': [{'key': 'wave-0.r0', 'tool': 'workspace.read', 'summary': f'text with {MARK}'}]}]
-    context = SimpleNamespace(tools=SimpleNamespace(list=[{'name': 'workspace.read'}, {'name': 'workspace.list'}]))
+    context = SimpleNamespace(
+        tools=SimpleNamespace(list=[{'name': 'workspace.read'}, {'name': 'workspace.list'}]), media=MediaRegistry()
+    )
     return wave.planner.plan(
         agent_base=model, context=context, question=question, waves=waves, current_scratch=f'notes on {MARK}'
     )

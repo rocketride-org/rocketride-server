@@ -26,6 +26,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from ai.common.agent._internal.answer import MediaRegistry
+
 
 def _http(status):
     """What tool_http_request returns for a response, whatever its status."""
@@ -133,7 +135,7 @@ class _SameReply:
 
 
 def _plan(wave, model):
-    context = SimpleNamespace(tools=SimpleNamespace(list=[]))
+    context = SimpleNamespace(tools=SimpleNamespace(list=[]), media=MediaRegistry())
     question = wave.planner.Question()
     return wave.planner.plan(agent_base=model, context=context, question=question, waves=[], current_scratch='')
 

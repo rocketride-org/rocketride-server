@@ -22,12 +22,13 @@ import json
 import re
 from abc import ABC, abstractmethod
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Iterator, List, Literal, Optional, Tuple, Union
+from typing import Any, Callable, Dict, Iterator, List, Literal, Optional, Tuple, Union
 
 from rocketlib import debug, error, warning
 from ai.common.egress_chat import sanitize_provider_message
 from ai.common.schema import Answer, AnswerError, JsonItem, MediaItem, MediaValue, Question, TextItem, is_media_item
 from ai.common.schema import AudioItem, ImageItem, VideoItem
+from ai.common.chat import JSON_ATTEMPTS
 from ai.common.llm_adapter import turn_usage
 from ai.common.llm_base import EXPLAINED_AS_ANSWER
 from ai.common.llm_tools import tmp_location
@@ -35,7 +36,7 @@ from ai.common.llm_tools import tmp_location
 from ai.common.util import ExplainedError
 from ai.common.utils import parse_bool, safe_str
 
-from ._internal.answer import ANSWER_FORMAT, makes_files, items_reply, json_reply, reply_items
+from ._internal.answer import ANSWER_FORMAT, makes_files, json_reply, read_items
 from ._internal.host import (
     FILE_SENDS_PER_RUN,
     FILES_PER_REQUEST,
@@ -78,7 +79,10 @@ _MEDIA_ITEMS = {'image': ImageItem, 'audio': AudioItem, 'video': VideoItem}
 
 
 class AgentAnswerError(ExplainedError):
-    """The run finished, but its final reply cannot be the answer asked for (a JSON question's reply is not JSON).
+    """The run finished, but its final reply cannot be the answer asked for.
+
+    A JSON question's reply is not JSON, or a list of items is broken, and it still is after the model
+    was asked again (``JSON_ATTEMPTS`` replies in all), or the reply was cut short, which asking again cannot mend.
 
     An ``ExplainedError`` (a ``provider_error``): its sentence is our own, and the Answer carries it as written.
     """
@@ -324,23 +328,20 @@ class AgentBase(ABC):
                 # look at: get_file is offered then too, before any driver reads its tools
                 context.tools.offers_files = bool(question_media) or files_can_be_made()
 
-                # The structured reply is asked for only when a media tool can reach the run (its own,
-                # or a delegate's the driver names): with none there is nothing to list but text. A JSON
-                # question is answered with its JSON value
-                structured = not expect_json and files_can_be_made()
                 attached = _attached_files(question_media)
                 # Add this call's instructions to a copy: the lane hands this same
                 # Question to every listener, so the next agent must not see them
-                if instructions or structured or attached:
-                    question = question.model_copy(
-                        update={
-                            'instructions': list(question.instructions or []),
-                            'context': list(question.context or []),
-                        }
-                    )
+                question = question.model_copy(
+                    update={
+                        'instructions': list(question.instructions or []),
+                        'context': list(question.context or []),
+                    }
+                )
                 for inst in instructions:
                     question.addInstruction('Additional Instruction', inst.strip())
-                if structured:
+                if not expect_json:
+                    # Every run is told how to answer, whatever tools it has: normally, and as the
+                    # list of items only to hand over a file. A JSON question is answered with its value
                     question.addInstruction('Answer Format', ANSWER_FORMAT)
                 if attached:
                     # The question's own files reach a tool by path; to the
@@ -374,7 +375,7 @@ class AgentBase(ABC):
                     content = safe_str(content)
 
                 # The Answer, built once for every agent type from the model's final reply
-                answer, content = self._answer_of(context, content, raw, expect_json=expect_json, structured=structured)
+                answer, content = self._answer_of(context, question, content, raw, expect_json=expect_json)
 
                 ended_at = now_iso()
 
@@ -535,10 +536,10 @@ class AgentBase(ABC):
 
         Drivers return a tuple of:
         - content: the model's final reply, unchanged. The base builds the
-          Answer from it (`_answer_of`): with a media tool wired it is read as
-          the JSON array of items the base asked for, so a driver must not
-          wrap or reformat it; a JSON value the framework parsed is handed
-          back as JSON text, never as a Python repr.
+          Answer from it (`_answer_of`): a reply that is the JSON array of
+          items is read as that list, so a driver must not wrap or reformat
+          it; a JSON value the framework parsed is handed back as JSON text,
+          never as a Python repr.
         - raw: framework-native output object/state for trace/debugging. A
           dict may say why the run stopped in ``stop_reason``: ``done``; a
           step limit (``max_waves``, ``max_iterations``, ``max_steps``), which
@@ -557,11 +558,11 @@ class AgentBase(ABC):
     def _answer_of(
         self,
         context: AgentContext,
+        question: Question,
         content: str,
         raw: Any,
         *,
         expect_json: bool,
-        structured: bool,
     ) -> Tuple[Answer, str]:
         """
         Build the run's Answer from the model's final reply, the same way for every agent type.
@@ -569,30 +570,34 @@ class AgentBase(ABC):
         - A run whose trace says ``stop_reason: error`` is a failure: ``error``
           set, no content.
         - A JSON question gets one json item, the reply's JSON value.
-        - With a media tool wired (``structured``), a reply that is the list of
-          items gives those items in the list's order: a file it names must be
-          one this run's tools produced (``context.media``), and gets its path,
-          a fresh link and the link's expiry; an entry naming any other file is
-          dropped. A file produced and not listed is not in the answer and stays
-          in `.tmp`: nothing is deleted.
-        - Any other reply is one text item, as written.
+        - A reply that is a list of items gives those items in the list's order,
+          whatever tools the run has: a file it names must be one this run's
+          tools produced (``context.media``), and gets its path, a fresh link and
+          the link's expiry. A file produced and not listed is not in the answer
+          and stays in `.tmp`: nothing is deleted.
+        - Any other reply is prose: one text item, as written, with no further
+          model call.
+
+        A reply that cannot be read (a JSON question's reply that is not JSON, a
+        list of items that is broken) is never the answer: the model is asked
+        again with the reason (``_read``).
 
         ``stopReason`` is mapped once here, for every driver: finished is
         ``end_turn``, a step limit ``max_tokens``.
 
         Args:
             context: The run's context (its produced files, its invoker's files door).
+            question: The question the run was given, with the instructions ``run_agent`` added.
             content: The model's final reply, as the driver returned it.
             raw: The driver's trace; a dict may carry ``stop_reason`` and ``error``.
             expect_json: The question set ``expectJson``.
-            structured: The base asked for the list of items (a media tool is wired).
 
         Returns:
             ``(answer, text)``: the Answer, and the text a parent agent reads as
             this agent's tool result (the reply as written, or the listed text).
 
         Raises:
-            AgentAnswerError: A JSON question's reply is not a JSON object or array.
+            AgentAnswerError: The reply cannot be read, and neither can the replies it was asked again for.
         """
         reason = raw.get('stop_reason') if isinstance(raw, dict) else None
         if reason == 'error':
@@ -605,24 +610,76 @@ class AgentBase(ABC):
         answer.stopReason = _STOP_REASONS.get(reason, 'end_turn') if isinstance(reason, str) else 'end_turn'
 
         if expect_json:
-            try:
-                value = json_reply(content)
-            except ValueError as exc:
-                raise AgentAnswerError(_not_the_json_asked_for(str(exc), reason, context, content)) from exc
+            value, content = self._read(context, question, content, reason, json_reply, _JSON_AGAIN)
             answer.setItems([JsonItem(value=value)])
             return answer, content
 
-        entries = items_reply(content) if structured else None
-        if entries is None:
-            # Not the list (no media tool, or a model that ignored the format): one text item
+        def listed(reply: str) -> Optional[List[Dict[str, Any]]]:
+            try:
+                return read_items(reply, context.media)
+            except ValueError as exc:
+                raise ValueError(f"the agent's final reply is not a valid list of items: {exc}") from exc
+
+        items, content = self._read(context, question, content, reason, listed, _ITEMS_AGAIN)
+        if items is None:
+            # Prose: the answer as written
             answer.setItems([TextItem(value=content)])
             return answer, content
 
-        items, dropped = reply_items(entries, context.media)
-        for why in dropped:
-            warning(f'agent base run_id={context.run_id}: dropped from the answer: {why}')
         answer.setItems(_spaced([self._item_of(context, item) for item in items]))
         return answer, answer.getText()
+
+    def _read(
+        self,
+        context: AgentContext,
+        question: Question,
+        content: str,
+        reason: Any,
+        read: Callable[[str], Any],
+        again: str,
+    ) -> Tuple[Any, str]:
+        """
+        Read the final reply, asking the model again for one that cannot be read: ``JSON_ATTEMPTS`` replies in all.
+
+        The one repair of every driver's final reply, as the LLM node repairs a JSON reply
+        (``ChatBase._json_reply``). A reply ``read`` refuses is sent back to the agent's model with the
+        question, the reply itself and the reason (``_asked_again``), through ``call_llm``: no tools, and
+        none of the framework's own conversation, so what comes back is the answer and nothing else. A
+        reply that was cut short (the run's step limit, the model's output limit) is not asked again:
+        the same budget would cut it again, so it fails at once with that sentence. The last reply that
+        still cannot be read is a failure our own code explains; the sentence quotes nothing of the reply.
+
+        Args:
+            context: The run's context.
+            question: The question the run was given.
+            content: The final reply, as the driver returned it.
+            reason: The driver's ``stop_reason``, or None.
+            read: Reads one reply, raising ``ValueError`` with the reason for one it refuses.
+            again: How the model is to reply this time (``_JSON_AGAIN``, ``_ITEMS_AGAIN``).
+
+        Returns:
+            ``(value, reply)``: what ``read`` made of the first reply it accepted, and that reply.
+
+        Raises:
+            AgentAnswerError: The reply was cut short, or the last reply still cannot be read.
+            AgentCancelled: The request was cancelled while the model was asked again.
+        """
+        attempt = 1
+        while True:
+            try:
+                return read(content), content
+            except ValueError as exc:
+                why = str(exc)
+                cut = _cut_short(reason, context, content)
+                if cut:
+                    raise AgentAnswerError(f'{cut}: {why}') from exc
+                if attempt == JSON_ATTEMPTS:
+                    raise AgentAnswerError(f'{why} (asked {JSON_ATTEMPTS} times)') from exc
+                warning(f'agent base run_id={context.run_id}: final reply {attempt} refused ({why}); asking again')
+            attempt += 1
+            content = self.call_llm(context, _asked_again(question, content, why, again))
+            if not isinstance(content, str):
+                content = safe_str(content)
 
     def _item_of(self, context: AgentContext, item: Dict[str, Any]) -> Any:
         """
@@ -630,7 +687,7 @@ class AgentBase(ABC):
 
         Args:
             context: The run's context.
-            item: A wire-form item dict from `reply_items`.
+            item: A wire-form item dict from `read_items`.
 
         Returns:
             A text, json, image, audio or video item model.
@@ -1241,33 +1298,73 @@ def _note_model_stop(context: AgentContext, result: Any) -> None:
         del context.cut_off_replies[:-_CUT_OFF_KEPT]
 
 
-def _not_the_json_asked_for(detail: str, reason: Any, context: AgentContext, content: str) -> str:
+def _cut_short(reason: Any, context: AgentContext, content: str) -> Optional[str]:
     """
-    The sentence for a JSON question whose final reply is not JSON, saying why when the run was cut short.
+    Why a final reply that cannot be read is half a reply, or None for one the model finished.
 
     A reply that stopped at the run's step limit, or that the model cut off at its output limit, is
     half a reply: read as plain "not valid JSON" it sends the caller looking for a formatting fault that
-    is not there. The step limit is the driver's (``stop_reason`` in its trace). The output limit is the
-    model's, and it counts only when the reply that was cut off is the one that became the final reply:
-    the final reply is found among the cut-off replies this context got (``AgentContext.cut_off_replies``),
-    whole or as the part of one a driver kept (its text after "Answer:"), as the model wrote it or as
-    a driver read it out of a JSON string of the reply (``_unescaped``).
+    is not there, and asked again under the same limit it is cut again. The step limit is the driver's
+    (``stop_reason`` in its trace). The output limit is the model's, and it counts only when the reply
+    that was cut off is the one that became the final reply: the final reply is found among the cut-off
+    replies this context got (``AgentContext.cut_off_replies``), whole or as the part of one a driver
+    kept (its text after "Answer:"), as the model wrote it or as a driver read it out of a JSON string
+    of the reply (``_unescaped``).
 
     Args:
-        detail: What ``json_reply`` said of the reply.
         reason: The driver's ``stop_reason``, or None.
         context: The run's context.
         content: The final reply, as the driver returned it.
 
     Returns:
-        The sentence for the Answer's error.
+        The start of the sentence for the Answer's error (the reader's own reason follows it), or None.
     """
     if isinstance(reason, str) and _STOP_REASONS.get(reason) == 'max_tokens':
-        return f'the agent stopped at its step limit ({reason}) before it finished, so its last reply is not the answer: {detail}'
+        return f'the agent stopped at its step limit ({reason}) before it finished, so its last reply is not the answer'
     final = content.strip()
     if final and any(final in reply or final in _unescaped(reply) for reply in context.cut_off_replies):
-        return f"the model's reply was cut off at its output limit, so it is incomplete: {detail}"
-    return detail
+        return "the model's reply was cut off at its output limit, so it is incomplete"
+    return None
+
+
+#: How the model is to reply when a JSON question's final reply could not be read as JSON.
+_JSON_AGAIN = 'Reply with one JSON object or array and nothing else: no words before or after it.'
+
+#: How the model is to reply when its final reply held a list of items that cannot be the answer.
+_ITEMS_AGAIN = (
+    'Reply with the complete answer and nothing else: in plain text, or as a valid JSON array of items '
+    'as the Answer Format describes.'
+)
+
+
+def _asked_again(question: Question, reply: str, why: str, again: str) -> Question:
+    """
+    The Question that asks the agent's model for its final reply again (``AgentBase._read``).
+
+    A copy of the run's question (its role, its instructions, the person's own words), with the reply
+    that was refused as context and one more instruction: the reason, and how to reply this time. It
+    is not a JSON question, so the model node does not repair it a second time on its own.
+
+    Args:
+        question: The question the run was given.
+        reply: The final reply that was refused.
+        why: The reason, in words the model can act on.
+        again: How to reply this time.
+    """
+    asked = question.model_copy(
+        update={
+            'expectJson': False,
+            'instructions': list(question.instructions or []),
+            'context': list(question.context or []),
+        }
+    )
+    asked.addContext(f'Previous reply:\n{reply}')
+    asked.addInstruction(
+        'CRITICAL',
+        f'Your previous reply (in the context, under "Previous reply") cannot be the answer: {why}. '
+        f'{again} Do not call a tool.',
+    )
+    return asked
 
 
 #: What each escape of a JSON string stands for (``\uXXXX`` apart).

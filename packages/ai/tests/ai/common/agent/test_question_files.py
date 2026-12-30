@@ -267,12 +267,12 @@ def test_get_file_is_not_a_tool_that_makes_files():
     assert 'mimeType' not in str(FILE_TOOL_DESCRIPTOR['outputSchema'])
 
 
-def test_get_file_does_not_make_the_agent_a_media_agent():
+def test_get_file_changes_nothing_about_how_the_run_answers():
     """
-    A question file and no media tool: the answer is not asked for as the JSON list of items.
+    A question file and no media tool: the run is told how to answer as every run is, and its text is the answer.
 
-    The list is asked for only when a tool that makes files is wired. ``get_file`` makes none, and its
-    descriptor declares no media value, so offering it changes nothing about the answer.
+    Every run gets the same Answer Format instruction, whatever tools it has. ``get_file`` makes no file,
+    and its descriptor declares no media value, so offering it adds nothing to that and takes nothing away.
     """
     seen: List[Question] = []
 
@@ -281,9 +281,13 @@ def test_get_file_does_not_make_the_agent_a_media_agent():
         return 'A cat.', {'stop_reason': 'done'}
 
     instance = _run(run, _Model(), tools=_Tools((PLAIN_TOOL,)), question=_question(CAT))
+    plain = _run(run, _Model(), tools=_Tools((PLAIN_TOOL,)), question=_question())
 
-    assert all(ANSWER_FORMAT not in str(instruction) for instruction in seen[0].instructions)
-    assert [item.type for item in instance.instance.written[0].items()] == ['text']
+    with_file, without = seen
+    assert [(i.subtitle, i.instructions) for i in with_file.instructions] == [('Answer Format', ANSWER_FORMAT)]
+    assert with_file.instructions == without.instructions
+    for answered in (instance, plain):
+        assert [item.type for item in answered.instance.written[0].items()] == ['text']
 
 
 def test_get_file_reaches_no_node_and_is_not_a_tool_call_the_guard_counts():

@@ -619,8 +619,8 @@ class RocketRideDriver(AgentBase):
     def _final_answer(self, result: Dict[str, Any], context: AgentContext) -> str:
         """Return the answer of a done=true plan, with its memory refs filled in.
 
-        An answer the model wrote as JSON (the list of items the base asks for when a
-        media tool is wired, a JSON question's value, or any other JSON) is returned as
+        An answer the model wrote as JSON (the list of items it hands a file over with,
+        a JSON question's value, or any other JSON) is returned as
         JSON text, its refs filled in inside every string it holds, so the base reads it
         as written.
         """

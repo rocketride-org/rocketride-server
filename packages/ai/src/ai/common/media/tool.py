@@ -33,7 +33,7 @@ so the node's id tells two media nodes apart, and the description says what this
   says ``"tool": false``). Each is offered with its type, its words and its bounds.
 - **Output.** The Answer's wire form, ``{"answer": [{"type": "image", "value": {"mimeType", "path",
   "url", "urlExpires"}}, ...], ...}``: the shape the agent base registers as produced media. Its
-  ``mimeType`` property is what makes the agent ask its model for the list of items (``makes_files``).
+  ``mimeType`` property is what tells the agent base that this tool makes files (``makes_files``).
 """
 
 from __future__ import annotations

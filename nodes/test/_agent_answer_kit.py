@@ -431,6 +431,8 @@ class AgentAnswerContract:
       the image generator as the host's tools channel;
     - ``call(prompt)``: the reply in which its framework's model calls ``MEDIA_TOOL`` once;
     - ``final(answer)``: the reply in which its model gives ``answer`` (text, or JSON text) as the final answer;
+    - ``again(answer)`` and ``never_mended(answer)``, only when its driver sends a refused answer back itself
+      (the wave agent, through its plan check): what its model says when it is asked again;
     - ``limit_replies()``: replies that run the driver into its step limit while it still answers,
       or None when the driver has no such limit (the case is then skipped, saying why), and
       ``limit_settings()`` when the limit is a setting to lower for the case.
@@ -459,6 +461,20 @@ class AgentAnswerContract:
     def final(self, answer: str) -> Any:
         """The reply that gives the final answer; defined by the driver's test class."""
         raise NotImplementedError
+
+    def again(self, answer: str) -> Any:
+        """
+        The reply in which the model, asked again for an answer that was refused, gives ``answer``.
+
+        The base asks through ``call_llm`` with the question, the refused reply and the reason, and none of
+        the framework's own conversation, so the model answers with the answer alone: no "Final Answer:",
+        no envelope. A driver that sends a refused answer back itself overrides this.
+        """
+        return answer
+
+    def never_mended(self, answer: str) -> List[Any]:
+        """What the model says, call after call, when it gives the same refused ``answer`` every time it is asked."""
+        return [self.again(answer)]
 
     def limit_replies(self) -> Optional[List[Any]]:
         """Replies that reach the step limit, or None; defined by the driver's test class."""
@@ -497,7 +513,7 @@ class AgentAnswerContract:
         # Read as text, the two text items stand a blank line apart
         assert run.answer.getText() == 'Here is the tiger.\n\nIt is orange.'
         assert run.invoker.files.links == [('gen1.png', LINK_SECONDS)]
-        # A media tool is wired, so the base asked the model for the list: the instruction reached it
+        # Every run is told how to answer: the instruction reached the model
         assert any('JSON array of items' in str(prompt) for prompt in run.prompts)
 
     def test_a_file_made_and_not_listed_is_absent_and_stays_in_tmp(self) -> None:
@@ -518,20 +534,70 @@ class AgentAnswerContract:
 
         assert run.media_paths == [made(2), made(1)]
 
-    def test_a_file_this_run_did_not_make_is_dropped(self) -> None:
-        """An entry naming a path no tool returned in this run is dropped; the rest of the list stands."""
-        run = self.run([self.call('a tiger'), self.final(items_json(text('Look:'), image(FORGED), image(made(1))))])
+    def test_a_list_naming_a_file_this_run_did_not_make_is_sent_back_with_the_reason(self) -> None:
+        """An entry names a path no tool returned: the list is not the answer; the model is told why and answers again."""
+        forged = items_json(text('Look:'), image(FORGED), image(made(1)))
+        mended = items_json(text('Look:'), image(made(1)))
 
+        run = self.run([self.call('a tiger'), self.final(forged), self.again(mended)])
+
+        assert run.answer.error is None
         assert run.types == ['text', 'image']
         assert run.media_paths == [made(1)]
+        # What was wrong reached the model, with the files it may list
+        assert any(
+            f'entry 1 names a file no tool of this run returned. The files the tools of this run returned: {made(1)}'
+            in str(prompt)
+            for prompt in run.prompts
+        )
+
+    def test_a_list_that_is_not_clean_json_is_never_shown_as_text(self) -> None:
+        """The comma between two entries is missing: the person does not get the JSON as written; the model mends it."""
+        broken = items_json(text('Here.'), image(made(1))).replace('}, {', '} {')
+
+        run = self.run(
+            [self.call('a tiger'), self.final(broken), self.again(items_json(text('Here.'), image(made(1))))]
+        )
+
+        assert run.answer.error is None
+        assert run.types == ['text', 'image']
+        assert run.answer.getText() == 'Here.'
+        assert any('is not valid JSON' in str(prompt) for prompt in run.prompts)
+
+    def test_a_list_that_is_never_mended_is_a_failure_and_never_an_empty_answer(self) -> None:
+        """Every entry names a file no tool made, however often the model is asked: an error that says so."""
+        forged = items_json(image(FORGED))
+
+        run = self.run([self.call('a tiger'), self.final(forged), *self.never_mended(forged)])
+
+        assert run.answer.error is not None
+        assert run.answer.error.code == 'provider_error'
+        assert 'names a file no tool of this run returned' in run.answer.error.message
+        assert run.answer.items() == []
+        assert run.answer.stopReason is None
+        assert run.payload['meta']['stop_reason'] == 'error'
 
     def test_a_reply_that_is_not_a_list_is_one_text_item(self) -> None:
-        """A model that ignores the format still answers: its reply is one text item, as written."""
+        """Plain text is an answer: one text item, as written, and the model is asked nothing more for it."""
+        listed = self.run([self.call('a tiger'), self.final(items_json(text('I drew a tiger for you.')))])
+
         run = self.run([self.call('a tiger'), self.final('I drew a tiger for you.')])
 
         assert run.types == ['text']
         assert run.answer.getText() == 'I drew a tiger for you.'
         assert run.answer.stopReason == 'end_turn'
+        # As many model calls as the same answer written as a list takes
+        assert len(run.prompts) == len(listed.prompts)
+
+    def test_a_list_is_its_items_with_no_file_tool_wired(self) -> None:
+        """No tool that makes files, and the model answers with two text items: two items, not the JSON as written."""
+        run = self.run([self.final(items_json(text('Step one.'), text('Step two.')))], tools=NoTools())
+
+        assert run.answer.error is None
+        assert run.types == ['text', 'text']
+        assert run.answer.getText() == 'Step one.\n\nStep two.'
+        # The run was told how to answer although nothing it has makes a file
+        assert any('JSON array of items' in str(prompt) for prompt in run.prompts)
 
     def test_a_json_question_is_answered_with_a_json_item(self) -> None:
         """expectJson: the reply's JSON value is one json item."""

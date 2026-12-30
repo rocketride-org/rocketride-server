@@ -113,6 +113,14 @@ class TestWaveAnswer(kit.AgentAnswerContract):
             value = answer
         return {'thought': 'Done.', 'done': True, 'answer': value}
 
+    def again(self, answer: str) -> Any:
+        """The planner's own retry: asked again for a plan whose answer was refused, the model plans the answer."""
+        return self.final(answer)
+
+    def never_mended(self, answer: str) -> List[Any]:
+        """The same plan on the planner's retry, and then the same answer as text from the fallback and the base."""
+        return [self.final(answer), answer]
+
     def limit_replies(self) -> Optional[List[Any]]:
         """One step allowed: the tool runs, the waves run out, the fallback answers."""
         return [self.call('a tiger'), 'I could draw only part of it: a tiger.']

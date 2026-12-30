@@ -146,10 +146,10 @@ def _finalize_answer(findings: List[str], final_text: str, result: Any) -> str:
 def _joined_findings(findings: List[str]) -> str:
     """The unsynthesized findings as one answer: joined as text, or, when a finding is a list of items, as one list.
 
-    Each finding is ``### <role>`` and its delegate's output. When the run asked for its
-    answer as a list of items (a crew member has a media tool, ``answer_tools``), a
-    delegate's output can be that list, and joined as text it would no longer be one: the
-    files it names would leave the answer. So when any finding is a list, the answer is one
+    Each finding is ``### <role>`` and its delegate's output. A delegate that hands over a
+    file its tool made writes its output as a list of items (the Answer Format every run is
+    given), and joined as text it would no longer be one: the files it names would leave
+    the answer. So when any finding is a list, the answer is one
     list, in the findings' order: each role heading as a text item, then that delegate's
     items, or its output as a text item. The headings are kept, as the text fallback keeps
     them, so the reader still sees which crew member said what.
