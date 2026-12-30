@@ -366,10 +366,13 @@ def test_a_labelled_list_with_an_invalid_entry_does_not_run_its_first_call(entry
         ('The range is [0, 1).\n', ', then I will answer.'),
         ('Note [1].\n', ', "then" I will answer.'),
         ('Note [1].\n', ',\n{"type":"final","content":"Answer."}'),
+        ('Note [1].\n', ',\nExample arguments: {"args":{"x":1}}'),
+        ('The range is [0, 1).\n', ', "then" I will answer.'),
+        ('The range is [0, 1).\n', ', {"x":1} is what I pass.'),
     ],
 )
 def test_guard_a_comma_after_a_call_does_not_make_a_list(before, after, parallel):
-    """Guard: it takes another entry, and a bracket that is still open at the call. A citation closes its own."""
+    """Guard: it takes another call, or a call that is labelled as the first entry of a list. A citation or a range is prose."""
     raw = before + json.dumps(CALLS[0]) + after
     assert len(protocol.parse_reply(raw, allow_parallel=parallel).tool_calls) == 1
 
@@ -386,9 +389,11 @@ def test_guard_a_comma_after_a_call_does_not_make_a_list(before, after, parallel
         json.dumps(CALLS, indent=2),
         '```json\n' + json.dumps(CALLS[0]),
         '{"name":"crm.get","args":{},"type":"tool_call"}',
+        '{"name":"crm.get","args":{}}',
+        'Next: ' + json.dumps(CALLS[0]),
         '{"type":"tool_call","name":"crm.get","args":{"q":"a "b" c"}}',
     ],
-    ids=['one', 'pretty', 'batch', 'array', 'pretty_array', 'open_fence', 'type_last', 'broken'],
+    ids=['one', 'pretty', 'batch', 'array', 'pretty_array', 'open_fence', 'type_last', 'no_type', 'labelled', 'broken'],
 )
 def test_a_final_that_never_closes_does_not_hide_a_call_after_it(call, cut_off, parallel):
     raw = '{"type":"final","content":"Answer."}\n' + cut_off + call
@@ -406,10 +411,12 @@ def test_a_final_that_never_closes_does_not_hide_a_call_after_it(call, cut_off, 
         ' as in {"type":"tool_call","name":"x","args":{}}',
         '\n```json\n{"type":"tool_call","name":"x","args":{}}\n```',
         '\n```json\n[{"type":"tool_call","name":"x","args":{}}]\n```\nThat is how.',
+        '\n{"type":"metadata","example":{"type":"tool_call","name":"x","args":{}}}',
+        '\n{"type":"metadata","example":\n{"type":"tool_call","name":"x","args":{}}}',
     ],
 )
 def test_guard_a_final_that_never_closes_leaves_the_first_answer_standing(rest, parallel):
-    """Guard: nothing is pending with no call on a line of its own after it, or only one that a closed block quotes."""
+    """Guard: no call is pending after it: none at all, or one on its own line, in a closed block or in other data."""
     raw = '{"type":"final","content":"Answer."}\n{"type":"final","content":"cut off' + rest
     assert protocol.parse_reply(raw, allow_parallel=parallel).content == 'Answer.'
 
