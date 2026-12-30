@@ -40,6 +40,8 @@ import type { IPublishCheckHost } from '../../components/deploy';
 import { changesDeploymentRecord, parseServerEvent, isDevLiveEvent, isTeamLiveEvent } from './hostEvents';
 import { foldRunningControls } from './runningControls';
 import type { RunningBySource } from './runningControls';
+import { foldPublishedRuns } from './servingRun';
+import type { PublishedBySource } from './servingRun';
 import { registerServiceIcons } from './panels/design/canvas';
 import { foldProjectDeployRuns } from './sidebar/taskFold';
 import type { TaskLifecycleEvent } from './sidebar/taskFold';
@@ -260,12 +262,18 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 	// this project run, by source, from EVERY apaevt_task lifecycle event,
 	// stamped or the server's own, seeded by the running snapshot
 	const [runningBySource, setRunningBySource] = useState<RunningBySource>(() => new Map());
+	// The person's published @me run of each source, which a call by name
+	// starts when no Play run is live: the canvas draws it while it serves
+	// the source (servingRun.ts). Never the dev status map's: that one is the
+	// sent run's alone
+	const [publishedRuns, setPublishedRuns] = useState<PublishedBySource>(() => new Map());
 
 	const projectIdRef = useRef(projectId);
 	useEffect(() => {
 		projectIdRef.current = projectId;
 		// Another project's runs say nothing of this one's sources
 		setRunningBySource(new Map());
+		setPublishedRuns(new Map());
 	}, [projectId]);
 
 	useEffect(() => {
@@ -278,6 +286,7 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 			if (connected) {
 				// Stale per-connection facts reset on (re)connect.
 				setStatusMap({});
+				setPublishedRuns(new Map());
 				setLiveLogEvents([]);
 				// Only a NEW connection starts the running state over: a status
 				// notice on the same connection (a credential refresh, an auth
@@ -341,6 +350,12 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 		const cm = ConnectionManager.getInstance();
 		const projectKey = { projectId, source: '*' };
 		const projectTypes = ['summary', 'flow', 'output', 'task'];
+		// The person's published @me runs of this project are another key:
+		// the project key above is their sent pipelines' alone. Their status
+		// is all the canvas reads of them (servingRun.ts); the lifecycle
+		// comes on the global key
+		const publishedKey = { projectId, source: '*', runKind: 'deploy' as const };
+		const publishedTypes = ['summary'];
 		const globalKey = { token: '*' };
 		const globalTypes = ['deploy', 'task'];
 		let added = false;
@@ -352,6 +367,7 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 			void client.addMonitor(projectKey, projectTypes).catch(() => {
 				added = false;
 			});
+			void client.addMonitor(publishedKey, publishedTypes).catch(() => {});
 			void client.addMonitor(globalKey, globalTypes).catch(() => {});
 		};
 		add();
@@ -362,6 +378,7 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 			const client = cm.getClient();
 			if (added && client) {
 				void client.removeMonitor(projectKey, projectTypes).catch(() => {});
+				void client.removeMonitor(publishedKey, publishedTypes).catch(() => {});
 				void client.removeMonitor(globalKey, globalTypes).catch(() => {});
 			}
 		};
@@ -431,6 +448,8 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 			if (parsed.statusUpdate) {
 				setStatusMap((prev) => ({ ...prev, [parsed.statusUpdate!.source]: parsed.statusUpdate!.status }));
 			}
+			// The person's published @me run, beside the dev map: its status, and its end from the task channel
+			setPublishedRuns((prev) => foldPublishedRuns(prev, event, pid) ?? prev);
 
 			// Accumulate this project's STAMPED task events for the DEV
 			// sections. Membership (stamps present + project match + not a
@@ -488,6 +507,17 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 	// sentence as a pipeline-level error, shown where validation errors are.
 	// The only validate path rocket-ui and the extension have: both host this editor.
 	const handleValidate = useCallback((pipeline: any): Promise<any> => validateOnClient(ConnectionManager.getInstance().getClient(), pipeline), []);
+
+	/**
+	 * Stops one run, named by its control id: the run a canvas node draws,
+	 * the person's Play run or their published @me run. Rejects when the
+	 * server refuses, so the node can say why.
+	 */
+	const handleStopRun = useCallback(async (controlId: string): Promise<void> => {
+		const client = ConnectionManager.getInstance().getClient();
+		if (!client) throw new Error('Not connected to server');
+		await client.terminate(controlId);
+	}, []);
 
 	/** On-demand full service definition (the bulk payload is summary-only).
 	 *  Rejects on error so the canvas treats the request as retryable. */
@@ -810,6 +840,8 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 				prefs={editorPrefs.store}
 				liveLogEvents={liveLogEvents}
 				runningBySource={runningBySource}
+				publishedRuns={publishedRuns}
+				onStopRun={handleStopRun}
 				onContentChanged={host.onContentChanged}
 				onValidate={handleValidate}
 				getNodeSchema={handleGetNodeSchema}

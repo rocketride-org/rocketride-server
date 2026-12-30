@@ -49,6 +49,8 @@ import { SourcePanel } from './panels/development/SourcePanel';
 import type { TaskEventMessage, TaskEventSession, TaskTimeline } from './panels/development/hooks/useTaskEvents';
 import { isSourceRunning } from './runningControls';
 import type { RunningBySource } from './runningControls';
+import { servingStatuses } from './servingRun';
+import type { PublishedBySource } from './servingRun';
 import { createLiveEventStore, type LiveEventStore } from './panels/development/hooks/liveEventSession';
 import type { ProjectViewMode, ViewState, TaskStatus } from './types';
 import { DeployTab } from './panels/deploy';
@@ -180,6 +182,17 @@ export interface IProjectViewProps {
 	 */
 	runningBySource?: RunningBySource;
 	/**
+	 * The person's published `@me` run of each source (servingRun.ts): the
+	 * canvas draws it while it serves the source and no Play run is live.
+	 */
+	publishedRuns?: PublishedBySource;
+	/**
+	 * Stops one run by its control id, the run a canvas node draws; rejects
+	 * when the server refuses. Absent, a node's Stop is the host's
+	 * `onPipelineAction('stop')`, which finds the run by its source.
+	 */
+	onStopRun?: (controlId: string) => Promise<void>;
+	/**
 	 * Stream-bound DVR session factory (wraps `client.log.openEventStream`
 	 * for this project). Null/omitted disables replay (live-only host).
 	 */
@@ -301,7 +314,7 @@ function migrateViewMode(mode: string | undefined): ProjectViewMode {
 /** The prefs key behind the Cloud prompt's "Don't show again". */
 const CLOUD_CANVAS_PROMPT_DISMISSED_KEY = 'cloudCanvasPromptDismissed';
 
-const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, servicesJson, canvasGate = null, isConnected, cloudConnectionConfigured, statusMap, serverHost = '', onCreateEndpointKey, onOpenTool, assetsHost, isDirty = false, isNew = false, initialViewState, prefs, onContentChanged, onValidate, getNodeSchema, developerId, onPipelineAction, onViewStateChange, onOpenLink, onOpenCloudSetup, oauth2RootUrl = OAUTH_ROOT_URL, oauthReturnUrl, onOpenExternal, pendingOAuthTokens, clearPendingOAuthTokens, onSave, onRevert, onExport, isReadonly = false, liveLogEvents = [], runningBySource, openEventStream, fetchTimeline, deploy, review }) => {
+const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, servicesJson, canvasGate = null, isConnected, cloudConnectionConfigured, statusMap, serverHost = '', onCreateEndpointKey, onOpenTool, assetsHost, isDirty = false, isNew = false, initialViewState, prefs, onContentChanged, onValidate, getNodeSchema, developerId, onPipelineAction, onViewStateChange, onOpenLink, onOpenCloudSetup, oauth2RootUrl = OAUTH_ROOT_URL, oauthReturnUrl, onOpenExternal, pendingOAuthTokens, clearPendingOAuthTokens, onSave, onRevert, onExport, isReadonly = false, liveLogEvents = [], runningBySource, publishedRuns, onStopRun, openEventStream, fetchTimeline, deploy, review }) => {
 	// --- Local view state (initialized from props, managed locally) -----------
 
 	const [viewState, setViewState] = useState<ViewState>(() => ({
@@ -509,12 +522,19 @@ const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, serv
 		[onPipelineAction]
 	);
 
+	// A node's Stop ends the run the node draws, by its control id; a status
+	// that names none (an older server's) is stopped by its source, as before
 	const handleStopPipeline = useCallback(
-		(source: string) => {
+		(source: string, controlId?: string): void | Promise<void> => {
+			if (controlId && onStopRun) return onStopRun(controlId);
 			onPipelineAction?.('stop', source);
 		},
-		[onPipelineAction]
+		[onPipelineAction, onStopRun]
 	);
+
+	// What each canvas node draws: its Play run, or the person's published
+	// @me run while that one serves the source
+	const canvasStatuses = useMemo(() => (publishedRuns ? servingStatuses(statusMap, publishedRuns) : statusMap), [statusMap, publishedRuns]);
 
 	// --- Save ----------------------------------------------------------------
 
@@ -684,7 +704,7 @@ const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, serv
 								project={project}
 								servicesJson={servicesJson}
 								getNodeSchema={getNodeSchema ? handleGetNodeSchema : undefined}
-								taskStatuses={statusMap}
+								taskStatuses={canvasStatuses}
 								handleValidatePipeline={handleValidate}
 								onContentChanged={isReadonly ? undefined : handleContentChanged}
 								onViewportChange={handleViewportChange}
