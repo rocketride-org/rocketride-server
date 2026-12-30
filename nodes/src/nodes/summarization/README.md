@@ -28,6 +28,10 @@ Output is emitted only on lanes that actually have a downstream listener: plain 
 The declared input lane is `text`; the node accumulates that text for the
 current object before it invokes the LLM at close.
 
+On both lanes a key point the LLM returns as `{title, summary}` is written as
+`title: summary`, a lone key point or entity counts as a one-item list, and any
+other value is written as text.
+
 ## Configuration
 
 The default configuration summarizes two chunks, targets 1,500 words per
