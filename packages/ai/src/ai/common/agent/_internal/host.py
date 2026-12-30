@@ -413,12 +413,14 @@ class AgentContext:
             (``QuestionMedia``), for ``AgentBase.attach_question_media``, which
             hands them to the run's first prompt. A sub-agent context passes the
             parent's, so they are handed on once per run.
-        model_stop: Why the model stopped on the last reply ``call_llm`` or
-            ``call_llm_json`` got on this context (the Answer's ``stopReason``:
-            ``end_turn``, ``max_tokens``, ...), as its one entry; empty before
-            the first reply, and for a reply that did not say. The run's final
-            reply is the last one, so a reply that cannot be the answer asked
-            for can say it was cut off at the model's output limit.
+        cut_off_replies: The text of each reply ``call_llm`` or ``call_llm_json``
+            got on this context that the model cut off at its output limit (the
+            Answer's ``stopReason`` ``max_tokens``), the newest few. A final
+            reply that cannot be the answer asked for is looked up here, so
+            its error can say it was cut off. Kept by text because a run's last
+            model call to return is not always the one its final reply came
+            from. A delegate's context has its own list: a final reply a
+            delegate produced is not found in the run's.
     """
 
     invoker: Any
@@ -451,9 +453,8 @@ class AgentContext:
     media: MediaRegistry = field(default_factory=MediaRegistry, compare=False)
     question_media: QuestionMedia = field(default_factory=QuestionMedia, compare=False)
 
-    # Why the model stopped on the last reply this context's adapters got (see docstring): empty
-    # before the first, then the one reason. A list because the context is frozen
-    model_stop: List[str] = field(default_factory=list, compare=False)
+    # The replies this context's adapters got that the model cut off at its output limit (see docstring)
+    cut_off_replies: List[str] = field(default_factory=list, compare=False)
 
 
 def binding_of(invoker: Any) -> Optional[Any]:

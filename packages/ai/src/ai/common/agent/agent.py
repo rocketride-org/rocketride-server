@@ -583,7 +583,7 @@ class AgentBase(ABC):
             try:
                 value = json_reply(content)
             except ValueError as exc:
-                raise AgentAnswerError(_not_the_json_asked_for(str(exc), reason, context)) from exc
+                raise AgentAnswerError(_not_the_json_asked_for(str(exc), reason, context, content)) from exc
             answer.setItems([JsonItem(value=value)])
             return answer, content
 
@@ -1038,38 +1038,54 @@ def _uncancelled(context: AgentContext, call: Any) -> Any:
     return result
 
 
+#: How many cut-off replies a run's context keeps (``AgentContext.cut_off_replies``): the newest ones.
+_CUT_OFF_KEPT = 8
+
+
 def _note_model_stop(context: AgentContext, result: Any) -> None:
     """
-    Keep why the model stopped on this reply (``AgentContext.model_stop``): the last reply's reason alone.
+    Keep the text of a reply the model cut off at its output limit (``AgentContext.cut_off_replies``).
+
+    The text, not a flag for "the last reply": a run makes model calls its final reply does not come from
+    (a tool argument formatted by the model, which can return after the final reply did), so which
+    reply was cut off is told by what it said.
 
     Args:
         context: The run's context.
-        result: What the model node answered; anything but an Answer with a ``stopReason`` clears the note.
+        result: What the model node answered.
     """
-    stop = getattr(result, 'stopReason', None)
-    context.model_stop[:] = [stop] if isinstance(stop, str) and stop else []
+    if getattr(result, 'stopReason', None) != 'max_tokens':
+        return
+    text = extract_text(result)
+    if text:
+        context.cut_off_replies.append(text)
+        del context.cut_off_replies[:-_CUT_OFF_KEPT]
 
 
-def _not_the_json_asked_for(detail: str, reason: Any, context: AgentContext) -> str:
+def _not_the_json_asked_for(detail: str, reason: Any, context: AgentContext, content: str) -> str:
     """
     The sentence for a JSON question whose final reply is not JSON, saying why when the run was cut short.
 
     A reply that stopped at the run's step limit, or that the model cut off at its output limit, is
     half a reply: read as plain "not valid JSON" it sends the caller looking for a formatting fault that
-    is not there. The step limit is the driver's (``stop_reason`` in its trace); the output limit is the
-    model's, on the last reply the run got (``AgentContext.model_stop``).
+    is not there. The step limit is the driver's (``stop_reason`` in its trace). The output limit is the
+    model's, and it counts only when the reply that was cut off is the one that became the final reply:
+    the final reply is found among the cut-off replies this context got (``AgentContext.cut_off_replies``),
+    whole or as the part of one a driver kept (its text after "Answer:").
 
     Args:
         detail: What ``json_reply`` said of the reply.
         reason: The driver's ``stop_reason``, or None.
         context: The run's context.
+        content: The final reply, as the driver returned it.
 
     Returns:
         The sentence for the Answer's error.
     """
     if isinstance(reason, str) and _STOP_REASONS.get(reason) == 'max_tokens':
         return f'the agent stopped at its step limit ({reason}) before it finished, so its last reply is not the answer: {detail}'
-    if context.model_stop == ['max_tokens']:
+    final = content.strip()
+    if final and any(final in reply for reply in context.cut_off_replies):
         return f"the model's reply was cut off at its output limit, so it is incomplete: {detail}"
     return detail
 

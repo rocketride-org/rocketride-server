@@ -709,6 +709,69 @@ def test_a_complete_reply_that_is_not_json_is_only_that():
     assert 'cut off' not in error.message and 'step limit' not in error.message
 
 
+class _Replies:
+    """The model channel: one reply per call, in order, each with why the model stopped on it."""
+
+    def __init__(self, *replies: Tuple[str, str]) -> None:
+        self._replies = list(replies)
+
+    def invoke(self, _ask: Any) -> Answer:
+        text, stop = self._replies.pop(0)
+        answer = Answer()
+        answer.setAnswer(text)
+        answer.stopReason = stop
+        return answer
+
+
+def _json_run_with_a_late_call(final: Tuple[str, str], late: Tuple[str, str]) -> Answer:
+    """
+    A JSON question whose final reply is the run's first model reply, with another model call returning after it.
+
+    As when a tool argument the model formats outlives its tool's time limit: the driver waits for that
+    call before it returns, so it is the run's last model reply, and it is not the final reply.
+    """
+    ii = _IInstance(_Tools())
+    ii._agent_host.llm = _Replies(final, late)
+
+    def run(driver: AgentBase, context: AgentContext, _question: Any) -> Tuple[str, Any]:
+        reply = driver.call_llm(context, 'Answer in JSON.')
+        driver.call_llm(context, 'Format this value for the tool.')
+        return reply, {'stop_reason': 'done'}
+
+    _driver(run).run_agent(ii, _question(expect_json=True))
+    return ii.instance.written[0]
+
+
+def test_a_later_call_that_was_cut_off_does_not_make_a_complete_final_reply_cut_off():
+    """The final reply was complete and is not JSON. A call that returned after it was cut off: that is not its reason."""
+    error = _json_run_with_a_late_call(('A tiger.', 'end_turn'), ('{"formatted": "va', 'max_tokens')).error
+
+    assert error is not None and 'not valid JSON' in error.message
+    assert 'cut off' not in error.message
+
+
+def test_a_cut_off_final_reply_stays_cut_off_when_a_later_call_was_not():
+    """The final reply was cut off. A complete reply to a later call does not take that away."""
+    error = _json_run_with_a_late_call(('{"animals": ["tiger", "li', 'max_tokens'), ('formatted', 'end_turn')).error
+
+    assert error is not None and 'cut off at its output limit' in error.message
+    assert 'not valid JSON' in error.message
+
+
+def test_a_final_reply_that_is_part_of_a_cut_off_reply_is_cut_off():
+    """A driver keeps the part after its marker ("Answer:"): the reply it came from is still the one cut off."""
+    ii = _IInstance(_Tools())
+    ii._agent_host.llm = _Replies(('Thought: done.\nAnswer: {"animals": ["tiger", "li', 'max_tokens'))
+
+    def run(driver: AgentBase, context: AgentContext, _question: Any) -> Tuple[str, Any]:
+        reply = driver.call_llm(context, 'Answer in JSON.')
+        return reply.split('Answer:', 1)[1], {'stop_reason': 'done'}
+
+    _driver(run).run_agent(ii, _question(expect_json=True))
+
+    assert 'cut off at its output limit' in ii.instance.written[0].error.message
+
+
 def test_a_cut_off_reply_that_is_still_json_is_the_answer():
     """Why the model stopped matters only for a reply that cannot be the answer."""
     answer = _json_run_with(_Model('{"animal": "tiger"}', 'max_tokens'))
