@@ -650,9 +650,13 @@ class _QueryLimitedIndex:
     def query(self, vector, top_k, filter, include_metadata, include_values):
         assert top_k <= 10000
         self.queries += 1
+        assert self.queries <= 1000, 'the render does not end'
         bounds = {op: value for clause in filter['$and'] for op, value in clause.get('chunkId', {}).items()}
-        low, high = bounds.get('$gte', 0), bounds.get('$lte', float('inf'))
-        matches = [r for r in self.records if low <= r['metadata']['chunkId'] <= high][:top_k]
+        # Pinecone filters numbers as 64-bit floats
+        low, high = float(bounds.get('$gte', 0)), float(bounds.get('$lte', float('inf')))
+        wanted = [clause['objectId']['$in'] for clause in filter['$and'] if 'objectId' in clause]
+        stored = [r for r in self.records if all(r['metadata']['objectId'] in ids for ids in wanted)]
+        matches = [r for r in stored if low <= r['metadata']['chunkId'] <= high][:top_k]
         if sum(len(r['metadata']['content']) for r in matches) > 4 * 1024 * 1024:
             raise RuntimeError('Response size exceeds the 4 MB limit')
         return {'matches': matches}
@@ -709,3 +713,55 @@ def test_a_render_s_queries_follow_the_chunks_stored_not_the_gap_between_them():
     assert ''.join(out) == 'first last'
     assert index.queries <= 25
     assert len(checks) == 1
+
+
+def test_a_render_stops_at_every_chunk_stored_inside_a_gap():
+    """A probe may find any later chunk: the chunks before it are rendered too, and other objects cost no queries."""
+    store = _store()
+    store.doesCollectionExist = lambda *_args, **_kwargs: True
+    store.renderChunkSize = type(store).renderChunkSize
+    index = _QueryLimitedIndex(['first '])
+    stored = [('a', 200, 'second '), ('a', 5000, 'third '), ('a', 1048576, 'last')]
+    stored += [('b', chunk_id, 'other') for chunk_id in range(300, 1000000, 10000)]
+    for object_id, chunk_id, content in stored:
+        metadata = {'objectId': object_id, 'chunkId': chunk_id, 'isDeleted': False, 'content': content}
+        index.records.insert(0, {'score': 1.0, 'metadata': metadata})
+    store._index = lambda: index
+
+    out, _peak = render_with_peak(store, 'a')
+
+    assert ''.join(out) == 'first second third last'
+    assert index.queries <= 60
+
+
+@pytest.mark.parametrize('chunk_id', [2**53 + 2, 10**17, 1e18, 2**60], ids=['2^53+2', '1e17', '1e18', '2^60'])
+def test_a_render_refuses_a_chunk_id_pinecone_does_not_keep_exactly(chunk_id):
+    """Above 2**53 Pinecone rounds the bounds: the render stops with an error, not queries without end."""
+    store = _store()
+    store.doesCollectionExist = lambda *_args, **_kwargs: True
+    store.renderChunkSize = type(store).renderChunkSize
+    index = _QueryLimitedIndex(['first '])
+    metadata = {'objectId': 'a', 'chunkId': chunk_id, 'isDeleted': False, 'content': 'last'}
+    index.records.insert(0, {'score': 1.0, 'metadata': metadata})
+    store._index = lambda: index
+
+    with pytest.raises(ValueError, match='not kept exactly'):
+        store.render('a', [].append)
+
+    assert index.queries <= 5
+
+
+def test_a_render_reads_a_chunk_id_of_2_to_the_53():
+    """Up to 2**53 every bound is exact, so the bisect ends and the chunk is rendered."""
+    store = _store()
+    store.doesCollectionExist = lambda *_args, **_kwargs: True
+    store.renderChunkSize = type(store).renderChunkSize
+    index = _QueryLimitedIndex(['first '])
+    metadata = {'objectId': 'a', 'chunkId': 2**53, 'isDeleted': False, 'content': 'last'}
+    index.records.insert(0, {'score': 1.0, 'metadata': metadata})
+    store._index = lambda: index
+
+    out, _peak = render_with_peak(store, 'a')
+
+    assert ''.join(out) == 'first last'
+    assert index.queries <= 60

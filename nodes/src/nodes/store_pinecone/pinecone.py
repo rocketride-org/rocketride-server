@@ -1144,6 +1144,9 @@ class Store(DocumentStoreBase):
                 found = self._chunkIdIn(objectId, offset + self.renderChunkSize)
                 if found is None:
                     break
+                # Pinecone keeps numbers as 64-bit floats: above 2**53 it rounds the bounds and the bisect may never end
+                if found > 2**53:
+                    raise ValueError(f'Pinecone: cannot render chunk id {found}: ids above 2**53 are not kept exactly')
                 # Bisect the gap to the group holding its first chunk: queries grow with log(gap), not with gap
                 low, high = offset + self.renderChunkSize, found
                 while high - low >= self.renderChunkSize:
@@ -1155,9 +1158,9 @@ class Store(DocumentStoreBase):
                         high = found
                 offset = low
                 continue
-            else:
-                # Join it together and call the output function
-                callback(''.join(text[index] for index in sorted(text)))
 
-            # A group can end on a missing chunk, or be a gap, so the next group is read
+            # Join it together and call the output function
+            callback(''.join(text[index] for index in sorted(text)))
+
+            # A group can end on a missing chunk, so the next group is read
             offset += self.renderChunkSize
