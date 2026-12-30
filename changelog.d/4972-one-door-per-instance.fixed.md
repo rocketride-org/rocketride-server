@@ -1,0 +1,1 @@
+- **nodes (`self.state`, `self.files`)**: two threads of one node instance that read `self.state` or `self.files` for the first time at the same moment now get the same object. Before, each could get its own, and a write to a locked key could then go out without its lock, so the server could not refuse it after the lock had expired.
