@@ -360,6 +360,8 @@ class QuestionMedia:
         self._given_back = False
         # How often each file was sent again for a get_file, by path
         self._sent_again: Dict[str, int] = {}
+        # The asked-for files that went back on a waiting list after a failed request, by path
+        self._went_back: set[str] = set()
         self._lock = threading.Lock()
 
     def lease(self) -> List[MediaItem]:
@@ -448,6 +450,95 @@ class QuestionMedia:
                 return False
             self._sent_again[path] = sent + 1
             return True
+
+    def may_go_back(self, path: str) -> bool:
+        """
+        Whether an asked-for file whose request failed goes with the next request too: once per file in a run.
+
+        A request that failed for something else (a chat too long, shortened and sent again) must not cost
+        the model the file it asked for. A request a framework sends again and again (CrewAI retries a
+        failed agent on the same context) must not carry the file every time either: beyond the one time,
+        the model asks for it again, under ``may_send_again``.
+
+        Args:
+            path: The file's path.
+
+        Returns:
+            True the first time for this file in the run (and it is counted); False after.
+        """
+        with self._lock:
+            if path in self._went_back:
+                return False
+            self._went_back.add(path)
+            return True
+
+
+class WaitingFiles:
+    """
+    The files one agent's model asked for (``get_file``), waiting for that agent's next request to its model.
+
+    One list per context, filled by tool calls and emptied by the next prompt. A driver can call tools from
+    several threads on one context (agent_rocketride runs a wave's calls side by side), so letting a file in
+    is one step under one lock: the check that it is not already waiting, the check that the request has
+    room, the run's grant of one more send, and the append. Taking the files for a prompt and putting them
+    back after a failed request use the same lock.
+    """
+
+    #: Why a file was not let in.
+    WAITING = 'waiting'
+    FULL = 'full'
+    SPENT = 'spent'
+
+    def __init__(self) -> None:
+        self._items: List[MediaItem] = []
+        self._lock = threading.Lock()
+
+    def __len__(self) -> int:
+        """How many files wait."""
+        with self._lock:
+            return len(self._items)
+
+    def admit(self, item: MediaItem, sends: QuestionMedia) -> str:
+        """
+        Let one file in, unless it already waits, the request is full, or the run has used its sends of it.
+
+        Args:
+            item: The file.
+            sends: The run's count of sends (``QuestionMedia.may_send_again``), asked last, so a file that
+                is refused for another reason costs no send.
+
+        Returns:
+            ``''`` when the file now waits; else ``WAITING``, ``FULL`` or ``SPENT``.
+        """
+        path = item.value.path
+        with self._lock:
+            if any(waiting.value.path == path for waiting in self._items):
+                return self.WAITING
+            if len(self._items) >= FILES_PER_REQUEST:
+                return self.FULL
+            if not sends.may_send_again(path):
+                return self.SPENT
+            self._items.append(item)
+            return ''
+
+    def take(self) -> List[MediaItem]:
+        """Take every waiting file for the prompt being sent, in the order asked."""
+        with self._lock:
+            taken, self._items = self._items, []
+            return taken
+
+    def put_back(self, items: List[MediaItem], sends: QuestionMedia) -> None:
+        """
+        Put the files of a request that failed back, ahead of any asked for since: each once per run.
+
+        Args:
+            items: The files the failed request carried.
+            sends: The run's record of files that went back (``QuestionMedia.may_go_back``).
+        """
+        back = [item for item in items if sends.may_go_back(item.value.path)]
+        with self._lock:
+            waiting = {item.value.path for item in self._items}
+            self._items[:0] = [item for item in back if item.value.path not in waiting]
 
 
 #: The name of the tool the agent itself offers its model: send me this file with my next request.
@@ -592,7 +683,7 @@ class AgentContext:
             hands them to the run's first prompt. A sub-agent context passes the
             parent's, so they are handed on once per run.
         waiting_media: The files this context's model asked for with the agent's
-            ``get_file`` tool, in the order asked: its next prompt carries them and
+            ``get_file`` tool (``WaitingFiles``), in the order asked: its next prompt carries them and
             empties the list. Per context, not per run: with delegates working side
             by side, a file goes with the request of the agent that asked for it.
         cut_off_replies: The text of each reply ``call_llm`` or ``call_llm_json``
@@ -636,7 +727,7 @@ class AgentContext:
     question_media: QuestionMedia = field(default_factory=QuestionMedia, compare=False)
 
     # The files this context's model asked for (get_file), waiting for its next request (see docstring)
-    waiting_media: List[MediaItem] = field(default_factory=list, compare=False)
+    waiting_media: WaitingFiles = field(default_factory=WaitingFiles, compare=False)
 
     # The replies this context's adapters got that the model cut off at its output limit (see docstring)
     cut_off_replies: List[str] = field(default_factory=list, compare=False)

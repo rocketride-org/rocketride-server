@@ -470,6 +470,63 @@ def test_a_delegate_of_a_run_with_no_file_is_offered_no_tool():
     assert offered == [['search_1.search']]
 
 
+def _with_a_delegate(delegate_tools: _Tools, run: RunImpl) -> AgentBase:
+    """A driver that names one delegate's tools as the run's (the CrewAI manager's and the Deep Agent's hook)."""
+
+    class _Driver(AgentBase):
+        FRAMEWORK = 'stub'
+
+        def answer_tools(self, context: AgentContext) -> Any:
+            yield from super().answer_tools(context)
+            yield delegate_tools
+
+        def _run(self, *, context: AgentContext, question: Any) -> Tuple[str, Any]:
+            return run(self, context, question)
+
+    return _Driver.__new__(_Driver)
+
+
+def test_a_delegates_file_tool_makes_get_file_offered_to_the_run_and_to_its_other_delegates():
+    """
+    No file in the question, no file tool on the run itself: one delegate's tool makes files.
+
+    That file is the run's (the registry is shared), so the run's own model and a delegate with plain tools
+    have to be able to ask for it. ``get_file`` is offered to all of them, before any tool list is read.
+    """
+    painter_tools = _Tools((MEDIA_TOOL,))
+    offered: Dict[str, List[str]] = {}
+
+    def run(driver: AgentBase, context: AgentContext, _question: Question) -> Tuple[str, Any]:
+        offered['run'] = [tool['name'] for tool in context.tools.list]
+        painter = _delegate_of(driver, context, _Model(), painter_tools)
+        writer = _delegate_of(driver, context, _Model(), _Tools((PLAIN_TOOL,)))
+        offered['painter'] = [tool['name'] for tool in painter.tools.list]
+        offered['writer'] = [tool['name'] for tool in writer.tools.list]
+        return 'done', {'stop_reason': 'done'}
+
+    instance = _Instance(_Model(), _Tools((PLAIN_TOOL,)))
+    _with_a_delegate(painter_tools, run).run_agent(instance, _question())
+
+    assert offered == {
+        'run': ['search_1.search', GET_FILE],
+        'painter': ['images_1.generate', GET_FILE],
+        'writer': ['search_1.search', GET_FILE],
+    }
+
+
+def test_delegates_that_make_no_file_do_not_make_get_file_offered():
+    offered: List[List[str]] = []
+
+    def run(driver: AgentBase, context: AgentContext, _question: Question) -> Tuple[str, Any]:
+        offered.append([tool['name'] for tool in context.tools.list])
+        return 'done', {'stop_reason': 'done'}
+
+    instance = _Instance(_Model(), _Tools((PLAIN_TOOL,)))
+    _with_a_delegate(_Tools((PLAIN_TOOL,)), run).run_agent(instance, _question())
+
+    assert offered == [['search_1.search']]
+
+
 def test_the_sends_of_a_file_are_counted_for_the_run_and_its_delegates_together():
     import ai.common.agent._internal.host as host
 
@@ -509,6 +566,78 @@ def test_an_asked_for_file_whose_request_failed_goes_with_the_next_one():
     _run(run, model)
 
     assert model.carried == [[CAT], [CAT], [CAT], []]
+
+
+def test_an_asked_for_file_goes_back_after_a_failed_request_only_once():
+    """
+    A framework that sends a failed request again and again on one context does not carry the file every time.
+
+    CrewAI retries a failed agent on the same context. The file the model asked for goes with the first
+    request, and once more after that one failed; a second failure does not bring it back. The model can
+    still ask for it again, under the run's count of sends.
+    """
+    failed = RuntimeError('the provider failed')
+    model = _Model('', failed, failed, 'I cannot see it.', 'A cat.')
+    again: List[Any] = []
+
+    def run(driver: AgentBase, context: AgentContext, _question: Question) -> Tuple[str, Any]:
+        driver.call_llm(context, 'First.')
+        driver.call_tool(context, GET_FILE, {'path': CAT})
+        for _attempt in range(3):
+            try:
+                driver.call_llm(context, 'Again.')
+                break
+            except Exception:
+                continue
+        again.append(driver.call_tool(context, GET_FILE, {'path': CAT}))
+        return driver.call_llm(context, 'Look again.'), {'stop_reason': 'done'}
+
+    _run(run, model)
+
+    # The first request; the asked-for file; the one retry that carries it; the retry that does not; the second ask
+    assert model.carried == [[CAT], [CAT], [CAT], [], [CAT]]
+    assert again[0]['sent'] is True
+
+
+def test_files_asked_for_side_by_side_never_exceed_what_one_request_carries():
+    """
+    A driver can call tools on one context from several threads (a wave of agent_rocketride).
+
+    Letting a file in is one step: however the calls fall, no more files wait than one request carries,
+    no file waits twice, and each call that was refused says so.
+    """
+    import threading
+
+    import ai.common.agent._internal.host as host
+
+    callers = 24
+    distinct = [_image(f'.tmp/pic{n}.png') for n in range(callers // 2)]
+    files = [*distinct, *distinct]
+    waiting = host.WaitingFiles()
+    sends = host.QuestionMedia(distinct)
+    together = threading.Barrier(callers)
+    answers: List[str] = []
+    said = threading.Lock()
+
+    def ask(item: ImageItem) -> None:
+        together.wait()
+        refused = waiting.admit(item, sends)
+        with said:
+            answers.append(refused)
+
+    threads = [threading.Thread(target=ask, args=(item,)) for item in files]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    taken = [item.value.path for item in waiting.take()]
+    assert len(taken) == host.FILES_PER_REQUEST
+    assert len(set(taken)) == len(taken)
+    assert answers.count('') == host.FILES_PER_REQUEST
+    assert all(answer in ('', host.WaitingFiles.WAITING, host.WaitingFiles.FULL) for answer in answers)
+    # A refused call cost the run none of its sends of that file: only the files let in were counted
+    assert sum(not sends.may_send_again(item.value.path) for item in distinct) == 0
 
 
 def test_a_turn_mode_prompt_carries_no_file_and_leaves_it_for_the_next_prompt():

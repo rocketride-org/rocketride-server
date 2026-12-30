@@ -43,6 +43,7 @@ from ._internal.host import (
     AgentHostServices,
     QuestionMedia,
     RunTools,
+    WaitingFiles,
     binding_of,
 )
 from ._internal.utils import (
@@ -296,9 +297,9 @@ class AgentBase(ABC):
                 context = AgentContext(
                     invoker=iInstance,
                     llm=host.llm,
-                    # The host's tools, and the agent's own get_file when the run has a file to fetch:
-                    # its question carries media, or a tool that makes files is wired
-                    tools=RunTools(host.tools, bool(question_media) or makes_files(host.tools)),
+                    # The host's tools, and the agent's own get_file when the run has a file to fetch
+                    # (decided below, once the context exists for the driver to name its delegates)
+                    tools=RunTools(host.tools, bool(question_media)),
                     memory=host.memory,
                     run_id=run_id,
                     pipe_id=iInstance.instance.pipeId if iInstance.instance else 0,
@@ -310,10 +311,23 @@ class AgentBase(ABC):
                     question_media=QuestionMedia(question_media),
                 )
 
+                # Whether a tool that makes files can reach the run: its own, or a delegate's the driver
+                # names (answer_tools). Asked at most once, and only when something depends on it
+                reaches: List[bool] = []
+
+                def files_can_be_made() -> bool:
+                    if not reaches:
+                        reaches.append(any(makes_files(tools) for tools in self.answer_tools(context)))
+                    return reaches[0]
+
+                # A delegate's tool can make a file the run's own model, or another delegate's, has to
+                # look at: get_file is offered then too, before any driver reads its tools
+                context.tools.offers_files = bool(question_media) or files_can_be_made()
+
                 # The structured reply is asked for only when a media tool can reach the run (its own,
                 # or a delegate's the driver names): with none there is nothing to list but text. A JSON
                 # question is answered with its JSON value
-                structured = not expect_json and any(makes_files(tools) for tools in self.answer_tools(context))
+                structured = not expect_json and files_can_be_made()
                 attached = _attached_files(question_media)
                 # Add this call's instructions to a copy: the lane hands this same
                 # Question to every listener, so the next agent must not see them
@@ -905,7 +919,7 @@ class AgentBase(ABC):
         The prompt carries the question's own media when no prompt of the run has (``attach_question_media``),
         and the files this context's model asked for since its last request (``get_file``). Both count as sent
         only when the request came back. One that failed gives the question's media back for the next prompt,
-        once, and puts the asked-for files back on the waiting list: a request that failed for something
+        once, and puts the asked-for files back on the waiting list, each once in the run: a request that failed for something
         else (a chat too long for the model, which the driver shortens and sends again) must not leave every
         later request without them. Neither comes back after a failure the model node explains as the caller's
         to fix (``invalid_request``, a file it refuses among them): sent again, it is refused again.
@@ -930,7 +944,9 @@ class AgentBase(ABC):
             to_fix = isinstance(exc, ExplainedError) and exc.code == 'invalid_request'
             context.question_media.settle(False, callers_to_fix=to_fix)
             if asked_for and not to_fix:
-                context.waiting_media[:0] = asked_for
+                # Once per file in the run: a framework that sends a failed request again and again on
+                # this context (CrewAI retries its agent) does not carry the file every time
+                context.waiting_media.put_back(asked_for, context.question_media)
             raise
         context.question_media.settle(True)
         _note_model_stop(context, result)
@@ -1160,19 +1176,19 @@ def _get_file(context: AgentContext, args: Any) -> Dict[str, Any]:
         listed = ', '.join(reachable) if reachable else 'none'
         return _refused(f'That is not a file of this conversation. Give the exact path of one of these: {listed}.')
 
-    if any(waiting.value.path == path for waiting in context.waiting_media):
+    # One step, under the waiting list's lock: tool calls of one context can run side by side
+    refused = context.waiting_media.admit(item, context.question_media)
+    if refused == WaitingFiles.WAITING:
         return _refused('That file is already going with your next request.')
-    if len(context.waiting_media) >= FILES_PER_REQUEST:
+    if refused == WaitingFiles.FULL:
         return _refused(
             f'{FILES_PER_REQUEST} files are already going with your next request. Ask for this one after it.'
         )
-    if not context.question_media.may_send_again(path):
+    if refused == WaitingFiles.SPENT:
         return _refused(
             f'That file was already sent to you again {FILE_SENDS_PER_RUN} times in this conversation. '
             'It is not sent again.'
         )
-
-    context.waiting_media.append(item)
     return {'sent': True, 'note': 'The file goes with your next request. You will see it there.'}
 
 
@@ -1191,10 +1207,11 @@ def _with_waiting_files(context: AgentContext, prompt: Question) -> Tuple[Questi
         ``(prompt, asked_for)``: the Question to send (a copy when it gains items), and the files taken
         off the waiting list, for ``_ask`` to put back when the request fails.
     """
-    if not context.waiting_media or prompt.isTurn():
+    if prompt.isTurn():
         return prompt, []
-    asked_for = list(context.waiting_media)
-    context.waiting_media.clear()
+    asked_for = context.waiting_media.take()
+    if not asked_for:
+        return prompt, []
     carried = {item.value.path for item in prompt.items if is_media_item(item)}
     added = [item for item in asked_for if item.value.path not in carried]
     return (prompt.model_copy(update={'items': [*prompt.items, *added]}) if added else prompt), asked_for
