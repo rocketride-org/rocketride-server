@@ -191,12 +191,11 @@ async def main():
         response = await client.chat(token=token, question=question)
         answer = Answer.fromResult(response)
         if answer.error:
-            raise RuntimeError(answer.error.message)
-        if answer.isJson():
-            structured = answer.getJson()
+            print('The run failed:', answer.error.message)
+        elif answer.isJson():
+            print(answer.getJson())
         else:
-            structured = answer.getText()
-        print(structured)
+            print(answer.getText())
         await client.terminate(token)
 
 

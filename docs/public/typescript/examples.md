@@ -148,9 +148,11 @@ question.addQuestion('Summarize the main points and list keywords.');
 
 const response = await client.chat({ token, question });
 const answer = Answer.fromResult(response);
-if (answer.error) throw new Error(answer.error.message);
-const structured = answer.isJson() ? answer.getJson() : answer.getText();
-console.log(structured);
+if (answer.error) {
+	console.error('The run failed:', answer.error.message);
+} else {
+	console.log(answer.isJson() ? answer.getJson() : answer.getText());
+}
 
 await client.terminate(token);
 await client.disconnect();
