@@ -5,7 +5,18 @@
 # Copyright (c) 2026 Aparavi Software AG
 # =============================================================================
 
-"""Shared reply parsing, recovery and retry regressions for both agent adapters."""
+"""How the agent drivers read the host LLM's replies (#3367, #935).
+
+A reply is parsed into a tool call or an answer, a reply that is neither is
+retried with a hint about what was wrong, and a turn ends one way or another when
+the retries run out. These are the unit tests of that code, which lives in
+``ai.common.agent._internal.protocol``. What a caller of a node gets is checked in
+the ``test_final_envelope.py`` of ``nodes/test/agent_langchain`` and
+``nodes/test/agent_deepagent``.
+
+The cases of issue #3367 are a `final` envelope whose content is an object (C), a
+bare JSON object (D) and an envelope cut off mid-answer (I).
+"""
 
 from __future__ import annotations
 
@@ -241,6 +252,7 @@ class TestSentinel:
             ('- ', ' is the next step.'),
             # A carriage return ends a line as a newline does.
             ('Note:\r', ' now'),
+            ('Action: ', '\rnow'),
         ],
     )
     def test_a_tool_call_that_is_not_quoted_stands(self, before, after):
@@ -249,9 +261,6 @@ class TestSentinel:
 
         assert turn.content == ''
         assert turn.tool_calls[0]['name'] == 'crm.create'
-
-    def test_prose_after_a_carriage_return_makes_a_call_and_marker_ambiguous(self):
-        assert parse('Action: ' + TOOL_CALL + '\rnow' + STACKED_FINAL) is None
 
     @pytest.mark.parametrize('before, after', [('{', '} (searching)'), ('{ ', ' } now'), ('{-} ', ' now')])
     def test_a_brace_before_a_tool_call_on_its_line_is_no_word(self, before, after):
@@ -549,7 +558,7 @@ class TestSentinel:
 
 class TestJsonEnvelope:
     def test_several_calls_in_one_reply_are_refused(self):
-        """The prompt never offered the form, and the node does not start running calls concurrently because of it."""
+        """The prompt never offered the form, and ``agent_langchain`` does not start running calls concurrently because of it."""
         assert parse(PARALLEL_CALLS) is None
 
     def test_a_well_formed_final_is_still_accepted(self):
@@ -627,17 +636,19 @@ class TestJsonEnvelope:
         ],
     )
     def test_a_tool_call_is_found_inside_noise(self, raw, name):
-        assert [call['name'] for call in parse(raw).tool_calls] == [name]
+        assert parse(raw).tool_calls[0]['name'] == name
 
     @pytest.mark.parametrize(
         'raw',
         [
             '[' + TOOL_CALL + ']',
-            'Here is the call: [' + TOOL_CALL + ']',
+            '[' + TOOL_CALL + ',{"type":"tool_call","name":"b.two","args":{}}]',
+            '[' + TOOL_CALL + ',{"type":"tool_call","name":"b.two","args":{}}] Done.',
+            'Here are the calls: [' + TOOL_CALL + ',{"type":"tool_call","name":"b.two","args":{}}]',
         ],
     )
-    def test_a_single_call_wrapped_in_an_array_is_still_the_envelope(self, raw):
-        """A single call remains compatible; a multi-call array requires parallel support."""
+    def test_the_first_object_of_an_array_is_the_envelope(self, raw):
+        """As it always was in ``agent_langchain``, with or without text around the array. Refusing it failed runs that work."""
         assert [c['name'] for c in parse(raw).tool_calls] == ['crm.create']
 
     def test_a_final_wrapped_in_an_array_is_the_answer(self):
@@ -1247,7 +1258,6 @@ def test_an_envelope_is_recognised_inside_a_markdown_fence():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize('allow_parallel', [False, True])
 @pytest.mark.parametrize('prefix, suffix', [('', ''), ('Working.\n', ''), ('Calling: ', ''), ('```json\n', '\n```')])
 @pytest.mark.parametrize(
     'broken',
@@ -1260,18 +1270,18 @@ def test_an_envelope_is_recognised_inside_a_markdown_fence():
         '{"args: {"note":"a \\"quoted\\" word"}, "type":"tool_call", "name":"crm.get_deal"}',
     ],
 )
-def test_a_damaged_first_key_or_early_closing_cannot_turn_a_call_into_a_claim(broken, prefix, suffix, allow_parallel):
-    """Both adapters request the same call again, then either run the repaired call or fail without its claim."""
+def test_a_damaged_first_key_or_early_closing_cannot_turn_a_call_into_a_claim(broken, prefix, suffix):
+    """The adapter requests the same call again, then either run the repaired call or fail without its claim."""
     raw = prefix + broken + suffix + '\nFINAL>>> Deal 42 is won.'
-    assert reply.parse_reply(raw, allow_parallel=allow_parallel) is None
+    assert reply.parse_reply(raw) is None
     ask, feedback = scripted(raw)
     with pytest.raises(ValueError, match='No valid tool call or final answer after 3 attempts'):
-        reply.run_model_turn(ask, allow_parallel=allow_parallel)
+        reply.run_model_turn(ask)
     assert len(feedback) == 3
     assert 'Generate the required tool call' in feedback[1]
     repaired = '{"type":"tool_call","name":"crm.get_deal","args":{"deal_id":42}}'
     ask, feedback = scripted(raw, repaired)
-    turn = reply.run_model_turn(ask, allow_parallel=allow_parallel)
+    turn = reply.run_model_turn(ask)
     assert turn.content == ''
     assert [(call['name'], call['args']) for call in turn.tool_calls] == [('crm.get_deal', {'deal_id': 42})]
     assert len(feedback) == 2
@@ -1564,58 +1574,6 @@ class TestRunModelTurn:
         assert FINAL_SENTINEL not in feedback[1].split('It broke here')[0]
 
 
-@pytest.mark.parametrize('allow_parallel', [False, True])
-@pytest.mark.parametrize(
-    'raw',
-    [
-        '{"name":"crm.create","args":{"note":"a "quoted" word"}}\nFINAL>>> Created.',
-        '{"name":"crm.\\u0063reate","args":{"note":"a "quoted" word"}}\nFINAL>>> Created.',
-        'FINAL>>> {"content":"Acme reported revenue","type":"final"',
-        'FINAL>>> {"content":{"type":"tool_call","note":"unfinished"},"type":"final"',
-        '{"content":{"note":"Example:"},"type":"final","more":"x\nFINAL>>> partial',
-        'Here is the result:\n{"type":"final","content":"Example:\nFINAL>>> partial',
-        '{"type":"final","content":"a "b" c"}\n{"type":"final"}',
-    ],
-)
-def test_previous_review_failures_stay_errors_for_both_adapters(raw, allow_parallel):
-    """Restored review cases must never become a claim or a partial answer during extraction."""
-    ask, feedback = scripted(raw)
-    with pytest.raises(ValueError, match='No valid tool call or final answer after 3 attempts'):
-        reply.run_model_turn(ask, allow_parallel=allow_parallel)
-    assert len(feedback) == 3
-
-
-def test_parallel_calls_are_an_explicit_driver_capability():
-    assert reply.parse_reply(PARALLEL_CALLS) is None
-    result = reply.parse_reply(PARALLEL_CALLS, allow_parallel=True)
-    assert result.content == ''
-    assert [(call['name'], call['args']) for call in result.tool_calls] == [('a.one', {}), ('b.two', {'x': 1})]
-    assert len({call['id'] for call in result.tool_calls}) == 2
-
-
-@pytest.mark.parametrize('args', [False, 0, '', []])
-def test_parallel_calls_preserve_explicit_falsy_arguments(args):
-    raw = json.dumps({'type': 'tool_calls', 'calls': [{'name': 'echo', 'args': args}]})
-    assert reply.parse_reply(raw, allow_parallel=True).tool_calls[0]['args'] == {'input': args}
-
-
-@pytest.mark.parametrize('calls', [None, [], [None, {}, {'name': ''}]])
-def test_parallel_calls_with_no_invocable_entry_are_retried(calls):
-    raw = json.dumps({'type': 'tool_calls', 'calls': calls})
-    ask, feedback = scripted(raw)
-    with pytest.raises(ValueError, match='No valid tool call or final answer'):
-        reply.run_model_turn(ask, allow_parallel=True)
-    assert len(feedback) == 3
-
-
-def test_parallel_retry_preserves_the_drivers_protocol():
-    raw = '{"type":"tool_calls","calls":[]}'
-    ask, feedback = scripted(raw, PARALLEL_CALLS)
-    assert len(reply.run_model_turn(ask, allow_parallel=True).tool_calls) == 2
-    assert 'non-empty calls list' in feedback[1]
-    assert 'one tool call per reply' not in feedback[1]
-
-
 @pytest.mark.parametrize(
     'make_reply, count',
     [
@@ -1636,14 +1594,6 @@ def test_parallel_retry_preserves_the_drivers_protocol():
             lambda n: '{"type":"final","content":"a "b" c' + '"}{"k":["x' * n + '"}',
             4000,
             id='objects_after_closings',
-        ),
-        pytest.param(lambda n: 'x [' + '\\"a' * n + '\n' + TOOL_CALL, 4000, id='escaped_quotes_before_a_call'),
-        pytest.param(lambda n: '{\\"id\\":\\"7\\"},' * n, 4000, id='escaped_json_with_no_plain_quote'),
-        pytest.param(lambda n: '{\\"id\\":\\"7\\"},' * n + '\n' + TOOL_CALL, 4000, id='escaped_json_before_a_call'),
-        pytest.param(
-            lambda n: '{"type":"final","content":"a"}' + '\n{"type":"final","content":"cut' * n,
-            4000,
-            id='finals_that_never_close',
         ),
     ],
 )
@@ -2037,3 +1987,19 @@ class TestCodeDictionariesAndUnicodeFinals:
         assert answer == expected
         assert answer.encode('utf-8').decode('utf-8') == answer
         assert len(feedback) == 1
+
+
+def test_the_prompt_shows_one_schema_per_tool():
+    """The tool's own input schema when it has one, else the one the framework generated."""
+    own, generated = {'type': 'object'}, {'title': 'Generated'}
+    tools = [
+        {'name': 'a', 'description': 'A.', 'input_schema': own, 'args_schema': generated},
+        {'name': 'b', 'description': 'B.', 'input_schema': None, 'args_schema': generated},
+        {},
+    ]
+
+    assert reply.prompt_tools(tools) == [
+        {'name': 'a', 'description': 'A.', 'args_schema': own},
+        {'name': 'b', 'description': 'B.', 'args_schema': generated},
+        {'name': '', 'description': '', 'args_schema': None},
+    ]

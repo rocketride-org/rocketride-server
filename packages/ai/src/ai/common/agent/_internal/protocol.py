@@ -3,12 +3,20 @@
 # Copyright (c) 2026 Aparavi Software AG
 # =============================================================================
 
-"""Shared text reply protocol for host-LLM agent adapters (#3367, #935).
+"""How ``agent_langchain`` and ``agent_deepagent`` read the host LLM's replies (#3367, #935).
 
-Both adapters use the same parser, final-answer recovery and bounded retry loop.
-The module returns plain Python data; adapters construct their framework messages.
-DeepAgent enables parallel calls; LangChain keeps its single-call protocol.
-Prompts and execution remain the drivers' responsibility.
+Three shapes are understood: a tool call as one JSON object, the final answer as
+``{"type":"final","content":"..."}``, and the final answer as ``FINAL>>>`` followed by
+plain text.
+
+A reply is parsed, a `final` envelope whose escaping is broken is recovered, a reply that
+is neither a tool call nor an answer is retried with a hint that says what was wrong, and
+a turn that still has nothing to deliver fails the run.
+
+``agent_deepagent`` does not read a reply as ``agent_langchain`` does. It passes
+``tolerant=True``, which selects the functions at the end of this module.
+
+The module returns plain data. The prompts and the framework's messages are the drivers'.
 """
 
 from __future__ import annotations
@@ -26,10 +34,19 @@ from ai.common.utils import safe_str
 
 @dataclass
 class ParsedReply:
-    """An answer or pending tool calls, ready for conversion to a framework message."""
+    """What one turn ends in: the answer, or the tool calls to run."""
 
     content: str = ''
     tool_calls: List[Dict[str, Any]] = field(default_factory=list)
+
+
+def prompt_tools(bound_tools: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """One entry per tool with one schema: the original input schema when the tool carries it, else the generated one."""
+    out = []
+    for t in bound_tools:
+        schema = t.get('input_schema') if isinstance(t.get('input_schema'), dict) else t.get('args_schema')
+        out.append({'name': t.get('name', ''), 'description': t.get('description', ''), 'args_schema': schema})
+    return out
 
 
 #: Announces a final answer in place of a JSON envelope. Every character after it is the
@@ -56,9 +73,6 @@ _OBJECT_OPENING = re.compile(r'\{')
 #: Text that opens with an object, optionally inside a markdown fence, whatever follows the brace. The match ends after it.
 _OBJECT_FIRST = re.compile(r'\s*(?:```[^\s`{\[]*\s*)?\{')
 
-#: The same for text that opens with an array.
-_ARRAY_FIRST = re.compile(r'\s*(?:```[^\s`{\[]*\s*)?\[')
-
 #: An opening key may have lost either quote, putting the member walk out of step.
 _DAMAGED_OBJECT_OPEN = re.compile(r'\{\s*(?:"|[A-Za-z_]\w*"\s*:)')
 
@@ -82,20 +96,6 @@ _STRINGS_BEFORE_A_KEY = 3
 #: What the walk over an object stops at: a string, the quote of a string that never ends, a brace or a bracket.
 _TOKEN = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"|["{}\[\]]', re.S)
 
-#: An object that opens with a quote, whatever stands before the quote. The match ends after it.
-_QUOTE_FIRST = re.compile(r'\{[^"{}\[\]]*"')
-
-#: Container boundaries: a string, the quote of a string that never ends, a comment, a brace or a bracket.
-#: The ``//`` of a URL, or right after a bracket as in ``[//]: #``, opens no comment.
-_CONTAINER_TOKEN = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"|(?<![:\[])//|/\*|["{}\[\]]', re.S)
-
-#: The same for text in which no string ends any more.
-_CONTAINER_TOKEN_NO_STRINGS = re.compile(r'(?<![:\[])//|/\*|[{}\[\]]')
-_LINE_BREAK = re.compile(r'[\r\n]')
-
-#: What JSON has between its strings, brackets and comments. Anything else is prose or code.
-_JSON_BETWEEN = re.compile(r'(?:[\s,:\d.+-]|(?<=\d)[eE]|true|false|null|NaN|Infinity)*')
-
 #: What follows a key: its colon, and its value when that is a string. Group 1 is the value, as written.
 _MEMBER_VALUE = re.compile(r'\s*:(?:\s*"([^"\\]*(?:\\.[^"\\]*)*)")?', re.S)
 
@@ -116,18 +116,6 @@ _TYPE_FIRST = re.compile(
 #: A tool call's type right after the brace, with the key or its colon miswritten: no colon, ``=`` or a
 #: full-width colon in its place, curly quotes, or a key that lost its closing quote. Group 1 is the type.
 _MISWRITTEN_TYPE = re.compile(r'\{\s*["“”]type["“”]?\s*[:：=]?\s*["“”]?(tool_calls?)["“”]')
-
-#: A short label before an entry of a list, such as ``Call 1:``.
-_ENTRY_LABEL = r'[^\s{}\[\]",:][^{}\[\]",:\r\n]{0,40}:\s*'
-
-#: A bracket with nothing but the label of its first entry after it.
-_LABELLED_LIST = re.compile(r'\[\s*' + _ENTRY_LABEL)
-
-#: What follows an entry of a list: a comma and an object, an array, a string or null, with a label before it or not.
-_NEXT_ENTRY = re.compile(r'\s*,\s*(?:' + _ENTRY_LABEL + r')?(?:[{\["]|null\b)')
-
-#: How many finals that never close are read past after a parsed one. Each costs a look at the rest of the reply.
-_CUT_OFF_FINALS = 4
 
 #: An envelope type, or a tool call's arguments, named in text. Group 1 is the type, group 2 the ``args`` key.
 #: Looked for when an object's own members do not say what it is.
@@ -163,11 +151,9 @@ _ENVELOPE_KINDS = _TOOL_CALL_KINDS + ('final',)
 
 _TOOL_CALL_SHAPE = '{"type":"tool_call","name":"server.tool","args":{...}}'
 
-_TOOL_CALLS_SHAPE = '{"type":"tool_calls","calls":[{"name":"server.tool","args":{...}}, ...]}'
-
 
 def _message(content: str = '', tool_calls: Optional[List[Dict[str, Any]]] = None) -> ParsedReply:
-    """The final answer or tool calls to give to the framework adapter."""
+    """The final answer, or the tool calls to run."""
     return ParsedReply(content=content, tool_calls=tool_calls or [])
 
 
@@ -186,7 +172,7 @@ def _extract_first_json_object(raw: Any) -> Any:
     """
     The first JSON object in a model reply, or None when there is none or it is not valid JSON.
 
-    Read from the first ``{`` of the reply, preserving the adapters' envelope extraction.
+    Read from the first ``{`` of the reply, which is how ``agent_langchain`` has always found its envelope.
     Prose before it, a markdown fence, an enclosing array and a second object after it do not get
     in the way.
     """
@@ -354,8 +340,7 @@ def _envelopes(text: str, *, allow_code: bool = True) -> Iterator[Tuple[str, Any
     After a parsed final, a new closed markdown block quotes an example. Its objects are not
     pending work. A call outside that block, or inside an unclosed block, still counts. A broken
     `final`, its keys unquoted included, after a parsed final is yielded and read past to its closing, so it cannot hide a
-    call that follows it. One that never closes is read past to the end of its line, so the lines
-    after it are read as they are without it.
+    call that follows it; one that never closes still ends the walk.
 
     An object that does not parse is read by its own members (``_own_members``): its type, or a
     tool call's name and arguments with no type. When it has neither, what its own text names
@@ -376,9 +361,7 @@ def _envelopes(text: str, *, allow_code: bool = True) -> Iterator[Tuple[str, Any
     grows with the length of the reply and no faster.
     """
     first, read_to, looked_to, word_before = text.find('{'), 0, 0, False
-    final_end = cut_off = 0
-    same_to = 0
-    same: Tuple[Dict[str, Optional[str]], Optional[int], bool] = ({}, None, False)
+    final_end = 0
     fences, fenced = _closed_fences(text), (0, 0)
     mentions: Optional[Tuple[List[int], List[str], List[int], List[int]]] = None
     for opening in _OBJECT_OPENING.finditer(text):
@@ -398,29 +381,17 @@ def _envelopes(text: str, *, allow_code: bool = True) -> Iterator[Tuple[str, Any
             if final_end <= fenced[0] <= at < fenced[1]:
                 read_to = fenced[1]
                 continue
-        quote = _QUOTE_FIRST.match(text, at)
-        if quote and quote.end() < same_to:
-            # Its first quote is an escaped one, inside a string already read from an earlier brace, so
-            # its own string ends where that one does and the rest reads the same. Escaped JSON is full of these.
-            members, end, stray = same
-        else:
-            members, end, stray = _own_members(text, at)
-            if quote and not members:
-                string = _TOKEN.match(text, quote.end() - 1)
-                same_to = string.end() if string.end() > quote.end() else len(text) + 1
-                same = members, end, stray
+        members, end, stray = _own_members(text, at)
         miswritten = None if 'type' in members else _MISWRITTEN_TYPE.match(text, at)
         if miswritten:
             yield miswritten.group(1), None, at
             return
         if no_word_before and _LOOSE_FINAL_OPEN.match(text, at):
             yield 'final', None, at
-            # After a parsed final it is read past, as a broken final is below.
-            line_break = _LINE_BREAK.search(text, at) if end is None and cut_off < _CUT_OFF_FINALS else None
-            if not final_end or (end is None and line_break is None):
+            # After a parsed final, one that closes is read past, as a broken final is below.
+            if not (final_end and end is not None):
                 return
-            cut_off += end is None
-            read_to = line_break.end() if end is None else end
+            read_to = end
             continue
         if not members:
             loose = _TYPE_FIRST.match(text, at) if no_word_before else None
@@ -471,18 +442,11 @@ def _envelopes(text: str, *, allow_code: bool = True) -> Iterator[Tuple[str, Any
             if kind == 'final' and parsed is not None and not final_end:
                 final_end = end or 0
             yield kind, parsed, at
-            # After a parsed final the turn is already that answer, so a broken final after it is set
-            # aside like the answer's own trailing text: a tool call after it is still pending work.
-            # Anywhere else an unparsed envelope ends the walk.
-            if parsed is None and not (kind == 'final' and final_end):
+            # After a parsed final the turn is already that answer, so a broken final that closes
+            # after it is set aside like the answer's own trailing text: a tool call after it is
+            # still pending work. Anywhere else an unparsed envelope ends the walk.
+            if parsed is None and not (kind == 'final' and final_end and end is not None):
                 return
-            if parsed is None and end is None:
-                line_break = _LINE_BREAK.search(text, at) if cut_off < _CUT_OFF_FINALS else None
-                if line_break is None:
-                    return
-                cut_off += 1
-                read_to = line_break.end()
-                continue
         if end is None:
             # It never closes, so the rest of the text is inside it.
             break
@@ -698,183 +662,6 @@ def _looks_like_envelope(raw: Any) -> bool:
     return isinstance(raw, str) and bool(_ENVELOPE_OPEN.match(raw) or _LOOSE_FINAL_OPEN.match(_without_fence(raw)))
 
 
-def _containers_before(text: str, at: int) -> Tuple[List[int], int]:
-    """
-    Where the braces and brackets open that are not closed before a candidate, and how many of them hold prose.
-
-    The outermost comes first, and so do the ones that hold prose. A bracket that holds only JSON and
-    comments so far may be the array the candidate is in. One that holds anything else is text, as in
-    ``[0, 1)`` or a colour code, and so is every bracket around it.
-    """
-    stack: List[int] = []
-    read = prose = 0
-    tokens = _CONTAINER_TOKEN
-    comment_end = text.rfind('*/', 0, at)
-    while True:
-        token = tokens.search(text, read, at)
-        if len(stack) > prose and not _JSON_BETWEEN.fullmatch(text, read, token.start() if token else at):
-            prose = len(stack)
-        if token is None:
-            return stack, prose
-        written = token.group()
-        read = token.end()
-        if written == '"':
-            # A string that never ends has only escaped quotes after it, so none of those opens one that does.
-            tokens = _CONTAINER_TOKEN_NO_STRINGS
-            prose = len(stack)
-        elif written == '//':
-            # Outside a container this may be a path in a prose preamble, not a comment.
-            if stack:
-                closing = _LINE_BREAK.search(text, read, at)
-                read = closing.end() if closing else at
-        elif written == '/*':
-            if stack and comment_end >= read:
-                read = text.find('*/', read) + 2
-            else:
-                # No comment, or one with no end: a glob such as src/* hides no closing.
-                prose = len(stack)
-        elif written in ('{', '['):
-            stack.append(token.start())
-        elif written in ('}', ']') and stack and text[stack[-1]] == ('{' if written == '}' else '['):
-            stack.pop()
-            prose = min(prose, len(stack))
-
-
-def _is_in_a_list(text: str, at: int, labelled: bool) -> bool:
-    """
-    Whether a call stands at `at` with a comma after it and another entry of a list after that.
-
-    Another call anywhere later is one. When the call is labelled as the first entry of a list, so is whatever
-    ``_NEXT_ENTRY`` reads. After any other bracket, such as a range, what follows the comma may be prose.
-    """
-    try:
-        call, end = json.JSONDecoder().raw_decode(text, at)
-    except (ValueError, RecursionError):
-        return False
-    if call.get('type') not in _TOOL_CALL_KINDS:
-        return False
-    rest = text[end:].lstrip()
-    return rest.startswith(',') and bool(_mentions(rest)[0] or (labelled and _NEXT_ENTRY.match(text, end)))
-
-
-def _call_array(raw: str) -> Optional[Tuple[Dict[str, Any], int]]:
-    """A call array as a batch and its end offset; never extract a partial batch."""
-    if '[' not in raw:
-        return None
-    # Find the selected envelope's containing array, not an unrelated citation in the preamble.
-    obj = _extract_first_json_object(raw)
-    at = raw.find('{')
-    if not isinstance(obj, dict) or obj.get('type') not in _ENVELOPE_KINDS:
-        candidate = next(_envelopes(raw), None)
-        if candidate is None:
-            return None
-        at = candidate[2]
-    containers, prose = _containers_before(raw, at)
-    if any(raw[start] == '{' for start in containers[prose:]):
-        return None
-    if len(containers) == prose:
-        # The brackets before the call are prose. Yet with a comma and another entry after it, one of them may
-        # open a list of calls, with a label or a stray quote in it: do not run the first and drop the rest.
-        labelled = bool(containers and _LABELLED_LIST.fullmatch(raw, containers[-1], at))
-        listed = raw.find('[', 0, at) >= 0 and _is_in_a_list(raw, at, labelled)
-        return ({'type': 'tool_calls', 'calls': None}, len(raw)) if listed else None
-    start = containers[prose]
-    try:
-        entries, end = json.JSONDecoder().raw_decode(raw, start)
-    except (ValueError, RecursionError):
-        if _attempted_kind(raw[start:]) in _TOOL_CALL_KINDS:
-            return {'type': 'tool_calls', 'calls': None}, len(raw)
-        return None
-    if not isinstance(entries, list):
-        return None
-    if not any(isinstance(entry, dict) and entry.get('type') in _TOOL_CALL_KINDS for entry in entries):
-        if _attempted_kind(raw[start:end]) not in _TOOL_CALL_KINDS:
-            return None
-    # An array contains complete call envelopes, unlike a tool_calls list's name/args entries.
-    calls = [entry if isinstance(entry, dict) and entry.get('type') == 'tool_call' else None for entry in entries]
-    return {'type': 'tool_calls', 'calls': calls}, end
-
-
-def _says_it_is_a_call(text: str, at: int) -> bool:
-    """
-    Whether the object that opens at `at` has a tool call's type, its own, whole or broken.
-
-    Also when that key's colon or quotes are miswritten (``_MISWRITTEN_TYPE``) or it is written as
-    JavaScript or Python writes one (``_TYPE_FIRST``).
-    """
-    loose = _TYPE_FIRST.match(text, at)
-    return bool(
-        _own_members(text, at)[0].get('type') in _TOOL_CALL_KINDS
-        or _MISWRITTEN_TYPE.match(text, at)
-        or (loose and (loose.group(1) or loose.group(2) or loose.group(3)) in _TOOL_CALL_KINDS)
-    )
-
-
-def _is_a_call_array(text: str) -> bool:
-    """
-    Whether a text is an array of tool calls and no more, optionally inside a markdown fence, whole, cut off or broken.
-
-    A call says so by its type. An array of other JSON is an answer, also when its objects have a
-    ``name`` and ``args``, and so is prose that opens with a bracket and shows a call further on.
-    """
-    opening = _ARRAY_FIRST.match(text)
-    if not opening:
-        return False
-    at = next((at for _kind, _parsed, at in _envelopes(text) if _says_it_is_a_call(text, at)), None)
-    if at is None:
-        return False
-    start = opening.end() - 1
-    containers, prose = _containers_before(text, at)
-    if prose or containers[:1] != [start] or any(text[pos] == '{' for pos in containers):
-        return False
-    try:
-        _entries, end = json.JSONDecoder().raw_decode(text, start)
-    except (ValueError, RecursionError):
-        return True
-    return not text[end:].strip()
-
-
-def _batch_problem(entries: Any) -> Optional[str]:
-    """Validate every call before any of a parallel batch can run; report only its index."""
-    if not isinstance(entries, list) or not entries:
-        return 'needs a non-empty calls list.'
-    for index, entry in enumerate(entries):
-        if (
-            not isinstance(entry, dict)
-            or not isinstance(entry.get('name'), str)
-            or not entry['name'].strip()
-            # The list already says these are calls, so only the type of another envelope speaks against it.
-            or entry.get('type') in ('tool_calls', 'final')
-        ):
-            return f'has an invalid call at index {index}; each entry must be a tool call that names its tool.'
-    return None
-
-
-def _ambiguous_call_before_sentinel(raw: str) -> bool:
-    """Later prose can retract or quote a call: retry this mix instead of dispatching it."""
-    marker = _SENTINEL_LINE.search(raw)
-    if marker is None:
-        return False
-    before = raw[: marker.start()]
-    array = _call_array(before)
-    if array is not None:
-        ends = [array[1]]
-    else:
-        ends = [
-            json.JSONDecoder().raw_decode(before, at)[1]
-            for kind, parsed, at in _envelopes(before, allow_code=False)
-            if kind in _TOOL_CALL_KINDS and parsed is not None
-        ]
-    # Find the last word's line once, rather than rescan the suffix after every call.
-    last_word = -1
-    for word in _WORD.finditer(before):
-        last_word = word.start()
-    if last_word < 0:
-        return False
-    line = max(before.rfind('\r', 0, last_word), before.rfind('\n', 0, last_word))
-    return any(end <= line for end in ends)
-
-
 def _sentinel(raw: str) -> Optional['re.Match[str]']:
     """
     The ``FINAL>>>`` line that announces the answer, or None when the reply has no line that does.
@@ -884,7 +671,7 @@ def _sentinel(raw: str) -> Optional['re.Match[str]']:
     call anywhere that does not parse, or a broken `final` that is not quoted. After a tool call
     the line is a claim about work that has not run. After the opening of a broken `final` it
     may be the answer's own text or the sentinel, and nothing says which. The reply is then read
-    as its first JSON object, as every reply without a sentinel is. A tool call that parses with
+    as its first JSON object; an ambiguous mixed reply is retried. A tool call that parses with
     a word before it and a word after it on its line is quoted, and a `final` that parses is
     finished: neither takes anything away from the marker.
     """
@@ -922,12 +709,8 @@ def _sentinel_answer(text: str) -> Optional[str]:
     if not whole:
         return None
     inside = _inside_fence(whole)
-    candidate = whole if inside is None else inside
-    # Only text that opens with the calls is a misplaced batch. Prose that ends in an example of one is the answer.
-    if _is_a_call_array(candidate):
-        return None
     try:
-        obj = json.loads(candidate)
+        obj = json.loads(whole if inside is None else inside)
     except Exception:
         obj = None
     if isinstance(obj, dict):
@@ -938,10 +721,12 @@ def _sentinel_answer(text: str) -> Optional[str]:
     unparsed = not isinstance(_extract_first_json_object(text), dict)
     broken = _looks_like_envelope(text) and unparsed
     # A tool call that was cut off or does not parse is retried like a whole one. Only text that
-    # opens with an object that says it is one counts (``_says_it_is_a_call``): JSON that parses, a
-    # broken object of another type, and prose that names a tool call are still the answer as written.
+    # opens with an object whose own "type" is a tool call's counts, also when that key's colon or
+    # quotes are miswritten (``_MISWRITTEN_TYPE``): JSON that parses, a broken object of another
+    # type, and prose that names a tool call are still the answer as written.
     opening = _OBJECT_FIRST.match(text) if unparsed else None
-    if opening and _says_it_is_a_call(text, opening.end() - 1):
+    at = opening.end() - 1 if opening else -1
+    if opening and (_own_members(text, at)[0].get('type') in _TOOL_CALL_KINDS or _MISWRITTEN_TYPE.match(text, at)):
         return None
     return _salvage_final_content(whole) if broken and _attempted_kind(text) == 'final' else text
 
@@ -958,7 +743,7 @@ def _final_text(content: Any) -> Optional[str]:
         return ''
     try:
         text = content if isinstance(content, str) else json.dumps(content, ensure_ascii=False, allow_nan=False)
-    except (ValueError, RecursionError):
+    except ValueError:
         return None
     # json.loads accepts lone surrogates; keep them as escape text, including in nested JSON content.
     return text.encode('utf-8', errors='backslashreplace').decode('utf-8')
@@ -979,7 +764,7 @@ def _tool_call(entry: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return {'id': f'call_{uuid.uuid4().hex[:12]}', 'type': 'tool_call', 'name': name, 'args': args}
 
 
-def parse_reply(raw: Any, *, allow_parallel: bool = False) -> Optional[ParsedReply]:
+def parse_reply(raw: Any) -> Optional[ParsedReply]:
     """
     Parse one model reply into the ``ParsedReply`` for the turn.
 
@@ -992,18 +777,13 @@ def parse_reply(raw: Any, *, allow_parallel: bool = False) -> Optional[ParsedRep
 
     Everything else is refused: a bare JSON object (it may be a tool call that lost its
     ``"type"``), a tool call that names no tool, and the ``tool_calls`` form with several calls
-    in one reply unless the driver enables ``allow_parallel``. A call array is a batch too;
-    only a single-call array is accepted without parallel support. Every batch entry must be
-    valid before any call runs. Prose on later lines between a call and the sentinel is
-    ambiguous and is retried rather than dispatched.
+    in one reply, which the prompt does not offer.
 
     Returns:
-        An ``ParsedReply`` carrying the answer or the tool call, or None when the reply is
+        A ``ParsedReply`` carrying the answer or the tool call, or None when the reply is
         neither. None sends the model through the retry loop.
     """
     if not isinstance(raw, str):
-        return None
-    if _ambiguous_call_before_sentinel(raw):
         return None
 
     marker = _sentinel(raw)
@@ -1014,18 +794,10 @@ def parse_reply(raw: Any, *, allow_parallel: bool = False) -> Optional[ParsedRep
             return _message(content=answer)
         # Nothing after the marker: a `final` envelope that parses before it is still the answer.
         obj = _extract_first_json_object(raw) if not raw[marker.end() :].strip() else None
-        if isinstance(obj, dict) and obj.get('type') == 'final':
-            answer = _final_text(obj.get('content', ''))
-            return _message(content=answer) if answer is not None else None
-        return None
+        text = _final_text(obj.get('content', '')) if isinstance(obj, dict) and obj.get('type') == 'final' else None
+        return _message(content=text) if text is not None else None
 
-    array = _call_array(raw)
-    obj = array[0] if array is not None else _extract_first_json_object(raw)
-    if array is not None and not allow_parallel:
-        entries = obj['calls']
-        if _batch_problem(entries) or len(entries) != 1:
-            return None
-        obj = entries[0]
+    obj = _extract_first_json_object(raw)
     if (not isinstance(obj, dict) or obj.get('type') not in _ENVELOPE_KINDS) and not _SENTINEL_LINE.search(raw):
         # A brace in a preamble must not hide the envelope. Read only standing,
         # outer objects; never skip an unfinished envelope to execute a later one.
@@ -1035,9 +807,7 @@ def parse_reply(raw: Any, *, allow_parallel: bool = False) -> Optional[ParsedRep
             line = max(raw.rfind('\n', 0, at), raw.rfind('\r', 0, at)) + 1
             # Only a new line can introduce a later envelope. A template's extra
             # brace does not authorize a nested call, nor does a mixed sentinel reply.
-            # A brace that holds prose or code is no object around it.
-            containers, prose = _containers_before(raw, at)
-            if not raw[line:at].strip() and not any(raw[pos] == '{' for pos in containers[prose:]):
+            if not raw[line:at].strip() and not raw[:at].rstrip().endswith('{'):
                 obj = parsed
     if not isinstance(obj, dict):
         salvaged = _salvage_final_content(raw)
@@ -1047,20 +817,15 @@ def parse_reply(raw: Any, *, allow_parallel: bool = False) -> Optional[ParsedRep
         # A claimed result followed by pending work is not a completed turn.
         if _pending_tool_call(raw):
             return None
-        answer = _final_text(obj.get('content', ''))
-        return _message(content=answer) if answer is not None else None
+        text = _final_text(obj.get('content', ''))
+        return _message(content=text) if text is not None else None
     if obj.get('type') == 'tool_call':
         call = _tool_call(obj)
         return _message(tool_calls=[call]) if call else None
-    if obj.get('type') == 'tool_calls' and allow_parallel:
-        entries = obj.get('calls')
-        if _batch_problem(entries):
-            return None
-        return _message(tool_calls=[_tool_call(entry) for entry in entries])
     return None
 
 
-def _diagnose(raw: Any, *, allow_parallel: bool = False) -> Tuple[str, str, str]:
+def _diagnose(raw: Any) -> Tuple[str, str, str]:
     """
     What was wrong with a reply, and what the model should send instead.
 
@@ -1073,31 +838,20 @@ def _diagnose(raw: Any, *, allow_parallel: bool = False) -> Tuple[str, str, str]
     text = safe_str(raw).strip()
     if not text:
         return 'was empty.', '', ''
-    shapes = f'{_TOOL_CALL_SHAPE} or {_TOOL_CALLS_SHAPE}' if allow_parallel else _TOOL_CALL_SHAPE
-    if _ambiguous_call_before_sentinel(text):
-        return (
-            f'mixed a tool call with later prose before {FINAL_SENTINEL}.',
-            '',
-            f'If a tool is needed, send {shapes} without surrounding prose. '
-            f'Otherwise send only {FINAL_SENTINEL} followed by the answer.',
-        )
     marker = _sentinel(text)
     if marker:
         # What was wrong is in the text after the marker: nothing at all, or an envelope that was cut off.
-        before, after = text[: marker.start()], text[marker.end() :].strip()
-        previous = _extract_first_json_object(before) if not after else None
-        if not after and not (isinstance(previous, dict) and previous.get('type') == 'final'):
+        text = text[marker.end() :].strip()
+        if not text:
             return (
                 f'ended at {FINAL_SENTINEL} with no answer after it.',
                 '',
                 f'Write the answer after {FINAL_SENTINEL}.',
             )
-        text = after or before
 
     # A broken answer should come back after the sentinel, where nothing can break again. A broken
     # tool call must come back as a tool call: the sentinel would trade the work for a sentence about it.
-    array = _call_array(text)
-    attempted = 'tool_calls' if array is not None else _attempted_kind(text)
+    attempted = _attempted_kind(text)
     began_with_final = attempted == 'final'
     if began_with_final or _SENTINEL_LINE.search(text):
         # A tool call after a final comes first, also past a broken final between them.
@@ -1107,31 +861,9 @@ def _diagnose(raw: Any, *, allow_parallel: bool = False) -> Tuple[str, str, str]
         return (
             f'put a tool-call envelope after {FINAL_SENTINEL}.',
             '',
-            f'Generate the required tool call from the task and tool schema as {shapes}, without {FINAL_SENTINEL}.',
+            f'Generate the required tool call from the task and tool schema as {_TOOL_CALL_SHAPE}, '
+            f'without {FINAL_SENTINEL}.',
         )
-    if began_with_final and wanted_a_tool_call:
-        return (
-            'combined a final answer with a pending tool call.',
-            '',
-            'Generate the required tool call from the task and tool schema as one valid JSON object; do not answer in prose.',
-        )
-    if array is not None and not allow_parallel:
-        return 'contained an array of tool calls.', '', f'Send one tool call per reply, as {_TOOL_CALL_SHAPE}.'
-    batch = array[0] if array is not None else _extract_first_json_object(text)
-    if isinstance(batch, dict) and batch.get('type') == 'final' and _final_text(batch.get('content', '')) is None:
-        return (
-            'parsed as JSON, but was not one of the allowed shapes: its content cannot be written back as strict JSON.',
-            '',
-            'Use finite JSON numbers; express out-of-range or non-finite values as strings instead.',
-        )
-    if allow_parallel and isinstance(batch, dict) and batch.get('type') == 'tool_calls':
-        problem = _batch_problem(batch.get('calls'))
-        if problem:
-            return (
-                problem,
-                '',
-                'Send tool_calls with a non-empty calls list; correct every invalid entry before retrying.',
-            )
     # Diagnose the JSON itself: without its fence, and from its opening brace when prose came first.
     candidate = _without_fence(text)
     if attempted:
@@ -1156,11 +888,16 @@ def _diagnose(raw: Any, *, allow_parallel: bool = False) -> Tuple[str, str, str]
     except Exception:  # noqa: BLE001 - any other parse failure gets the same advice
         return 'could not be parsed.', '', ''
 
+    if began_with_final and wanted_a_tool_call:
+        return (
+            'combined a final answer with a pending tool call.',
+            '',
+            'Generate the required tool call from the task and tool schema as one valid JSON object; do not answer in prose.',
+        )
+
     # Valid JSON that is neither shape: a bare JSON answer, an unknown "type", a
     # tool call with no name, or several calls in one reply.
     problem = 'parsed as JSON, but was not one of the allowed shapes.'
-    if attempted == 'tool_calls' and allow_parallel:
-        return problem, '', 'Send tool_calls with a non-empty calls list; each call needs a name and args.'
     if attempted == 'tool_calls':
         return problem, '', f'Send one tool call per reply, as {_TOOL_CALL_SHAPE}.'
     if wanted_a_tool_call:
@@ -1173,7 +910,7 @@ def _diagnose(raw: Any, *, allow_parallel: bool = False) -> Tuple[str, str, str]
     )
 
 
-def _parse_failure_hint(raw: Any, *, allow_parallel: bool = False) -> str:
+def _parse_failure_hint(raw: Any) -> str:
     """
     What to tell the model about the reply that just failed to parse, as one line for the next prompt.
 
@@ -1181,11 +918,11 @@ def _parse_failure_hint(raw: Any, *, allow_parallel: bool = False) -> str:
     broke it, so it writes the same reply again. Naming the position and quoting the text around
     it gives the retry a chance.
     """
-    problem, excerpt, remedy = _diagnose(raw, allow_parallel=allow_parallel)
+    problem, excerpt, remedy = _diagnose(raw)
     return f'Your last output {problem}{excerpt} {remedy}'.strip()
 
 
-def run_model_turn(ask: Callable[[str], Any], *, allow_parallel: bool = False) -> ParsedReply:
+def run_model_turn(ask: Callable[[str], Any], *, tolerant: bool = False) -> ParsedReply:
     """
     Ask the model for one turn, retrying a reply that is neither a tool call nor an answer.
 
@@ -1204,19 +941,23 @@ def run_model_turn(ask: Callable[[str], Any], *, allow_parallel: bool = False) -
         ask: Sends the turn's prompt with the given text appended, and returns the model's reply.
             The text is empty on the first attempt and grows by one ``_parse_failure_hint`` line
             for each reply that did not parse.
-        allow_parallel: Accept plural tool_calls envelopes and arrays of call envelopes.
+        tolerant: Read the replies as ``agent_deepagent`` does. A turn that never parsed then
+            delivers what the last reply says, unless it opens like a JSON object.
 
     Raises:
         ExplainedError: No attempt produced a tool call or a deliverable answer; its sentence quotes none of the reply.
     """
+    parse, hint = (_tolerant_parse, _tolerant_hint) if tolerant else (parse_reply, _parse_failure_hint)
     feedback = ''
     raw = ''
     for _ in range(_MAX_ATTEMPTS):
         raw = safe_str(ask(feedback)).strip()
-        message = parse_reply(raw, allow_parallel=allow_parallel)
+        message = parse(raw)
         if message is not None:
             return message
-        feedback += '\n\nsystem: ' + _parse_failure_hint(raw, allow_parallel=allow_parallel)
+        feedback += '\n\nsystem: ' + hint(raw)
+    if tolerant:
+        return _tolerant_last_reply(raw)
 
     # An envelope that never parsed is a tool call that never ran or an answer that was cut off,
     # and a marker line still unparsed here has no answer after it. Neither is prose to deliver.
@@ -1226,12 +967,395 @@ def run_model_turn(ask: Callable[[str], Any], *, allow_parallel: bool = False) -
     if undeliverable:
         # A line of prose before a tool call that lost its type would otherwise be reported as invalid JSON.
         lost_its_type = _tool_call_without_type(raw)
-        problem = (
-            'named a tool and its arguments with no "type".'
-            if lost_its_type
-            else _diagnose(raw, allow_parallel=allow_parallel)[0]
-        )
+        problem = 'named a tool and its arguments with no "type".' if lost_its_type else _diagnose(raw)[0]
         raise ExplainedError(
             f'No valid tool call or final answer after {_MAX_ATTEMPTS} attempts. The last reply {problem}'
+        )
+    return _message(content=raw)
+
+
+# ────────────────────────────────────────────────────────────────────────────────
+# DEEPAGENT'S TOLERANT READING
+#
+# Moved from `agent_deepagent/deepagent.py` as it was. It reads some replies differently
+# from the functions above: see `run_model_turn`.
+# ────────────────────────────────────────────────────────────────────────────────
+
+#: The opening of a `final` envelope, up to the first byte of its content. Used
+#: to salvage an answer out of a JSON envelope that does not parse.
+_TOLERANT_FINAL_OPEN = re.compile(r'^\s*\{\s*"type"\s*:\s*"final"\s*,\s*"content"\s*:\s*"', re.S)
+
+
+def _tolerant_unescape(body: str) -> str:
+    """
+    Undo JSON string escaping, tolerating the escapes that broke the envelope.
+
+    ``json.loads`` is all-or-nothing: one unescaped quote and the whole answer is
+    lost. This walks the body instead, translating the escapes it recognises and
+    passing anything else through as itself, which is the right answer for the
+    stray quote that brought us here.
+
+    Args:
+        body: The raw bytes between a JSON string's opening and closing quotes.
+
+    Returns:
+        The unescaped text.
+    """
+    simple = {'n': '\n', 't': '\t', 'r': '\r', 'b': '\b', 'f': '\f', '"': '"', '\\': '\\', '/': '/'}
+    out: List[str] = []
+    i, n = 0, len(body)
+    while i < n:
+        ch = body[i]
+        if ch != '\\' or i + 1 >= n:
+            out.append(ch)
+            i += 1
+            continue
+        nxt = body[i + 1]
+        if nxt in simple:
+            out.append(simple[nxt])
+            i += 2
+        elif nxt == 'u' and i + 6 <= n:
+            try:
+                code = int(body[i + 2 : i + 6], 16)
+            except ValueError:
+                out.append(ch)
+                i += 1
+                continue
+            # A SURROGATE PAIR IS ONE CHARACTER, spelled as two escapes. JSON has
+            # no other way to write an astral character, so every emoji arrives
+            # as `😀`. Decoded apart they are two lone surrogates,
+            # which are not characters at all: `str.encode` refuses them, so the
+            # salvaged answer would raise on its way out instead of reading as
+            # the emoji somebody typed.
+            low_start = i + 6
+            if 0xD800 <= code <= 0xDBFF and body[low_start : low_start + 2] == '\\u' and low_start + 6 <= n:
+                try:
+                    low = int(body[low_start + 2 : low_start + 6], 16)
+                except ValueError:
+                    low = -1
+                if 0xDC00 <= low <= 0xDFFF:
+                    out.append(chr(0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00)))
+                    i = low_start + 6
+                    continue
+            out.append(chr(code))
+            i += 6
+        else:
+            # Not an escape we know. A lone backslash is far likelier to be part
+            # of the prose than a mistake worth deleting.
+            out.append(ch)
+            i += 1
+    return ''.join(out)
+
+
+def _tolerant_salvage(raw: str) -> Optional[str]:
+    """
+    The answer out of a `final` envelope that does not parse as JSON.
+
+    A GARBLED ANSWER BEATS A JSON DUMP. When the envelope is unmistakably a final
+    answer (it opens with the literal `{"type":"final","content":"`) then the
+    remainder is the answer the person was meant to read, and the only thing
+    standing between them and it is an escape the model got wrong somewhere in
+    the middle. Recovering it imperfectly is strictly better than printing the
+    protocol at them.
+
+    Deliberately narrow: only an explicit `"type":"final"` is salvaged. A
+    malformed TOOL call must never be rescued into an answer: that would turn
+    work the crew intended to do into a sentence claiming it was done.
+
+    Args:
+        raw: The model's unparsed output.
+
+    Returns:
+        The recovered content, or None when this is not a final envelope.
+    """
+    if not isinstance(raw, str):
+        return None
+    opening = _TOLERANT_FINAL_OPEN.match(raw)
+    if not opening:
+        return None
+
+    body = raw[opening.end() :].rstrip()
+    # Cut at the envelope's own closing `"}`. Searched from the right because the
+    # content may legitimately contain that pair inside a code fence.
+    closed = body.rfind('"}')
+    if closed >= 0:
+        body = body[:closed]
+    elif body.endswith('"'):
+        body = body[:-1]
+    return _tolerant_unescape(body)
+
+
+#: The opening of a JSON envelope, optionally inside a markdown fence.
+_TOLERANT_ENVELOPE_OPEN = re.compile(r'^\s*(?:```[A-Za-z]*\s*)?\{')
+
+#: A `"type"` the model was reaching for, in an envelope too broken to parse.
+#: Matched textually on purpose: if it parsed, nothing here would run.
+_ATTEMPTED_TYPE = re.compile(r'"type"\s*:\s*"(tool_calls?|final)"')
+
+
+def _tolerant_after_sentinel(rest: str) -> str:
+    """
+    The answer, with only the sentinel's separator removed.
+
+    Args:
+        rest: Everything after the ``FINAL>>>`` marker.
+
+    Returns:
+        The answer as the model wrote it, minus one separator: a single newline
+        (the model started the answer on the next line) or a single same-line
+        space. Any further whitespace is the answer's own: leading spaces open a
+        code block, and a blank first line is a deliberate gap.
+    """
+    if rest.startswith('\r\n'):
+        return rest[2:]
+    if rest[:1] in ('\n', ' ', '\t'):
+        return rest[1:]
+    return rest
+
+
+def _tolerant_looks_like_envelope(raw: str) -> bool:
+    """
+    Whether an unparsed output was an attempt at the JSON protocol.
+
+    Separates the two things a retry loop can run out on: a protocol object
+    that never parsed (a broken tool call: must not reach the person), and
+    prose from a model that ignored the sentinel (still an answer).
+
+    Args:
+        raw: The model's unparsed output.
+
+    Returns:
+        True when the output opens like a JSON object.
+    """
+    return isinstance(raw, str) and bool(_TOLERANT_ENVELOPE_OPEN.match(raw))
+
+
+def _tolerant_hint(raw: str) -> str:
+    """
+    What to tell the model about the output it just failed to produce.
+
+    "Your last output was invalid" is true and useless: the model cannot see
+    which character broke it, so it rewrites the same answer and makes the same
+    mistake, three times, at full token cost, before anyone gives up. Naming the
+    position and quoting the text around it is the difference between a retry
+    that can work and one that cannot.
+
+    WHAT TO DO NEXT DEPENDS ON WHAT WAS ATTEMPTED. A broken ANSWER should come
+    back as `FINAL>>>` plus prose, where nothing can break again. A broken TOOL
+    CALL must come back as a repaired tool call: telling the model to answer in
+    prose instead would trade work the crew intended to do (a record written, a
+    booking made) for a sentence about it, which is the failure this protocol
+    exists to avoid.
+
+    Args:
+        raw: The output that failed to parse.
+
+    Returns:
+        A one-line diagnostic to append to the next prompt.
+    """
+    text = (raw or '').strip()
+    if not text:
+        return 'Your last output was empty.'
+    attempted = _ATTEMPTED_TYPE.search(text)
+    wanted_a_tool_call = bool(attempted) and attempted.group(1) != 'final'
+    remedy = (
+        'Send the SAME tool call again as one valid JSON object — repair the JSON, do not answer in prose.'
+        if wanted_a_tool_call
+        else f'Do not retype it as JSON — send the answer as {FINAL_SENTINEL} followed by plain text.'
+    )
+    try:
+        json.loads(text)
+    except json.JSONDecodeError as err:
+        pos = max(0, err.pos)
+        excerpt = text[max(0, pos - 60) : pos + 20].replace('\n', ' ')
+        return (
+            f'Your last output was not valid JSON: {err.msg}, at character {pos}. '
+            f'It broke here: ...{excerpt}... '
+            f'{remedy}'
+        )
+    except Exception:  # noqa: BLE001 - any parse failure gets the same advice
+        return 'Your last output could not be parsed.'
+    return 'Your last output parsed, but was not one of the allowed shapes.'
+
+
+def _tolerant_parse(raw: str) -> Optional[ParsedReply]:
+    """Parse a raw LLM response string as a JSON tool-call or final-answer envelope.
+
+    Uses ``_tolerant_extract`` so the envelope still parses when the
+    LLM emits trailing prose, markdown fences, or a second JSON object right
+    after the first one closes (a common failure mode: duplicate call or
+    hallucinated ``final`` stacked onto a ``tool_call``).
+
+    Three ways in, in the order they are trusted: the ``FINAL>>>`` sentinel, which
+    cannot be malformed because there is nothing in it to escape; a JSON envelope;
+    and last, an unparseable JSON envelope that still says plainly it is a final
+    answer, whose content is recovered rather than printed at the person.
+
+    The sentinel is matched at the START OF A LINE only. Protocol text travels
+    (a delegation carrying instructions, a note quoting the format, a
+    transcript replayed into a prompt) and an unanchored match would read a
+    tool call that merely mentions ``FINAL>>>`` as a final answer, dropping the
+    call.
+    """
+    # The sentinel, before any JSON is attempted: everything after it is the
+    # answer, including a `{` that would otherwise look like an envelope.
+    #
+    # ANCHORED TO A LINE, because an unanchored match lets the literal text
+    # inside a tool call swallow the call. A note whose body says "reply with
+    # FINAL>>> when the booking is confirmed" is a well-formed
+    # `{"type":"tool_call"}` envelope, and finding the sentinel anywhere in it
+    # turns the work the crew meant to do into a fragment of JSON printed at the
+    # person. The prompt asks for the sentinel at the start of what the model
+    # writes; one buried mid-line in a single-line envelope is quoted text.
+    if isinstance(raw, str):
+        marker = re.search(rf'(?m)^[ 	]*{re.escape(FINAL_SENTINEL)}', raw)
+        if marker:
+            # DELIVERED AS WRITTEN, which the prompt promises and the README
+            # repeats, so only the SEPARATOR comes off, never the answer's own
+            # whitespace. One newline, or one space on the same line, is what
+            # divides the marker from what follows; `strip()` here also ate the
+            # four spaces that make `FINAL>>>\n    code` a markdown code block,
+            # turning an answer about code into a paragraph.
+            answer = safe_str(_tolerant_after_sentinel(raw[marker.end() :]))
+            # A sentinel with nothing after it is not an answer. Returning it
+            # would hand `_generate` an empty success and end the turn silently;
+            # None sends the model back through the retry loop instead.
+            if answer.strip():
+                return _message(content=answer)
+
+    obj = _tolerant_extract(raw)
+    if not isinstance(obj, dict):
+        # Nothing parsed. If it was visibly a final answer, the content is still
+        # in there and worth rescuing: see `_tolerant_salvage`.
+        salvaged = _tolerant_salvage(raw)
+        return _message(content=salvaged) if salvaged else None
+
+    msg_type = obj.get('type')
+    if msg_type == 'final':
+        content = obj.get('content', '')
+        # Content written as JSON (the list of items the base asks for) goes back as JSON
+        # text, not as a Python repr, so the base reads it as the model wrote it
+        if isinstance(content, (dict, list)):
+            return _message(content=json.dumps(content, ensure_ascii=False))
+        return _message(content=safe_str(content))
+
+    if msg_type == 'tool_call':
+        name = safe_str(obj.get('name', '')).strip()
+        if not name:
+            return None
+        args = obj.get('args') or {}
+        if not isinstance(args, dict):
+            args = {'input': args}
+
+        tool_call = {'id': f'call_{uuid.uuid4().hex[:12]}', 'type': 'tool_call', 'name': name, 'args': args}
+        return _message(tool_calls=[tool_call])
+
+    if msg_type == 'tool_calls':
+        # Plural form: one assistant message with multiple tool_calls.  LangGraph's
+        # async ToolNode dispatches the list concurrently via asyncio.gather, so this
+        # is the on-the-wire shape that unlocks subagent fan-out.
+        raw_calls = obj.get('calls')
+        if not isinstance(raw_calls, list) or not raw_calls:
+            return None
+
+        tool_calls: List[Dict[str, Any]] = []
+        for entry in raw_calls:
+            if not isinstance(entry, dict):
+                continue
+            name = safe_str(entry.get('name', '')).strip()
+            if not name:
+                continue
+            args = entry.get('args') or {}
+            if not isinstance(args, dict):
+                args = {'input': args}
+            tool_calls.append(
+                {
+                    'id': f'call_{uuid.uuid4().hex[:12]}',
+                    'type': 'tool_call',
+                    'name': name,
+                    'args': args,
+                }
+            )
+
+        if not tool_calls:
+            return None
+        return _message(tool_calls=tool_calls)
+
+    return None
+
+
+def _tolerant_extract(raw: str) -> Any:
+    """Extract the first balanced JSON object from a raw LLM response.
+
+    Handles the common failure modes we've seen from host LLMs producing the
+    tool-call envelope: extra prose, markdown fences, or a second JSON object
+    appended after the first one closes (e.g. a duplicate tool call or a
+    hallucinated final answer). Returns just the first object so the parser
+    can build a valid ``ParsedReply`` instead of failing the whole envelope.
+    """
+    if not isinstance(raw, str) or not raw:
+        return None
+
+    s = raw.strip()
+    if s.startswith('```'):
+        s = s.split('\n', 1)[1] if '\n' in s else s[3:]
+        if '```' in s:
+            s = s.rsplit('```', 1)[0]
+        s = s.strip()
+
+    # Fast path: valid JSON as-is
+    try:
+        return json.loads(s)
+    except Exception:
+        pass
+
+    # Walk from the first '{' to its matching '}', honouring string escapes
+    start = s.find('{')
+    if start < 0:
+        return None
+
+    depth = 0
+    in_str = False
+    esc = False
+    for i in range(start, len(s)):
+        ch = s[i]
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == '\\':
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == '{':
+            depth += 1
+        elif ch == '}':
+            depth -= 1
+            if depth == 0:
+                candidate = s[start : i + 1]
+                try:
+                    return json.loads(candidate)
+                except Exception:
+                    return None
+    return None
+
+
+def _tolerant_last_reply(raw: str) -> ParsedReply:
+    """What a turn ends in when none of its replies parsed. Raises ``ExplainedError`` for a broken tool call."""
+    # Out of attempts. Anything readable beats handing over the protocol.
+    salvaged = _tolerant_salvage(raw)
+    if salvaged:
+        return _message(content=salvaged)
+    # A broken TOOL CALL is not readable: it is work that never ran, and
+    # delivering it as the answer would end the turn claiming otherwise.
+    # Fail the run instead. Prose that merely skipped the sentinel is
+    # still an answer, and still goes through. The caller reads this
+    # sentence, so it quotes nothing of the reply (the hint above does)
+    if _tolerant_looks_like_envelope(raw):
+        raise ExplainedError(
+            'No valid tool call or final answer after 3 attempts. '
+            'The last reply was a JSON envelope that is not a valid tool call or answer.'
         )
     return _message(content=raw)

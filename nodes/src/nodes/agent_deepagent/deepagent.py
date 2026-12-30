@@ -32,8 +32,8 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 from rocketlib import ToolDescriptor
 
 from ai.common.agent import AgentBase, AgentContext
+from ai.common.agent._internal.protocol import FINAL_SENTINEL, prompt_tools, run_model_turn
 from ai.common.agent.types import AgentRunResult
-from ai.common.agent._internal.protocol import FINAL_SENTINEL, parse_reply, run_model_turn
 from ai.common.schema import Question
 
 from ai.common.utils import langchain_messages_to_transcript, normalize_bound_tools
@@ -113,7 +113,7 @@ def _build_deepagent_llm(agent_base: AgentBase, context: AgentContext) -> Any:
                     stop_words=stop,
                 )
 
-            reply = run_model_turn(ask, allow_parallel=True)
+            reply = run_model_turn(ask, tolerant=True)
             message = AIMessage(content=reply.content, tool_calls=reply.tool_calls)
             return ChatResult(generations=[ChatGeneration(message=message)])
 
@@ -560,13 +560,9 @@ class DeepAgentDriver(AgentBase):
         return described
 
 
-def _prompt_tools(bound_tools: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """One entry per tool with one schema: the original input schema when the tool carries it, else the generated one."""
-    out = []
-    for t in bound_tools:
-        schema = t.get('input_schema') if isinstance(t.get('input_schema'), dict) else t.get('args_schema')
-        out.append({'name': t.get('name', ''), 'description': t.get('description', ''), 'args_schema': schema})
-    return out
+# ────────────────────────────────────────────────────────────────────────────────
+# DRIVER-PRIVATE HELPERS (shared with the LangChain driver pattern)
+# ────────────────────────────────────────────────────────────────────────────────
 
 
 def _tool_call_protocol_prompt(bound_tools: List[Dict[str, Any]]) -> str:
@@ -592,7 +588,7 @@ def _tool_call_protocol_prompt(bound_tools: List[Dict[str, Any]]) -> str:
     envelope instead of the answer. ``{"type":"final",...}`` is still accepted by the
     parser for anything that emits it; it is no longer what we ask for.
     """
-    tools_json = json.dumps(_prompt_tools(bound_tools), ensure_ascii=False)
+    tools_json = json.dumps(prompt_tools(bound_tools), ensure_ascii=False)
     return '\n'.join(
         [
             'system: To CALL A TOOL, respond with exactly one JSON object and nothing else.',
@@ -610,14 +606,6 @@ def _tool_call_protocol_prompt(bound_tools: List[Dict[str, Any]]) -> str:
             f'system: Available tools (name + description + args schema): {tools_json}',
         ]
     ).strip()
-
-
-def _parse_tool_call_envelope(raw: Any) -> Any:
-    """Adapt the shared protocol, including parallel calls, to DeepAgent's message type."""
-    from langchain_core.messages import AIMessage
-
-    reply = parse_reply(raw, allow_parallel=True)
-    return AIMessage(content=reply.content, tool_calls=reply.tool_calls) if reply is not None else None
 
 
 def _compose_system_prompt(*, base: Optional[str], instructions: Optional[List[str]], fallback: str) -> str:

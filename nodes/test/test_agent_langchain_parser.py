@@ -5,21 +5,43 @@
 # Copyright (c) 2026 Aparavi Software AG
 # =============================================================================
 
-"""Compatibility adapter tests using real LangChain messages and the shared parser."""
+"""The message ``agent_langchain`` hands LangChain for a model reply, built by the real LangChain."""
 
 from __future__ import annotations
+
+import types
 
 import pytest
 
 from ._real_langchain import LANGCHAIN_SYMBOLS, load_adapter, real_langchain_or_skip
 
 
+class _AskedAgain(Exception):
+    """The adapter did not take the reply and sent the model another prompt."""
+
+
 @pytest.fixture(scope='module')
 def _parse():
+    """The adapter's message for one reply, or None when the adapter asks the model again."""
     restore = real_langchain_or_skip()
     try:
-        module = load_adapter('agent_langchain/langchain.py', '_langchain_parser_adapter', LANGCHAIN_SYMBOLS)
-        yield module._parse_tool_call_envelope
+        module = load_adapter('agent_langchain/langchain.py', '_agent_langchain_langchain', LANGCHAIN_SYMBOLS)
+
+        def parse(raw):
+            replies = [raw]
+
+            def call_llm(*_args, **_kwargs):
+                if not replies:
+                    raise _AskedAgain
+                return replies.pop()
+
+            model = module._build_langchain_llm(types.SimpleNamespace(call_llm=call_llm), None)
+            try:
+                return model._generate([]).generations[0].message
+            except _AskedAgain:
+                return None
+
+        yield parse
     finally:
         restore()
 

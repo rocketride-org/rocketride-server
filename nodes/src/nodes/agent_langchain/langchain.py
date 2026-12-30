@@ -31,8 +31,8 @@ from typing import Any, Callable, Dict, List, Optional
 from rocketlib import ToolDescriptor
 
 from ai.common.agent import AgentBase, AgentContext
+from ai.common.agent._internal.protocol import prompt_tools, run_model_turn
 from ai.common.agent.types import AgentRunResult
-from ai.common.agent._internal.protocol import parse_reply, run_model_turn
 from ai.common.schema import Question
 
 from ai.common.utils import langchain_messages_to_transcript, normalize_bound_tools
@@ -322,17 +322,8 @@ class LangChainDriver(AgentBase):
 # ────────────────────────────────────────────────────────────────────────────────
 
 
-def _prompt_tools(bound_tools: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """One entry per tool with one schema: the original input schema when the tool carries it, else the generated one."""
-    out = []
-    for t in bound_tools:
-        schema = t.get('input_schema') if isinstance(t.get('input_schema'), dict) else t.get('args_schema')
-        out.append({'name': t.get('name', ''), 'description': t.get('description', ''), 'args_schema': schema})
-    return out
-
-
 def _tool_call_protocol_prompt(bound_tools: List[Dict[str, Any]]) -> str:
-    tools_json = json.dumps(_prompt_tools(bound_tools), ensure_ascii=False)
+    tools_json = json.dumps(prompt_tools(bound_tools), ensure_ascii=False)
     return '\n'.join(
         [
             'system: You MUST respond with exactly one JSON object and nothing else.',
@@ -345,11 +336,3 @@ def _tool_call_protocol_prompt(bound_tools: List[Dict[str, Any]]) -> str:
             f'system: Available tools (name + description + args schema): {tools_json}',
         ]
     ).strip()
-
-
-def _parse_tool_call_envelope(raw: Any) -> Any:
-    """Adapt a shared protocol reply to LangChain's message type."""
-    from langchain_core.messages import AIMessage
-
-    reply = parse_reply(raw)
-    return AIMessage(content=reply.content, tool_calls=reply.tool_calls) if reply is not None else None

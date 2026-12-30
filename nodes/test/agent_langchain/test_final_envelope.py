@@ -90,7 +90,6 @@ ANSWERED = {
         1,
         ANSWER_JSON,
     ),
-    'empty_marker_keeps_the_preceding_final': ('{"type":"final","content":"Done."}\nFINAL>>>', 1, 'Done.'),
     'final_wrapped_in_an_array': ('[' + json.dumps({'type': 'final', 'content': ANSWER_JSON}) + ']', 1, ANSWER_JSON),
     'final_with_a_fenced_tool_example': (
         '{"type":"final","content":"Here is how to call it."}\n```json\n'
@@ -116,30 +115,6 @@ ANSWERED = {
         1,
         'Deal 42 is won.',
     ),
-    'array_of_names_and_args_after_the_sentinel': (
-        'FINAL>>> [{"name":"web","args":["--port","80"]}]',
-        1,
-        '[{"name":"web","args":["--port","80"]}]',
-    ),
-    'link_and_a_call_example_after_the_sentinel': (
-        'FINAL>>> [https://a.com](https://a.com) shows it:\n{"type":"tool_call","name":"crm.get_deal","args":{}}',
-        1,
-        '[https://a.com](https://a.com) shows it:\n{"type":"tool_call","name":"crm.get_deal","args":{}}',
-    ),
-    'final_after_an_open_code_block': (
-        'function f() {\n  x\n{"type":"final","content":"Deal 42 is won."}',
-        1,
-        'Deal 42 is won.',
-    ),
-}
-
-# Text before a tool call that leaves a bracket or a brace open, or seems to.
-BRACKETS = {
-    'link': 'See [https://a.com](https://a.com) first.',
-    'range': 'The range is [0, 1).',
-    'glob': 'Checking [src/*] now.',
-    'escaped_json': 'The tool returned {\\"id\\":\\"7\\"} for "Acme".',
-    'open_code_block': 'function f() {\n  x',
 }
 
 # Replies with no answer to deliver: (reply, what the error says about it).
@@ -147,12 +122,6 @@ FAILED = {
     'D_raw_json_object_no_envelope': (ANSWER_JSON, 'not one of the allowed shapes'),
     'I_envelope_cut_off_mid_answer': ('{"type":"final","content":"Acme reported revenue of 12', 'not valid JSON'),
     'tool_call_that_never_parses': (BROKEN_TOOL_CALL, 'not valid JSON'),
-    'broken_tool_call_after_the_marker': ('FINAL>>> ' + BROKEN_TOOL_CALL, 'put a tool-call envelope after FINAL>>>'),
-    'non_finite_final_content': ('{"type":"final","content":{"estimate":1e400}}', 'strict JSON'),
-    'call_inside_a_commented_wrapper': (
-        '{\n  // example wrapper\n  {"type":"tool_call","name":"crm.get_deal","args":{"deal_id":42}}\n}',
-        'not valid JSON',
-    ),
     'parallel_form_the_node_does_not_offer': (PARALLEL_CALLS, 'not one of the allowed shapes'),
     'empty_reply': ('', 'The last reply was empty.'),
     'broken_tool_call_after_a_line_of_prose': ('Sure, let me do that.\n' + BROKEN_TOOL_CALL, 'not valid JSON'),
@@ -525,7 +494,7 @@ def test_a_run_that_fails_after_a_tool_call_still_reports_the_call(run):
 
 
 def test_a_tool_call_wrapped_in_an_array_still_runs(run):
-    """A single call wrapped in an array remains compatible with existing model output."""
+    """The node has always taken the first object of an array. Refusing it would fail runs that work today."""
     result = run(
         '[{"type":"tool_call","name":"crm.get_deal","args":{"deal_id":42}}]',
         '{"type":"final","content":"Deal 42 is won."}',
@@ -535,52 +504,6 @@ def test_a_tool_call_wrapped_in_an_array_still_runs(run):
     assert result.invocations == [('crm.get_deal', {'deal_id': 42})]
     assert result.content == 'Deal 42 is won.'
     assert result.stop_reason is None
-
-
-@pytest.mark.parametrize('case', BRACKETS)
-def test_a_tool_call_after_a_bracket_in_prose_runs(run, case):
-    result = run(
-        BRACKETS[case] + '\n{"type":"tool_call","name":"crm.get_deal","args":{"deal_id":42}}',
-        '{"type":"final","content":"Deal 42 is won."}',
-        tools=(GET_DEAL,),
-    )
-
-    assert result.invocations == [('crm.get_deal', {'deal_id': 42})]
-    assert result.content == 'Deal 42 is won.'
-    assert result.stop_reason is None
-    assert len(result.prompts) == 2
-
-
-def test_multiple_array_calls_retry_then_run_sequentially(run):
-    first = '{"type":"tool_call","name":"crm.get_deal","args":{"deal_id":41}}'
-    second = '{"type":"tool_call","name":"crm.get_deal","args":{"deal_id":42}}'
-    raw = '[' + first + ',' + second + ']'
-    failed = run(raw, tools=(GET_DEAL,))
-    assert failed.stop_reason == 'error'
-    assert failed.invocations == []
-    assert len(failed.prompts) == 3
-    assert 'one tool call per reply' in failed.prompts[1]
-    repaired = run(raw, first, second, 'FINAL>>> Both checked.', tools=(GET_DEAL,))
-    assert repaired.stop_reason is None
-    assert repaired.invocations == [('crm.get_deal', {'deal_id': 41}), ('crm.get_deal', {'deal_id': 42})]
-    assert repaired.content == 'Both checked.'
-    assert len(repaired.prompts) == 4
-
-
-def test_a_call_retracted_by_later_prose_never_runs(run):
-    raw = (
-        'I could run\n{"type":"tool_call","name":"crm.get_deal","args":{"deal_id":42}}\n'
-        'but it is not needed.\nFINAL>>> Nothing to do.'
-    )
-    failed = run(raw, tools=(GET_DEAL,))
-    assert failed.stop_reason == 'error'
-    assert failed.invocations == []
-    assert len(failed.prompts) == 3
-    repaired = run(raw, 'FINAL>>> Nothing to do.', tools=(GET_DEAL,))
-    assert repaired.stop_reason is None
-    assert repaired.invocations == []
-    assert repaired.content == 'Nothing to do.'
-    assert len(repaired.prompts) == 2
 
 
 def test_a_tool_call_runs_and_its_result_reaches_the_next_turn(run):

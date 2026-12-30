@@ -42,17 +42,52 @@ MAX_TOP = 100
 # Graph accepts inline fileAttachment bodies only *below* 3 MB; larger files
 # need an upload session (not supported by this tool).
 MAX_INLINE_ATTACHMENT_BYTES = 3 * 1024 * 1024
+# Largest attachment outlook_mail_get_attachment returns; a larger one raises with its size.
+MAX_GET_ATTACHMENT_BYTES = 10 * 1024 * 1024
+# Cap on get_message's readable body; a longer one is cut and `truncated` says so.
+BODY_TEXT_CAP = 50000
 
-# Odata relational/function hints: a query containing one of these is passed
-# through as a raw $filter expression instead of being wrapped as a $search
-# term (e.g. "isRead eq false" or "startswith(subject,'Invoice')").
-_ODATA_FILTER_HINTS = (' eq ', ' ne ', ' gt ', ' lt ', ' ge ', ' le ', 'startswith(', 'contains(')
+# A query that starts as an OData filter is passed through as a raw $filter
+# (e.g. "isRead eq false" or "startswith(subject,'Invoice')"); anything else is
+# a $search term. Any mix of leading "(" and "not" is skipped; a comparison needs a message
+# property, an operator and a literal then the end, ")" or and/or ("facture le 3 mars" is a search).
+# A function or any/all takes its "(" with no space, as OData writes it ("contains (budget)" is a search);
+# a function call is then followed by the same tail ("contains(budget) plan" is a search).
+_ODATA_FILTER_RE = _re.compile(
+    r"""^\s*(?:\(\s*|not\b\s*)*(?:
+        (?:startswith|endswith|contains)\((?:[^()']|'(?:[^']|'')*'(?!'))*\)\s*(?:$|\)|(?:and|or)\s)
+      | (?P<collection>[A-Za-z_]\w*)(?:/\w+)*/(?:any|all)\(
+      | (?P<property>[A-Za-z_]\w*)(?:/\w+)*\s+(?:eq|ne|gt|lt|ge|le)\s+
+        (?:'(?:[^']|'')*'|true|false|null|-?\d[\w:.+-]*)
+        \s*(?:$|\)|(?:and|or)\s)
+    )""",
+    _re.IGNORECASE | _re.ASCII | _re.VERBOSE,
+)
+
+
+# The Graph message resource's properties and relationships: a filter on messages starts with one of
+# them, so "facture le 12" (a word, an operator, a number) is a search.
+_MESSAGE_PROPERTIES = frozenset(
+    name.lower()
+    for name in (
+        'attachments bccRecipients body bodyPreview categories ccRecipients changeKey conversationId '
+        'conversationIndex createdDateTime extensions flag from hasAttachments id importance '
+        'inferenceClassification internetMessageHeaders internetMessageId isDeliveryReceiptRequested isDraft '
+        'isRead isReadReceiptRequested lastModifiedDateTime multiValueExtendedProperties parentFolderId '
+        'receivedDateTime replyTo sender sentDateTime singleValueExtendedProperties subject toRecipients '
+        'uniqueBody webLink'
+    ).split()
+)
 
 
 def looks_like_odata_filter(query: str) -> bool:
     """True when ``query`` reads as a raw OData filter expression rather than free-text search."""
-    q = query.lower()
-    return any(hint in q for hint in _ODATA_FILTER_HINTS)
+    match = _ODATA_FILTER_RE.match(query)
+    if match is None:
+        return False
+    name = match.group('property') or match.group('collection')
+    # A filter function (startswith, contains, ...) names no property first
+    return name is None or name.lower() in _MESSAGE_PROPERTIES
 
 
 # ---------------------------------------------------------------------------
@@ -165,7 +200,9 @@ def clean_message(msg: dict | None, *, full: bool = False) -> dict:
         body = msg.get('body') or {}
         content = body.get('content') or ''
         content_type = (body.get('contentType') or 'text').lower()
-        out['body'] = html_to_text(content) if content_type == 'html' else content
+        text = html_to_text(content) if content_type == 'html' else content
+        out['body'] = text[:BODY_TEXT_CAP]
+        out['truncated'] = len(text) > BODY_TEXT_CAP
     return out
 
 

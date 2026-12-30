@@ -102,17 +102,9 @@ JSON object: `{"type":"tool_call","name":"server.tool","args":{...}}` or
 argument schemas from their declared input schemas, with a generic `input`
 field as the fallback.
 
-The node and `agent_deepagent` share reply parsing, answer recovery and the
-three-attempt retry loop in `ai.common.agent._internal.protocol`. This node
-keeps its JSON-envelope prompt and accepts one tool call per reply; DeepAgent
-also enables parallel `tool_calls`. The shared reply handling works as follows:
-
-A single call wrapped in a JSON array is accepted. An array with multiple calls
-is retried with the single-call hint; no first call is dispatched while the rest
-are discarded. DeepAgent can accept the whole array as a parallel batch.
-Preamble citations such as `Note [1].` do not bypass whole-array validation.
-A bracket that a link, a range such as `[0, 1)` or a glob such as `[src/*]`
-leaves in the text before a call is not an array around it, and the call runs.
+The code that reads a reply is in `ai.common.agent._internal.protocol`, next to
+that of `agent_deepagent`, which reads some replies differently. The parallel
+`tool_calls` form is not taken:
 
 - A `final` envelope whose content was not escaped correctly (an inner `"`, a
   literal line break) is recovered when the envelope opens the reply and the
@@ -126,10 +118,7 @@ leaves in the text before a call is not an array around it, and the call runs.
   inside the answer.
 - A valid envelope can follow a preamble containing braces or ordinary JSON.
   When the first object is not an envelope, a standalone envelope on a later
-  line is read. Nested objects, including calls inside an unclosed object that
-  holds only JSON or comments before them, and quoted examples are not
-  dispatched. A brace that prose or code leaves open, such as `function f() {`
-  and a line of code, is no such object, and the envelope after it is read. Replies
+  line is read. Nested objects and quoted examples are not dispatched. Replies
   mixing this fallback with `FINAL>>>` are retried instead of guessing.
 - A `content` that is not a string (a JSON object, array, number or boolean) is
   delivered as JSON text. One that holds a number JSON cannot write back
@@ -140,21 +129,15 @@ leaves in the text before a call is not an array around it, and the call runs.
   also an answer. Nothing after the marker needs escaping. The prompt does not
   ask for this form; a retry does, when an answer did not parse. When all that
   follows the marker is a `final` envelope, its content is the answer, and one
-  that was cut off there is retried. A whole tool-call envelope, including one
-  with malformed JSON, after the marker, with or without a fence, is retried
-  with instructions to omit the
-  marker; it is never presented as the answer. An array of such envelopes is
-  retried too. An array of other objects is an answer, also when they have a
-  `name` and `args`. A space, tab, LF, CRLF or bare CR separates the marker from its answer, and only one separator is removed.
+  that was cut off there is retried. A whole tool-call envelope after the
+  marker, with or without a fence, is retried with instructions to omit the
+  marker; it is never presented as the answer. A space, tab, LF, CRLF or bare
+  CR separates the marker from its answer, and only one separator is removed.
   LF, CRLF and bare CR also start a new marker line.
 - A tool call, the first line included, is not replaced by a `FINAL>>>` line
   after it: the line is a claim about work not yet done. The reply is then
-  read as its first JSON object: a tool call there runs, and anything else is
-  retried. If text on later lines comes between the call and the marker, the
-  reply is ambiguous: that text may retract the call or describe an example.
-  Neither the call nor the claim is delivered. The retry asks for a standalone
-  call if needed, or just the answer after the marker otherwise. That holds
-  for a tool call that lost its `type`
+  read as its first JSON object, as always: a tool call there runs, and
+  anything else is retried. That holds for a tool call that lost its `type`
   and is the reply's first object or has no word before it on its line, and
   for one that does not parse wherever in the reply it sits: they do not
   run, and the claim after them is not delivered either. One kind of tool
@@ -162,11 +145,8 @@ leaves in the text before a call is not an array around it, and the call runs.
   after it on its line. It is prose, and a `FINAL>>>` line after it is the
   answer. Punctuation, a brace, a closing, a markup tag or a comment around a
   call is no word. A tool call wrapped inside another object that parses is not read.
-- A valid `final` followed by a pending tool call, whole or broken, is retried.
-  The call in the rejected reply is not run and its claim is not delivered; the
-  next reply is read on its own, so a valid `final` there is delivered even when
-  the call was not sent again. A broken `final` after the valid one is set aside: it neither replaces the
-  answer nor hides a tool call that follows it. A quoted, valid
+- A valid `final` followed by a pending tool call is retried. Its claim is
+  withheld until the model sends the call and that work runs. A quoted, valid
   call example after the final is still ordinary trailing prose. A new, closed
   markdown code block after that final also quotes examples, including malformed
   calls. An unfenced trailing call, a call in the same fence as the final, or a
@@ -186,7 +166,7 @@ three-attempt budget is deliberate: a model that keeps replying in prose can
 use three model calls, with their latency and token cost, before the fallback
 accepts its text. After the third reply, prose is delivered as the answer, also when it
 starts with a brace that opens no object (`{curly} braces`) or mentions a
-`type`. An empty reply, an isolated `FINAL>>>` with no answer, a reply that opens
+`type`. An empty reply, a `FINAL>>>` with nothing after it, a reply that opens
 with a JSON object that is neither shape, an envelope that was refused, a
 broken envelope that is not quoted, and a broken tool call anywhere in the
 reply are not answers: the run fails with `stop_reason: error`, and its answer
