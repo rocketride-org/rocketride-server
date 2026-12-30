@@ -41,6 +41,7 @@ import { INTEGRATIONS_SETTINGS, INTEGRATIONS_APP_ID } from '../../../shared/inte
 import { useMirroredWorkspaceSettings } from './settingsMirror';
 import { handSignInReturns } from '../../../shared/util/settingsSignIn';
 import { refusalDescribesDraft } from '../../../shared/util/connectionModeAuth';
+import { LatestOnly } from '../../../shared/util/latestOnly';
 import type { SettingsData as SharedSettingsData, SettingsConnectionMode, SettingsPayload, SettingsOpenArgs, CloudAuthStatus, EngineVersionItem as SharedEngineVersionItem, EngineVersionsPayload, EngineStatusPayload, EngineControlResult, EngineProgress, ServerProbeResult } from 'shared/ops/settingsOps';
 
 import 'shell/themes/rocketride-default.css';
@@ -365,14 +366,36 @@ export const Settings: React.FC = () => {
 	useEffect(() => gridPrefs.dispose, [gridPrefs]);
 
 	// The Stripe publishable key (host-probed; matches the CONNECTED server).
+	// It is the connected server's, so it is asked for again whenever the
+	// connection changes: a page opened while disconnected was told "no
+	// connection" and kept saying checkout was unavailable after connecting,
+	// and a switch of server kept the last server's key. `stripePending` is
+	// true from a question until its answer; an answer a later question has
+	// overtaken is dropped.
 	const [stripe, setStripe] = useState<{ key: string | null; reason?: StripeKeyReason } | null>(null);
+	const [stripePending, setStripePending] = useState(true);
 	useEffect(() => {
-		void cm.request('host.stripeKey', {}).then(
-			(r) => setStripe(r as { key: string | null; reason?: StripeKeyReason }),
-			() => setStripe({ key: null, reason: 'probe-failed' })
-		);
-		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, []);
+		const latest = new LatestOnly();
+		const probe = (): void => {
+			const current = latest.begin();
+			setStripePending(true);
+			const answered = (answer: { key: string | null; reason?: StripeKeyReason }): void => {
+				if (!current()) return;
+				setStripe(answer);
+				setStripePending(false);
+			};
+			void cm.request('host.stripeKey', {}).then(
+				(r) => answered(r as { key: string | null; reason?: StripeKeyReason }),
+				() => answered({ key: null, reason: 'probe-failed' })
+			);
+		};
+		probe();
+		const offs = [cm.on('shell:connected', probe), cm.on('shell:disconnected', probe)];
+		return () => {
+			latest.end();
+			offs.forEach((off) => off());
+		};
+	}, [cm]);
 
 	// Mirrored account info — gates the Account group (no account, no group).
 	const [account, setAccount] = useState<ConnectResult | null>(() => (cm.getAccountInfo() as ConnectResult | undefined) ?? null);
@@ -391,16 +414,17 @@ export const Settings: React.FC = () => {
 
 	// The open command's 'subscribe' action (a locked tool's "Choose a plan"):
 	// open the plan selector without a second click. It waits for the Stripe
-	// key probe to answer, since before that Subscribe cannot tell a server
-	// with billing from one without. It runs once, and the host is told, so
-	// a page that loads later is not handed the action again.
+	// key probe of the connection as it is now to answer, since before that
+	// Subscribe cannot tell a server with billing from one without. It runs
+	// once, and the host is told, so a page that loads later is not handed
+	// the action again.
 	const [subscribeRequested, setSubscribeRequested] = useState(false);
 	useEffect(() => {
-		if (!subscribeRequested || stripe === null) return;
+		if (!subscribeRequested || stripePending || stripe === null) return;
 		setSubscribeRequested(false);
 		cm.emitOp('host.settings.openActionDone', {});
 		handleAccountSubscribe();
-	}, [cm, subscribeRequested, stripe, handleAccountSubscribe]);
+	}, [cm, subscribeRequested, stripePending, stripe, handleAccountSubscribe]);
 
 	// Dirty-state tracking — the footer Save/Cancel appear only when the user has edited something
 	const [dirty, setDirty] = useState(false);
