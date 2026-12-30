@@ -38,6 +38,7 @@ import importlib.util
 import json
 import os
 import sys
+import time
 import types
 
 import pytest
@@ -502,6 +503,44 @@ def test_a_broken_tool_call_after_a_preamble_is_asked_for_again(llm_answering):
 
     assert [c['name'] for c in message.tool_calls] == ['crm.lookup']
     assert len(prompts) == 2
+
+
+def test_a_broken_tool_call_after_a_preamble_fails_the_run_when_attempts_run_out(llm_answering):
+    """Three broken calls after a sentence: the run fails instead of delivering the protocol text."""
+    model, prompts = llm_answering('Calling it now: {"type":"tool_call","name":"crm.lookup","args":{"q":"a "b" c"}}')
+
+    with pytest.raises(FakeExplainedError, match='No valid tool call or final answer'):
+        model._generate([])
+    assert len(prompts) == 3
+
+
+def test_an_object_in_the_preamble_does_not_hide_the_tool_call_before_a_guessed_final(dp):
+    raw = 'Checking {} first.\n{"type":"tool_call","name":"crm.lookup","args":{"q":"x"}}\nFINAL>>> Bob'
+
+    assert [c['name'] for c in dp._parse_tool_call_envelope(raw).tool_calls] == ['crm.lookup']
+
+
+def test_the_args_of_an_unclosed_tool_call_are_not_run_as_a_call(llm_answering):
+    """The outer call lost its last brace: it is asked for again, and the call in its args never runs."""
+    unclosed = '{"type":"tool_call","name":"outer","args":{"type":"tool_call","name":"inner","args":{}}\nFINAL>>> Done'
+    repaired = '{"type":"tool_call","name":"outer","args":{}}'
+    model, prompts = llm_answering([unclosed, repaired])
+
+    message = model._generate([]).generations[0].message
+
+    assert [c['name'] for c in message.tool_calls] == ['outer']
+    assert len(prompts) == 2
+
+
+def test_unmatched_braces_before_the_sentinel_are_read_in_linear_time(dp):
+    """Each `{` that opens no object is passed over at once, not walked to the end of the text."""
+    raw = '{ ' * 10_000 + '\nFINAL>>> Bob'
+
+    started = time.monotonic()
+    msg = dp._parse_tool_call_envelope(raw)
+
+    assert msg.content == 'Bob'
+    assert time.monotonic() - started < 1.0
 
 
 def test_a_broken_tool_call_is_told_to_repair_the_tool_call(dp):

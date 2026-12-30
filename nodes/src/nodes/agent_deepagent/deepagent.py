@@ -134,16 +134,14 @@ def _build_deepagent_llm(agent_base: AgentBase, context: AgentContext) -> Any:
                 return ChatResult(generations=[ChatGeneration(message=AIMessage(content=salvaged))])
             # A broken TOOL CALL is not readable — it is work that never ran, and
             # delivering it as the answer would end the turn claiming otherwise.
-            # Fail the run instead. Prose that merely skipped the sentinel is
-            # still an answer, and still goes through. An empty reply or a bare
-            # sentinel says nothing, so it fails too. The caller reads this
-            # sentence, so it quotes nothing of the reply (the hint above does)
-            if _looks_like_envelope(raw) or raw.strip() in ('', FINAL_SENTINEL):
-                raise ExplainedError(
-                    'No valid tool call or final answer after 3 attempts. '
-                    'The last reply was empty, or a JSON envelope that is not a valid tool call or answer.'
-                )
-            return ChatResult(generations=[ChatGeneration(message=AIMessage(content=raw))])
+            # Fail the run instead. Prose that merely skipped the sentinel was
+            # returned above, so what is left is a call that never parsed (after a
+            # preamble or not), an empty reply or a bare sentinel. The caller reads
+            # this sentence, so it quotes nothing of the reply (the hint above does)
+            raise ExplainedError(
+                'No valid tool call or final answer after 3 attempts. '
+                'The last reply was empty, or a tool call or answer that did not parse.'
+            )
 
         async def _agenerate(self, messages: Any, stop: Any = None, run_manager: Any = None, **kwargs: Any) -> Any:
             # Async hook for LangGraph's async path.  Bridges the blocking engine
@@ -720,6 +718,9 @@ _ENVELOPE_OPEN = re.compile(r'^\s*(?:```[A-Za-z]*\s*)?\{')
 #: Matched textually on purpose — if it parsed, nothing here would run.
 _ATTEMPTED_TYPE = re.compile(r'"type"\s*:\s*"(tool_calls?|final)"')
 
+#: An object that opens as a tool call: its `"type"` comes before any nested `{`.
+_CALL_OPEN = re.compile(r'\{[^{}]*"type"\s*:\s*"tool_calls?"')
+
 
 def _after_sentinel(rest: str) -> str:
     """
@@ -907,14 +908,21 @@ def _parse_tool_call_envelope(raw: str) -> Any:
         marker = re.search(rf'(?m)^[ 	]*{re.escape(FINAL_SENTINEL)}', raw)
         if marker:
             # A tool call written before the sentinel wins, preamble or not: the answer after it is a guess the tool never backed.
-            # The first object that parses counts, not the first `{`: a preamble may hold braces ("Looking up {customer}.").
+            # Each object is read whole, so preamble braces ("{customer}", "{}") are passed over and a call's args never become a call.
             prefix = raw[: marker.start()]
+            decoder = json.JSONDecoder()
+            end = 0
             for brace in re.finditer(r'\{', prefix):
-                if isinstance(_extract_first_json_object(prefix[brace.start() :]), dict):
-                    call = _parse_tool_call_envelope(prefix[brace.start() :])
-                    if call is not None and call.tool_calls:
-                        return call
-                    break
+                if brace.start() < end:
+                    continue
+                try:
+                    obj, end = decoder.raw_decode(prefix, brace.start())
+                except ValueError:
+                    if _CALL_OPEN.match(prefix, brace.start()):
+                        return None  # a broken call: asked for again, not replaced by the guess
+                    continue
+                if isinstance(obj, dict) and obj.get('type') in ('tool_call', 'tool_calls'):
+                    return _parse_tool_call_envelope(prefix[brace.start() : end])
             # DELIVERED AS WRITTEN, which the prompt promises and the README
             # repeats — so only the SEPARATOR comes off, never the answer's own
             # whitespace. One newline, or one space on the same line, is what
