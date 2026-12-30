@@ -52,6 +52,7 @@ if str(_NODES_DIR) not in sys.path:
 _STUB_MODULE_NAMES = (
     'rocketlib',
     'crewai',
+    'crewai.llm',
     'ai',
     'ai.common',
     'ai.common.agent',
@@ -86,6 +87,8 @@ def _build_stubs() -> dict:
     # patches in crewai_base wrap their imports in try/except and no-op without them.
     mod_crewai = types.ModuleType('crewai')
     mod_crewai.BaseLLM = _StubBaseLLM
+    mod_crewai_llm = types.ModuleType('crewai.llm')
+    mod_crewai_llm.CONTEXT_WINDOW_USAGE_RATIO = 0.85
 
     mod_ai = types.ModuleType('ai')
     mod_ai_common = types.ModuleType('ai.common')
@@ -107,6 +110,7 @@ def _build_stubs() -> dict:
     return {
         'rocketlib': mod_rocketlib,
         'crewai': mod_crewai,
+        'crewai.llm': mod_crewai_llm,
         'ai': mod_ai,
         'ai.common': mod_ai_common,
         'ai.common.agent': mod_agent,
@@ -228,7 +232,7 @@ class TestCallForwarding:
 
 
 class TestContextWindow:
-    """A wrapper that states no window gets CrewAI's 4,096 tokens, so its conversation is compacted every step."""
+    """A wrapper that states no window gets CrewAI's 4,096 tokens, so a large tool result gets its conversation summarized."""
 
     def _window(self, context_length):
         recorder = _Recorder()
