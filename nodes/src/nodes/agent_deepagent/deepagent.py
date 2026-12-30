@@ -130,7 +130,7 @@ def _build_deepagent_llm(agent_base: AgentBase, context: AgentContext) -> Any:
 
             # Out of attempts. Anything readable beats handing over the protocol.
             salvaged = _salvage_final_content(raw)
-            if salvaged:
+            if salvaged and salvaged.strip():
                 return ChatResult(generations=[ChatGeneration(message=AIMessage(content=salvaged))])
             # A broken TOOL CALL is not readable — it is work that never ran, and
             # delivering it as the answer would end the turn claiming otherwise.
@@ -716,10 +716,11 @@ _ENVELOPE_OPEN = re.compile(r'^\s*(?:```[A-Za-z]*\s*)?\{')
 
 #: A `"type"` the model was reaching for, in an envelope too broken to parse.
 #: Matched textually on purpose — if it parsed, nothing here would run.
-_ATTEMPTED_TYPE = re.compile(r'"type"\s*:\s*"(tool_calls?|final)"')
+#: The `"args"` object counts too: a call can lose its `"type"`.
+_ATTEMPTED_TYPE = re.compile(r"""["']type["']\s*:\s*["'](tool_calls?|final)["']|["']args["']\s*:\s*\{""")
 
-#: An object that opens as a tool call: its `"type"` comes before any nested `{`.
-_CALL_OPEN = re.compile(r'\{[^{}]*"type"\s*:\s*"tool_calls?"')
+#: A brace that opens a JSON object, and not one in prose such as `{customer}`.
+_JSON_OPEN = re.compile(r"""\{\s*["']""")
 
 
 def _after_sentinel(rest: str) -> str:
@@ -912,16 +913,25 @@ def _parse_tool_call_envelope(raw: str) -> Any:
             prefix = raw[: marker.start()]
             decoder = json.JSONDecoder()
             end = 0
+            names_a_call = any(m.group(1) != 'final' for m in _ATTEMPTED_TYPE.finditer(prefix))
             for brace in re.finditer(r'\{', prefix):
                 if brace.start() < end:
                     continue
                 try:
                     obj, end = decoder.raw_decode(prefix, brace.start())
+                except RecursionError:
+                    # Nested too deep to read: a call in it is asked for again, else the answer stands
+                    if names_a_call:
+                        return None
+                    break
                 except ValueError:
-                    if _CALL_OPEN.match(prefix, brace.start()):
-                        return None  # a broken call: asked for again, not replaced by the guess
+                    if names_a_call and _JSON_OPEN.match(prefix, brace.start()):
+                        return None  # a broken call, in any key order: asked for again, and nothing inside it runs
                     continue
                 if isinstance(obj, dict) and obj.get('type') in ('tool_call', 'tool_calls'):
+                    before = prefix[: brace.start()].rpartition('\n')[2]
+                    if re.search(r'[^\W\d_]', before) and re.match(r'[\s`,;]*\w', prefix[end:].partition('\n')[0]):
+                        continue  # quoted inside a sentence: the reply tells about a call, it does not make one
                     return _parse_tool_call_envelope(prefix[brace.start() : end])
             # DELIVERED AS WRITTEN, which the prompt promises and the README
             # repeats — so only the SEPARATOR comes off, never the answer's own
@@ -946,6 +956,9 @@ def _parse_tool_call_envelope(raw: str) -> Any:
     msg_type = obj.get('type')
     if msg_type == 'final':
         content = obj.get('content', '')
+        # A blank answer is not an answer: None sends it back through the retry loop, like a bare sentinel
+        if content is None or (isinstance(content, str) and not content.strip()):
+            return None
         # Content written as JSON (the list of items the base asks for) goes back as JSON
         # text, not as a Python repr, so the base reads it as the model wrote it
         if isinstance(content, (dict, list)):

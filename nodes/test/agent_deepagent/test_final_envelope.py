@@ -450,7 +450,9 @@ def test_prose_that_skipped_the_sentinel_is_still_the_answer(llm_answering):
     assert len(prompts) == 1, 'plain prose was asked for again (#3855)'
 
 
-@pytest.mark.parametrize('raw', ['', '   ', 'FINAL>>>', 'FINAL>>>  \n'])
+@pytest.mark.parametrize(
+    'raw', ['', '   ', 'FINAL>>>', 'FINAL>>>  \n', '{"type":"final","content":""}', '{"type":"final","content":"  "}']
+)
 def test_an_empty_reply_fails_the_run(llm_answering, raw):
     """An empty reply (a content filter) or a bare sentinel is not a blank success (#3855)."""
     model, prompts = llm_answering(raw)
@@ -518,6 +520,101 @@ def test_an_object_in_the_preamble_does_not_hide_the_tool_call_before_a_guessed_
     raw = 'Checking {} first.\n{"type":"tool_call","name":"crm.lookup","args":{"q":"x"}}\nFINAL>>> Bob'
 
     assert [c['name'] for c in dp._parse_tool_call_envelope(raw).tool_calls] == ['crm.lookup']
+
+
+_CALL = '{"type":"tool_call","name":"crm.lookup","args":{"q":"x"}}'
+
+
+@pytest.mark.parametrize(
+    'reply',
+    [
+        'Let me check.\n{"name":"crm.lookup","args":{"q":"x"}}',
+        'Let me check.\n```json\n{"name":"crm.lookup","args":{"q":"x"}}\n```',
+        "Let me check.\n{'type': 'tool_call', 'name': 'crm.lookup', 'args': {'q': 'x'}}",
+        '{"tool":"crm.lookup","input":{"q":"x"}}',
+    ],
+)
+def test_a_call_in_the_wrong_form_is_asked_for_again(llm_answering, reply):
+    """A call with no "type", or written as a Python dict, is not the answer: the model is asked again."""
+    model, prompts = llm_answering([reply, _CALL])
+
+    message = model._generate([]).generations[0].message
+
+    assert [c['name'] for c in message.tool_calls] == ['crm.lookup']
+    assert len(prompts) == 2
+
+
+def test_a_call_with_no_type_is_asked_for_as_a_tool_call(dp):
+    """The hint asks for the call repaired, not for a FINAL>>> answer."""
+    hint = dp._parse_failure_hint('Let me check.\n{"name":"crm.lookup","args":{"q":"x"}}')
+
+    assert 'SAME tool call' in hint
+
+
+@pytest.mark.parametrize(
+    'broken',
+    [
+        '{"name":"crm.lookup","args":{"q":"a "b" c"},"type":"tool_call"}',
+        '{"name":"outer","args":{"type":"tool_call","name":"inner","args":{}},"type":"tool_call"',
+        '{"calls":[{"type":"tool_call","name":"first","args":{}},{"name":"second","args":{}}],"type":"tool_calls"',
+    ],
+)
+def test_a_broken_call_with_its_type_last_is_asked_for_again(llm_answering, broken):
+    """The key order does not matter: nothing inside a broken call runs, and the guess is not delivered."""
+    model, prompts = llm_answering([broken + '\nFINAL>>> Done', _CALL])
+
+    message = model._generate([]).generations[0].message
+
+    assert [c['name'] for c in message.tool_calls] == ['crm.lookup']
+    assert len(prompts) == 2
+
+
+def test_a_call_quoted_inside_a_sentence_before_the_sentinel_does_not_run(dp):
+    """Words before and after the call on its line: the reply tells about a call, it does not make one."""
+    msg = dp._parse_tool_call_envelope('I already sent ' + _CALL + ' and it worked.\nFINAL>>> Done')
+
+    assert not msg.tool_calls
+    assert msg.content == 'Done'
+
+
+@pytest.mark.parametrize('line', ['Calling it now: ' + _CALL, _CALL + ' one moment.', '[' + _CALL + ', ' + _CALL + ']'])
+def test_a_call_with_words_on_one_side_of_it_still_runs(dp, line):
+    msg = dp._parse_tool_call_envelope(line + '\nFINAL>>> Bob')
+
+    assert msg.tool_calls and msg.tool_calls[0]['name'] == 'crm.lookup'
+
+
+def test_a_call_held_by_another_object_before_the_sentinel_does_not_run(dp):
+    """The object is read whole and is no call, so the call in it is data."""
+    msg = dp._parse_tool_call_envelope('{"note":' + _CALL + '}\nFINAL>>> Done')
+
+    assert not msg.tool_calls
+    assert msg.content == 'Done'
+
+
+@pytest.mark.parametrize('broken', ['{"a", "b"} is a set.', '{"type":"final","content":"She said "hi""}'])
+def test_a_broken_object_that_names_no_call_does_not_hide_the_answer(dp, broken):
+    assert dp._parse_tool_call_envelope(broken + '\nFINAL>>> Done').content == 'Done'
+
+
+# Deeper than the JSON reader's recursion limit, so it raises RecursionError, not ValueError
+_DEEP = '{"a":' * 100_000 + '{}' + '}' * 100_000
+
+
+def test_an_object_nested_too_deep_to_read_does_not_hide_the_answer(dp):
+    """Too deep for the JSON reader, and no call named: the answer after the sentinel stands."""
+    assert dp._parse_tool_call_envelope(_DEEP + '\nFINAL>>> Done').content == 'Done'
+
+
+def test_a_call_nested_too_deep_to_read_is_asked_for_again(llm_answering):
+    """Too deep for the JSON reader, and a call named: the model is asked again, the run does not crash."""
+    deep_call = '{"type":"tool_call","name":"crm.lookup","args":' + _DEEP + '}'
+    model, prompts = llm_answering([deep_call + '\nFINAL>>> Done', _CALL])
+
+    message = model._generate([]).generations[0].message
+
+    assert [c['name'] for c in message.tool_calls] == ['crm.lookup']
+    assert len(prompts) == 2
 
 
 def test_the_args_of_an_unclosed_tool_call_are_not_run_as_a_call(llm_answering):
