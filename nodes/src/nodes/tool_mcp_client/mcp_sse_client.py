@@ -55,9 +55,9 @@ import urllib.parse
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
-if TYPE_CHECKING:
-    import httpx
+import httpx
 
+if TYPE_CHECKING:
     from rocketlib.process import ProcessApi
 
 try:
@@ -185,7 +185,7 @@ class McpSseClient:
         self._notify('notifications/initialized', None)
 
     def _ensure_stream(self) -> None:
-        """Before a request: a stream the server closed or that idled out is replaced by a new session."""
+        """Before a request: a stream the server closed or whose connection broke is replaced by a new session."""
         with self._connect_lock:
             stream = self._stream
             if (
@@ -361,10 +361,9 @@ class McpSseClient:
 
     def _reader_loop(self, stream: _SseStream) -> None:
         try:
-            # The stream, its timeout per read as for every request; stop() shuts it down and closes it to end the loop
-            request = self._http.build_request(
-                'GET', self._sse_endpoint, headers=dict(self._headers), timeout=self._timeout_s
-            )
+            # No read timeout: an idle stream keeps its session; stop() shuts it down and closes it to end the loop
+            timeout = httpx.Timeout(self._timeout_s, read=None)
+            request = self._http.build_request('GET', self._sse_endpoint, headers=dict(self._headers), timeout=timeout)
             stream.resp = self._http.send(request, stream=True)
             if not 200 <= stream.resp.status_code < 300:
                 stream.error = f'HTTP {stream.resp.status_code}'
@@ -413,7 +412,7 @@ class McpSseClient:
                 # Ignore other SSE fields (id:, retry:, etc.)
 
         except Exception as e:
-            # An idle read past the timeout ends here too; the reason goes to the waiting request
+            # A broken connection ends here; the reason goes to the waiting request
             stream.error = stream.error or f'{type(e).__name__}: {e}'
         finally:
             try:

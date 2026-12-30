@@ -1,8 +1,13 @@
+# =============================================================================
+# MIT License
+# Copyright (c) 2026 Aparavi Software AG
+# =============================================================================
+
 """The SSE client opens a new session after its stream ends, and a call waiting on a closed stream fails at once (#3853).
 
 A local SSE server: GET opens a stream that sends the ``endpoint`` event, POSTs
 answer 202 and their responses go out on the session's stream. The server can
-stay silent (the stream idles out on the client's read timeout) or close a
+stay silent (the stream stays open past the client's timeout) or close a
 stream while a call waits.
 """
 
@@ -121,17 +126,14 @@ def http_client():
         yield client
 
 
-def test_a_call_after_the_stream_idled_out_runs_on_a_new_session(server, http_client):
+def test_a_stream_idle_past_the_timeout_keeps_its_session(server, http_client):
     client = McpSseClient(process=_Process(), sse_endpoint=server.url, http_client=http_client, timeout_s=0.5)
     client.start()
     try:
-        # The server sends nothing past the read timeout: httpx ends the first stream's read
-        first = client._stream
-        assert first.closed.wait(3.0)
-        assert first.error.startswith('ReadTimeout')
-        result = client.call_tool(name='echo', arguments={})
-        assert result['content'][0]['text'] == 's-2'
-        assert server.initialized == ['s-1', 's-2']
+        # The server sends nothing for three timeouts: the stream stays open and the call runs on the same session
+        assert not client._stream.closed.wait(1.5)
+        assert client.call_tool(name='echo', arguments={})['content'][0]['text'] == 's-1'
+        assert server.initialized == ['s-1']
     finally:
         client.stop()
 
