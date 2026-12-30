@@ -79,6 +79,9 @@ class _TurnChatOpenAI(ChatOpenAI):
         # LangChain renames the output limit to a field DeepSeek ignores, which cuts a reply at 8,192 tokens
         if 'max_completion_tokens' in payload:
             payload['max_tokens'] = payload.pop('max_completion_tokens')
+        # At 0 an agent repeats the same reads, so only a request without tools is sent at 0, as a text call is
+        if not payload.get('tools'):
+            payload['temperature'] = 0
         for message, sent in zip(self._convert_input(input_).to_messages(), payload['messages']):
             if sent['role'] == 'assistant':
                 # DeepSeek takes an assistant's words as one string, not a list of parts
@@ -136,7 +139,7 @@ class Chat(ChatBase):
 
             # Get the llm: one for every call, each request binds its model and max_tokens;
             # a stream asks for its usage, so its tokens are counted
-            # A text call stays at 0; a turn's client sends none (see _turn_llm)
+            # A text call is sent at 0; the turn client decides per request (see _turn_llm)
             self._llm = self._client(ChatOpenAI, apikey, temperature=0)
         except Exception:
             self.close()
@@ -170,7 +173,7 @@ class Chat(ChatBase):
     def _turn_llm(self) -> ChatOpenAI:
         """Return the client a turn runs on: it keeps the model's reasoning between tool calls.
 
-        It sends no temperature, so DeepSeek's default applies: at 0 an agent repeats the same reads.
+        A request with tools carries no temperature, so DeepSeek's default applies; any other is sent at 0.
         """
         return self._keyed_handle('turn', lambda: self._client(_TurnChatOpenAI, self._llm.openai_api_key))
 

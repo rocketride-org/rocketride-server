@@ -236,14 +236,15 @@ export function useSidebarFooterMenu({ account, hideAppSwitcher, onOverlay, isSa
 
 		// Where the menu sits beside the Desktop (the plan foot), it reads as the Desktop's own
 		// account menu does: the two ways out first, then Settings, Connections, Tour and Appearance
-		// in that order and under those icons, then Sign out. Any other row keeps the
-		// place it has in the plain menu.
+		// in that order and under those icons, then the Theme submenu and Sign out. Any other
+		// row keeps the place it has in the plain menu.
 		const openSection = (section: string) => ConnectionManager.getInstance().emit('shell:openOverlay', { id: 'settings', section });
 		const find = (id: string) => items.find((item) => item.id === id);
 		const exits = [find('home'), find('apps')].filter((item): item is SidebarFooterMenuItem => !!item);
 		const settings = find('settings');
 		const tourItem = find('tour');
 		const docs = find('docs');
+		const theme = find('theme');
 		const session = find('logout') ?? find('login');
 		const mirrored = [
 			...exits,
@@ -252,6 +253,7 @@ export function useSidebarFooterMenu({ account, hideAppSwitcher, onOverlay, isSa
 			...(tourItem ? [tourItem] : []),
 			...(docs ? [docs] : []),
 			{ id: 'appearance', label: 'Appearance', icon: Palette, onClick: () => openSection('account:appearance') },
+			...(theme ? [{ ...theme, dividerBefore: false }] : []),
 			...(session ? [session.id === 'logout' ? { ...session, label: 'Sign out', icon: LogOut } : session] : []),
 		] as SidebarFooterMenuItem[];
 		return mirrored;

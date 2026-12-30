@@ -205,10 +205,13 @@ const REPLY_KEYS = ['tool', 'tool_calls', 'answer', 'done'];
 /**
  * The first reply-shaped JSON object written inside prose, for a model that explains itself around
  * its call or writes several objects in one reply. Each `{` is tried to its matching `}` (quotes
- * and escapes respected); an object with none of the reply's keys is passed over.
+ * and escapes respected); an object with none of the reply's keys is passed over. A `{"` opens a JSON
+ * object, read whole or not at all: a call inside a plan that was cut short is never run alone.
  */
 function embeddedReply(text: string): Parsed {
-	for (let open = text.indexOf('{'); open !== -1; open = text.indexOf('{', open + 1)) {
+	for (let open = text.indexOf('{'), next = 0; open !== -1; open = text.indexOf('{', next)) {
+		const json = /^\{\s*"/.test(text.slice(open));
+		next = json ? text.length : open + 1;
 		let depth = 0;
 		let quoted = false;
 		for (let at = open; at < text.length; at++) {
@@ -223,6 +226,7 @@ function embeddedReply(text: string): Parsed {
 			else if (ch === '}' && --depth === 0) {
 				const parsed = tryParse(text.slice(open, at + 1));
 				if (parsed.ok && isJsonObject(parsed.value) && REPLY_KEYS.some((key) => key in (parsed.value as Record<string, unknown>))) return parsed;
+				if (json) next = at + 1;
 				break;
 			}
 		}
@@ -431,10 +435,13 @@ function markupReply(text: string): TextReply | undefined {
 /**
  * Turns the model's text reply into a TextReply, repairing what is safe and naming each dropped
  * thing in words the model can act on. `done` holds only when the reply asked to finish with a non-
- * blank answer and no call was dropped. Provider tool-call markup is read only when the JSON gave
- * nothing to act on. @param text - Bare JSON, JSON in a fence or among prose, or tool-call markup.
+ * blank answer and no call was dropped. Provider tool-call markup that opens before any `{` is read
+ * as markup only, since JSON inside it is a value; other markup only when the JSON gave nothing to act on.
+ * @param text - Bare JSON, JSON in a fence or among prose, or tool-call markup.
  */
 function parseReply(text: string): TextReply {
+	const markup = MARKUP_OPEN.exec(text);
+	if (markup && !text.slice(0, markup.index).includes('{')) return markupReply(text) ?? unusable('the tool-call markup was cut short or malformed');
 	const reply = parseJsonReply(text);
 	return reply.done || reply.toolCalls.length > 0 ? reply : (markupReply(text) ?? reply);
 }

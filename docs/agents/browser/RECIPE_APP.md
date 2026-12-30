@@ -38,6 +38,7 @@ async function read(file: File) {
 ```tsx
 const started = useRef(false);
 useEffect(() => {
+	if (!isConnected) started.current = false; // a reconnect starts or reattaches
 	if (!isConnected || started.current) return;
 	started.current = true;
 	void start(); // shows its own error, with a Retry that calls start() again

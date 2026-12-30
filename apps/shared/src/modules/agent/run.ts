@@ -840,7 +840,8 @@ export async function runAgent(request: string, callback: (type: string, content
 	// step: use_app's pages live for this turn: each closes when runEnded aborts (finish, Stop, or the
 	// chat closing: its last tab, or a team switch), so the finally below closes them all
 	// step: a page asks the folder's boot approval again right before it builds, so a change that landed after the approval asks again
-	const appUse = new AppUseToolkit(host, { ended: runEnded.signal, conversationId: options.conversationId ?? '', hide, confirmBuild: (appId, folder) => approvals.confirmBoot(USE_APP_TOOL, appId, folder), changed: (folder) => files.tracker.changes().some(({ path }) => path === folder || path.startsWith(`${folder}/`)) });
+	// step: one try per change holds only in Builder mode, where use_app is a must before each finish
+	const appUse = new AppUseToolkit(host, { ended: runEnded.signal, conversationId: options.conversationId ?? '', hide, confirmBuild: (appId, folder) => approvals.confirmBoot(USE_APP_TOOL, appId, folder), changed: host.startScreen?.shown() ? (folder) => files.tracker.changes().some(({ path }) => path === folder || path.startsWith(`${folder}/`)) : undefined });
 	const askUser = new AskUserToolkit(approvals.client);
 	// step: show_view only where the host has an editor area, each view beside this turn's chat. A builder it
 	// opens builds only once the folder's boot approval is asked again (confirmBuild), the first build
@@ -942,6 +943,7 @@ export async function runAgent(request: string, callback: (type: string, content
 		meter,
 		onKeyTrouble: (trouble) => (keyTrouble = trouble),
 		report: options.report,
+		builder: host.startScreen?.shown() ?? false,
 	});
 
 	const opening = carriedNote(options.carried, vfs);

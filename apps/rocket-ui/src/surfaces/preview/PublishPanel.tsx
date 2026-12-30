@@ -94,9 +94,18 @@ function listenToBuilds(host: IAppBuilderHost, live: () => boolean) {
 		ended: async (version: number): Promise<'ok' | 'failed' | 'late'> => {
 			const deadline = Date.now() + BUILD_LIMIT_MS;
 			while (live() && Date.now() < deadline) {
-				const rows = results.has(version) ? [] : await (host.listVersions?.() ?? Promise.resolve([])).catch(() => []);
-				const word = results.get(version) ?? rows.find((row) => row.registryVersion === version)?.buildStatus;
-				if (word === 'ok' || word === 'failed') return word;
+				const word = results.get(version);
+				if (word) return word;
+				// not awaited: a request that never answers must not hold the wait past its limit
+				void host.listVersions?.().then(
+					(rows) => {
+						const status = rows.find((row) => row.registryVersion === version)?.buildStatus;
+						if (status !== 'ok' && status !== 'failed') return;
+						results.set(version, status);
+						wake();
+					},
+					() => undefined
+				);
 				await new Promise<void>((resolve) => {
 					const timer = setTimeout(resolve, POLL_MS);
 					wake = () => {
@@ -172,7 +181,8 @@ export const PublishPanel: React.FC<PublishPanelProps> = ({ host, name, orgName,
 			...teams.map((team) => ({ target: team.audience, row: team.name, name: team.name, means: `Everyone on ${team.name} can open it.` })),
 			...(org ? [{ target: org, row: Everyone, name: everyone, means: `${Everyone} can open it.` }] : []),
 		]);
-		setPicking(true);
+		// behind another conversation an open dialog would hold the keyboard unseen: the button opens it then
+		if (rootRef.current && getComputedStyle(rootRef.current).visibility === 'visible') setPicking(true);
 	}, [host, orgName]);
 
 	const run = async (): Promise<void> => {
@@ -192,8 +202,7 @@ export const PublishPanel: React.FC<PublishPanelProps> = ({ host, name, orgName,
 			if (!live.current) return;
 			if (result !== 'ok') return setPhase(result);
 			setPhase('choosing');
-			// behind another conversation an open dialog would hold the keyboard unseen: the button opens it then
-			if (rootRef.current && getComputedStyle(rootRef.current).visibility === 'visible') await choose();
+			await choose();
 		} catch (err) {
 			if (!live.current) return;
 			setError(messageOf(err));

@@ -120,7 +120,8 @@ const LOOKUP_METHODS: ReadonlySet<string> = new Set(['getService', 'getServices'
 
 /** Whether a call only looks: it changes nothing, tries nothing and asks nobody, so a run of such calls is reading (runLoop). */
 export function onlyLooks(call: ToolCall): boolean {
-	if (call.tool === 'rocketride_client') return LOOKUP_METHODS.has(String(call.args.method));
+	// the method as the client tool reads it: trimmed, with a leading `client.` dropped
+	if (call.tool === 'rocketride_client') return LOOKUP_METHODS.has(String(call.args.method).trim().replace(/^client\./, ''));
 	return PLAIN_LOOKS.has(call.tool) || call.tool === 'memory.peek' || call.tool === 'find_model';
 }
 

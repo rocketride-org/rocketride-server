@@ -650,7 +650,7 @@ const RocketAppReady: React.FC<{ docs: import('shell').Documents }> = ({ docs })
 	// --- Render editor groups layout ------------------------------------------
 
 	return (
-		<div ref={editorsRoot} data-rr-tour="editors" style={stageOn ? { ...styles.container, ...styles.containerStage } : styles.container}>
+		<div ref={editorsRoot} data-rr-tour="editors" data-rr-stage-host={stageOn ? '' : undefined} style={stageOn ? { ...styles.container, ...styles.containerStage } : styles.container}>
 			{stageOn && <BuilderStage stage={stage} onNewSession={() => openNewSession(state.activeGroupId)} />}
 			<DocSplitLayout
 				docs={docs}

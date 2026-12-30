@@ -12,7 +12,7 @@ Call getOrgId first and pass its result as <org>.
 | Which days | billing.getUsageDays ["<org>", "<first day>", "<day after the last>"] |
 
 - Days are UTC. Figures arrive up to a minute late.
-- RocketRide tokens pay for the server's CPU and GPU time while a pipeline works. Nothing is charged while it waits.
+- RocketRide tokens pay for the server's CPU and GPU time while a pipeline works. A chat or webhook pipeline is charged nothing while it waits for a request. One whose source works by itself, such as reading files or listening for messages, is charged for the CPU it uses until it ends.
 - A subject named rocketride.rocket-agent-... is this chat's own requests to the AI model. They pass through a pipeline on the server, so chatting here uses RocketRide tokens too, and long answers use the most.
 - "No app" and "No publication" mean the use was not labelled. Say so and do not guess.
 - "Admin role required" means only a workspace admin can see the breakdown. Give the balance and say that.

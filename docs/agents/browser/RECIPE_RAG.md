@@ -24,7 +24,7 @@ Build two pipelines that share one collection: one stores documents, one answers
 
 ## 2. Ask questions
 
-Use the AI model the user already has. Take the provider, connection and model of an LLM node that works in their other pipelines, else a connection `credentials.list()` shows, with a model from `getService("rocketride.llm_<provider>")`. With no such connection, pick a provider and ask for it with ask_user kind "connection". Put them in place of `<provider>`, `<connection>` and `<model id>`.
+Use the AI model the user already has. Take the provider, connection and model (and the `custom` block, when the model is `custom`) of an LLM node that works in their other pipelines, else a connection `credentials.list()` shows, with a model from `getService("rocketride.llm_<provider>")`. With no such connection, pick a provider and ask for it with ask_user kind "connection". Put them in place of `<provider>`, `<connection>` and `<model id>`.
 
 ```json
 {

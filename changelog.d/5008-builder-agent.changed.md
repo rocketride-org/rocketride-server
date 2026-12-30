@@ -1,0 +1,4 @@
+- **rocket-ui (the agent in Builder mode)**: the chat shows plain steps instead of a tool log, a new app opens beside the chat as soon as it exists, and the agent opens the app before it says it is done.
+- **rocket-ui (the agent in Builder mode)**: a model that only keeps reading is told to act, and the turn ends if it still does not. A slow model gets five minutes for one reply, and after a timeout it is asked for a smaller one.
+- **rocket-ui (chats and workspaces)**: a chat is listed and opened only in the workspace it was made in.
+- **rocket-ui (the agent's questions)**: a choice that answers nothing, such as "Something else", is left off the buttons, since you can always type your own reply.

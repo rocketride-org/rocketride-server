@@ -52,9 +52,10 @@ const MAX_CHOICES = 4;
 
 /**
  * A choice that answers nothing ("Something else", "Other", "I'll describe it"): pressing it would send those
- * words as the reply. It is left off the card, and the user types their own answer in the reply box.
+ * words as the reply. It is left off the card, and the user types their own answer in the reply box. Only the
+ * whole choice counts, so "Other languages" stays.
  */
-const NO_ANSWER = /^(something else|other|others|none of (these|the above)|not listed|i['’]?ll (describe|type|explain)|let me (describe|type|explain))\b/i;
+const NO_ANSWER = /^(something else|others?|none of (these|the above)|not listed|(i['’]?ll|let me) (describe|type|explain)( it| that| my own)?)\s*[.…]*$/i;
 
 /** The longest one choice may be, in characters. */
 const MAX_CHOICE_CHARS = 80;

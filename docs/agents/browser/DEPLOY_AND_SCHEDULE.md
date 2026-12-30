@@ -46,6 +46,6 @@ A deployed chat or webhook pipeline starts when someone calls it, so it needs no
 
 `deploy.list`, `deploy.get` (`["<project_id>", "<team>"]`), `deploy.versions` (`["<project_id>"]`) and `deploy.failures` (`["<project_id>"]`) only read. To go back to an older version, call `deploy.deploy` with `["<project_id>", <version>, "<team>"]`. A version stored without a README can't go live: deploy the pipeline again instead.
 
-To remove an unused version, call `deploy.delete` with `["<project_id>", <version>]`. It asks the user first, and it works only for a version `deploy.versions` marks `deletable`.
+To remove an unused version, call `deploy.delete` with `["<project_id>", <version>]`. It may stop for the user's OK first, and it works only for a version `deploy.versions` marks `deletable`.
 
 When the user only asks how it works, explain and change nothing.

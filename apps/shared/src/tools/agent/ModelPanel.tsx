@@ -535,7 +535,9 @@ export const ModelPanel: React.FC<ModelPanelProps> = ({ providers, media, model,
 	const { settings, write: writeMedia } = useMediaSettings(mediaStore);
 	const keyId = useId();
 	const [kind, setKind] = useState<ModelKind>(() => ask?.kind ?? 'coding');
-	useEffect(() => onKind?.(kind), [kind, onKind]);
+	useEffect(() => {
+		onKind?.(kind);
+	}, [kind, onKind]);
 	// step: the person's menu choice for a kind holds while that kind's current choice stays what it was when they
 	// made it; a pick here or elsewhere (another chat, the start screen) moves the menu back onto the current choice
 	const [menu, setMenu] = useState<Partial<Record<ModelKind, { readonly id: string; readonly over: string | undefined }>>>({});

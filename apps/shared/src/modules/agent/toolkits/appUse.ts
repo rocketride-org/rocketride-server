@@ -75,8 +75,9 @@ const TRY_CALLS_MAX = 3;
 /** Folders outside the app whose changes can also be the fix a new try checks: the pipelines it runs, and their nodes. */
 const FIX_FOLDERS = ['pipelines', 'nodes'];
 
-/** wait_for's wait in seconds: by default (short, so a wrong text fails fast), and the bounds a given one is held to. */
-const WAIT_FOR_DEFAULT_S = 5;
+/** wait_for's wait in seconds: by default (shorter in Builder mode, so a wrong text fails fast), and the bounds a given one is held to. */
+const WAIT_FOR_DEFAULT_S = 10;
+const WAIT_FOR_BUILDER_S = 5;
 const WAIT_FOR_MIN_S = 1;
 const WAIT_FOR_MAX_S = 30;
 
@@ -100,7 +101,8 @@ const MUST_TRY = {
 	when: `- Before you finish an app you made or changed, open it with use_app and try it once, the way a person would: read the page, then put the whole try in one call, its actions in order: the two or three that matter, then a wait_for on text that shows they worked. Read what the page shows and any errors it lists, then stop; don't play a game to its end. A page that still says it is starting, no result, or a listed error means the app does not work yet, whatever check_app said: fix it and try once more. check_app still decides whether the app builds.
 - Never do a main action that sends, posts, pays or deletes for real. In that case open the app, stop short of that step, and say in your answer that you did not try it. If your try left a test entry in the app, say so.
 - use_app presses buttons, types and taps keys. It cannot drag, click a spot on a canvas or hold a key down. When the main action needs those, as in a game drawn on a canvas, press what buttons and keys you can, then let the first sentence of your answer say plainly that the app opens but you could not try its main action.
-- When check_app passed but there is no preview to open, or the user said no to opening or using the app, don't ask what they want instead: finish, and let the first sentence of your answer say plainly that the app builds but was not opened. After a no, add that Approve and run, on the app beside the chat, opens it.`,
+- When check_app passed but there is no preview to open, or the user said no to opening or using the app, don't ask what they want instead: finish, and let the first sentence of your answer say plainly that the app builds but was not opened. After a no, add that Approve and run, on the app beside the chat, opens it.
+- An app you changed this turn gets one try per change: once a try worked, use_app runs on it again only after you change a file, to act on something the try opened, or when the user writes to you again. When the user asked for more testing, put more of it in the one call. An app you did not change this turn you can use as much as the user asks.`,
 	no: "If they say no, don't retry. Ask what they want instead only when check_app has not passed.",
 };
 
@@ -112,7 +114,6 @@ const WORDS = {
 ${use.when}
 - use_app works on your own copy of the app for this turn, and the user can watch. Call it with no actions to read the page, then act on the refs it lists (e1, e2, ...). After a rebuild or a check_app, read the page again.
 - Actions run in order and stop at the first failure. For something that shows up later you can use wait_for; for something slow, such as a pipeline's answer, give it a longer timeout_s.
-- An app you changed this turn gets one try per change: once a try worked, use_app runs on it again only after you change a file, to act on something the try opened, or when the user writes to you again. When the user asked for more testing, put more of it in the one call. An app you did not change this turn you can use as much as the user asks.
 - Buttons in the app run the user's real pipelines and can change their data.
 - The app's code runs signed in as the user, so the first use_app or check_app of an app in a turn asks them first, and so does the first one after you change a file in its folder. ${use.no}`,
 	description: 'Use your own copy of an app the way a person would: click, type, pick an option, press a key or wait for text, then read the page. Returns a line per action, any errors the page raised, and the page outline with refs to act on next. With no actions it only reads the page.',
@@ -123,7 +124,7 @@ ${use.when}
 		text: 'type: the new value of the field. wait_for: the text to wait for.',
 		value: 'select: the option, by value or label.',
 		key: 'press: Enter, Escape, Tab, ArrowDown, or one character.',
-		timeoutS: `wait_for: how long to wait in seconds, ${WAIT_FOR_DEFAULT_S} by default; up to ${WAIT_FOR_MAX_S} for something slow, such as a pipeline's answer.`,
+		timeoutS: `wait_for: how long to wait in seconds, a short wait by default; up to ${WAIT_FOR_MAX_S} for something slow, such as a pipeline's answer.`,
 	},
 	/** A host with no app preview (the eval runner). Thrown in prepare, so no card asks first. */
 	notHere: "use_app isn't available here because there's no app preview. check_app still checks the build.",
@@ -240,6 +241,8 @@ export class AppUseToolkit extends AgentToolkit {
 
 	private readonly host: AgentHost;
 	private readonly opts: AppUseOptions;
+	/** wait_for's wait when the call gives none, in seconds. */
+	private readonly waitS: number;
 	/**
 	 * This turn's pages by app folder: one open, or opening, per folder. Not by manifest id: two folders may
 	 * share one, and each folder's code has its own boot approval. A failed open is dropped, so the next call
@@ -262,7 +265,9 @@ export class AppUseToolkit extends AgentToolkit {
 		this.host = host;
 		this.opts = opts;
 		// step: only a host in Builder mode has a start screen that is on, as the loop's `plain` reads it (run.ts)
-		this.instructions = WORDS.instructions(host.startScreen?.shown() ? MUST_TRY : MAY_TRY);
+		const builder = host.startScreen?.shown() ?? false;
+		this.instructions = WORDS.instructions(builder ? MUST_TRY : MAY_TRY);
+		this.waitS = builder ? WAIT_FOR_BUILDER_S : WAIT_FOR_DEFAULT_S;
 	}
 
 	/**
@@ -314,7 +319,7 @@ export class AppUseToolkit extends AgentToolkit {
 		const open = this.host.openAppPage?.bind(this.host);
 		if (!open) throw new Error(WORDS.notHere);
 		const app = await this.appOf(args);
-		const actions = parseActions(args.actions);
+		const actions = parseActions(args.actions, this.waitS);
 		// step: no act, so a call that does nothing asks nothing. The loop runs two calls on one app in order (writePaths), so the earlier one's try is noted by now
 		if (this.alreadyTried(app, actions)) return { run: async () => WORDS.alreadyTried(app.folder) };
 		return { act: actOf(app, actions), run: () => this.run(app, actions, open) };
@@ -377,7 +382,8 @@ export class AppUseToolkit extends AgentToolkit {
 			calls: (going?.calls ?? 0) + 1,
 			trouble: use.problems.length > 0 || use.outcomes.some((outcome) => outcome.status === 'failed'),
 			waited: actions.at(-1)?.kind === 'wait_for',
-			before,
+			// step: a read or a wait opens nothing, so what the action before it opened stays usable
+			before: going && !actsOnPage(actions) ? going.before : before,
 		});
 	}
 
@@ -434,13 +440,13 @@ export class AppUseToolkit extends AgentToolkit {
  *
  * @throws With the action's index and the fix, for a list that is not a list, is too long, or holds a bad action.
  */
-function parseActions(raw: unknown): PageAction[] {
+function parseActions(raw: unknown, waitS: number): PageAction[] {
 	if (raw === undefined || raw === null) return [];
 	if (!Array.isArray(raw)) throw new Error(WORDS.actionsNotList);
 	if (raw.length > MAX_ACTIONS) throw new Error(WORDS.actionsTooMany);
 	return raw.map((item, index) => {
 		try {
-			return parseAction(item);
+			return parseAction(item, waitS);
 		} catch (err) {
 			throw new Error(WORDS.actionAt(index, (err as Error).message));
 		}
@@ -452,7 +458,7 @@ function parseActions(raw: unknown): PageAction[] {
  *
  * @throws Saying what is missing or wrong, and how to put it right.
  */
-function parseAction(item: unknown): PageAction {
+function parseAction(item: unknown, waitS: number): PageAction {
 	if (!isJsonObject(item)) throw new Error(WORDS.actionNotObject);
 	switch (textArg(item, 'action')) {
 		case 'click':
@@ -473,7 +479,7 @@ function parseAction(item: unknown): PageAction {
 		case 'wait_for': {
 			const text = textArg(item, 'text');
 			if (!text) throw new Error(WORDS.actionWaitText);
-			const seconds = Math.min(Math.max(numberArg(item, 'timeout_s') ?? WAIT_FOR_DEFAULT_S, WAIT_FOR_MIN_S), WAIT_FOR_MAX_S);
+			const seconds = Math.min(Math.max(numberArg(item, 'timeout_s') ?? waitS, WAIT_FOR_MIN_S), WAIT_FOR_MAX_S);
 			return { kind: 'wait_for', text, timeoutMs: seconds * 1000 };
 		}
 		default:
@@ -537,7 +543,7 @@ function deadline(ended: AbortSignal, ms: number): { signal: AbortSignal; dispos
  *
  *     1. type e3 "Customer name": done, page changed
  *     2. click e5 "Save": done, page changed; the page asked "Discard changes?" (answered OK)
- *     3. wait_for "Saved": failed, not on the page after 5 s
+ *     3. wait_for "Saved": failed, not on the page after 10 s
  *     4. click e9: not run
  *
  *     Errors during this call:

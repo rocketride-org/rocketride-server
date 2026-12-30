@@ -49,9 +49,22 @@ export function isPlanBoxCheckout(): boolean {
 	return !!current && !current.paid;
 }
 
-/** Notes that the plan box's checkout was paid and has closed. */
-export function planCheckoutPaid(): void {
-	if (current) set({ ...current, paid: true });
+/**
+ * Notes that the plan box's checkout was paid and has closed. A checkout
+ * dismissed after this is another purchase's, and no longer forgets this one.
+ *
+ * @param orgId - The org that paid.
+ * @returns False when the box asked for another org (the workspace changed while the checkout was open): the box shows nothing, so the checkout says the result itself.
+ */
+export function planCheckoutPaid(orgId: string): boolean {
+	if (current?.orgId !== orgId) {
+		endPlanCheckout();
+		return false;
+	}
+	offDismissed?.();
+	offDismissed = null;
+	set({ ...current, paid: true });
+	return true;
 }
 
 /** Forgets the purchase: dismissed, or its tokens are shown. */

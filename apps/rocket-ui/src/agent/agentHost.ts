@@ -339,7 +339,9 @@ export function createRocketAgentHost(client: RocketRideClient, ws: Workspace, r
 			const { app } = view;
 			if (early) {
 				if (!isStageOn()) throw new Error('there is no room beside the chat');
-				const there = [builderUri(app.id, app.folder), builderUri(app.id)].find((uri) => docs.getState().documents[uri]);
+				// the folder's own, or the user's by id once it is known to show this folder (two folders may share a manifest id)
+				const own = builderUri(app.id, app.folder);
+				const there = docs.getState().documents[own] ? own : usersBuilder(docs, app, ws);
 				if (there) return showBeside(docs, view, conversationId, there);
 			}
 			builderPrefs(appSlugOf(app.id)).set(STAGE_PREF_KEY, 'design' satisfies AppBuilderStage);

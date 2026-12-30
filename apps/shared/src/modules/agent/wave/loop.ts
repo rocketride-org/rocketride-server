@@ -162,11 +162,10 @@ export const LATE_MANIFEST_WAIT_MS = 30_000;
 
 /**
  * How many steps in a row may only read (onlyLooks) before the model is told to act, and before the turn ends.
- * Measured on DeepSeek, which could read for hundreds of steps: told at 6, it wrote files in its next reply.
- * Without a word, the longest reading that still led to a write was 19 steps. So a developer's own
- * investigation is told only past that, and ends at twice it; a step may hold many reads.
+ * For a plain reader only (Builder mode): a developer's own investigation may read as long as it needs.
+ * Measured on a model that could read for hundreds of steps: told at 6, it wrote files in its next reply.
  */
-const READING_LIMITS = { plain: { tell: 6, end: 18 }, code: { tell: 20, end: 40 } } as const;
+const READING_LIMITS = { tell: 6, end: 18 } as const;
 
 // =============================================================================
 // TEXTS — Wave's words, which its prompt teaches the model to read
@@ -559,7 +558,8 @@ function readPaths(call: ToolCall): string[] {
 			try {
 				const pipe = workspacePath(first.filepath.trim());
 				// deploy.add packs the README beside the pipe too, so an edit of anything in its folder planned before it is in the version
-				return [args.method === 'deploy.add' && pipe.includes('/') ? pipe.slice(0, pipe.lastIndexOf('/')) : pipe];
+				if (args.method !== 'deploy.add') return [pipe];
+				return pipe.includes('/') ? [pipe.slice(0, pipe.lastIndexOf('/'))] : [pipe, 'README.md'];
 			} catch {
 				// a path the tool refuses reads nothing
 				return [];
@@ -898,6 +898,8 @@ class WaveRun {
 	private readonly seenCalls = new Map<string, string>();
 	/** Each stored result's text by the key that first held it. */
 	private readonly seenResults = new Map<string, string>();
+	/** The text of each call's latest result, by the call as seenCalls spells it. */
+	private readonly latestResults = new Map<string, string>();
 	private readonly tools: Map<string, AgentTool>;
 
 	constructor(private readonly o: LoopOptions) {
@@ -1023,10 +1025,13 @@ class WaveRun {
 		this.memory.set(key, result);
 		const entry: Entry = { tool, key, summary: this.summaryOf(tool, result, args) };
 		if (tool === this.o.finish.checkTool) return entry;
+		const id = canonical({ tool, args: call.args });
+		const unchanged = this.latestResults.get(id) === result;
+		this.latestResults.set(id, result);
 		const prior = setDefault(this.seenResults, result, key);
 		if (prior === key) return entry;
 		entry.deduplicated = true;
-		if (onlyLooks(call) && this.seenCalls.has(canonical({ tool, args: call.args }))) {
+		if (unchanged && onlyLooks(call)) {
 			entry.summary = `Already read this turn, and it has not changed: see ${prior} above.`;
 			return entry;
 		}
@@ -1101,12 +1106,16 @@ class WaveRun {
 
 	/**
 	 * Why the run may not finish yet, or null if it may. A timed-out call still
-	 * running may still change the work, so it holds the finish back, but once:
-	 * one that never ends would hold it for good. A call that ended after the
+	 * running may still change the work, so it holds the finish back: for a
+	 * plain reader (Builder mode) once, since one that never ends would hold it
+	 * for good; otherwise until it ends. A call that ended after the
 	 * wave's lateReturns(), while endWave ran, always does: the model has not
 	 * read how it ended. Otherwise the finish rule decides.
 	 */
 	unfinished(): string | null {
+		if (this.late.size && !this.o.plain?.()) {
+			return `Not finished: ${this.late.size} call(s) that timed out are still running and may still change the work. A check cannot cover them yet; call ${this.o.finish.checkTool} again after they end.`;
+		}
 		const holding = [...this.late.values()].filter((late) => late.ended || !late.told);
 		if (holding.length) {
 			for (const late of holding) late.told = true;
@@ -1176,7 +1185,7 @@ class WaveRun {
 /**
  * Runs waves until the answer is accepted, a call asks the user (`needs_input`), a reply stays
  * unusable after the session's one retry (`empty_plan`), the model cannot be reached (`error`), the model
- * only reads for too many steps in a row (`only_reading`, READING_LIMITS), or the run is stopped (`stopped`); `empty_plan` and `error` end with a final answer asked of the
+ * only reads for too many steps in a row for a plain reader (`only_reading`, READING_LIMITS), or the run is stopped (`stopped`); `empty_plan` and `error` end with a final answer asked of the
  * conversation. An answer is sent back while a timed-out call runs or ended unread, while the
  * finish rule finds something unchecked, or while a mid-run user message is unread.
  * @throws The model's error when it fails before anything was gathered.
@@ -1246,9 +1255,8 @@ export async function runLoop(o: LoopOptions): Promise<LoopResult> {
 					notes.push(ASKED_UNSEEN);
 				}
 				reading = reply.calls.every(onlyLooks) && !heard.length ? reading + 1 : 0;
-				const limit = READING_LIMITS[plain ? 'plain' : 'code'];
-				if (reading >= limit.end) return run.finish('only_reading', onlyReadAnswer(reading), wave + 1);
-				if (reading >= limit.tell) notes.push(actNowNote(reading, reading === limit.end - 1));
+				if (plain && reading >= READING_LIMITS.end) return run.finish('only_reading', onlyReadAnswer(reading), wave + 1);
+				if (plain && reading >= READING_LIMITS.tell) notes.push(actNowNote(reading, reading === READING_LIMITS.end - 1));
 				round = { results, notes: [...notes, ...heardNotes(heard), ...(o.notes?.() ?? [])] };
 				break;
 			}

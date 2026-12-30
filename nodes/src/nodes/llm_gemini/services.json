@@ -84,7 +84,7 @@
 			"tool": false,
 			"type": "string",
 			"title": "Thinking Level",
-			"description": "How long the model thinks before it replies: minimal, low, medium, high or xhigh. Every current model takes low and high; minimal and xhigh only some. Leave unset to use the model's own default.",
+			"description": "How long the model thinks before it replies: minimal, low, medium, high or xhigh. Every Gemini 3 model takes low and high; minimal and xhigh only some. It is not sent to Gemini 2 models, which do not take it. Leave unset to use the model's own default.",
 			"enum": ["minimal", "low", "medium", "high", "xhigh"]
 		},
 		"llm_gemini.customModel": {

@@ -34,8 +34,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 
 import { newestAnnouncements } from '../../hooks/useAnnouncements';
 import type { Announcement } from '../../hooks/useAnnouncements';
-import { PlanCard } from './PlanFoot';
-import type { PlanCardProps } from './PlanFoot';
+import { PlanFootCard } from './PlanFoot';
+import type { PlanFootCardProps } from './PlanFoot';
 import { AccountFooter, SidebarFooter } from './SidebarFooter';
 
 test('a counted menu item shows its count on the account row, titled with its status line', () => {
@@ -59,8 +59,8 @@ test("the shell's footer adds a Settings button and keeps its extras collapsed; 
 
 test('the collapsed plan card is a named button with a short count', () => {
 	const card = (tokens: number, collapsed: boolean): string => {
-		const state = { plan: { appId: 'p', status: '', plan: null, allowance: { tokens: 10000, periodStart: null, periodDays: 30 } }, tokens, isAdmin: true, added: null } as unknown as PlanCardProps['state'];
-		return renderToStaticMarkup(<PlanCard state={state} collapsed={collapsed} announcements={0} onExpand={() => {}} />);
+		const state = { plan: { appId: 'p', status: '', plan: null, allowance: { tokens: 10000, periodStart: null, periodDays: 30 } }, tokens, isAdmin: true, added: null } as unknown as PlanFootCardProps['state'];
+		return renderToStaticMarkup(<PlanFootCard state={state} collapsed={collapsed} announcements={0} onExpand={() => {}} />);
 	};
 	assert.match(card(3599, true), /<button[^>]*aria-label="Free plan, 3,599 tokens left of 10,000\. Open the sidebar"/);
 	assert.match(card(3599, true), />3\.5K</);

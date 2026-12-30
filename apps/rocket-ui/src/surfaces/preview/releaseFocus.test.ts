@@ -53,12 +53,13 @@ test('an app that animates draws no frames while the person is elsewhere, and go
 	const inside: typeof on = {};
 	const doc = { activeElement: null, addEventListener: (type: string, fn: (e: unknown) => void) => (on[type] = fn) };
 	const asked: FrameRequestCallback[] = [];
+	let time = 0;
 	const app = {
+		performance: { now: () => time },
 		requestAnimationFrame: (callback: FrameRequestCallback) => asked.push(callback),
 		cancelAnimationFrame: () => undefined,
 		addEventListener: (type: string, fn: (e: unknown) => void) => (inside[type] = fn),
 	};
-	let time = 0;
 	let drawn = 0;
 	const draw = (): void => void (drawn++, app.requestAnimationFrame(draw));
 	const frames = (count: number): void => {
@@ -82,6 +83,12 @@ test('an app that animates draws no frames while the person is elsewhere, and go
 	frames(100);
 	assert.equal(drawn, 361, 'a build or a check needs it running');
 	assert.deepEqual(told, [true, false, true, false]);
+	asked.length = 0;
+	time += 1000;
+	pause.allow(true);
+	app.requestAnimationFrame(() => void drawn++);
+	frames(1);
+	assert.equal(drawn, 362, 'one frame long after the animation ended is drawn');
 });
 
 test("leaving an app takes its picture, but not while changes wait for an approval nor of the shell's error page", () => {

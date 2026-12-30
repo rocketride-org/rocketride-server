@@ -30,8 +30,8 @@
  * - Each call is prepared first and named as its act, so the approval list (`approval.ts`) rates it
  *   before the client is touched. Methods that need a callback, bytes or a live object are refused.
  * - `{ "filepath": ... }` for `use`, `submit`, `restart`, `validate` and `deploy.add` is read from the run's workspace
- *   view, unsaved edits included, and passed as `pipeline`. `deploy.add` also sends the pipeline and its
- *   README as the zip the server needs to make it live (pipePackage.ts).
+ *   view, unsaved edits included, and passed as `pipeline`. A `deploy.add` with `deployTo` also sends the
+ *   pipeline and its README as the zip the server needs to make it live (pipePackage.ts).
  * - Results go through `toolText`, except `getService(s)` (static schemas, not redacted) and the run
  *   token of a `use`, `submit` or `deploy.run` result, which stays readable. A media item an answer
  *   holds inline keeps everything but its bytes (withoutMediaBytes).
@@ -205,8 +205,9 @@ function paramsOf(raw: unknown): unknown[] {
  * so the user's unsaved edits are what runs. A `use`, `submit` or `restart`
  * given an inline pipeline is refused; `use` and `submit` may name a deployed app's own pipe by
  * reference (`{ app: { appId, pipe, version } }`), which the server loads from that version. For
- * `deploy.add`, a pipe that is inline, or has no name, project id or real README, is refused here, before
- * the registry sees it: its version could never go live. One that passes is sent with its README, zipped.
+ * `deploy.add`, a pipe with no name or project id is refused here, before the registry sees it; so is one
+ * given `deployTo` that is inline or has no real README, since the server would not make it live. One
+ * that passes with `deployTo` is sent with its README, zipped.
  *
  * @returns The arguments as the client takes them, and the workspace path of the file read, when one was.
  * @throws RefusedError for a `.env` file (never read); when the file cannot be read, a run is given an inline pipeline or an incomplete app reference, or `deploy.add` is given a pipeline it refuses; the message says how to fix it.
@@ -232,13 +233,16 @@ async function withPipelineFile(method: string, params: unknown[], vfs: IWorkspa
 	}
 
 	if (method === 'deploy.add' && isJsonObject(options.pipeline) && (options.kind ?? 'pipe') === 'pipe') {
-		if (path === undefined) throw new Error('deploy.add takes a pipeline saved in the workspace, because its README is uploaded with it. Write both to pipelines/<id>/, then pass {"filepath": "pipelines/<id>/<id>.pipe"} in place of "pipeline".');
 		const { pipeline } = options;
 		const name = typeof pipeline.name === 'string' ? pipeline.name.trim() : '';
 		const projectId = typeof pipeline.project_id === 'string' ? pipeline.project_id.trim() : '';
 		if (!name) throw new Error('The pipeline needs a name: the registry shows it on every deploy surface. Add "name" to the pipeline, then call deploy.add again.');
 		if (!projectId) throw new Error('The pipeline needs a project_id: it names the project the version belongs to. Add "project_id" to the pipeline, then call deploy.add again.');
-		options = { ...options, ...(await packWorkspacePipe(vfs, path, pipeline)) };
+		// step: only going live needs the README (the server refuses a deployTo without one); an add that only stores goes as it is
+		if (options.deployTo) {
+			if (path === undefined) throw new Error('deploy.add with deployTo takes a pipeline saved in the workspace, because its README is uploaded with it. Write both to pipelines/<id>/, then pass {"filepath": "pipelines/<id>/<id>.pipe"} in place of "pipeline".');
+			options = { ...options, ...(await packWorkspacePipe(vfs, path, pipeline)) };
+		}
 	}
 	return { params: options === params[0] ? params : [options, ...params.slice(1)], path };
 }

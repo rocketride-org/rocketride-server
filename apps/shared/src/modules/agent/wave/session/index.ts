@@ -140,14 +140,19 @@ export interface SessionOptions {
 	onKeyTrouble?: (trouble: KeyTrouble) => void;
 	/** Hears each request the session sends, as `agent_model:request`, bound to the turn (default: nothing). */
 	report?: TurnReport;
+	/** Builder mode: a send waits BUILDER_CALL_LIMIT_MS, and the retry after a timeout asks for a smaller reply (default: neither). */
+	builder?: boolean;
 }
 
 /**
  * How long one send waits for an answer. A provider sometimes holds the connection and never
- * answers, and nothing below the agent gives up. The slowest real answer seen was 65 s, but a slow
- * model writing one big file has run past three minutes, so the limit leaves room for that.
+ * answers, and nothing below the agent gives up. The slowest real answer seen was 65 s, and slower
+ * models write big files more slowly.
  */
-export const MODEL_CALL_LIMIT_MS = 300_000;
+export const MODEL_CALL_LIMIT_MS = 180_000;
+
+/** The same wait in Builder mode, where a slow model writing one big file has run past three minutes. */
+const BUILDER_CALL_LIMIT_MS = 300_000;
 
 /** Added to the one retry of a send that got no answer in time: the same request would run out of time the same way. */
 const SMALLER_NOTE = { title: 'After a timeout', text: 'Your last reply took too long and was dropped, so nothing in it was kept. Do less in this reply: write one file, or a smaller first version of a large file that already works, and add the rest in later steps.' };
@@ -342,8 +347,8 @@ class Session implements ModelSession {
 				return await this.attempt(request, false, purpose);
 			} catch (first) {
 				if (!(first instanceof ModelFailure) || !first.retryable || signal.aborted) throw first;
-				// step: a send that ran out of time is asked for less, since the same request would run out again
-				return await this.attempt(first instanceof NoAnswerInTime ? smaller(request) : request, true, purpose);
+				// step: in Builder mode a send that ran out of time is asked for less, since the same request would run out again
+				return await this.attempt(this.o.builder && first instanceof NoAnswerInTime ? smaller(request) : request, true, purpose);
 			}
 		} catch (error) {
 			if (error instanceof RunStopped || signal.aborted) return { kind: 'stopped' };
@@ -363,7 +368,7 @@ class Session implements ModelSession {
 		const sent = { adapter: this.conversation.adapter, purpose, fresh };
 		const sending = this.o.model.send(request, fresh ? { fresh } : undefined);
 		try {
-			const response = await answerOrStop(sending, MODEL_CALL_LIMIT_MS, this.o.signal);
+			const response = await answerOrStop(sending, this.o.builder ? BUILDER_CALL_LIMIT_MS : MODEL_CALL_LIMIT_MS, this.o.signal);
 			if (response.kind === 'unsupported') {
 				held?.release();
 				this.reported(sent, started, { outcome: 'unsupported', billed: false });

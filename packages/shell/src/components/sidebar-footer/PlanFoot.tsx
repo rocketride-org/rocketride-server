@@ -296,8 +296,8 @@ const TIP_ID = 'rr-sd-plan-tip';
 /** How the details say each way to get more tokens. */
 const OPEN_TO: Record<PlanAction, string> = { choose: 'Open the sidebar to choose a plan', manage: 'Open the sidebar to manage the plan', tokens: 'Open the sidebar to buy tokens' };
 
-/** Props for {@link PlanCard}. */
-export interface PlanCardProps {
+/** Props for {@link PlanFootCard}. */
+export interface PlanFootCardProps {
 	/** The org's plan and tokens. */
 	state: PlanState;
 	/** The sidebar is collapsed. */
@@ -314,7 +314,7 @@ export interface PlanCardProps {
  * member who is not an admin of the org. Collapsed, the same elements stand in
  * the rail's width (deckStyles.ts).
  */
-export const PlanCard: React.FC<PlanCardProps> = ({ state, collapsed, announcements, onExpand }) => {
+export const PlanFootCard: React.FC<PlanFootCardProps> = ({ state, collapsed, announcements, onExpand }) => {
 	const { plan, tokens, isAdmin, added, onChoosePlan, onOpenBilling, onBuyTokens } = state;
 	const held = holdsPlatformPlan(plan);
 	const allowance = plan.allowance?.tokens ?? null;
@@ -427,7 +427,7 @@ export const PlanFoot: React.FC<{ collapsed: boolean; onExpand: () => void }> = 
 	return (
 		<div ref={foot}>
 			<AnnouncementDeck items={items} onDismiss={dismiss} focusAfter={focusAccount} collapsed={collapsed}>
-				<PlanCard state={state} collapsed={collapsed} announcements={items.length} onExpand={expand} />
+				<PlanFootCard state={state} collapsed={collapsed} announcements={items.length} onExpand={expand} />
 			</AnnouncementDeck>
 			{state.dialog}
 		</div>

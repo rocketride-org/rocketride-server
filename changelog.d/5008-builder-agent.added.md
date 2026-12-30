@@ -1,0 +1,6 @@
+- **rocket-ui (Builder start screen)**: ideas to start from, each with the prompt that builds it, beside your own apps. An app shows a picture of itself, or a drawn cover until it has one.
+- **rocket-ui (choosing a model)**: the model chip lists what can answer now, and "More models and providers" opens coding, image, audio and video models in one tray.
+- **rocket-ui (Publish)**: Publish is a panel over the app: it uploads and builds, then you choose who can open it and confirm. Nothing is published before that.
+- **shell (plan card in the sidebar)**: an app can show the workspace's plan and tokens at the foot of its sidebar with `<AppLayout sidebarFoot="plan">`. The newest announcements sit behind the card and can be closed. Builder's sidebar uses it; where the server sells no plans the foot stays as it was.
+- **shell (chat steps)**: a step row can stand for several steps with `ChatMessage.times`, and the fold's header counts them.
+- **playground-ui**: with no published agent, Chat offers a way to the builder.

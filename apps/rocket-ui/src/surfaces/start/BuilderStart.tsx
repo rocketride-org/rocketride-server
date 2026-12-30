@@ -587,7 +587,8 @@ export const BuilderStart: React.FC<AgentStartViewProps> = ({ sessionId, disable
 		if (readiness.kind === 'connect') {
 			setAnnounce(NEEDS_MODEL);
 			setStartAsked(true);
-			openTray();
+			// an open tray keeps its panel, with the key typed in it or the save under way; on a media kind it opens anew, on Coding
+			if (!trayOpen || (trayKind !== 'coding' && !connecting.current)) openTray();
 			return;
 		}
 		setStartAsked(false);
