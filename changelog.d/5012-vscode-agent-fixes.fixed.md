@@ -27,3 +27,8 @@
 - **TypeScript client (disconnect after a refused login)**: `disconnect()` and `detach()` close the
   connection a `persist: true` client reopened after the server refused its login; `isConnected()` is false
   afterwards.
+- **VS Code extension (Settings after connecting)**: Subscribe no longer says checkout is unavailable when
+  Settings was opened before the connection was made.
+- **VS Code extension (a refused sign-in or key, other modes)**: the notice is shown only on the connection
+  that was refused, not on another mode picked without saving.
+- **Assistant (first screen, focus)**: after a model is connected or changed, typing goes to the prompt again.
