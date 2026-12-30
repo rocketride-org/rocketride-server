@@ -179,6 +179,13 @@ const JSON_OPEN = /\[|\{[\s\u200b-\u200d\u2060]*(?:["'`\\/}\u2018-\u201f]|[\w$]+
 /** What a string can open with, straight or curly: text with none of these holds no string. */
 const QUOTE = /["'`\u2018-\u201f]/;
 
+/**
+ * A Markdown link's label, up to the `(` of its target: one line with no bracket, brace or backslash,
+ * whose only quotes are backticks in pairs and apostrophes after three word characters, where no
+ * string opens (a prefix such as `b'` is shorter). Its `]` then stands outside any string: prose.
+ */
+const LINK_LABEL = /^\[(?:\w{3}'|[^\][{}"'`\\\n\u2018-\u201f]|`(?:\w{3}'|[^\][{}"'`\\\n\u2018-\u201f])*`)*\]\($/;
+
 /** The keys that make a JSON object a reply: a call, a plan of calls, or a finish. */
 const REPLY_KEYS = ['tool', 'tool_calls', 'answer', 'done'];
 
@@ -189,7 +196,7 @@ const REPLY_KEYS = ['tool', 'tool_calls', 'answer', 'done'];
  * passed over, so a fence, a call or markup inside a string is that string's text. The walk ends at
  * the first value that does not parse, closed or cut short: where it ends is unknown, so nothing
  * after its opening is top level. One with no quote in it holds no string, so it ends where it
- * closes and is prose: an object literal or a style rule. The walk ends at markup too: JSON after
+ * closes and is prose: an object literal or a style rule; so is a link label (LINK_LABEL). The walk ends at markup too: JSON after
  * that is a parameter's value. Braces in prose that close are passed over whole; markup that opens
  * inside them, or after one left open, is read only when no quote stands between the two.
  */
@@ -217,7 +224,7 @@ function scanReply(text: string): { values: unknown[]; markup: boolean } {
 		const json = brace?.[0] !== '{';
 		if (parsed.ok) values.push(parsed.value);
 		else if (at >= text.length || call < at) return { values, markup: !json && call < text.length && !QUOTE.test(text.slice(open, call)) };
-		else if (json && QUOTE.test(text.slice(open, at))) return { values, markup: false };
+		else if (json && QUOTE.test(text.slice(open, at)) && !LINK_LABEL.test(text.slice(open, at + 2))) return { values, markup: false };
 		from = at + 1;
 	}
 }

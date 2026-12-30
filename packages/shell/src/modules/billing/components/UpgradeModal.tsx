@@ -27,8 +27,8 @@ import type { CheckoutPlan } from '../../checkout/types';
 import { useShellLook } from '../../../components/workspace/WorkspaceContext';
 import { injectCheckoutStyles, lookClass } from '../../checkout/checkoutStyles';
 import { parseWireDate } from '../../account/components/shared';
-import { PLATFORM_APP_ID } from '../platform';
-import { changeBlocked, changeLabel, changeLine, changeReceipt } from '../planChange';
+import { PLATFORM_APP_ID, isPlatformAppId } from '../platform';
+import { changeBlocked, changeLabel, changeLine, changeReceipt, planChangeDirection } from '../planChange';
 import type { PlanChangeResult } from '../planChange';
 
 // =============================================================================
@@ -334,20 +334,12 @@ const CardsUpgradeModal: React.FC<UpgradeModalProps> = ({
 	 */
 	const compact = !!preselectedPriceId && isValidSelection;
 
-	/**
-	 * Determine if the selected plan is an upgrade or downgrade. Matches the
-	 * server (change_subscription_plan), which compares RAW price amounts: a
-	 * higher amount is an immediate prorated upgrade, a lower one is scheduled
-	 * for the next renewal. (Comparing normalized monthly cost mislabels
-	 * cross-interval switches, e.g. monthly→annual.)
-	 */
+	/** Upgrade (applied now) or downgrade (waits for the renewal), by the server's rule; 'change' when the current plan is not among the plans, or is the one chosen. */
 	const changeDirection = useMemo(() => {
 		if (!selectedPlan) return null;
 		const currentPlan = subscriptionPlans.find((p) => p.stripePriceId === currentPriceId);
-		if (!currentPlan) return 'change';
-		if (selectedPlan.amountCents > currentPlan.amountCents) return 'upgrade';
-		if (selectedPlan.amountCents < currentPlan.amountCents) return 'downgrade';
-		return 'change';
+		if (!currentPlan || currentPlan.stripePriceId === selectedPlan.stripePriceId) return 'change';
+		return planChangeDirection(currentPlan, selectedPlan, isPlatformAppId(currentPlan.appId));
 	}, [selectedPlan, currentPriceId, subscriptionPlans]);
 
 	/** Handle plan selection -- skip if it's the current plan. */

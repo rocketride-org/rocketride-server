@@ -215,14 +215,14 @@ test('a text reply that is only an answer finishes the run, and a wrapped conclu
 	assert.deepEqual({ ran: list.seen.length, answer: ran.answer }, { ran: 1, answer: 'listed' });
 	const planned = await loop(scripted([raw('{}'), raw('{}'), call], false), [list]);
 	assert.ok(!planned.answer.includes('"tool"'), planned.answer);
-	// a call written inside prose, beside another object that is no reply, still runs
-	const prose = raw('I looked at {"note": "the app"} first. Next step: {"tool": "list_components", "args": {}} and then I will go on.');
+	// a call written inside prose, beside another object that is no reply and after Markdown links, still runs
+	const prose = raw('I read [`src/App.tsx`](src/App.tsx) and [React\'s documentation](guide), and looked at {"note": "the app"} first. Next step: {"tool": "list_components", "args": {}} and then I will go on.');
 	const before = list.seen.length;
 	const found = await loop(scripted([prose, done('listed')], false), [list]);
 	assert.deepEqual({ ran: list.seen.length - before, answer: found.answer }, { ran: 1, answer: 'listed' });
-	// a plan cut short runs none of its calls, and neither does a call inside an array, whole or cut short
+	// a plan cut short runs none of its calls, and neither does a call inside an array, whole, cut short or badly quoted
 	for (const cut of ['{"tool_calls": [', '[']) await loop(scripted([raw(`${cut}{"tool": "list_components", "args": {}}, {"tool": "list_comp`), done('ok')], false), [list]);
-	for (const end of [']', '']) await loop(scripted([raw('```json\n["example", {"tool": "list_components", "args": {}}' + end), done('ok')], false), [list]);
+	for (const array of ['```json\n["example", @]', '```json\n["example", @', "['](', @]"]) await loop(scripted([raw(array.replace('@', '{"tool": "list_components", "args": {}}')), done('ok')], false), [list]);
 	assert.equal(list.seen.length - before, 1);
 });
 
@@ -269,8 +269,8 @@ test('a text reply in provider tool-call markup runs its calls with their values
 	// a reply that is JSON as a whole is JSON: text in its strings that looks like an opened markup call is a value
 	const opened = { content: '<||X|| invoke name=' };
 	await loop(scripted([raw(JSON.stringify({ tool: 'list_components', args: opened })), done('ok')], false), [list]);
-	// two blocks both run with prose between them, an empty pair of braces included
-	await loop(scripted([raw(`${whole}\nHere is {} first.\n${whole}`), done('ok')], false), [list]);
+	// two blocks both run with prose between them, an empty pair of braces and a Markdown link included
+	await loop(scripted([raw(`${whole}\nHere is {} first, in [\`src/App.tsx\`](src/App.tsx).\n${whole}`), done('ok')], false), [list]);
 	assert.deepEqual(list.seen.slice(1), [{ first: true }, opened, { content, limit: 20 }, { content, limit: 20 }]);
 });
 
