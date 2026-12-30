@@ -98,8 +98,21 @@ test('a refusal of the saved connection is shown only while the draft is that co
 
 test('a field the mode does not read does not hide the refusal', () => {
 	const docker = { connectionMode: 'docker', hostUrl: '', apiKey: '', useCustomServer: false, cloudUrl: '' };
-	// A host address left over from a Direct Connect draft says nothing about the container
+	// A host address left over from a Direct Connect draft says nothing about the container, and neither does a
+	// key: the container is presented its own
 	assert.equal(refusalDescribesDraft(true, docker, { ...docker, hostUrl: 'https://left.over.test', apiKey: 'left-over' }), true);
+
+	// Local and service present the group's key when it has one: a key typed in the Direct Connect panel and
+	// kept by the switch back is a credential nobody has tried
+	for (const mode of ['local', 'service']) {
+		const savedGroup = { connectionMode: mode, hostUrl: '', apiKey: '', useCustomServer: false, cloudUrl: '' };
+		assert.equal(refusalDescribesDraft(true, savedGroup, { ...savedGroup }), true, mode);
+		assert.equal(refusalDescribesDraft(true, savedGroup, { ...savedGroup, apiKey: 'typed-elsewhere' }), false, mode);
+		assert.equal(refusalDescribesDraft(true, savedGroup, { ...savedGroup, hostUrl: 'https://left.over.test' }), true, mode);
+		const keyed = { ...savedGroup, apiKey: 'key-a' };
+		assert.equal(refusalDescribesDraft(true, keyed, { ...keyed }), true, mode);
+		assert.equal(refusalDescribesDraft(true, keyed, { ...keyed, apiKey: 'key-b' }), false, mode);
+	}
 
 	const cloud = { connectionMode: 'cloud', useCustomServer: false, cloudUrl: '' };
 	assert.equal(refusalDescribesDraft(true, cloud, { ...cloud, cloudUrl: 'https://typed.not.used.test' }), true, 'the default server is still the one used');

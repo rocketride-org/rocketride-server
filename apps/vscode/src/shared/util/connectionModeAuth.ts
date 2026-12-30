@@ -122,5 +122,9 @@ export function refusalDescribesDraft(refused: boolean, saved: IConnectionIdenti
 		if (savedCustom !== Boolean(draft.useCustomServer)) return false;
 		return !savedCustom || (saved.cloudUrl ?? '') === (draft.cloudUrl ?? '');
 	}
+	// Local and service present the group's key when it has one, and the default key otherwise
+	// (ConnectionManager.credentialToPresent): a key left in the draft by a Direct Connect edit is another
+	// credential. Docker presents the container's own key whatever the group holds
+	if (draft.connectionMode === 'local' || draft.connectionMode === 'service') return (saved.apiKey ?? '') === (draft.apiKey ?? '');
 	return true;
 }
