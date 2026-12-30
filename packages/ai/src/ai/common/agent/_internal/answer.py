@@ -14,9 +14,10 @@ builds an agent's Answer from:
 - `makes_files`: whether a wired tool declares media in its output schema.
 - `ANSWER_FORMAT`: the instruction every agent run gets: answer normally, and
   give the list of items only to hand over a file.
-- `read_items`: read the model's final reply. Prose is not the list (None); a
-  valid list gives the Answer's items, in the list's order; a list that is
-  broken is refused with the reason, for the model to be asked again.
+- `read_items`: read the model's final reply. A reply is a list only when the
+  whole reply is the list: a valid one gives the Answer's items, in the list's
+  order; a broken one is refused with the reason, for the model to be asked
+  again. Any other reply is prose (None), and nothing is read out of its words.
 - `meant_as_items` / `items_of`: the two halves of that, for a caller that
   holds the JSON value already (the wave agent's plan).
 - `Refused` / `files_hint`: the reason a list is refused, safe to log, and the
@@ -376,15 +377,18 @@ def _entry_ref(entry: Dict[str, Any]) -> Any:
     return entry.get('url')
 
 
-#: Where an array of objects starts (CrewAI's task text doubles the brace, which this matches too).
-_ARRAY_START = re.compile(r'\[\s*\{')
+#: A reply that opens as an array of objects (CrewAI's task text doubles the brace, which this matches too).
+_LIST_OPEN = re.compile(r'\A\[\s*\{')
 
-#: How many array starts inside other text are tried as the list of items.
-_STARTS_TRIED = 8
-
-#: An item's type as a model writes it in a list, ``"type": "text"``; and a file's alone.
+#: An item's type as a model writes it in a list: ``"type": "text"``.
 _ITEM_TYPE = re.compile(r'"type"\s*:\s*"(?:' + '|'.join(ENTRY_TYPES) + r')"')
-_FILE_TYPE = re.compile(r'"type"\s*:\s*"(?:' + '|'.join((*MEDIA_TYPES, 'media')) + r')"')
+
+#: A file item as a model writes it, whole or cut off after its path: a file's type beside a ``path``, in either order.
+_FILE_ITEM = re.compile(
+    r'"type"\s*:\s*"(?:{kinds})"\s*,\s*"path"|"path"\s*:\s*"[^"\n]*"\s*,\s*"type"\s*:\s*"(?:{kinds})"'.format(
+        kinds='|'.join((*MEDIA_TYPES, 'media'))
+    )
+)
 
 #: A web address, which a model may give where a file's path belongs.
 _WEB_ADDRESS = re.compile(r'\Ahttps?://', re.I)
@@ -428,19 +432,6 @@ def _item_shaped(entry: Any) -> bool:
     return entry.get('type') in ENTRY_TYPES or (isinstance(entry.get('type'), str) and 'path' in entry)
 
 
-def _names_file(value: List[Any]) -> bool:
-    """Whether a list hands over a file: an entry of a file's type that names one."""
-    return any(
-        isinstance(entry, dict) and entry.get('type') in (*MEDIA_TYPES, 'media') and bool(_entry_ref(entry))
-        for entry in value
-    )
-
-
-def _spellings(text: str) -> List[str]:
-    """A text as written, and with doubled braces single: CrewAI's task text doubles every brace, and a model may copy that."""
-    return [text, text.replace('{{', '{').replace('}}', '}')] if '{{' in text else [text]
-
-
 def is_items_value(value: Any) -> bool:
     """
     Whether a JSON value is meant as the list of items, well formed or not.
@@ -462,17 +453,18 @@ def meant_as_items(text: Any) -> Any:
     """
     The JSON value a final reply gives as its list of items, or None for a reply that is not that list.
 
-    A reply is prose, and is the answer as written, unless it holds JSON meant as the list
-    (``is_items_value``):
+    A reply is a list only when the whole reply is the list: nothing around it but white space, a
+    leading reasoning block, or one enclosing markdown fence. No list is ever read out of other
+    words. So:
 
-    - as the whole reply, in a markdown fence or not;
-    - inside other words (in a ```json block or not: where an array of objects starts), only when the
-      list hands over a file. A list is how a file reaches the person, so the words around one do not
-      make it text; an explanation that shows a list of text items as a code sample stays the
-      explanation it is.
-
-    The value is returned as the model wrote it, so a list that is malformed (one item outside a
-    list, an entry with no type) is returned too: ``items_of`` says what is wrong with it.
+    1. The whole reply is JSON meant as the list (``is_items_value``): the value is returned as the
+       model wrote it, malformed or not (one item outside a list, an entry with no type), and
+       ``items_of`` says what is wrong with it. A whole reply written as a list that is not valid
+       JSON is refused here.
+    2. The reply is not wholly a list and holds a file item among its words: refused
+       (``_file_among_words``).
+    3. Anything else is prose, the answer as written: a reply that shows JSON as a sample, data, a
+       list of text items with words around it.
 
     Args:
         text: The model's final reply.
@@ -481,8 +473,8 @@ def meant_as_items(text: Any) -> Any:
         The JSON value, or None.
 
     Raises:
-        Refused: The reply holds a list of items that is not valid JSON: it starts the reply and has
-            an item's type in it, or it is inside other words and has a file's type in it.
+        Refused: The whole reply is a list of items that is not valid JSON, or a file item stands
+            among other words.
     """
     if not isinstance(text, str) or not text.strip():
         return None
@@ -491,78 +483,42 @@ def meant_as_items(text: Any) -> Any:
     if fenced:
         body = fenced.group(1).strip()
 
-    # The whole reply is JSON: the list, or data that is the answer as written
-    for spelling in _spellings(body):
+    # CrewAI's task text doubles every brace, and a model may copy that
+    fault: Optional[ValueError] = None
+    for spelling in [body, body.replace('{{', '{').replace('}}', '}')] if '{{' in body else [body]:
         try:
             value = json.loads(spelling)
-        except ValueError:
+        except ValueError as exc:
+            fault = fault or exc
             continue
         return value if is_items_value(value) else None
 
-    # A list inside other words, in a ```json block or not: wherever an array of objects starts. The
-    # arrays are taken in the reply's order, each whole: one that does not parse is judged as it
-    # stands, and nothing inside it is read as an answer of its own
-    read_to, tried = 0, 0
-    for at in (found.start() for found in _ARRAY_START.finditer(body)):
-        if at < read_to:
-            continue
-        if tried == _STARTS_TRIED:
-            break
-        tried += 1
-        read_to = _array_end(body, at)
-        fault: Optional[ValueError] = None
-        for spelling in _spellings(body[at:]):
-            try:
-                value, _end = json.JSONDecoder().raw_decode(spelling)
-            except ValueError as exc:
-                fault = fault or exc
-                continue
-            if isinstance(value, list) and is_items_value(value) and _names_file(value):
-                return value
-            fault = None
-            break
-        # An array that does not parse: the reply itself when it is written as a list of items, or
-        # one inside other words that hands over a file
-        written_as = _ITEM_TYPE if at == 0 else _FILE_TYPE
-        if fault is not None and written_as.search(body, at, read_to):
-            raise Refused(f'the list of items in it is not valid JSON ({fault})')
+    if _LIST_OPEN.match(body) and _ITEM_TYPE.search(body):
+        raise Refused(f'it is a list of items that is not valid JSON ({fault})')
+    _file_among_words(body)
     return None
 
 
-def _array_end(text: str, at: int) -> int:
+def _file_among_words(body: str) -> None:
     """
-    Where the array that opens at ``at`` ends in a text, by its brackets alone; the text's end when it never closes.
+    Refuse a reply that is not wholly a list and holds a file item among its words.
 
-    Counted without parsing, so it holds for an array that is not valid JSON too: brackets and braces
-    outside strings, a string ending at its closing quote. What lies before this place is the array's
-    own, its nested arrays included.
+    A model that writes "Here you go: [...]" has not given the list, and nothing is read out of its
+    words; but the person must not be shown a file's entry as text either. The reply is sent back
+    with the one thing to mend: the list alone. This is the reader's only look inside a reply that is
+    not a list, kept apart so that it can be taken out in one edit (the reply is then prose).
 
     Args:
-        text: The text.
-        at: The place of the array's opening bracket.
+        body: The reply, which is not JSON as a whole.
 
-    Returns:
-        The place after the array's closing bracket.
+    Raises:
+        Refused: The reply holds a file item (a file's type beside a ``path``), whole or cut off.
     """
-    depth, quoted, escaped = 0, False, False
-    for place in range(at, len(text)):
-        char = text[place]
-        if quoted:
-            if escaped:
-                escaped = False
-            elif char == '\\':
-                escaped = True
-            elif char == '"':
-                quoted = False
-        elif char == '"':
-            quoted = True
-        elif char in '[{':
-            depth += 1
-        elif char in ']}':
-            depth -= 1
-            if depth <= 0:
-                return place + 1
-    return len(text)
+    if _FILE_ITEM.search(body):
+        raise Refused(
+            'it gives a file inside other words: an answer that gives a file is the JSON array alone, '
+            'with nothing before or after it'
+        )
 
 
 def items_of(value: Any, registry: Optional[MediaRegistry]) -> List[Dict[str, Any]]:

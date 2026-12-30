@@ -623,6 +623,11 @@ PROSE = [
     'Build it in code: [{"type": "text", "text": greeting}] and send it.',
     # A sample that does not parse, before a list that does not hand over a file: still the explanation
     'In code: [{"name": user}] and then [{"type": "text", "text": "hi"}] for the reply.',
+    # A list of text items with words around it is not the whole reply: no list is read out of it
+    'Final Answer: [{"type": "text", "text": "Hi."}] Done.',
+    'Sure.\n```json\n[{"type": "text", "text": "Hi."}]\n```',
+    # ... and neither is a broken one, which has no file to lose
+    'Final Answer: [{"type": "text", "text": "Hi."} {"type": "text", "text": "Bye."}]',
     # An ordinary answer that shows some JSON
     'Here is the config you asked for:\n```json\n{"retries": 3}\n```\nSet it in settings.',
     'The rows:\n```json\n[{"name": "a"}, {"name": "b"}]\n```',
@@ -646,27 +651,51 @@ def test_prose_is_one_text_item_as_written_and_costs_no_model_call(reply):
         assert ii._agent_host.llm.asked == []
 
 
-@pytest.mark.parametrize(
-    'reply',
-    [
-        'Here is my answer:\n[{"type": "text", "text": "Hi."}, {"type": "image", "path": ".tmp/a.png"}]',
-        'Final Answer: [{"type": "text", "text": "Hi."}, {"type": "image", "path": ".tmp/a.png"}] Done.',
-        'Sure.\n```json\n[{"type": "text", "text": "Hi."}, {"type": "image", "path": ".tmp/a.png"}]\n```',
-        # Indented inside its fence, the type not the first key, and with CrewAI's doubled braces
-        'Sure.\n```json\n   [{"text": "Hi.", "type": "text"}, {"path": ".tmp/a.png", "type": "image"}]\n```',
-        'Final Answer: [{{"type": "text", "text": "Hi."}}, {{"type": "image", "path": ".tmp/a.png"}}]',
-        # Something that is not JSON, in brackets, before the list: the list is still found
-        'Steps [{draw: tiger}] are done.\n[{"type": "text", "text": "Hi."}, {"type": "image", "path": ".tmp/a.png"}]',
-        'Data: [{"company": "Acme"}]\nFinal: [{"type": "text", "text": "Hi."}, {"type": "image", "path": ".tmp/a.png"}]',
-    ],
-)
-def test_a_list_inside_other_words_is_still_the_list(reply):
-    """A model that says something around the list that hands over its file has still given the list."""
-    _, answer, ii = _run(_generate_then_reply(1, reply), results=[_image_result(A)])
+# ---------------------------------------------------------------------------
+# A file item among other words: no list is read out of a reply, and no file entry is shown as text
+# ---------------------------------------------------------------------------
 
+LIST_ALONE = 'it gives a file inside other words: an answer that gives a file is the JSON array alone'
+
+AMONG_WORDS = [
+    'Here is my answer:\n[{"type": "text", "text": "Hi."}, {"type": "image", "path": ".tmp/a.png"}]',
+    'Final Answer: [{"type": "text", "text": "Hi."}, {"type": "image", "path": ".tmp/a.png"}] Done.',
+    'Sure.\n```json\n[{"type": "text", "text": "Hi."}, {"type": "image", "path": ".tmp/a.png"}]\n```',
+    # The type not the first key, CrewAI's doubled braces, data or brackets before it
+    'Sure.\n```json\n   [{"text": "Hi.", "type": "text"}, {"path": ".tmp/a.png", "type": "image"}]\n```',
+    'Final Answer: [{{"type": "text", "text": "Hi."}}, {{"type": "image", "path": ".tmp/a.png"}}]',
+    'Steps [{draw: tiger}] are done.\n[{"type": "text", "text": "Hi."}, {"type": "image", "path": ".tmp/a.png"}]',
+    'Data: [{"company": "Acme"}]\nFinal: [{"type": "text", "text": "Hi."}, {"type": "image", "path": ".tmp/a.png"}]',
+    # A list that is broken or cut off, among words: the same refusal, nothing of it is read
+    'Final Answer: [{"type": "text", "text": "Hi."} {"type": "image", "path": ".tmp/a.png"}]',
+    'Final: [{"type": "json", "value": [{"type": "image", "path": ".tmp/a.png"}]}',
+    'Data: [{"company": "Acme"}]\nFinal: [{"type": "image", "path": ".tmp/a.png"}',
+    'Sure.\n```json\n["Hi", {"type": "image", "path": ".tmp/a.png"}]\n```',
+    'Here it is: {"type": "image", "path": ".tmp/a.png"}',
+]
+
+
+@pytest.mark.parametrize('reply', AMONG_WORDS)
+def test_a_file_item_among_other_words_is_sent_back_for_the_list_alone(reply):
+    """The list is not read out of the words, and the file's entry is not shown as text: the model is asked again."""
+    model = _Model(GOOD)
+    payload, answer, _ = _run(_generate_then_reply(1, reply), results=[_image_result(A)], model=model)
+
+    assert answer.error is None
     assert [item.type for item in answer.items()] == ['text', 'image']
-    assert answer.getText() == 'Hi.'
-    assert ii._agent_host.llm.asked == []
+    assert payload['content'] == 'Here it is.'
+    assert len(model.asked) == 1
+    assert LIST_ALONE in model.asked[0].getPrompt()
+
+
+def test_a_file_item_kept_among_words_is_a_failure_and_never_text():
+    reply = AMONG_WORDS[0]
+    model = _Model(reply)
+    _, answer, _ = _run(_generate_then_reply(1, reply), results=[_image_result(A)], model=model)
+
+    assert answer.items() == [] and answer.error is not None
+    assert LIST_ALONE in answer.error.message and '(asked 3 times)' in answer.error.message
+    assert len(model.asked) == 2
 
 
 # ---------------------------------------------------------------------------
@@ -685,13 +714,16 @@ BROKEN = [
     (NOT_JSON, 'is not valid JSON'),
     # The same fault whatever the order of an entry's keys
     ('[{"text": "Here it is.", "type": "text"} {"path": ".tmp/a.png", "type": "image"}]', 'is not valid JSON'),
-    # ... and inside other words, when the list hands over a file
-    ('Final Answer: [{"type": "text", "text": "Hi."} {"type": "image", "path": ".tmp/a.png"}]', 'is not valid JSON'),
     # A list that never closes is refused whole: a list of files nested in it is not an answer of its own
     ('[{"type": "json", "value": [{"type": "image", "path": ".tmp/a.png"}]}', 'is not valid JSON'),
-    ('Final: [{"type": "json", "value": [{"type": "image", "path": ".tmp/a.png"}]}', 'is not valid JSON'),
-    # ... and data that parses, earlier in the reply, does not hide a broken list of files after it
-    ('Data: [{"company": "Acme"}]\nFinal: [{"type": "image", "path": ".tmp/a.png"}', 'is not valid JSON'),
+    # A broken list of text items is refused too, when it is the whole reply
+    ('[{"type": "text", "text": "Hi."} {"type": "text", "text": "Bye."}]', 'is not valid JSON'),
+    # In its one enclosing fence the reply is still the list, held to the same rules
+    ('```json\n["Hi", {"type": "image", "path": ".tmp/a.png"}]\n```', 'entry 0 is not an object'),
+    (
+        '<think>plan</think>\n[{"type": "text", "text": "Hi."} {"type": "image", "path": ".tmp/a.png"}]',
+        'is not valid JSON',
+    ),
     ('{"type": "text", "text": "Hi."}', 'it is one item, not a list'),
     ('[]', 'the list is empty'),
     ('[{"type": "text", "text": "Hi."}, {"text": "no type"}]', 'entry 1 has no type'),

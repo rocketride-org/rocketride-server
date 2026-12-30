@@ -51,6 +51,8 @@ BROKEN = [
     # The list written as text, as a model does that puts its JSON in a string
     ('[{"type": "text", "text": "Hi."} {"type": "image", "path": ".tmp/gen1.png"}]', 'is not valid JSON'),
     ('[{"type": "image", "path": ".tmp/forged.png"}]', 'entry 0 names a file no tool'),
+    # A file item among the words of a text answer: not read out of them, and not left to be shown as text
+    ('Here it is: [{"type": "image", "path": ".tmp/gen1.png"}]', 'it gives a file inside other words'),
 ]
 
 
@@ -75,6 +77,8 @@ def test_a_finished_plan_with_a_broken_list_is_not_done_and_says_why(check, answ
         [{'company': 'Acme', 'type': 'supplier'}],
         [1, 2, 3],
         'The rows:\n```json\n[{"name": "a"}]\n```',
+        # A list of text items with words around it is text, as written
+        'Final: [{"type": "text", "text": "Hi."}]',
     ],
 )
 def test_text_data_and_a_valid_list_are_answers(check, answer):

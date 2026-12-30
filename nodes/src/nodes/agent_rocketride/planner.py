@@ -621,7 +621,8 @@ def _broken_list(answer: Any, produced: MediaRegistry, *, files_known: bool) -> 
     The one reader the base uses (``meant_as_items``, ``items_of``), so both say the same of
     the same answer: plain text and JSON data are answers as written, a list of items is
     checked entry by entry. The answer is read as the model gave it: the array itself, or
-    text that holds one.
+    text that is one as a whole. A text answer with a file item among its words is refused too: no
+    list is read out of words.
 
     What is filled in only when the answer is built cannot be checked yet, and is left to
     the base: an answer with a memory ref in it is checked for its entries but not its
