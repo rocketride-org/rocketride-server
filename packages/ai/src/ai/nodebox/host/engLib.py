@@ -220,6 +220,32 @@ class IJson:
     def get(self, key, default=None):
         return self._wrap(self._value.get(key, default))
 
+    def len(self):
+        return len(self._value)
+
+    def clear(self):
+        self._value.clear()
+
+    def append(self, value):
+        if isinstance(self._value, dict):  # as in the engine: an object becomes the array
+            self._value = []
+        self._value.append(value._value if isinstance(value, IJson) else value)
+
+    def insert(self, index, value):
+        self._at(index, 'insert', len(self._value))
+        self._value.insert(index, value._value if isinstance(value, IJson) else value)
+
+    def remove(self, index):
+        """Remove the member at an index, as the engine's does: not the first that equals a value."""
+        self._at(index, 'remove by index', len(self._value) - 1)
+        del self._value[index]
+
+    def _at(self, index, what, last):
+        if not isinstance(self._value, list):
+            raise ValueError(f'Value must be an array to {what}')
+        if not 0 <= index <= last:
+            raise ValueError('list index out of range')
+
 
 #: The engine's instance API that this version leaves out; ``control`` and the rest of FORWARDED go over the wire
 _ENGINE_ONLY = frozenset(

@@ -299,6 +299,18 @@ async def test_a_box_that_ends_or_answers_wrongly_adds_no_version(launcher, host
 
 
 @pytest.mark.asyncio
+async def test_an_upload_that_gets_no_temporary_file_leaves_its_organization_free_to_upload(launcher, monkeypatch):
+    def no_room(**_):
+        raise OSError(28, 'No space left on device')
+
+    monkeypatch.setattr(node_bundle.tempfile, 'mkstemp', no_room)
+    with pytest.raises(OSError, match='No space left'):
+        await node_bundle.build_bundle(launcher, 'org-1', 'acme__echo', _package())
+    assert not node_bundle._building and launcher.boxes == []
+
+
+@pytest.mark.full
+@pytest.mark.asyncio
 async def test_a_build_that_never_answers_ends_with_its_box(launcher, monkeypatch):
     monkeypatch.setattr(node_bundle, 'BUILD_SECONDS', 3)
     launcher.host = 'import time\ntime.sleep(600)'

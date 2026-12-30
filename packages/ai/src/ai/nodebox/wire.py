@@ -653,8 +653,9 @@ class Channel:
         Limit every call made from here on.
 
         Args:
-            quiet: Seconds the other side may neither answer nor call back. Time this side spends running a call back
-                does not count, so a node that streams, or waits for the rest of the pipeline, is never cut.
+            quiet: Seconds the other side may neither answer nor call back; an answer or a call back counts once
+                all of it has come. Time this side spends running a call back does not count, so a node that
+                streams, or waits for the rest of the pipeline, is never cut.
             longest: Seconds a whole call may take, looked at after each call back; None for no such limit.
         """
         self._sock.settimeout(quiet)
@@ -720,7 +721,7 @@ class Channel:
             self._sock.sendall(start)
             self._sock.sendall(blob)
 
-    def _exactly(self, size):
+    def _exactly(self, size, until=None):
         # Memory grows with what arrived, never with the size the other side announced
         data = bytearray()
         while len(data) < size:
@@ -728,10 +729,16 @@ class Channel:
             if not piece:
                 raise EOFError
             data += piece
+            if until and len(data) < size and time.monotonic() > until:
+                raise TimeoutError
         return bytes(data)
 
     def _receive(self):
-        head, blob = _SIZES.unpack(self._exactly(_SIZES.size))
+        # A frame is one answer or one call back, however many pieces it comes in: the time the other side may be
+        # quiet is counted to its last byte, not from each piece
+        quiet = self._sock.gettimeout()
+        until = quiet and time.monotonic() + quiet
+        head, blob = _SIZES.unpack(self._exactly(_SIZES.size, until))
         if head > min(MAX_HEAD, self.takes) or blob > self.takes:
             raise Malformed(f'a frame of {head} and {blob} bytes, over the limit')
         self.tally[1] += _SIZES.size + head + blob
@@ -742,7 +749,7 @@ class Channel:
                     'the custom node sent its pipeline more than one request may take out of it '
                     '(RR_NODE_BOX_MAX_REQUEST_OUTPUT, 32 MB unless the server says otherwise)'
                 )
-        head, blob = self._exactly(head), self._exactly(blob)
+        head, blob = self._exactly(head, until), self._exactly(blob, until)
         if _values(head) > MAX_VALUES:  # before it is parsed: each value costs its reader far more than its bytes
             raise Malformed(f'a frame of more than {MAX_VALUES} values')
         try:

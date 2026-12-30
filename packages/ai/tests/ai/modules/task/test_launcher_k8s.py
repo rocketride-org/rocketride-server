@@ -1851,6 +1851,27 @@ async def test_a_forward_that_ends_while_the_pod_runs_is_started_again_on_its_po
     assert len(cli.forwards) == 2 and cli.forwards[1].killed
 
 
+async def test_a_forward_whose_kubectl_cannot_be_started_is_tried_again(monkeypatch):
+    """The pod still runs: the forward comes back once a kubectl can be started again."""
+    monkeypatch.setattr(k8, 'CONST_FORWARD_RETRY', 0)
+    cli = FakeKubectl()
+    launch = await _launcher(cli).start(_spec())
+    tried = len(cli.spawned)
+    cli.spawn_error = OSError(24, 'Too many open files')
+    cli.forwards[0].exit(1)
+    for _ in range(1000):
+        if len(cli.spawned) > tried:
+            break
+        await asyncio.sleep(0)
+    cli.spawn_error = None
+    for _ in range(1000):
+        if len(cli.forwards) == 2:
+            break
+        await asyncio.sleep(0)
+    assert len(cli.forwards) == 2 and not launch._forwarding.done()
+    await launch.cleanup()
+
+
 async def test_forward_mode_waits_until_the_forward_listens():
     cli = FakeKubectl()
     cli.forward_says = []
@@ -4344,6 +4365,27 @@ async def test_the_key_service_carries_a_commands_streams_and_its_end(key_servic
     assert await watch.wait() == -9
     assert await watch.stdout.read() == b''
     assert 'canary' not in log.read_text()
+
+
+@pytest.mark.full
+async def test_the_key_service_is_done_with_a_killed_command_whose_helper_keeps_its_output_open(tmp_path):
+    """A helper the kubectl started outlives it with its pipes: the command's end is not the helper's."""
+    kubectl = tmp_path / 'kubectl'
+    kubectl.write_text('#!/bin/sh\nsleep 6 &\necho started\nexec sleep 6\n')
+    kubectl.chmod(0o755)
+    cli = KubectlCli(str(kubectl), namespace='rocketride-tasks', env=k8.kubectl_env(KEY_ENV))
+    service, started = ks.KeyService(KEY_ENV, cli=cli), asyncio.Event()
+
+    class Closes:
+        """The engine's connection, which ends once the command has said a line."""
+
+        async def send(self, _message):
+            started.set()
+
+        async def wait_closed(self):
+            await started.wait()
+
+    await asyncio.wait_for(service._relay(Closes(), ['get', 'pods'], [1], None), 3)
 
 
 @pytest.mark.parametrize(

@@ -1213,10 +1213,15 @@ def test_a_container_for_custom_nodes_installs_the_packages_of_the_nodes_it_fetc
     monkeypatch.setattr(node, '_open_channel_and_install', lambda server, future: ['acme__echo'])
     monkeypatch.setattr(node, '_compile_requirements', lambda modules: None)
     monkeypatch.setenv('RR_CUSTOM_NODES', '1')
+    folder = tmp_path / 'acme__echo'
+    (folder / 'vendor').mkdir(parents=True)
+    for name in ('requirements.txt', 'requirements-extra.txt', 'overrides.txt', 'vendor/requirements.txt'):
+        (folder / name).write_text('')
 
-    # A node that runs in a container of its own never asks for its packages, and must load here too
+    # A node that runs in a container of its own never asks for its packages, and must load here too: every
+    # requirement file at its top, as in its bundle
     node._install_and_resolve(None)
-    assert installed == [os.path.join(str(tmp_path), 'acme__echo', 'requirements.txt')]
+    assert installed == [str(folder / 'requirements-extra.txt'), str(folder / 'requirements.txt')]
 
 
 def rocketlib_engine():

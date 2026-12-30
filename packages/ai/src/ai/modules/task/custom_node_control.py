@@ -185,12 +185,14 @@ class _Count:
         saved: The highest total the store answered.
         saving: What this process added and the store has not answered for yet.
         kept: What this process added and could not write: counted here only.
+        writing: A write of ``saving`` is under way; what is added meanwhile goes with the next one.
     """
 
     ends: float
     saved: int = 0
     saving: int = 0
     kept: int = 0
+    writing: bool = False
 
     @property
     def total(self) -> int:
@@ -248,22 +250,35 @@ class CustomNodeControl:
         """Add to a count now, and write it to the state store behind the caller, who may hold the start gate."""
         key, count = self._usage_key(org_id, what), self._count(org_id, what)
         count.saving += amount
-        task = asyncio.ensure_future(self._save(key, count, amount, CONST_USAGE_WINDOWS[what]))
+        if count.writing:
+            return
+        count.writing = True
+        task = asyncio.ensure_future(self._save(key, count, CONST_USAGE_WINDOWS[what]))
         self._saving.add(task)
         task.add_done_callback(self._saving.discard)
 
-    async def _save(self, key: str, count: _Count, amount: int, window: int) -> None:
-        """Write one addition. One that fails stays counted in this process, for its window."""
+    async def _save(self, key: str, count: _Count, window: int) -> None:
+        """
+        Write what a count has waiting, until nothing waits. A write that fails stays counted in this process.
+
+        One write of a count at a time: the total a write is answered with then holds
+        every write of this process before it, and none that is still counted as waiting.
+        """
+        scope = key.rpartition('/')[0]
         try:
-            scope = key.rpartition('/')[0]
-            total = await state_store().incr(scope, key, amount, 2 * window, CONST_USAGE_MAX_KEYS)
-        except StateError as e:
-            count.kept += amount
-            self.log('usage_not_saved', error=type(e).__name__)
-        else:
-            # Two writes may be answered in either order: a count only grows
-            count.saved = max(count.saved, total)
-        count.saving -= amount
+            while count.saving:
+                amount = count.saving
+                try:
+                    total = await state_store().incr(scope, key, amount, 2 * window, CONST_USAGE_MAX_KEYS)
+                except StateError as e:
+                    count.kept += amount
+                    self.log('usage_not_saved', error=type(e).__name__)
+                else:
+                    # A read may have set a higher total meanwhile: a count only grows
+                    count.saved = max(count.saved, total)
+                count.saving -= amount
+        finally:
+            count.writing = False
 
     async def read_usage(self, org_id: str) -> None:
         """
@@ -296,15 +311,21 @@ class CustomNodeControl:
         """How many of those were started for ``org_id`` this hour."""
         return self._count(org_id, 'starts').total
 
+    @staticmethod
+    def in_day(seconds: float) -> float:
+        """The part of ``seconds``, a time that ends now, that lies in this day (a window of the count of seconds)."""
+        return min(seconds, time.time() % CONST_USAGE_WINDOWS['seconds'])
+
     def note_end(self, org_id: str, seconds: float) -> None:
-        """Add the ``seconds`` one of those ran for ``org_id``, to the day it ended in."""
+        """Add what one of those, which ran ``seconds`` and ended now, ran for ``org_id`` this day."""
+        seconds = self.in_day(seconds)
         if seconds > 0:
             self._add(org_id, 'seconds', math.ceil(seconds))
 
     def hours_in_day(self, org_id: str, running_seconds: float = 0.0) -> float:
         """The hours those ran for ``org_id`` this day: the ended ones, ``running_seconds``, and its boxes that run."""
         count, now = self._count(org_id, 'seconds'), time.monotonic()
-        boxes = sum(now - box.started for box in self.boxes_of(org_id))
+        boxes = sum(self.in_day(now - box.started) for box in self.boxes_of(org_id))
         return (count.total + running_seconds + boxes) / 3600
 
     def boxes_of(self, org_id: str) -> List[NodeBox]:
@@ -351,7 +372,9 @@ async def relay_box_log(
     left = limit
 
     async def passed_on(raw: bytes) -> None:
+        # Masked whole, then cut to what is left of the limit
         text = scrub(raw.rstrip(b'\r').decode('utf-8', 'replace'))[:CONST_BOX_LINE_CHARS]
+        text = text.encode('utf-8')[: max(left, 0)].decode('utf-8', 'ignore')
         if text:
             await say(text)
 

@@ -784,6 +784,10 @@ CONST_CUSTOM_NODE_SLOTS_REASON = 'custom_node_slots'
 #: org's own limits refused, where one did (``TaskServer._require_custom_node_room``).
 CONST_CUSTOM_NODE_POLICY_REASON = 'custom_node_policy'
 
+#: Seconds the cleanup pass waits for one answer of the account on custom nodes
+#: (``TaskServer._enforce_custom_node_policy``): a third of a pass, so the stops that follow have the rest
+CONST_CUSTOM_NODE_POLICY_READ_SECONDS = CONST_CLEANUP_SLEEP_TIME / 3
+
 #: Seconds a stopping server waits for the containers of custom nodes to be removed
 CONST_CONTAINER_REMOVE_WAIT = 10.0
 
@@ -9707,7 +9711,8 @@ class TaskServer(DAPBase):
 
     def _custom_node_hours(self, org_id: str) -> float:
         """The hours custom nodes ran for ``org_id`` this day, those that run now included."""
-        running = sum(self._custom_node_seconds(engine) for engine in self._custom_node_engines_of(org_id))
+        in_day = self._custom_nodes.in_day
+        running = sum(in_day(self._custom_node_seconds(engine)) for engine in self._custom_node_engines_of(org_id))
         return self._custom_nodes.hours_in_day(org_id, running)
 
     def _custom_node_key(self, control: TaskControl) -> PolicyKey:
@@ -9885,15 +9890,28 @@ class TaskServer(DAPBase):
         """
         asked: Dict[PolicyKey, Optional[CustomNodePolicy]] = {}
 
-        async def _why(key: PolicyKey, org_id: str) -> Optional[str]:
-            """Why what runs on ``key`` must stop, or None."""
-            if key not in asked:
-                try:
-                    asked[key] = await self._read_custom_node_policy(key)
-                except Exception as e:
-                    asked[key] = None
-                    self._custom_nodes.log('policy_unreadable', org=key[0], error=type(e).__name__)
-            policy = asked[key]
+        async def _ask(key: PolicyKey) -> None:
+            """Read the account's answer for ``key``; one that does not come in time counts as unread."""
+            try:
+                asked[key] = await asyncio.wait_for(
+                    self._read_custom_node_policy(key), CONST_CUSTOM_NODE_POLICY_READ_SECONDS
+                )
+            except Exception as e:
+                asked[key] = None
+                self._custom_nodes.log('policy_unreadable', org=key[0], error=type(e).__name__)
+
+        # Every answer is read before the first stop, all at once: no read waits for another, nor for a stop
+        keys = {box.key for box in self._custom_nodes.boxes.values()}
+        keys.update(
+            self._custom_node_key(control)
+            for control in self._task_control.values()
+            if _published_nodes(control) and control.live
+        )
+        await asyncio.gather(*(_ask(key) for key in keys))
+
+        def _why(key: PolicyKey, org_id: str) -> Optional[str]:
+            """Why what runs on ``key`` must stop, or None; None too for a key that was not asked for in this pass."""
+            policy = asked.get(key)
             if policy is None:
                 return None
             if policy.refusal:
@@ -9904,7 +9922,7 @@ class TaskServer(DAPBase):
 
         # The boxes first, by their own record: one may outlive its control for a moment
         for box in list(self._custom_nodes.boxes.values()):
-            why = await _why(box.key, box.org_id)
+            why = _why(box.key, box.org_id)
             if why is None or box.stop is None or box.box_id not in self._custom_nodes.boxes:
                 continue
             ends = 'hours' if why == 'custom_node_hours' else 'policy'
@@ -9913,8 +9931,10 @@ class TaskServer(DAPBase):
         for control in list(self._task_control.values()):
             if not _published_nodes(control) or not control.live:
                 continue
+            # The key and the engine are read together, with no await between: a control restarted with other
+            # nodes during an earlier stop has a key of its own, which the next pass asks for
             key = self._custom_node_key(control)
-            why, engine = await _why(key, control.billing.org_id), control.task
+            why, engine = _why(key, control.billing.org_id), control.task
             if why is None or engine is None or not engine.nodes or engine.is_task_complete():
                 continue
             await self._stop_custom_node(

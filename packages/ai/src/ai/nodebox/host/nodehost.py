@@ -190,14 +190,17 @@ def unfit(module):
     """
     import ast
 
-    folder = os.path.dirname(importlib.util.find_spec(f'{module}.IInstance').origin)
+    # The node's own folder, whether its IInstance is a file or a package in it
+    folder = next(iter(importlib.util.find_spec(module).submodule_search_locations))
     found = {}
     for at, _, names in os.walk(folder):
-        for name in sorted(n for n in names if n.endswith('.py') or n == 'services.json'):
+        # Every services file an upload may hold: services*.json, in any case
+        for name in sorted(n for n in names if n.endswith('.py') or re.fullmatch(r'services.*\.json', n.casefold())):
             with open(os.path.join(at, name), encoding='utf-8', errors='replace') as file:
                 text = file.read()
-            if name == 'services.json':
-                if re.search(r'"capabilities"\s*:\s*\[[^\]]*"gpu"', text):
+            if not name.endswith('.py'):
+                # As JSON5 writes it too: the key bare or quoted, the value in either quote
+                if re.search(r"""["']?capabilities["']?\s*:\s*\[[^\]]*["']gpu["']""", text):
                     found['gpu'] = 'GPU work, which does not reach a container of its own'
                 continue
             nodes = list(ast.walk(ast.parse(text)))

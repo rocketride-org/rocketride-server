@@ -1115,7 +1115,7 @@ def _install_and_resolve(server: Optional[Any], future: Optional[Any] = None) ->
 
 
 def _install_requirements(modules: Optional[List[str]]) -> None:
-    """Install the requirements.txt of each node this run fetched, in a container for custom nodes.
+    """Install the requirement files of each node this run fetched, in a container for custom nodes.
 
     A published node that runs in a container of its own gets its packages with its bundle and need not ask
     for them (``load_depends``). The same node runs here when it cannot run there, and must find them
@@ -1131,7 +1131,11 @@ def _install_requirements(modules: Optional[List[str]]) -> None:
 
     for module in modules or []:
         try:
-            depends(os.path.join(_nodes_dir(), module, 'requirements.txt'))
+            # The files its bundle is made of (ai.nodebox.bundle): every requirement*.txt at the node's top
+            for path in sorted(
+                glob.glob(os.path.join(glob.escape(os.path.join(_nodes_dir(), module)), 'requirement*.txt'))
+            ):
+                depends(path)
         except RuntimeError as e:
             message = f'Refusing to run: {e}'
             warning(message)

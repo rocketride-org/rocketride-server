@@ -6064,6 +6064,36 @@ async def test_a_box_whose_container_counts_its_cpu_is_billed_that_count_up_to_i
     assert tm._owner_cpu_ms == pytest.approx(2500, abs=50) and sampler.calls == 0
 
 
+@pytest.mark.parametrize('by_counter', [True, False], ids=['counter', 'percentage'])
+async def test_a_reading_answered_after_a_box_ended_by_itself_adds_nothing_to_its_last_bill(fake_psutil, by_counter):
+    """The time up to its end is billed in full then: the reading that was under way covers the same time."""
+    tm, _status, _posts = _engine_metrics(fake_psutil, {}, shared=False)
+    tm.sample_interval = 3600
+    tm._attribute_control = _owned_by
+    sampler, asked, answer = _Sampler([(100.0, 1)]), asyncio.Event(), asyncio.Event()
+
+    async def late(value):
+        asked.set()
+        await answer.wait()
+        return value
+
+    if by_counter:
+        sampler.cpu_seconds = lambda: late(10.0)
+    else:
+        sampler.sample = lambda: late((100.0, 1))
+    tm.add_box('rr-box-1', sampler, 'ctl-a')
+    reading = asyncio.ensure_future(tm.read_box('rr-box-1'))
+    await asyncio.wait_for(asked.wait(), 5)
+
+    tm._boxes['rr-box-1'].since -= 2
+    tm.bill_box_unread('rr-box-1', 0.5)
+    answer.set()
+    await asyncio.wait_for(reading, 5)
+    tm.end_box('rr-box-1')
+    tm._prepare_report()
+    assert tm._owner_cpu_ms == pytest.approx(1000, abs=50)
+
+
 async def test_a_box_that_counts_its_own_cpu_is_read_sooner_than_an_average_is_made_anew(fake_psutil):
     tm, _status, _posts = _engine_metrics(fake_psutil, {}, shared=False)
     tm.sample_interval = 0.01

@@ -65,6 +65,33 @@ def test_the_host_has_the_engines_numbers():
             assert getattr(getattr(host, name), key) == getattr(getattr(engLib, name), key)
 
 
+def test_the_hosts_json_value_changes_as_the_engines_does():
+    host = _load('nodebox_englib', HOST / 'engLib.py')
+    for kind in (engLib.IJson, host.IJson):
+        value = kind(['a', 'c'])
+        value.append('d')
+        value.insert(1, {'b': 1})
+        value.insert(4, 'e')
+        value.remove(0)
+        assert value.toDict() == [{'b': 1}, 'c', 'd', 'e'] and value.len() == 4
+        for refused in (
+            lambda: value.insert(6, 'x'),
+            lambda: value.remove(4),
+            lambda: value.remove(-1),
+            lambda: kind({'a': 1}).remove(0),
+            lambda: kind({'a': 1}).insert(0, 'x'),
+        ):
+            with pytest.raises(ValueError):
+                refused()
+        assert value.toDict() == [{'b': 1}, 'c', 'd', 'e']
+        fresh = kind()
+        fresh.append(1)
+        assert fresh.toDict() == [1]
+        held = kind({'a': 1})
+        held.clear()
+        assert held.toDict() == {} and held.len() == 0
+
+
 def test_values_come_back_as_they_were():
     question = Question()
     question.addQuestion('why?')
@@ -327,6 +354,7 @@ def test_a_closed_host_is_lost(pair):
             near.call('writeText', ['x'])
 
 
+@pytest.mark.full
 def test_a_silent_call_is_stuck_and_one_that_keeps_calling_back_is_not(pair):
     def serve(far, method, args, kwargs):
         for _ in range(args[0]):
@@ -340,6 +368,46 @@ def test_a_silent_call_is_stuck_and_one_that_keeps_calling_back_is_not(pair):
     with pytest.raises(wire.Stuck):
         near.call('writeText', [0, 2])
     assert near.closed
+
+
+def test_an_answer_that_comes_in_pieces_is_quiet_until_its_last_one(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(wire, 'time', SimpleNamespace(monotonic=lambda: now[0]))
+    head = json.dumps({'t': 'ret', 'id': 1, 'v': None}).encode()
+
+    class Pieces:
+        """A socket whose other side sends its answer a byte at a time, each ``every`` seconds after the last."""
+
+        family = None
+
+        def __init__(self, every):
+            self.every, self.coming, self.timeout = every, struct.pack('>II', len(head), 0) + head, None
+
+        def settimeout(self, seconds):
+            self.timeout = seconds
+
+        def gettimeout(self):
+            return self.timeout
+
+        def recv(self, size):
+            now[0] += self.every
+            piece, self.coming = self.coming[:1], self.coming[1:]
+            return piece
+
+        def sendall(self, data):
+            pass
+
+        def shutdown(self, how):
+            pass
+
+        def close(self):
+            pass
+
+    assert wire.Channel(Pieces(0.01), None, 10).call('writeText', ['x']) is None
+    slow = wire.Channel(Pieces(1), None, 10)
+    with pytest.raises(wire.Stuck, match='neither answered nor called the engine for 10 s'):
+        slow.call('writeText', ['x'])
+    assert slow.closed
 
 
 def test_an_idle_connection_knows_that_the_other_side_closed(pair):
@@ -480,6 +548,7 @@ def test_the_host_serves_no_connection_outside_its_link(hosted):
         hosted.nodehost.take_link(b'')
 
 
+@pytest.mark.full
 def test_a_handshake_goes_on_while_a_call_is_in_the_node_and_is_given_up_soon_with_none(hosted, monkeypatch):
     monkeypatch.setattr(wire, 'LINK_SECONDS', 0.2)
     host = SimpleNamespace(instances={7: SimpleNamespace(instance=SimpleNamespace(joined=[]))}, sends=wire.MAX_FRAME)

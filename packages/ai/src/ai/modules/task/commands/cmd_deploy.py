@@ -1077,6 +1077,10 @@ class DeployCommands(_DeployBase):
         if policy.starts_per_hour is not None and getattr(launcher, 'isolated', None) is True:
             used = self._server._custom_nodes
             await used.read_usage(self._org_id())
+            # The start is counted, and the build made, for the organization the policy was read for
+            require_standing(
+                self, standing, 'The session changed while the node was checked: nothing was added; upload it again'
+            )
             if used.starts_in_hour(self._org_id()) >= policy.starts_per_hour:
                 raise PermissionError(
                     f'This account starts custom nodes {policy.starts_per_hour} times an hour, uploads included, and '

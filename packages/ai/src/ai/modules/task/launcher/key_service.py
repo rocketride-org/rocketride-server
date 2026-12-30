@@ -64,7 +64,7 @@ from websockets.asyncio.client import connect
 from websockets.asyncio.server import ServerConnection, serve
 from websockets.exceptions import ConnectionClosed, WebSocketException
 
-from .base import LaunchSpec
+from .base import LaunchSpec, drain_killed
 from .docker import LABEL_EAS
 from .k8s import (
     ANNOTATION_TASK,
@@ -689,8 +689,8 @@ class KeyService:
             if process.returncode is None:
                 with contextlib.suppress(ProcessLookupError):
                     process.kill()
-            # Its pipes are read to their end, or it is never reaped
-            await process.communicate()
+            # Its pipes are read to their end, or it is never reaped; not for longer than a helper of its own holds them
+            await drain_killed(process)
 
 
 if __name__ == '__main__':

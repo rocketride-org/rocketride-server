@@ -357,6 +357,8 @@ def custom_nodes(monkeypatch):
     monkeypatch.setattr(task_engine, '_is_saas_engine', lambda: True)
     monkeypatch.setenv('RR_CUSTOM_NODE_RUNTIME', 'docker')
     monkeypatch.setenv('RR_CUSTOM_NODE_MAX', '3')
+    # These tests run at any time of day: what ran counts whole, also in the first minutes of a day
+    monkeypatch.setattr(CustomNodeControl, 'in_day', staticmethod(lambda seconds: seconds))
     # What the orgs used is kept in the store of the process: each test starts with none
     install_state_store(MemoryStateStore())
     yield
@@ -638,6 +640,123 @@ async def test_what_an_org_used_outlives_the_server_and_a_store_that_does_not_an
     await second.flush()
     await second.read_usage('org-1')
     assert second.starts_in_hour('org-1') == 4
+
+
+@pytest.mark.asyncio
+async def test_starts_counted_while_a_write_is_under_way_are_counted_once(monkeypatch):
+    """One write of a count at a time: what is added meanwhile waits, and no answer holds what still counts as waiting."""
+    install_state_store(MemoryStateStore())
+    try:
+        written, answer = [], asyncio.Event()
+        incr = state_store().incr
+
+        async def slow(scope, key, amount, ttl, max_keys):
+            written.append(amount)
+            await answer.wait()
+            return await incr(scope, key, amount, ttl, max_keys)
+
+        monkeypatch.setattr(state_store(), 'incr', slow)
+        used = CustomNodeControl()
+        used.note_start('org-1')
+        await asyncio.sleep(0)
+        used.note_start('org-1')
+        used.note_start('org-1')
+        await asyncio.sleep(0)
+        assert (written, used.starts_in_hour('org-1')) == ([1], 3)
+
+        answer.set()
+        await used.flush()
+        assert (written, used.starts_in_hour('org-1')) == ([1, 2], 3)
+        other = CustomNodeControl()
+        await other.read_usage('org-1')
+        assert other.starts_in_hour('org-1') == 3
+    finally:
+        install_state_store(None)
+
+
+@pytest.mark.asyncio
+async def test_what_ran_before_the_day_began_is_not_counted_in_the_day(monkeypatch):
+    """A box or engine that runs across the start of a day counts, in that day, from the start of the day."""
+    from ai.modules.task import custom_node_control
+    from ai.modules.task.custom_node_control import NodeBox
+
+    install_state_store(MemoryStateStore())
+    try:
+        # A quarter of an hour into a day
+        day = 86400 * 20000
+        monkeypatch.setattr(custom_node_control.time, 'time', lambda: day + 900.0)
+        used = CustomNodeControl()
+        used.note_end('org-1', 1800)
+        assert used.hours_in_day('org-1') == 0.25
+        used.boxes['rr-box-1'] = NodeBox('rr-box-1', CustomNodeControl.key('org-1', 'u', ['acme.box']))
+        used.boxes['rr-box-1'].started -= 1800
+        assert used.hours_in_day('org-1', used.in_day(1800)) == pytest.approx(0.75, abs=0.01)
+        # One that began in the day counts whole
+        used.note_end('org-1', 360)
+        used.boxes.clear()
+        assert used.hours_in_day('org-1') == 0.35
+        await used.flush()
+    finally:
+        install_state_store(None)
+
+
+@pytest.mark.asyncio
+async def test_an_answer_that_does_not_come_keeps_no_other_org_from_being_asked(
+    catalog, engines, custom_nodes, monkeypatch
+):
+    """Every answer is read before the first stop, each with its own time: a slow one stops nothing and delays nobody."""
+    ts = _server()
+    slow = (await _custom(ts, 'docA')).task
+    off = (await _custom(ts, 'docB', org='org-2')).task
+    asked = []
+
+    async def policy(org_id, user_id, nodes):
+        asked.append(org_id)
+        if org_id == 'org-1':
+            await asyncio.Event().wait()
+        return {'refusal': 'Switched off.'}
+
+    monkeypatch.setattr(ai.account.account, 'custom_node_policy', policy, raising=False)
+    monkeypatch.setattr(task_server, 'CONST_CUSTOM_NODE_POLICY_READ_SECONDS', 0.05)
+    await asyncio.wait_for(ts._enforce_custom_node_policy(), 5)
+
+    assert sorted(asked) == ['org-1', 'org-2']
+    assert engines == [(off, 'custom_nodes_off')] and slow.is_live
+
+
+@pytest.mark.asyncio
+async def test_a_control_whose_nodes_changed_while_the_account_answered_is_not_stopped_on_the_old_answer(
+    catalog, engines, custom_nodes, monkeypatch
+):
+    """The answer is for the nodes it was asked for: other nodes on the control are asked about at the next pass."""
+    ts = _server()
+    control = await _custom(ts, 'docA')
+
+    async def policy(org_id, user_id, nodes):
+        if nodes == ['acme.echo']:
+            control.nodes = {'acme.other': {'sha256': 'docA', 'module': 'acme__other'}}
+            return {'refusal': 'Switched off.'}
+        return None
+
+    monkeypatch.setattr(ai.account.account, 'custom_node_policy', policy, raising=False)
+    await ts._enforce_custom_node_policy()
+    assert engines == [] and control.task.is_live
+
+
+@pytest.mark.asyncio
+async def test_a_line_longer_than_what_is_left_of_the_limit_is_cut_to_it():
+    """What is passed on never exceeds the limit: the last line shown ends where the limit does."""
+    said = []
+
+    async def say(text):
+        said.append(text)
+
+    stream = asyncio.StreamReader()
+    stream.feed_data(b'1234\n' + 'é'.encode() + b'x' * 100 + b'\nlost\n')
+    stream.feed_eof()
+    await asyncio.wait_for(relay_box_log(stream, str, say, 10), 5)
+
+    assert said == ['1234', 'éxxx', 'This custom node wrote more than 0 KB of output: the rest is not shown.']
 
 
 @pytest.mark.asyncio

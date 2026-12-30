@@ -177,10 +177,10 @@ async def build_bundle(
         raise BundleUnavailable(f'Another node of your organization is being uploaded. {_AGAIN}')
     _slots = _slots or asyncio.Semaphore(MAX_BUILDS)
     _building.add(org_id)
-    handle, path = tempfile.mkstemp(suffix='.rrbox')
-    os.close(handle)
-    kept = False
+    path, kept = None, False
     try:
+        handle, path = tempfile.mkstemp(suffix='.rrbox')
+        os.close(handle)
         async with asyncio.timeout(BUILD_SECONDS):
             async with _slots:
                 answer = await _in_a_box(launcher, module, data, path)
@@ -198,7 +198,7 @@ async def build_bundle(
         ) from None
     finally:
         _building.discard(org_id)
-        if not kept:
+        if path and not kept:
             os.remove(path)
 
 
@@ -344,10 +344,10 @@ class _Link:
         class Bounded(wire.Channel):
             """The box ran the uploader's code: it may announce any size and is given only so much of our memory."""
 
-            def _exactly(self, size: int) -> bytes:
+            def _exactly(self, size: int, until: Optional[float] = None) -> bytes:
                 if size > _MAX_READ:
                     raise wire.Malformed(f'a frame of {size} bytes from a build box')
-                return super()._exactly(size)
+                return super()._exactly(size, until)
 
         def nothing(method: str, *_: Any) -> None:
             raise wire.NotForwarded(method)

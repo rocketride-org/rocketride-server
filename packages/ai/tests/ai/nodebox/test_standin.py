@@ -233,6 +233,25 @@ def test_the_node_of_node_secrets_md_reads_its_key_in_a_container_of_its_own(key
     assert not any(KEY in repr(value) for value in vars(made).values())  # the stand-in kept no copy
 
 
+def test_what_a_node_cannot_do_in_a_container_of_its_own_is_read_from_its_whole_folder(keyed):
+    # An IInstance that is a package: the files beside it are the node's too
+    (keyed.folder / 'IInstance').mkdir()
+    (keyed.folder / 'IInstance.py').rename(keyed.folder / 'IInstance' / '__init__.py')
+    assert keyed.nodehost.unfit('keyed_node') == []
+    (keyed.folder / 'jobs.py').write_text("self.state.incr('n')\n")
+    assert 'the storage of self.state' in keyed.nodehost.unfit('keyed_node')[0]
+    (keyed.folder / 'jobs.py').unlink()
+    # Any services file an upload takes, written as JSON5 allows
+    for name, text in (
+        ('services-gpu.json', '{"capabilities": ["experimental", "gpu"]}'),
+        ('Services.Local.JSON', "{capabilities: ['gpu']}"),
+    ):
+        (keyed.folder / name).write_text(text)
+        assert 'GPU work' in keyed.nodehost.unfit('keyed_node')[0]
+        (keyed.folder / name).unlink()
+    assert keyed.nodehost.unfit('keyed_node') == []
+
+
 def test_a_refusal_reaches_the_node_in_the_servers_words(keyed):
     from rocketlib import CredentialRefused
 
@@ -287,6 +306,7 @@ def test_a_node_written_as_the_catalogs_are_runs_in_a_container_of_its_own(keyed
     assert keyed.keeper.host.node_global.apikey == ('asked-from-a-thread', {'node': 'node-7'}, 3)
 
 
+@pytest.mark.full
 def test_a_node_busy_in_one_long_call_keeps_its_box_when_another_request_dials_it(monkeypatch):
     monkeypatch.setattr(wire, 'LINK_SECONDS', 0.2)
     ours, theirs = wire.identity(), wire.identity()
@@ -309,6 +329,7 @@ def test_a_node_busy_in_one_long_call_keeps_its_box_when_another_request_dials_i
     listening.close()
 
 
+@pytest.mark.full
 def test_a_burst_waits_for_its_turns_and_a_box_that_hangs_holds_only_a_few_calls_of_each_caller(keyed, monkeypatch):
     keyed.keeper.limits = {'calls': 1, 'waiting': 1, 'stall': 0.4}
     keyed.server.answers[:] = [KEY, KEY, KEY, KEY]
@@ -456,6 +477,7 @@ def _until(true):
     assert true()
 
 
+@pytest.mark.full
 def test_a_box_nobody_uses_is_given_up_and_the_next_request_starts_one_with_the_connection_as_it_is_then(keyed):
     keyed.keeper.limits = {'idle': 0.2}
     keyed.server.answers[:] = [KEY, KEY, 'a-new-key', KEY]
@@ -482,6 +504,7 @@ def test_a_box_nobody_uses_is_given_up_and_the_next_request_starts_one_with_the_
     _until(lambda: keyed.keeper.dropped == [('box-1', 'idle'), ('box-2', 'ended')])
 
 
+@pytest.mark.full
 def test_a_request_is_over_when_the_engine_ends_it_whatever_still_holds_its_object(keyed, monkeypatch):
     keyed.keeper.limits = {'idle': 0.1}
     keyed.server.answers[:] = [KEY, KEY, KEY]
@@ -601,6 +624,7 @@ class IInstance(IInstanceBase):
 """
 
 
+@pytest.mark.full
 def test_a_thread_made_in_a_call_at_the_same_time_reaches_the_engine_after_the_first_call_ended(keyed):
     (keyed.folder / 'IInstance.py').write_text(WORKER)
     made, request, seen = keyed.Global(), keyed.Instance(), []

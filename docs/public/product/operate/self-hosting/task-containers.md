@@ -65,7 +65,9 @@ Everything else is set in the engine's environment or its `.env` file:
 To run only some pipelines in containers, leave `--runtime` out and set
 `RR_CUSTOM_NODE_RUNTIME` to `docker` or `k8s`: a pipeline that names a
 published custom node then runs in a container of that runtime, and every
-other pipeline stays a child process. If the container cannot start, the
+other pipeline stays a child process. A pipeline whose custom nodes can all run
+alone stays a child process too, with each node in a
+[container of its own](#custom-nodes-in-containers-of-their-own). If the container cannot start, the
 pipeline is refused. Unset, custom nodes run as child processes, as before.
 Set it when other people publish nodes on your server. An
 engine started with `--saas` refuses them while it is unset, and runs at most
@@ -460,8 +462,10 @@ Unexpected termination: SIGKILL (code 9): the kernel's out-of-memory killer ende
   it refuses a request during the stop.
 - Task containers can reach whatever the Docker network allows. Restrict
   egress on the host if tasks must not reach your internal network. If other
-  people publish nodes on your server, give tasks a network of their own
-  without traffic between containers:
+  people publish nodes on your server and the engine runs on the host, give
+  tasks a network of their own without traffic between containers. Not for an
+  engine that itself runs in a container: it reaches its tasks over that
+  network (see [How the engine reaches a task](#how-the-engine-reaches-a-task)).
 
   ```bash
   docker network create --opt com.docker.network.bridge.enable_icc=false rocketride-tasks

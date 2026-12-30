@@ -54,7 +54,7 @@ import heapq
 import time
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Dict, List, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from croniter import croniter
 from rocketlib import debug, error, warning
@@ -338,7 +338,7 @@ class TaskScheduler:
                     # _start_run replaces it with the real token (or clears
                     # it when the dispatch does not happen).
                     self._active_tokens[entry.key] = _DISPATCHING
-                    task_start = asyncio.create_task(self._start_run(entry))
+                    task_start = asyncio.create_task(self._start_run(entry, new_entry))
                     self._inflight_starts.add(task_start)
                     task_start.add_done_callback(self._inflight_starts.discard)
 
@@ -389,10 +389,19 @@ class TaskScheduler:
                 'completed, so this schedule is not firing'
             )
 
-    async def _start_run(self, entry: ScheduledRun) -> None:
-        """Fire one (team, project, source) occurrence via trusted dispatch."""
+    async def _start_run(self, entry: ScheduledRun, following: Optional[ScheduledRun] = None) -> None:
+        """
+        Fire one (team, project, source) occurrence via trusted dispatch.
+
+        Args:
+            entry: The occurrence that is due.
+            following: The occurrence queued after it (``_run``); read from the entries now when not given.
+        """
         team_id, project_id, source_id = entry.key
         org_id = entry.org_id
+        # Read before the first await: an entry that a sync queues during the dispatch is another one
+        if following is None:
+            following = self._entries.get(entry.key)
 
         try:
             # Re-read the deployment at fire time: a disable/remove/pointer-move
@@ -525,7 +534,7 @@ class TaskScheduler:
                     warning(f'[SCHEDULER] {entry.key}: no room to run it yet: {e}')
                     if not entry.retry:
                         await self._record_refusal(entry.key, org_id, dep, str(e))
-                    self._try_again(entry)
+                    self._try_again(entry, following)
                     return
                 if e.code != TaskError.AUTH_REQUIRED:
                     await self._start_failed(entry.key, org_id, dep, e, str(e))
@@ -554,19 +563,20 @@ class TaskScheduler:
             if self._active_tokens.get(entry.key) == _DISPATCHING:
                 self._active_tokens.pop(entry.key, None)
 
-    def _try_again(self, entry: ScheduledRun) -> None:
+    def _try_again(self, entry: ScheduledRun, following: Optional[ScheduledRun]) -> None:
         """
         Fire ``entry`` again in a minute, for a run the server had no room for; its next occurrence comes first.
 
         The try takes the place of the next occurrence in the heap, and firing it queues that occurrence again
-        (``_run``), so a schedule never has two entries. One paused, removed or changed meanwhile is left as it is.
+        (``_run``), so a schedule never has two entries. One paused, removed, changed or queued anew by a sync
+        meanwhile is left as it is.
 
         Args:
             entry: The occurrence that was refused.
+            following: The occurrence that was queued after it when its dispatch began.
         """
-        following = self._entries.get(entry.key)
         again = datetime.now().timestamp() + CONST_CUSTOM_NODE_RETRY_SECONDS
-        if following is None or following.cancelled or following.cron != entry.cron or following.next_run <= again:
+        if following is None or self._entries.get(entry.key) is not following or following.next_run <= again:
             return
         following.cancelled = True
         self._entries[entry.key] = replace(following, next_run=again, cancelled=False, retry=True)

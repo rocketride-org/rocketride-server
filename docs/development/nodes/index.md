@@ -980,7 +980,8 @@ the first has stopped.
   environment variable (`${NAME}`, which the installer would expand), services files over
   128 KiB together, or an icon that is not a plain SVG drawing. On Linux and
   Windows a run never installs `onnxruntime`: name `onnxruntime-gpu`, which
-  also runs without a GPU. The upload is also refused when the node could never load:
+  also runs without a GPU. (A node in a container of its own, below, gets the
+  packages it names, `onnxruntime` included; `onnxruntime-gpu` works in both.) The upload is also refused when the node could never load:
   no `services.json`, more than one services file (each would define the
   node's one type), no `IInstance.py` (or an `IInstance/` package with its
   `__init__.py`) at the node's top folder, or a module the engine imports by
@@ -1020,7 +1021,8 @@ the first has stopped.
   cookie; a helper past that, with a line over 16 KiB, or that Python cannot
   tokenize (an unclosed bracket or string) is not read for imports, and is
   not refused.
-- **Packages.** A server that runs published nodes in containers prepares the
+- **Packages.** A server that gives published nodes containers of their own
+  (`RR_CUSTOM_NODE_RUNTIME`, without `--runtime=docker` or `k8s`) prepares the
   node's packages during the upload, which then answers after a few seconds or
   some minutes (7 at most). They are ready-made wheels for Linux x86-64 on
   Python 3.12 from PyPI, locked with their hashes: a package without such a
@@ -1033,8 +1035,12 @@ the first has stopped.
   packages over 500 MB, 60,000 files or 150 packages. In a pipeline with one `whole` node its
   other published nodes run in that container too. After a server upgrade that
   changes the packages its containers hold, a `light` node with packages runs
-  `whole` until it is uploaded again. A server without a container
-  runtime skips all this and installs as described under **Run**.
+  `whole` until it is uploaded again. A node with an `IEndpoint` is not
+  prepared: the upload only checks its requirements against the versions the
+  engine holds, and its packages install when its run starts. Any other server,
+  one started with `--runtime=docker` or `k8s` included, skips all this and
+  installs as described under **Run**, where a package that cannot be
+  installed fails the run and not the upload.
 - **In a container of its own.** A `light` node has what a node in the engine
   has, but for this:
   - Every package it imports is in its `requirements.txt`. The container holds

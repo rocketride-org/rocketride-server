@@ -1144,6 +1144,8 @@ class BoxMeter:
         counted: The seconds of the container's own CPU counter read so far; 0 while none was read. A box
             is one caller's from its start to its end, so the whole count is that caller's.
         by_counter: Whether the box is read by that counter, settled by its first reading; never both ways.
+        unread_billed: The time up to the box's own end is billed (``bill_box_unread``); a reading asked
+            for before that and answered after it adds nothing.
     """
 
     sampler: MetricsSampler
@@ -1154,6 +1156,7 @@ class BoxMeter:
     reading: Optional['asyncio.Task[None]'] = None
     counted: float = 0.0
     by_counter: Optional[bool] = None
+    unread_billed: bool = False
 
 
 class TaskMetrics:
@@ -2828,6 +2831,8 @@ class TaskMetrics:
             now = time.time()
             meter.cpu_ms += max(0.0, now - meter.since) * max(0.0, cpus) * 1000.0
             meter.since = now
+            # A reading still under way covers the same time: it adds nothing when it is answered
+            meter.unread_billed = True
 
     async def _read_box(self, meter: BoxMeter) -> None:
         """
@@ -2861,7 +2866,7 @@ class TaskMetrics:
         try:
             if count is not None and meter.by_counter is not False:
                 counted = await count()
-                if counted is not None:
+                if counted is not None and not meter.unread_billed:
                     meter.by_counter = True
                     meter.cpu_ms += max(0.0, counted - meter.counted) * 1000.0
                     meter.counted, meter.since = max(meter.counted, counted), time.time()
@@ -2872,6 +2877,8 @@ class TaskMetrics:
             debug(f'[TaskMetrics] A box could not be read: {e}')
             return
         if reading is None or (len(reading) > 2 and reading[2] is not None and reading[2] <= meter.began):
+            return
+        if meter.unread_billed:
             return
         now = time.time()
         # Percent of one core over these seconds, in milliseconds of CPU

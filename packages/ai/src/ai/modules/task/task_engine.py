@@ -2826,6 +2826,9 @@ class TaskEngine(DAPBase):
 
         # Status tracking
         self._status = TASK_STATUS()
+        # The last ``Fatal:`` line of the task's console output, cut to 500 characters: why a task that exits
+        # without an event of its own ended (_last_output_reason). Nothing else of the output is kept
+        self._fatal_said: Optional[str] = None
         # The end of the node line the engine's output sink last cut, per stream, so its next piece is masked across
         # the cut (credential_scrub.mask_event): held in memory only, never logged or sent
         self._output_cuts: Dict[str, str] = {}
@@ -4809,12 +4812,7 @@ class TaskEngine(DAPBase):
         said = abnormal_end_reason(self._status.errors, warnings)
         if said:
             return said
-        for chunk in reversed(getattr(self, '_status_trace', ())):
-            for part in reversed(str(chunk).splitlines()):
-                text = part.strip()
-                if text.startswith('Fatal:'):
-                    return text[:500]
-        return None
+        return getattr(self, '_fatal_said', None)
 
     async def _apply_process_exit_code(
         self, exit_code: Optional[int], stop_reason: Optional[str], *, was_running: bool = False
@@ -7514,6 +7512,12 @@ class TaskEngine(DAPBase):
             output_message = body.get('output', '')
             debug(output_message)
 
+            for part in reversed(str(output_message).splitlines()):
+                text = part.strip()
+                if text.startswith('Fatal:'):
+                    self._fatal_said = text[:500]
+                    break
+
             safe_output = bool(masked_keys) and self._is_safe_masked_output(message, body)
             await self._forward_task_event(
                 EVENT_TYPE.OUTPUT,
@@ -8091,6 +8095,7 @@ class TaskEngine(DAPBase):
         self._an_idle_longest = 0.0
         self._an_idle_longest_at = 0.0
         self._an_idle_since = 0.0
+        self._fatal_said = None
         self.info = {}
 
     def _metrics_identity(self) -> Dict[str, Any]:
@@ -8430,11 +8435,15 @@ class TaskEngine(DAPBase):
                     raise
                 # On the hosted engine, what the runtime said is the operator's to read, not the caller's
                 warning(self.masked_log_line(f'Engine "{self.engine_key}" with a custom node failed to launch: {e}'))
+                # A source that runs by itself works from the hand-over on (_ended_by_the_servers_stop)
+                began = self.self_driven and self._handed_over
                 raise TaskError(
                     TaskError.ENGINE_UNAVAILABLE,
-                    "This pipeline's custom node couldn't be started. Nothing ran. Try again in a minute.",
+                    "This pipeline's custom node couldn't be started. "
+                    + ('It may have run in part.' if began else 'Nothing ran. Try again in a minute.'),
                     engineKey=self.engine_key,
                     reason='custom_node_start_failed',
+                    **({'mayHaveRun': True} if began else {}),
                 ) from e
             finally:
                 self._launching = None
@@ -8751,9 +8760,13 @@ class TaskEngine(DAPBase):
                 if engine is not None and engine.returncode is None:
                     self.debug_message('Initiating subprocess termination')
 
-                    # The boxes of its custom nodes end with it: their CPU is read while they are there
+                    # The boxes of its custom nodes end with it: their CPU is read while they are there. A cancel
+                    # cuts the read, never the signal: it is raised once the signal is sent
+                    cut_read: Optional[asyncio.CancelledError] = None
                     try:
                         await self._server.node_boxes.read(self)
+                    except asyncio.CancelledError as e:
+                        cut_read = e
                     except Exception as e:  # never in the way of the stop
                         self.debug_message(f'The boxes of the engine were not read: {e}')
 
@@ -8763,7 +8776,7 @@ class TaskEngine(DAPBase):
                         self.debug_message('Sending termination signal to subprocess')
                         # What the task used up to now is read first: once the signal is taken the
                         # process, container or pod may be gone before the next sample
-                        cut = await self._sample_before_signal(reason)
+                        cut = await self._sample_before_signal(reason) or cut_read
                         try:
                             engine.terminate()
                         finally:

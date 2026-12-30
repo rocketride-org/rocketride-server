@@ -4414,6 +4414,29 @@ async def test_a_stop_that_is_cancelled_during_the_last_reading_still_signals_th
 
 
 @pytest.mark.asyncio
+async def test_a_stop_that_is_cancelled_while_its_boxes_are_read_still_signals_the_task():
+    """The read of the boxes of its custom nodes is cut short, the signal still goes, and the cancel goes on."""
+    t = _stoppable_task()
+    reading = asyncio.Event()
+
+    async def read(engine):
+        """A read of the boxes that does not end."""
+        reading.set()
+        await asyncio.Event().wait()
+
+    t._server.node_boxes = SimpleNamespace(read=read)
+
+    stop = asyncio.ensure_future(TaskEngine.stop_task(t, reason='ttl'))
+    await asyncio.wait_for(reading.wait(), timeout=10)
+    t._launch.terminate.assert_not_called()
+    stop.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(stop, timeout=10)
+
+    t._launch.terminate.assert_called_once()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('reason', ['user', 'ttl'])
 async def test_a_stop_that_was_asked_for_waits_for_its_reading(monkeypatch, reason):
     """The usual reading takes a fraction of a second: the signal goes once it is through."""
@@ -5112,10 +5135,10 @@ async def test_refusal_warning_after_running_does_not_become_exit_message():
 async def test_fatal_console_output_becomes_exit_message_and_error_outcome():
     """R08-C05-03-b1: a startup fatal exit without >EXIT surfaces the Fatal: line even before a backtrace."""
     t = _ending_task(1, was_running=False)
-    t._status_trace = [
-        'Fatal: Failed to open log file /nonexistent/dir/x.log 2\n',
-        '  #0 0x1234 backtrace frame\n',
-    ]
+    # As the task's console output reaches the engine: the line is kept from there, and nothing else of it
+    t._output_cuts = {}
+    for output in ('Fatal: Failed to open log file /nonexistent/dir/x.log 2\n', '  #0 0x1234 backtrace frame\n'):
+        await TaskEngine.on_event(t, {'event': 'output', 'body': {'output': output}})
     logged = []
     t.debug_task_message = lambda msg, **kw: logged.append(msg)
     run_log = AsyncMock()
@@ -7976,6 +7999,35 @@ async def test_a_custom_node_container_that_does_not_start_is_told_in_plain_word
     assert (refused.value.code, refused.value.reason) == (TaskError.ENGINE_UNAVAILABLE, 'custom_node_start_failed')
     assert 'docker' not in str(refused.value)
     assert any('/srv/docker.sock' in line for line in logged)
+    assert 'Nothing ran' in str(refused.value) and 'mayHaveRun' not in refused.value.wire_fields()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('self_driven', [True, False])
+async def test_a_custom_node_start_that_fails_after_the_hand_over_does_not_say_nothing_ran(monkeypatch, self_driven):
+    """A source that runs by itself works from the hand-over on: its failed start may have run in part."""
+    import ai.modules.task.task_engine as te_mod
+    from ai.modules.task.types import TaskError
+
+    t, _launches = _startable_task(monkeypatch)
+    t.nodes = {'acme.echo': {'sha256': 'sha-1', 'module': 'acme__echo', 'version': 1}}
+    t.self_driven = self_driven
+
+    async def start(spec):
+        spec.hand_over()
+        raise RuntimeError('the container went away')
+
+    t._launcher = SimpleNamespace(isolated=True, name='docker', task_data_path='/data', start=start)
+    monkeypatch.setattr(te_mod, 'warning', MagicMock())
+    monkeypatch.setattr(te_mod, '_is_saas_engine', lambda: True)
+
+    with pytest.raises(TaskError) as refused:
+        await TaskEngine.start_task(t)
+
+    assert refused.value.reason == 'custom_node_start_failed'
+    assert ('It may have run in part' in str(refused.value)) is self_driven
+    assert ('Nothing ran' in str(refused.value)) is not self_driven
+    assert refused.value.wire_fields().get('mayHaveRun') == (True if self_driven else None)
 
 
 @pytest.mark.asyncio

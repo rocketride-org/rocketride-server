@@ -1762,7 +1762,7 @@ class K8sLaunch(Launch):
                 return
             try:
                 self._forward = await self._launcher._forward(self._pod.name, self._port, listens)
-            except K8sError:
+            except (K8sError, OSError):
                 await asyncio.sleep(CONST_FORWARD_RETRY)
                 continue
             self._forward_output = asyncio.ensure_future(_discard(self._forward.stdout))

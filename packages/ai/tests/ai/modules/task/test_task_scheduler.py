@@ -455,6 +455,27 @@ class TestStartRun:
         assert [e for e in scheduler._schedule if not e.cancelled] == [again]
 
     @pytest.mark.asyncio
+    async def test_a_schedule_queued_anew_during_a_refused_dispatch_keeps_its_next_occurrence(
+        self, scheduler, account_stub, dispatch
+    ):
+        """A pause and resume while the run was refused queue another entry: the try does not take its place."""
+        dep = _dep(schedules={'src-1': {'cron': '0 0 1 1 *', 'paused': False}})
+        scheduler.sync('org-1', dep)
+        entry = scheduler._entries[('=team/team-1', 'proj-1', 'src-1')]
+        account_stub.deployments_get.return_value = dep
+
+        async def refused(*args, **kwargs):
+            scheduler.sync('org-1', dep)
+            raise TaskError(TaskError.ENGINE_UNAVAILABLE, 'busy', reason='custom_node_slots')
+
+        dispatch.side_effect = refused
+        await scheduler._start_run(entry)
+
+        fresh = scheduler._entries[entry.key]
+        assert fresh is not entry and not fresh.retry and not fresh.cancelled
+        assert [e for e in scheduler._schedule if not e.cancelled] == [fresh]
+
+    @pytest.mark.asyncio
     async def test_deployment_gone_drops_entries(self, scheduler, account_stub, dispatch):
         entry = _entry(scheduler)
         account_stub.deployments_get.return_value = None

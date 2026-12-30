@@ -227,7 +227,7 @@ async def test_a_failed_start_holds_back_the_same_caller_and_settings_only(keepe
     _, answer = await taken(keeper, engine)
     assert answer['state'] == 'failed' and 'the bundle is for Python 3.13' in answer['why']
     keeper.runtime.refuses = None
-    with pytest.raises(ChannelRefused, match='failed to start a moment ago: try again in 5 s'):
+    with pytest.raises(ChannelRefused, match=r'failed to start a moment ago: try again in \d s$'):
         await taken(keeper, engine)
     assert (await taken(keeper, engine, 'bob'))[1]['state'] == 'ready'
     assert (await taken(keeper, engine, settings='others'))[1]['state'] == 'ready'
