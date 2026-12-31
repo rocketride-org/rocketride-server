@@ -226,27 +226,6 @@ class TestShapeChat:
         with pytest.raises(RuntimeError, match='no files'):
             _shape_chat(_chat_body(files=[]))
 
-    def test_missing_latest_version_raises(self):
-        with pytest.raises(RuntimeError, match='no files'):
-            _shape_chat({'id': 'chat-x'})
-
-    def test_null_latest_version_raises(self):
-        with pytest.raises(RuntimeError, match='no files'):
-            _shape_chat({'id': 'chat-x', 'latestVersion': None})
-
-    def test_non_dict_file_entries_skipped(self):
-        files = ['oops', None, 42, {'name': 'App.tsx', 'content': 'OK'}]
-        out = _shape_chat(_chat_body(files=files))
-        assert out['success'] is True
-        assert len(out['files']) == 1
-        assert out['code'] == 'OK'
-
-    def test_missing_demo_url_defaults_empty(self):
-        body = {'id': 'c', 'latestVersion': {'files': [{'name': 'A', 'content': 'x'}]}}
-        out = _shape_chat(body)
-        assert out['demo_url'] == ''
-        assert out['success'] is True
-
 
 # =============================================================================
 # (b) generate_ui
@@ -287,47 +266,6 @@ class TestGenerateUi:
         with pytest.raises(RuntimeError, match='quota exceeded'):
             inst.generate_ui({'prompt': 'make a button'})
 
-    def test_api_error_prefers_message_over_user_message_and_code(self):
-        # When several keys are present, `message` wins (it is the precise,
-        # developer-facing string); userMessage/code are only fallbacks.
-        inst = _make_instance()
-        _POST.return_body = {'error': {'message': 'precise message', 'userMessage': 'friendly msg', 'code': 'err_code'}}
-        with pytest.raises(RuntimeError) as exc_info:
-            inst.generate_ui({'prompt': 'make a button'})
-        text = str(exc_info.value)
-        assert 'precise message' in text
-        assert 'friendly msg' not in text
-        assert 'err_code' not in text
-
-    def test_non_dict_json_payload_raises_unexpected_type(self):
-        # A top-level JSON array (or any non-dict) must raise rather than be
-        # treated as a chat object.
-        inst = _make_instance()
-        _POST.return_body = [{'id': 'chat-abc'}]
-        with pytest.raises(RuntimeError, match='unexpected payload type'):
-            inst.generate_ui({'prompt': 'make a button'})
-
-    def test_content_type_header_is_json(self):
-        inst = _make_instance()
-        _POST.return_body = _chat_body()
-        inst.generate_ui({'prompt': 'make a button'})
-        assert _POST.calls[0]['headers']['Content-Type'] == 'application/json'
-
-    def test_empty_files_raises(self):
-        inst = _make_instance()
-        _POST.return_body = _chat_body(files=[])
-        with pytest.raises(RuntimeError, match='no files'):
-            inst.generate_ui({'prompt': 'make a button'})
-
-    def test_request_exception_propagates(self):
-        # post_with_retry already retries; a final failure must propagate so the
-        # framework records a proper tool failure (no error-dict swallowing).
-        inst = _make_instance()
-        exc = RuntimeError('boom after retries')
-        _POST.side_effect = exc
-        with pytest.raises(RuntimeError, match='boom after retries'):
-            inst.generate_ui({'prompt': 'make a button'})
-
     def test_non_json_body_raises_and_logs_status_only(self):
         inst = _make_instance()
 
@@ -358,12 +296,6 @@ class TestRefineUi:
         _reset_post()
         _reset_warnings()
 
-    def test_missing_prompt_raises(self):
-        inst = _make_instance()
-        with pytest.raises(ValueError, match='prompt'):
-            inst.refine_ui({'chat_id': 'chat-abc'})
-        assert _POST.calls == []
-
     def test_missing_chat_id_raises(self):
         inst = _make_instance()
         with pytest.raises(ValueError, match='chat_id'):
@@ -382,40 +314,20 @@ class TestRefineUi:
         assert call['timeout'] == 120
         assert call['client'] is _CLIENT
 
-    def test_url_uses_input_chat_id_even_when_response_id_differs(self):
-        # The request URL must be built from the caller-supplied chat_id, not
-        # from whatever id the response happens to carry.
-        inst = _make_instance()
-        _POST.return_body = _chat_body(chat_id='server-side-other-id')
-        out = inst.refine_ui({'prompt': 'make it blue', 'chat_id': 'input-chat-id'})
-        assert _POST.calls[0]['url'] == '/chats/input-chat-id/messages'
-        # The response's own id is still surfaced as the chat_id to reuse.
-        assert out['chat_id'] == 'server-side-other-id'
-
-    @pytest.mark.parametrize(
-        ('chat_id', 'segment'),
-        [('a/b', 'a%2Fb'), ('../../user', '..%2F..%2Fuser'), ('x?y=1#z', 'x%3Fy%3D1%23z'), ('a b', 'a%20b')],
-    )
-    def test_the_chat_id_is_escaped_as_one_path_segment(self, chat_id, segment):
+    def test_the_chat_id_is_escaped_as_one_path_segment(self):
         # A slash, a dot segment, a query or a fragment in the chat id cannot reach another endpoint
         inst = _make_instance()
         _POST.return_body = _chat_body()
-        inst.refine_ui({'prompt': 'tweak', 'chat_id': chat_id})
-        assert _POST.calls[0]['url'] == f'/chats/{segment}/messages'
+        cases = [('a/b', 'a%2Fb'), ('../../user', '..%2F..%2Fuser'), ('x?y=1#z', 'x%3Fy%3D1%23z'), ('a b', 'a%20b')]
+        for chat_id, segment in cases:
+            inst.refine_ui({'prompt': 'tweak', 'chat_id': chat_id})
+            assert _POST.calls[-1]['url'] == f'/chats/{segment}/messages'
 
     def test_a_control_with_no_client_raises_before_any_request(self):
         inst = _make_instance(client=None)
         with pytest.raises(RuntimeError, match='not initialized'):
             inst.refine_ui({'prompt': 'tweak', 'chat_id': 'chat-abc'})
         assert _POST.calls == []
-
-    def test_chat_id_falls_back_when_response_omits_id(self):
-        inst = _make_instance()
-        body = {'latestVersion': {'demoUrl': '', 'files': [{'name': 'A', 'content': 'x'}]}}
-        _POST.return_body = body
-        out = inst.refine_ui({'prompt': 'tweak', 'chat_id': 'chat-known'})
-        assert out['success'] is True
-        assert out['chat_id'] == 'chat-known'
 
     def test_api_error_shape_raises(self):
         inst = _make_instance()

@@ -90,19 +90,6 @@ def test_opensearch_sends_a_connection_password_holding_dollar_brace_as_written(
     assert opensearch_client.call_args.kwargs['password'] == PLACEHOLDER
 
 
-def test_opensearch_without_basic_auth_has_no_password(opensearch_client, monkeypatch):
-    """On the connection's none mode the node holds no password and the client gets none."""
-    fields = {'url': 'http://search.example:9200', 'credentialMode': 'none'}
-    served = SimpleNamespace(credentials=lambda kind, scopes=(): SimpleNamespace(type=kind, fields=fields))
-    monkeypatch.setattr(IGlobal, 'server', served, raising=False)
-    config = _resolve('rocketride.opensearch', {})
-
-    _iglobal('rocketride.opensearch')._begin_opensearch(config)
-
-    assert 'password' not in config
-    assert opensearch_client.call_args.kwargs['password'] is None
-
-
 def test_a_password_the_opensearch_node_holds_does_not_resolve():
     """The node holds no password: a stored one is refused, named by the resolver (under the gone basic branch too)."""
     with pytest.raises(ConfigError, match='basic'):

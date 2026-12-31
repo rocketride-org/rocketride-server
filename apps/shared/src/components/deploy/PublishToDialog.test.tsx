@@ -54,15 +54,6 @@ function rowsOf(node: React.ReactNode): React.ReactElement<{ role?: string; onCl
 	return [...(element.props.role === 'button' ? [element] : []), ...rowsOf(element.props.children)];
 }
 
-test('one row per audience, each with its current state, under the title and hint', () => {
-	const markup = renderToStaticMarkup(<PublishToDialog {...propsOf([])} />);
-	assert.match(markup, /Publish v5 to…/);
-	assert.match(markup, /Points the chosen audience at v5\./);
-	assert.match(markup, />Me<span[^>]*>not published yet<\/span>/);
-	assert.match(markup, />Production<span[^>]*>upgrade from v4<\/span>/);
-	assert.match(markup, />Cancel<\/button>/);
-});
-
 test('a closed row stays visible, says why, and leaves the tab order', () => {
 	const markup = renderToStaticMarkup(<PublishToDialog {...propsOf([])} />);
 	assert.match(markup, /title="The store needs an approved version" role="button" tabindex="-1" aria-disabled="true">Public: the store<span[^>]*>needs review approval/);

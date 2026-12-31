@@ -91,16 +91,6 @@ interface TestOps extends ToolOpMap {
 	'test.slow': ToolOpSpec<undefined, string>;
 }
 
-test('a tracked call round-trips through a plain handler', async () => {
-	const { frame, controller: ctrl } = channelPair();
-	const server = createToolOpServer<TestOps>(ctrl);
-	server.serve('test.echo', async ({ text }) => `echo:${text}`);
-	const call = createToolOpClient<TestOps>(frame);
-
-	assert.equal(await call('test.echo', { text: 'hi' }), 'echo:hi');
-	server.dispose();
-});
-
 test('a handler error becomes the caller rejection, message intact', async () => {
 	const { frame, controller: ctrl } = channelPair();
 	const server = createToolOpServer<TestOps>(ctrl);

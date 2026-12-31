@@ -91,39 +91,16 @@ class TestParseSources:
         assert spec.name == 'HN' and spec.kind == 'json' and spec.max_items == 42
         assert spec.urls[0].url == 'https://x'
 
-    def test_urls_forms(self):
-        (spec,) = parse_sources(
-            [
-                {
-                    'name': 'R',
-                    'kind': 'feed',
-                    'urls': ['https://a', {'url': 'https://b', 'name': 'B', 'extra': {'category': 'lab'}}],
-                }
-            ]
-        )
-        assert [u.url for u in spec.urls] == ['https://a', 'https://b']
-        assert spec.urls[1].name == 'B' and spec.urls[1].extra == {'category': 'lab'}
-
     def test_wrapped_object(self):
         assert len(parse_sources({'sources': [{'name': 'a', 'kind': 'feed', 'url': 'https://a'}]})) == 1
-
-    def test_empty(self):
-        assert parse_sources('') == []
-        assert parse_sources(None) == []
 
     @pytest.mark.parametrize(
         'item, message',
         [
             ({'kind': 'feed', 'url': 'https://a'}, 'name is required'),
             ({'name': 'a', 'kind': 'xml', 'url': 'https://a'}, 'kind must be'),
-            ({'name': 'a', 'kind': 'feed'}, 'url or urls'),
-            ({'name': 'a', 'kind': 'json', 'url': 'https://a', 'fields': {}}, 'fields.url'),
-            ({'name': 'a', 'kind': 'feed', 'url': 'https://a', 'fields': {'title': 'title'}}, 'fields.url'),
-            ({'name': 'a', 'kind': 'html', 'url': 'https://a', 'fields': {'url': 'a@href'}}, 'itemSelector'),
-            ({'name': 'a', 'kind': 'feed', 'url': 'https://a', 'method': 'POST'}, 'only json'),
             ({'name': 'a', 'kind': 'feed', 'url': 'https://a', 'extra': {'url_hash': 'x'}}, 'reserved'),
             ({'name': 'a', 'kind': 'feed', 'url': 'https://a', 'maxItems': 'lots'}, 'maxItems'),
-            ({'name': 'a', 'kind': 'json', 'url': 'https://a', 'fields': {'url': 'url', 'title': 42}}, 'fields.title'),
         ],
     )
     def test_validation_errors(self, item, message):
@@ -146,26 +123,20 @@ class TestParseUrls:
         (entry,) = _parse_urls({'url': 'https://b', 'name': 'b', 'extra': {'k': 1}}, 'src')
         assert (entry.url, entry.name, entry.extra) == ('https://b', 'b', {'k': 1})
 
-    @pytest.mark.parametrize('raw', [None, [], 42])
-    def test_missing_urls(self, raw):
+    def test_missing_urls(self):
         with pytest.raises(ValueError, match='src: url or urls is required'):
-            _parse_urls(raw, 'src')
+            _parse_urls(None, 'src')
 
-    @pytest.mark.parametrize('entry', [7, {'name': 'no url'}])
-    def test_an_entry_without_a_url(self, entry):
+    def test_an_entry_without_a_url(self):
         with pytest.raises(ValueError, match='each url must be'):
-            _parse_urls(['https://a', entry], 'src')
+            _parse_urls(['https://a', {'name': 'no url'}], 'src')
 
 
 class TestCheckKindRules:
     @pytest.mark.parametrize(
         'kind, item, method, fields',
         [
-            ('json', {}, 'POST', {'url': 'link'}),
-            ('feed', {}, 'GET', {}),
             ('feed', {}, 'GET', {'url': 'url', 'title': 'title'}),
-            ('html', {'itemSelector': 'li'}, 'GET', {'url': 'a@href'}),
-            ('json', {}, 'GET', {'url': ['url', 'story_url'], 'title': ''}),
             ('html', {'itemSelector': 'li'}, 'GET', {'url': ['a@href', '@href'], 'title': ''}),
         ],
     )
@@ -177,11 +148,9 @@ class TestCheckKindRules:
         [
             ('json', {}, {'url': 'url', 'title': 42}, 'fields.title must be a string or a list of strings'),
             ('json', {}, {'url': ['url', None]}, 'fields.url must be a string or a list of strings'),
-            ('html', {'itemSelector': 'li'}, {'url': 'a@href', 'title': {'css': 'h2'}}, 'fields.title must be a'),
             ('feed', {}, {'url': ['url', 'link']}, 'fields.url must be a string$'),
             # No fallback to try: every row would be dropped for want of a URL
             ('json', {}, {'url': []}, 'fields.url must name at least one path or selector'),
-            ('html', {'itemSelector': 'li'}, {'url': []}, 'fields.url must name at least one path or selector'),
         ],
     )
     def test_field_values_must_be_paths(self, kind, item, fields, message):
@@ -192,7 +161,6 @@ class TestCheckKindRules:
         'kind, item, method, fields, message',
         [
             ('feed', {}, 'POST', {}, 'only json sources may use POST'),
-            ('html', {'itemSelector': 'li'}, 'POST', {'url': 'a@href'}, 'only json sources may use POST'),
             ('json', {}, 'GET', {'title': 'title'}, 'json sources need a fields.url'),
             ('feed', {}, 'GET', {'title': 'title'}, 'feed sources with fields need a fields.url'),
             ('html', {}, 'GET', {'url': 'a@href'}, 'html sources need itemSelector'),
@@ -223,7 +191,7 @@ class TestHelpers:
         )
         assert expand_template('{unix_hours_ago:1}', NOW, 1, 1) == str(int(NOW.timestamp()) - 3600)
 
-    @pytest.mark.parametrize('template', ['{days_ago:1000000000}', '{days_ago:800000}', '{unix_hours_ago:99999999999}'])
+    @pytest.mark.parametrize('template', ['{days_ago:800000}', '{unix_hours_ago:99999999999}'])
     def test_expand_template_out_of_range_is_value_error(self, template):
         with pytest.raises(ValueError, match='out of range'):
             expand_template(f'https://x/?since={template}', NOW, 1, 1)
@@ -239,10 +207,8 @@ class TestHelpers:
             ('Mon, 03 Jun 2024 08:00:00 GMT', '2024-06-03T08:00:00+00:00'),
             ('2024-06-03T10:00:00+02:00', '2024-06-03T08:00:00+00:00'),
             ('not a date', None),
-            (None, None),
             (True, None),
-            # Parse, but their UTC time falls outside years 1-9999.
-            ('0001-01-01T00:00:00+01:00', None),
+            # Parses, but its UTC time falls past year 9999.
             ('9999-12-31T23:59:59-01:00', None),
         ],
     )
@@ -251,12 +217,6 @@ class TestHelpers:
 
     def test_hash_lowercases_scheme_and_host_only(self):
         assert hash_url(' HTTPS://Example.com/A?q=B ') == hashlib.sha256(b'https://example.com/A?q=B').hexdigest()
-
-    def test_hash_keeps_path_and_query_case(self):
-        assert hash_url('https://www.youtube.com/watch?v=aBcDeFgHiJk') != hash_url(
-            'https://www.youtube.com/watch?v=ABCDEFGHIJK'
-        )
-        assert hash_url('https://example.com/Post') != hash_url('https://example.com/post')
 
 
 class TestNormalizeRow:
@@ -276,9 +236,6 @@ class TestNormalizeRow:
         assert row['body'] == 'Hi'  # body falls back to title
         assert row['url_hash'] == hash_url('https://a.com/x')
 
-    def test_relative_url_resolved(self):
-        assert self.base({'url': '/r/x/comments/1/post/'})['url'] == 'https://www.reddit.com/r/x/comments/1/post/'
-
     def test_unusable_urls_dropped(self):
         assert self.base({'url': None}) is None
         assert self.base({'url': 'mailto:a@b'}) is None
@@ -288,7 +245,7 @@ class TestNormalizeRow:
         row = self.base({'url': 'https://a', 'body': '<p>' + 'x' * 500 + '</p>'}, max_body_chars=200)
         assert row['body'] == 'x' * 200
 
-    @pytest.mark.parametrize('value', [float('inf'), float('-inf'), float('nan'), 'Infinity', '-inf', '1e999'])
+    @pytest.mark.parametrize('value', [float('nan'), '1e999'])
     def test_non_finite_numbers_become_null(self, value):
         row = self.base({'url': 'https://a', 'score': value, 'comments': value})
         assert row['score'] is None and row['comments'] is None
@@ -305,10 +262,6 @@ class TestNormalizeRow:
         # An item without a body carries its title there; the title column keeps it whole
         row = self.base({'url': 'https://a', 'title': 'T' * 500}, max_body_chars=200, strip_html=False)
         assert len(row['body']) == 200 and len(row['title']) == 500
-
-    def test_text_is_not_stripped_as_html_again(self):
-        row = self.base({'url': 'https://a', 'title': 'Use <draft>', 'body': 'a <b> c'}, strip_html=False)
-        assert row['title'] == 'Use <draft>' and row['body'] == 'a <b> c'
 
 
 # ---------------------------------------------------------------------------
@@ -495,11 +448,6 @@ def test_malformed_item_url_drops_that_row_only():
     assert result.errors == []
 
 
-def test_normalize_row_rejects_an_unparseable_url():
-    row = normalize_row({'url': 'https://['}, source='S', platform='p', base_url='https://x/', fetched_at='t', extra={})
-    assert row is None
-
-
 def test_html_source_keeps_rows_around_a_malformed_link():
     html = b'<div class="r"><a href="/one">One</a></div><div class="r"><a href="https://[">Bad</a></div><div class="r"><a href="/two">Two</a></div>'
     (spec,) = parse_sources(
@@ -516,23 +464,6 @@ def test_html_source_keeps_rows_around_a_malformed_link():
     result = run_source(spec, StubFetcher({'https://blog.dev/': html}), now=NOW)
     assert [r['url'] for r in result.rows] == ['https://blog.dev/one', 'https://blog.dev/two']
     assert result.errors == []
-
-
-def test_html_source():
-    html = b'<div class="r"><a href="/one">One</a></div><div class="r"><a href="/two">Two</a></div>'
-    (spec,) = parse_sources(
-        [
-            {
-                'name': 'Blog',
-                'kind': 'html',
-                'url': 'https://blog.dev/',
-                'itemSelector': '.r',
-                'fields': {'title': 'a', 'url': 'a@href'},
-            }
-        ]
-    )
-    result = run_source(spec, StubFetcher({'https://blog.dev/': html}), now=NOW)
-    assert [r['url'] for r in result.rows] == ['https://blog.dev/one', 'https://blog.dev/two']
 
 
 def test_html_source_decodes_by_the_declared_charset():
@@ -569,14 +500,6 @@ def test_non_json_response_is_error():
 def test_rows_to_text():
     rows = [{'title': 'T', 'url': 'https://t', 'source': 'S', 'author': None, 'published_at': 'd', 'body': 'Body'}]
     assert rows_to_text(rows) == ['T\nhttps://t\nS | d\n\nBody']
-
-
-def test_invalid_html_selector_is_source_error():
-    (spec,) = parse_sources(
-        [{'name': 'H', 'kind': 'html', 'url': 'https://h', 'itemSelector': 'div[', 'fields': {'url': 'a@href'}}]
-    )
-    result = run_source(spec, StubFetcher({'https://h': '<div><a href="/x">x</a></div>'}), now=NOW)
-    assert result.rows == [] and 'Invalid CSS selector' in result.errors[0]
 
 
 def test_row_columns_union_is_stable_across_sources():

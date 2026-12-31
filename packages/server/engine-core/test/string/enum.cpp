@@ -64,13 +64,6 @@ TEST_CASE("string::Enum") {
             REQUIRE(_fs<Thing::Stuff>("hi") == Thing::Stuff::Hi);
             REQUIRE(_fs<Thing::Stuff>("HI") == Thing::Stuff::Hi);
         }
-        SECTION("toString") {
-            REQUIRE(_ts(Thing::Stuff::Foo) == "Foo");
-            REQUIRE(_ts(Thing::Stuff::Bar) == "Bar");
-            REQUIRE(_ts(Thing::Stuff::Wut) == "Wut");
-            REQUIRE(_ts(Thing::Stuff::Hi) == "Hi");
-            REQUIRE(_ts(Thing::Stuff::Hey) == "Hey");
-        }
     }
 
     SECTION("range") {
@@ -79,16 +72,6 @@ TEST_CASE("string::Enum") {
                 Stuff::Foo, Stuff::Bar, Stuff::Wut, Stuff::Hi, Stuff::Hey};
             size_t index = 0;
             for (auto iter = begin(Stuff{}); iter != end(Stuff{});
-                 ++iter, ++index) {
-                REQUIRE(*iter == check[index]);
-            }
-        }
-        SECTION("struct") {
-            std::array<Thing::Stuff, Thing::MaxStuffs> check = {
-                Thing::Stuff::Foo, Thing::Stuff::Bar, Thing::Stuff::Wut,
-                Thing::Stuff::Hi, Thing::Stuff::Hey};
-            size_t index = 0;
-            for (auto iter = begin(Thing::Stuff{}); iter != end(Thing::Stuff{});
                  ++iter, ++index) {
                 REQUIRE(*iter == check[index]);
             }

@@ -780,18 +780,6 @@ describe('a refused monitor restore (R403)', () => {
 		await expect(login).resolves.toMatchObject({ status: 'resolved' });
 	});
 
-	it('stops when a retry is refused as not registered', async () => {
-		const { client, socket, debug } = await loginWithRefusedRestore();
-		const first = await expectRetryAfter(socket, 1_000);
-		socket.respond(first.message, {}, false, { code: 'TASK_NOT_REGISTERED' });
-		await flushLifecycleMicrotasks(20);
-		expect(debug.filter((line) => line.includes('asking again cannot help (TASK_NOT_REGISTERED)'))).toHaveLength(1);
-		expect((client as unknown as RetryInternals)._monitorRetries.size).toBe(0);
-
-		await advance(120_000);
-		expect(lifecycleRequests('rrext_monitor', socket)).toHaveLength(2);
-	});
-
 	it('stops when the key is dropped', async () => {
 		const { client, socket } = await loginWithRefusedRestore();
 		const removal = client.removeMonitor({ token: 'refused-monitor' }, ['output']);

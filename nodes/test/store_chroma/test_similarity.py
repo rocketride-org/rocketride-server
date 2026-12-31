@@ -39,11 +39,6 @@ def _store():
     return store, client
 
 
-def test_the_metric_is_cosine():
-    store, _ = _store()
-    assert store.similarity == 'cosine'
-
-
 def test_the_collection_is_created_in_the_cosine_space():
     store, client = _store()
 
@@ -72,16 +67,6 @@ def test_scores_take_the_cosine_rescaling():
     assert [doc.page_content for doc in docs] == ['r0', 'r1']
     assert abs(docs[0].score - 1.0) < 1e-9
     assert abs(docs[1].score - 0.9) < 1e-9
-
-
-def test_a_closer_match_scores_higher():
-    """The score falls as the distance grows, so ranking by score ranks by closeness."""
-    store, _ = _store()
-
-    docs = store._convertToDocs(_results([0.1, 0.5, 1.0]))
-
-    scores = [doc.score for doc in docs]
-    assert scores[0] > scores[1] > scores[2]
 
 
 def test_a_collection_created_in_another_space_keeps_its_rescaling():

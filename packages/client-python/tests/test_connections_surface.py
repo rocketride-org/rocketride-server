@@ -375,6 +375,14 @@ def test_a_validation_entry_names_the_node_its_label_and_the_name_it_gives():
     assert not {'id', 'provider'} & keys
 
 
+def test_a_submit_results_connections_are_optional():
+    """``credentials`` is absent for a run with no credentialed node, and no other member is required."""
+    from rocketride.types.pipeline import SUBMIT_RESULT
+
+    assert 'credentials' in SUBMIT_RESULT.__optional_keys__
+    assert SUBMIT_RESULT.__required_keys__ == frozenset()
+
+
 def test_the_start_result_names_the_connection_each_node_uses():
     from rocketride.types.pipeline import SUBMIT_RESULT
 

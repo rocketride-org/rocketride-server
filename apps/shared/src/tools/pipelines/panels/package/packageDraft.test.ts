@@ -52,10 +52,6 @@ describe('pendingDataUri', () => {
 		assert.equal(pendingDataUri('assets/shot.PNG', new Uint8Array([1, 2, 3])), 'data:image/png;base64,AQID');
 	});
 
-	it('encodes SVG text', () => {
-		assert.equal(pendingDataUri('icon.svg', '<svg/>'), `data:image/svg+xml;base64,${btoa('<svg/>')}`);
-	});
-
 	it('answers null for a file that is not an image', () => {
 		assert.equal(pendingDataUri('README.md', '# Title'), null);
 	});

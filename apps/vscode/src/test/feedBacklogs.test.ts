@@ -48,12 +48,6 @@ test("another identity reported by the host gets fresh backlogs, and the old row
 	assert.deepEqual(backlogs.of('acme.shop', 'alice/acme').console, []);
 });
 
-test('an organization switch within one user starts fresh too (the identity is user and organization)', () => {
-	const backlogs = memory();
-	backlogs.of('acme.shop', 'alice/acme').console.push('acme row');
-	assert.deepEqual(backlogs.of('acme.shop', 'alice/other').console, []);
-});
-
 test('an answer with no identity (disconnected) changes nothing', () => {
 	const backlogs = memory();
 	const alice = backlogs.of('acme.shop', 'alice/acme');

@@ -90,9 +90,8 @@ inline auto Strcat(DestChrT *dest, StrView<ChrT, TraitT> source) noexcept {
                   "Incorrect size type for copy target");
     auto destCast = reinterpret_cast<ChrT *>(dest);
 
-    auto ptr =
-        TraitT::find(destCast, std::numeric_limits<size_t>::max(), ChrT(0));
-    return TraitT::copy(const_cast<ChrT *>(ptr), source.data(), source.size());
+    auto ptr = destCast + TraitT::length(destCast);
+    return TraitT::copy(ptr, source.data(), source.size());
 }
 
 // Copy a string views contents into a destination character ptr

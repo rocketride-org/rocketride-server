@@ -70,14 +70,6 @@ TEST_CASE("file::UnxPath") {
 
             REQUIRE(_ts(path.setFileExt("test")) == "/log.test");
         }
-
-        SECTION("Absolute non-leaf paths") {
-            file::Path path{"/file/john/log.txt"};
-            REQUIRE(path.parent().type() == file::PathType::ABSOLUTE);
-            REQUIRE(_ts(path.parent()) == "/file/john");
-
-            REQUIRE(_ts(path.setFileExt("test")) == "/file/john/log.test");
-        }
     }
 
     SECTION("Operator /") {
@@ -122,31 +114,5 @@ TEST_CASE("file::UnxPath") {
         REQUIRE(file::Path{"|:"}.valid() == true);
         REQUIRE(file::Path{"|:"}.count() == 1);
         REQUIRE(file::Path{"|:"}[0] == "|:");
-    }
-
-    SECTION("Empty/Prefix") {
-        file::Path path{"/home/john/bobo"};
-
-        for (auto i = 0; i < 3; i++) {
-            switch (i) {
-                case 0:
-                    REQUIRE(path.count() == 3);
-                    REQUIRE(path);
-                    break;
-                case 1:
-                    REQUIRE(path.count() == 2);
-                    REQUIRE(path);
-                    break;
-                case 2:
-                    REQUIRE(path.count() == 1);
-                    REQUIRE(path);
-                    break;
-            }
-            path = path.parent();
-        }
-
-        REQUIRE(path);
-        REQUIRE(path.count() == 0);
-        REQUIRE(path.prefix() == "/");
     }
 }

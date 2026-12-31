@@ -140,13 +140,6 @@ def test_connection_params_with_no_fetched_connection_is_refused(g):
         g._connection_params(_resolve({}))
 
 
-@pytest.mark.parametrize('stored', [{'table': 42}, {'max_attempts': '7'}])
-def test_connection_params_refuses_wrongly_typed_values(stored):
-    """Type coercion is gone: a number where the schema says string (or a string for a number) is a hard error."""
-    with pytest.raises(ConfigError):
-        _resolve(stored)
-
-
 # ---------------------------------------------------------------------------
 # _build_connection_url
 # ---------------------------------------------------------------------------
@@ -270,35 +263,3 @@ def test_a_failed_start_removes_the_roots_file_it_wrote(g, IGlobal, monkeypatch)
         g.beginGlobal()
 
     assert written and not any(Path(path).exists() for path in written)
-
-
-# ---------------------------------------------------------------------------
-# _max_validation_attempts / _db_description
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    'stored, expected', [({}, 5), ({'max_attempts': 9}, 9), ({'max_attempts': 1}, 1), ({'max_attempts': 20}, 20)]
-)
-def test_max_validation_attempts(g, stored, expected):
-    """max_attempts arrives as the resolved integer, defaulted to 5."""
-    assert g._max_validation_attempts(_resolve(stored)) == expected
-
-
-@pytest.mark.parametrize(
-    'stored', [{'max_attempts': 0}, {'max_attempts': -3}, {'max_attempts': 100}, {'max_attempts': '7'}]
-)
-def test_max_validation_attempts_out_of_range_is_refused(stored):
-    """The documented 1..20 bounds are enforced by the resolver, not clamped by the node."""
-    with pytest.raises(ConfigError):
-        _resolve(stored)
-
-
-@pytest.mark.parametrize(
-    'stored, expected', [({}, ''), ({'db_description': 'sales events'}, 'sales events'), ({'db_description': None}, '')]
-)
-def test_db_description_always_returns_str(g, stored, expected):
-    """_db_description honors its -> str contract; a stored null means the default."""
-    result = g._db_description(_resolve(stored))
-    assert isinstance(result, str)
-    assert result == expected

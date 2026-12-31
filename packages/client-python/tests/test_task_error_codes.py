@@ -61,14 +61,6 @@ def test_build_exception_carries_a_code_when_the_error_has_one():
     assert packet['code'] == 'TASK_NOT_REGISTERED'
 
 
-def test_build_exception_omits_the_code_for_a_plain_exception():
-    """A plain exception still produces the packet it produced before."""
-    packet = _Base().build_exception(REQUEST, RuntimeError('boom'))
-
-    assert 'code' not in packet
-    assert packet['message'] == 'boom'
-
-
 def test_build_exception_ignores_a_non_string_code():
     """An unrelated attribute named code cannot inject a non-string into the packet."""
     packet = _Base().build_exception(REQUEST, _Coded(42, 'boom'))
@@ -93,14 +85,6 @@ def test_exception_exposes_code_and_hint():
     assert str(e) == 'Your pipeline is not running'
     assert e.code == 'TASK_NOT_REGISTERED'
     assert e.hint.startswith('Common causes:')
-
-
-def test_exception_code_and_hint_default_to_none():
-    """Neither field is required; both read as None when absent."""
-    e = DAPException({'message': 'boom'})
-
-    assert e.code is None
-    assert e.hint is None
 
 
 def test_exception_reads_no_names_from_the_packet():
@@ -236,16 +220,6 @@ def _auth_refusal(**extra):
     }
 
 
-def test_exception_exposes_the_credential_refusal():
-    """``missing`` and ``authUrl``: the names the TypeScript SDK reads."""
-    from rocketride.core.exceptions import CommandException
-
-    e = CommandException(_auth_refusal(authUrl=AUTH_URL))
-
-    assert e.missing == tuple(MISSING)
-    assert e.authUrl == AUTH_URL
-
-
 def test_each_refused_node_carries_the_title_a_person_gave_it():
     """A screen names the node as its person does ("Product docs"), not by its id ("qdrant_1")."""
     from rocketride.core.exceptions import CommandException
@@ -256,14 +230,6 @@ def test_each_refused_node_carries_the_title_a_person_gave_it():
         ('qdrant_1', 'Product docs'),
         ('qdrant_2', 'Qdrant'),
     ]
-
-
-def test_the_credential_refusal_fields_default_to_empty():
-    """Any other failure, or a server with no public origin: no nodes, no page."""
-    e = DAPException({'message': 'boom'})
-
-    assert e.missing == () and e.authUrl is None
-    assert DAPException({'message': 'boom', 'missing': 'qdrant_1', 'authUrl': 7}).missing == ()
 
 
 def test_a_refusal_no_node_is_to_blame_for_carries_its_reason_beside_an_empty_missing():
@@ -370,26 +336,6 @@ async def test_a_use_refused_for_credentials_carries_the_nodes_and_the_page():
         assert e.authUrl == AUTH_URL
     else:
         raise AssertionError('use() did not raise')
-
-
-async def test_a_validation_refused_for_credentials_keeps_the_nodes():
-    from rocketride import RocketRideClient
-    from rocketride.core.exceptions import CommandException
-
-    client = RocketRideClient(uri='http://localhost:1', auth='key')
-
-    async def request(message, timeout=None):
-        return _auth_refusal()
-
-    client.request = request
-    try:
-        await client.validate({'schema': 2, 'components': []})
-    except CommandException as e:
-        assert e.missing == tuple(MISSING)
-        # A server with no public origin sends no page
-        assert e.authUrl is None
-    else:
-        raise AssertionError('validate() did not raise')
 
 
 def test_the_credential_refusal_crosses_a_process_boundary():

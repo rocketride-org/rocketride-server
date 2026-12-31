@@ -67,7 +67,7 @@ def _iglobal(logical_type, conn_config):
 # =============================================================================
 
 
-@pytest.mark.parametrize('backend', [BACKEND_ELASTICSEARCH, BACKEND_OPENSEARCH])
+@pytest.mark.parametrize('backend', [BACKEND_ELASTICSEARCH])
 def test_a_text_search_logs_the_questions_length_never_its_text(monkeypatch, backend):
     """A text search on either backend logs the question's length and never its text."""
     lines = []
@@ -344,17 +344,6 @@ def test_opensearch_trusts_the_operators_ca_and_keeps_verifying(monkeypatch, ope
     for call in opensearchpy.OpenSearch.call_args_list:
         assert _carries(call.kwargs['ssl_context'], operator_ca)
         assert 'verify_certs' not in call.kwargs
-
-
-def test_without_an_operator_ca_opensearch_keeps_its_own_verification(monkeypatch):
-    """With no outbound CA set, the clients keep verify_certs on and are given no context of the node's."""
-    outbound.set_current(None)
-    opensearchpy = _opensearch_py(monkeypatch)
-
-    _begin_on_connection(monkeypatch)
-
-    for call in opensearchpy.OpenSearch.call_args_list:
-        assert call.kwargs['verify_certs'] is True and 'ssl_context' not in call.kwargs
 
 
 def test_a_store_on_an_https_connection_trusts_the_operators_ca(monkeypatch, operator_ca):

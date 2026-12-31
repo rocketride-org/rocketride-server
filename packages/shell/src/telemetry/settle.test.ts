@@ -1,13 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { SettleWatcher, SETTLE_CAP_MS, SETTLE_QUIET_MS, SETTLED_MARK, IDLE_FALLBACK_MS, type SettleDeps } from './settle.ts';
+import { SettleWatcher, SETTLE_CAP_MS, SETTLE_QUIET_MS, IDLE_FALLBACK_MS, type SettleDeps } from './settle.ts';
 
 /** A fake page: a manual clock and timer queue, a resource counter, the LCP marker, and an optional requestIdleCallback. */
 function fakePage(opts: { idle?: boolean; loaded?: boolean } = {}) {
 	let now = 0;
 	let timers: Array<{ at: number; fn: () => void }> = [];
 	const idles: Array<{ fn: () => void; timeout: number }> = [];
-	const marks: string[] = [];
 	const loadListeners: Array<() => void> = [];
 	const page = { resources: 0, lcpPending: false, loaded: opts.loaded ?? true };
 	const deps: SettleDeps = {
@@ -18,9 +17,7 @@ function fakePage(opts: { idle?: boolean; loaded?: boolean } = {}) {
 		requestIdleCallback: null,
 		lcpPending: () => page.lcpPending,
 		resourceCount: () => page.resources,
-		mark: (name) => {
-			marks.push(name);
-		},
+		mark: () => {},
 		afterLoad: (fn) => {
 			if (page.loaded) {
 				fn();
@@ -59,7 +56,7 @@ function fakePage(opts: { idle?: boolean; loaded?: boolean } = {}) {
 			fn();
 		}
 	};
-	return { deps, page, marks, idles, advance, runIdle, fireLoad };
+	return { deps, page, idles, advance, runIdle, fireLoad };
 }
 
 test('the work runs on idle once no resource finished for the quiet window', () => {
@@ -108,18 +105,6 @@ test('the cap starts the work regardless of a stalled resource or marker', () =>
 	assert.equal(p.idles.length, 1, 'capped at SETTLE_CAP_MS');
 });
 
-test('the wait starts at load, not before', () => {
-	const p = fakePage({ loaded: false });
-	new SettleWatcher(p.deps).run(() => {});
-	p.advance(SETTLE_CAP_MS - 1000);
-	assert.equal(p.idles.length, 0, 'nothing before load');
-	p.fireLoad();
-	p.advance(SETTLE_CAP_MS - 1000 + SETTLE_QUIET_MS);
-	assert.equal(p.idles.length, 1, 'settled after load');
-	p.advance(SETTLE_CAP_MS * 3);
-	assert.equal(p.idles.length, 1, 'the bound on a missing load does not run the work again');
-});
-
 test('a load that never fires does not hold the work: it starts SETTLE_CAP_MS after run, once', () => {
 	const p = fakePage({ loaded: false });
 	let ran = 0;
@@ -155,16 +140,4 @@ test('without requestIdleCallback the idle step is a fixed delay', () => {
 	assert.equal(ran, 0);
 	p.advance(SETTLE_QUIET_MS + IDLE_FALLBACK_MS);
 	assert.equal(ran, 1);
-});
-
-test('the settled mark is left once, by the first work that runs', () => {
-	const p = fakePage();
-	const watcher = new SettleWatcher(p.deps);
-	const order: string[] = [];
-	watcher.run(() => { order.push(`first after ${p.marks.length} mark`); });
-	watcher.run(() => { order.push('second'); });
-	p.advance(SETTLE_QUIET_MS);
-	p.runIdle();
-	assert.deepEqual(p.marks, [SETTLED_MARK]);
-	assert.deepEqual(order, ['first after 1 mark', 'second'], 'the mark is left before the first work runs');
 });

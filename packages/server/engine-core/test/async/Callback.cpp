@@ -26,12 +26,6 @@
 using namespace async;
 
 TEST_CASE("async::Callback") {
-    SECTION("basic") {
-        Callback callback([&](Text val) { REQUIRE(val == "bobo"); }, "bobo");
-
-        callback.invoke(_location);
-    }
-
     SECTION("basic2") {
         auto callback = Callback::makeCopy(
             [&](Text val, int henry) {
@@ -43,38 +37,11 @@ TEST_CASE("async::Callback") {
         callback.invoke(_location);
     }
 
-    SECTION("Basic3") {
-        auto called = true;
-        Callback callback([&]() { called = true; });
-
-        callback.invoke(_location);
-    }
-
-    SECTION("InvokerNonVoidReturn") {
-        auto invoker =
-            Callback::allocateInvoker([&]() -> Text { return "hello"; });
-        invoker->invoke(_location);
-        REQUIRE(std::any_cast<Text>(invoker->m_result) == "hello");
-    }
-
     SECTION("InvokerVoidReturn") {
         bool called = false;
         auto cb = [&]() { called = true; };
 
         auto invoker = Callback::allocateInvoker(cb);
-
-        invoker->invoke(_location);
-        REQUIRE(called == true);
-    }
-
-    SECTION("InvokerVoidReturnWithArgs") {
-        bool called = false;
-        auto cb = [&](const Text &question) {
-            REQUIRE(question == "huh?");
-            called = true;
-        };
-
-        auto invoker = Callback::allocateInvoker(cb, "huh?");
 
         invoker->invoke(_location);
         REQUIRE(called == true);

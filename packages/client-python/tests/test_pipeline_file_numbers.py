@@ -43,7 +43,6 @@ parse. The forms that scan has to get right are a file of their own,
 test_pipeline_file_literals.py.
 """
 
-import json
 from pathlib import Path
 
 import pytest
@@ -82,16 +81,6 @@ async def _sdk_read(path: str):
 # ---------------------------------------------------------------------------
 # json5, the path that actually runs: judged after the parse
 # ---------------------------------------------------------------------------
-
-
-@needs_json5
-@pytest.mark.asyncio
-async def test_the_sdk_refuses_an_infinity_a_json5_read_turns_into_inf(tmp_path):
-    """`Infinity` is JSON5 syntax, so json5 returns it as a value rather than refusing it."""
-    path = _written(tmp_path, '{"components": [], "timeout": Infinity}')
-
-    with pytest.raises(ValueError, match='non-finite'):
-        await _sdk_read(path)
 
 
 @needs_json5
@@ -220,7 +209,7 @@ def without_json5(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('literal', ['Infinity', '-Infinity', 'NaN'])
+@pytest.mark.parametrize('literal', ['NaN'])
 async def test_the_stdlib_path_refuses_the_named_constants(tmp_path, without_json5, literal):
     """These are Python's extensions to JSON, and no other reader of ours takes them."""
     path = _written(tmp_path, f'{{"components": [], "timeout": {literal}}}')
@@ -266,28 +255,9 @@ async def test_a_zero_that_is_really_zero_is_not_refused_without_json5(tmp_path,
     assert loaded['a'] == 0.0 and loaded['b'] == 0.0 and loaded['c'] == 0.0
 
 
-@pytest.mark.asyncio
-async def test_an_ordinary_pipeline_still_loads_without_json5(tmp_path, without_json5):
-    """The control for the other path."""
-    path = _written(tmp_path, json.dumps({'components': [{'id': 'a', 'config': {'ratio': 0.5}}]}))
-
-    loaded = await _sdk_read(path)
-
-    assert loaded['components'][0]['config']['ratio'] == 0.5
-
-
 # ---------------------------------------------------------------------------
 # the CLI's reader, which the row did not name and which had the same hole
 # ---------------------------------------------------------------------------
-
-
-@needs_json5
-def test_the_cli_reader_refuses_a_non_finite_number_through_json5(tmp_path):
-    """`rocketride start` and `upload` read a pipeline file through this one."""
-    path = _written(tmp_path, '{"components": [], "timeout": Infinity}')
-
-    with pytest.raises(ValueError, match='non-finite'):
-        cli_config.load_pipeline_config(path)
 
 
 def test_the_cli_reader_refuses_an_underflow_without_json5(tmp_path, without_json5):

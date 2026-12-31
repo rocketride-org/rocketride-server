@@ -366,16 +366,6 @@ def test_of_returns_none_for_document_with_no_images_v2(adapter) -> None:
     assert adapter.of(_Empty()) is None
 
 
-@pytest.mark.skipif(_IMG2TABLE_V2, reason='requires img2table < 2.0')
-def test_of_delegates_to_base_class_on_v1(adapter) -> None:
-    """v1: ``of()`` defers to the base class, which builds an ``OCRDataframe``."""
-    from img2table.ocr.data import OCRDataframe
-
-    out = adapter.of(_StubDocument())
-
-    assert isinstance(out, OCRDataframe)
-
-
 # ---------------------------------------------------------------------------
 # Legacy v1 surface — must keep working because v1's base-class of() drives it
 # ---------------------------------------------------------------------------

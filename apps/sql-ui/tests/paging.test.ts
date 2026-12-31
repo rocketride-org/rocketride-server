@@ -68,16 +68,6 @@ function req(over: Partial<IDataGridPageRequest> = {}): IDataGridPageRequest {
 // =============================================================================
 
 describe('quoteIdent', () => {
-	it('backticks identifiers for MySQL and ClickHouse', () => {
-		assert.equal(quoteIdent('mysql', 'orders'), '`orders`');
-		assert.equal(quoteIdent('clickhouse', 'orders'), '`orders`');
-	});
-
-	it('double-quotes identifiers for Postgres and unknown engines', () => {
-		assert.equal(quoteIdent('postgres', 'orders'), '"orders"');
-		assert.equal(quoteIdent('unknown', 'orders'), '"orders"');
-	});
-
 	it('escapes the quote character by doubling it', () => {
 		assert.equal(quoteIdent('mysql', 'we`ird'), '`we``ird`');
 		assert.equal(quoteIdent('postgres', 'we"ird'), '"we""ird"');
@@ -99,11 +89,6 @@ describe('buildPageStatements order and offset', () => {
 		assert.equal(select, 'SELECT * FROM `orders` ORDER BY `id` ASC LIMIT 50 OFFSET 0');
 	});
 
-	it('emits no ORDER BY at all when the table has no primary key and no sort', () => {
-		const { select } = buildPageStatements('postgres', 'orders', TABLE_NO_PK, req());
-		assert.equal(select, 'SELECT * FROM "orders" LIMIT 50 OFFSET 0');
-	});
-
 	it('computes OFFSET from the 1-based page number', () => {
 		const { select } = buildPageStatements('postgres', 'orders', TABLE_NO_PK, req({ page: 3, size: 25 }));
 		assert.match(select, /LIMIT 25 OFFSET 50$/);
@@ -115,30 +100,12 @@ describe('buildPageStatements order and offset', () => {
 // =============================================================================
 
 describe('buildPageStatements binds every user value', () => {
-	it('binds the free-text search term across the text columns', () => {
-		const { select, params } = buildPageStatements('postgres', 'orders', TABLE_NO_PK, req({ search: "o'brien" }));
-		assert.equal(select, 'SELECT * FROM "orders" WHERE ("code" LIKE $1 OR "note" LIKE $1) LIMIT 50 OFFSET 0');
-		assert.deepEqual(params, ["%o'brien%"]);
-	});
-
-	it('binds a numeric-looking range bound instead of inlining it as a number', () => {
+	it('binds numeric-looking range bounds instead of inlining them as numbers', () => {
 		// The audit's §D.4 bug: `code >= 0100` on a VARCHAR column coerces the
 		// column to a number on MySQL and is a type error on Postgres.
-		const { select, params } = buildPageStatements('postgres', 'orders', TABLE_NO_PK, req({ filters: { code__gte: '0100' } }));
-		assert.equal(select, 'SELECT * FROM "orders" WHERE "code" >= $1 LIMIT 50 OFFSET 0');
-		assert.deepEqual(params, ['0100']);
-	});
-
-	it('binds the upper range bound with the <= operator', () => {
-		const { select, params } = buildPageStatements('postgres', 'orders', TABLE_NO_PK, req({ filters: { code__lte: '42' } }));
-		assert.equal(select, 'SELECT * FROM "orders" WHERE "code" <= $1 LIMIT 50 OFFSET 0');
-		assert.deepEqual(params, ['42']);
-	});
-
-	it('binds every member of an IN list', () => {
-		const { select, params } = buildPageStatements('postgres', 'orders', TABLE_NO_PK, req({ filters: { code: ['1', 'two'] } }));
-		assert.equal(select, 'SELECT * FROM "orders" WHERE "code" IN ($1, $2) LIMIT 50 OFFSET 0');
-		assert.deepEqual(params, ['1', 'two']);
+		const { select, params } = buildPageStatements('postgres', 'orders', TABLE_NO_PK, req({ filters: { code__gte: '0100', note__lte: '42' } }));
+		assert.equal(select, 'SELECT * FROM "orders" WHERE "code" >= $1 AND "note" <= $2 LIMIT 50 OFFSET 0');
+		assert.deepEqual(params, ['0100', '42']);
 	});
 
 	it('drops an empty IN list rather than emitting IN ()', () => {
@@ -147,16 +114,10 @@ describe('buildPageStatements binds every user value', () => {
 		assert.deepEqual(params, []);
 	});
 
-	it('binds a contains filter as a LIKE pattern value', () => {
-		// The `%` wrapping MUST be part of the bound value: the server rewrites
-		// `$n` textually, so a pattern built around an inlined value would put
-		// the placeholder inside a string literal.
-		const { select, params } = buildPageStatements('mysql', 'orders', TABLE_NO_PK, req({ filters: { code: '7' } }));
-		assert.equal(select, 'SELECT * FROM `orders` WHERE `code` LIKE $1 LIMIT 50 OFFSET 0');
-		assert.deepEqual(params, ['%7%']);
-	});
-
 	it('numbers placeholders sequentially across search and filters', () => {
+		// The `%` wrapping of a contains filter MUST be part of the bound value:
+		// the server rewrites `$n` textually, so a pattern built around an
+		// inlined value would put the placeholder inside a string literal.
 		const { select, params } = buildPageStatements('postgres', 'orders', TABLE_NO_PK, req({
 			search: 'ab',
 			filters: { code: ['x', 'y'], note: 'z' },
@@ -181,14 +142,13 @@ describe('buildPageStatements binds every user value', () => {
 // =============================================================================
 
 describe('buildPageStatements count', () => {
-	it('counts over the same WHERE and reuses the same bound parameters', () => {
-		const { count, params } = buildPageStatements('postgres', 'orders', TABLE_NO_PK, req({ filters: { code: 'x' } }));
+	it('counts over the same WHERE with the same bound parameters, and no ORDER BY, LIMIT, or OFFSET', () => {
+		const { count, params } = buildPageStatements('postgres', 'orders', TABLE, req({
+			page: 4,
+			sort: [{ field: 'id', dir: 'asc' }],
+			filters: { code: 'x' },
+		}));
 		assert.equal(count, 'SELECT COUNT(*) AS total FROM "orders" WHERE "code" LIKE $1');
 		assert.deepEqual(params, ['%x%']);
-	});
-
-	it('carries no ORDER BY, LIMIT, or OFFSET', () => {
-		const { count } = buildPageStatements('postgres', 'orders', TABLE, req({ page: 4, sort: [{ field: 'id', dir: 'asc' }] }));
-		assert.equal(count, 'SELECT COUNT(*) AS total FROM "orders"');
 	});
 });

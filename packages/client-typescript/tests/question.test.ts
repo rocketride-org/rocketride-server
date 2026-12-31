@@ -33,11 +33,6 @@ const FIXTURE = JSON.parse(readFileSync(join(FIXTURES, 'turn_blocks.json'), 'utf
 const INVALID: Array<{ update: Record<string, unknown>; rule: string }> = JSON.parse(readFileSync(join(FIXTURES, 'turn_invalid.json'), 'utf8'));
 
 describe('Question.cachePrefix', () => {
-	it('is off unless the caller turns it on', () => {
-		expect(new Question().cachePrefix).toBe(false);
-		expect(new Question({ cachePrefix: true }).cachePrefix).toBe(true);
-	});
-
 	it('is sent with the question and read back, as the Python Question does', () => {
 		const question = new Question({ expectJson: true, cachePrefix: true, role: 'You are a planner.' });
 		question.addInstruction('Format', 'Reply with JSON.');

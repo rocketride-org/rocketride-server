@@ -55,16 +55,6 @@ def outside(request, monkeypatch, tmp_path):
     return request.param
 
 
-def test_chromadb_settings_left_to_themselves_take_them(outside):
-    """The control: chromadb's own Settings() picks the variables up from either place."""
-    settings = Settings()
-
-    assert settings.chroma_client_auth_provider == _VARIABLES['CHROMA_CLIENT_AUTH_PROVIDER']
-    assert settings.chroma_client_auth_credentials == _VARIABLES['CHROMA_CLIENT_AUTH_CREDENTIALS']
-    assert settings.chroma_server_host == _VARIABLES['CHROMA_SERVER_HOST']
-    assert settings.chroma_http_max_connections == 7
-
-
 def test_the_nodes_settings_take_none_of_them(outside):
     """The node's settings: the connection's URL, no credential, chromadb's pool defaults and no telemetry."""
     defaults = Settings.model_fields

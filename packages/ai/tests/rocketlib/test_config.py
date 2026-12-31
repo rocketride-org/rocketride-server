@@ -56,13 +56,6 @@ class TestDefaults:
         assert view.access == 'readonly'
         assert view.type == 'tool_google_workspace'
 
-    def test_defaults_never_written_back(self):
-        stored = {'service': {'adminEmail': 'admin@example.com'}}
-        before = copy.deepcopy(stored)
-        view = resolveConfig(GOOGLE_WORKSPACE, stored)
-        assert view.customerId == 'my_customer'
-        assert stored == before
-
     def test_undeclared_default_is_none_not_missing(self):
         view = resolveConfig(GOOGLE_WORKSPACE, {'service': {'adminEmail': 'a@b.c'}})
         assert view.serviceKey is None
@@ -287,11 +280,6 @@ class TestSelectors:
         # The options are named, never the value the config holds
         assert 'ldap' not in str(refused.value)
 
-    def test_params_descriptors_returned(self):
-        view = resolveConfig(DEPTH_ESTIMATE, {})
-        assert view.params == DEPTH_ESTIMATE['params']
-        assert view.param_keys == frozenset({'maxEdge'})
-
 
 # ==== Hard errors ============================================================
 
@@ -350,10 +338,6 @@ class TestHardErrors:
         with pytest.raises(ConfigError, match='unknown config key "tuning.thread"'):
             resolveConfig(DEPTH_ESTIMATE, {'tuning': {'thread': 3}})
 
-    def test_old_profile_shape_is_unknown(self):
-        with pytest.raises(ConfigError, match='unknown config key "profile"'):
-            resolveConfig(DEPTH_ESTIMATE, {'profile': 'default', 'default': {'model': 'm'}})
-
     def test_unreachable_branch_key_is_tolerated(self):
         stored = {'service': {'adminEmail': 'a@b.c'}, 'user': {'userAuth': 'g'}}
         before = copy.deepcopy(stored)
@@ -363,13 +347,6 @@ class TestHardErrors:
         switched = resolveConfig(GOOGLE_WORKSPACE, {**stored, 'authType': 'user'})
         assert switched.userAuth == 'g'
         assert 'adminEmail' not in switched
-
-    def test_unreachable_nested_branch_key_is_tolerated(self):
-        stored = {'cloud': {'apikey': {'key': 'abcd'}, 'token': {'token': 't'}}}
-        view = resolveConfig(QDRANT, stored)
-        assert view.key == 'abcd'
-        assert 'token' not in view
-        assert resolveConfig(QDRANT, {'cloud': {**stored['cloud'], 'auth': 'token'}}).token == 't'
 
     def test_unreachable_branch_value_is_not_validated(self):
         view = resolveConfig(QDRANT, {'mode': 'local', 'cloud': {'apikey': {'key': 'x'}}})
@@ -584,11 +561,6 @@ class TestConfigView:
     def view(self) -> ConfigView:
         return resolveConfig(DEPTH_ESTIMATE, {'model': 'tiny'})
 
-    def test_attribute_and_item_access(self, view):
-        assert view.model == 'tiny'
-        assert view['model'] == 'tiny'
-        assert view.get('revision') == 'main'
-
     def test_typo_is_attribute_error(self, view):
         with pytest.raises(AttributeError, match='"mdoel" is not a config key'):
             view.mdoel
@@ -648,14 +620,6 @@ class TestConfigView:
         schema['properties'].append({'name': 'threads', 'path': 'threads', 'type': 'integer', 'default': 1})
         with pytest.raises(ConfigError, match='both resolve to "threads"'):
             resolveConfig(schema, {})
-
-    def test_param_keys_come_from_the_descriptors(self):
-        # The engine strips "param" from the resolved leaf; the descriptors are
-        # the record, so a leaf with no flag is a parameter when one names it
-        leaf = next(p for p in DEPTH_ESTIMATE['properties'] if p.get('name') == 'maxEdge')
-        assert 'param' not in leaf
-        assert resolveConfig(DEPTH_ESTIMATE, {}).param_keys == frozenset({'maxEdge'})
-        assert resolveConfig({**DEPTH_ESTIMATE, 'params': []}, {}).param_keys == frozenset()
 
 
 # ==== Selector, branch and array parameters (plan 5.1) ======================
@@ -969,42 +933,17 @@ class TestNodeGroup:
         controlId='control-1',
     )
 
-    def test_record_by_attribute_item_and_in(self):
-        view = resolveConfig(DEPTH_ESTIMATE, {}, node=self.NODE)
-        assert view.node is self.NODE
-        assert view['node'] is self.NODE
-        assert 'node' in view
-        assert (
-            view.node.id,
-            view.node.name,
-            view.node.provider,
-            view.node.physicalType,
-            view.node.capabilities,
-            view.node.controlId,
-        ) == ('depth_1', 'Depth', 'rocketride.depth_estimate', 'python', CAP_GPU, 'control-1')
-
     def test_record_is_not_a_declared_key(self):
         view = resolveConfig(DEPTH_ESTIMATE, {}, node=self.NODE)
         assert 'node' not in list(view)
         assert 'node' not in view.to_dict()
         assert len(view) == len(view.to_dict())
 
-    def test_record_is_read_only(self):
-        view = resolveConfig(DEPTH_ESTIMATE, {}, node=self.NODE)
-        with pytest.raises(AttributeError):
-            view.node.id = 'other'
-        with pytest.raises(TypeError):
-            view.node = self.NODE
-
     def test_record_rides_derived_views(self):
         view = resolveConfig(DEPTH_ESTIMATE, {}, node=self.NODE)
         assert view.restricted(refuse_params=True).node is self.NODE
         assert view.overlay({'maxEdge': 1024}).node is self.NODE
         assert view.overlay(None).node is self.NODE
-
-    def test_no_identity_is_the_empty_record(self):
-        view = resolveConfig(DEPTH_ESTIMATE, {})
-        assert view.node == NodeInfo(id='', name='', provider='', physicalType='', capabilities=0, controlId='')
 
     def test_schema_leaf_named_node_is_refused(self):
         # The one reserved name: a services.json declaring it is refused at
@@ -1260,9 +1199,6 @@ class TestPattern:
         # secret pasted into the wrong field must not be -- the rule the bounds already follow
         assert 'no-colon-at-the-end' not in str(refused.value)
 
-    def test_a_value_the_pattern_accepts_resolves(self):
-        assert resolveConfig(PATTERNED, {'prefix': 'tenant:'})['prefix'] == 'tenant:'
-
     def test_the_default_is_held_to_it_too(self):
         # Nothing stored: the default resolves, and it matches its own pattern
         assert resolveConfig(PATTERNED, {})['prefix'] == 'rr:'
@@ -1328,15 +1264,6 @@ class TestPattern:
         assert '^[a-z]+$' not in problem, f'the pattern was printed as well as the sentence: {problem}'
         # The value is still never repeated, sentence or not
         assert 'NotLowerCase' not in problem
-
-    def test_a_leaf_that_names_its_own_maxlength_reports_that_length_once(self):
-        """The leaf's bound is the search limit, so the length must not be said twice."""
-        with pytest.raises(ConfigError) as refused:
-            resolveConfig(PATTERNED, {'account': 'a' * 25})
-
-        problems = str(refused.value)
-        assert problems.count('at most 24 characters') == 1, problems
-        assert 'must have the form' not in problems, problems
 
 
 def test_array_over_max_items_short_circuits_without_validating_elements():

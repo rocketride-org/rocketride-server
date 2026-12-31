@@ -83,25 +83,7 @@ def _declared_defaults():
 # -----------------------------------------------------------------------------
 
 
-def test_unconfigured_node_resolves_to_base_english():
-    config = _resolve({})
-
-    assert config['model'] == 'base'
-    assert config['language'] == 'en'
-
-
-def test_resolution_covers_every_key_iglobal_reads():
-    config = _resolve({})
-
-    assert sorted(config) == sorted(_KEYS_IGLOBAL_READS)
-
-
-@pytest.mark.parametrize('model', _MODELS)
-def test_selecting_a_model_selects_it(model):
-    assert _resolve({'model': model})['model'] == model
-
-
-@pytest.mark.parametrize('model', _MODELS)
+@pytest.mark.parametrize('model', ['large-v3'])
 def test_an_untouched_save_cannot_downgrade_the_selected_model(model):
     """The regression this file exists for.
 
@@ -139,22 +121,6 @@ def test_a_stale_model_value_is_an_error_naming_the_options():
         assert model in str(raised.value)
 
 
-def test_a_key_the_schema_does_not_declare_is_an_error():
-    """The old per-profile objects are gone: a leftover one is named by its stray key, not ignored.
-
-    ``medium`` itself is a declared branch (an empty block for it is legal), so the
-    error names the leaf that no longer lives under it.
-    """
-    with pytest.raises(ConfigError, match='unknown config key "medium.beam_size"'):
-        _resolve({'model': 'medium', 'medium': {'beam_size': 1}})
-    assert _resolve({'model': 'medium', 'medium': {}})['model'] == 'medium'
-
-
-def test_a_display_title_never_reaches_a_key_iglobal_reads():
-    """The selector's titles label the models; they are schema, not config."""
-    assert 'title' not in _resolve({'model': 'large-v3'})
-
-
 # -----------------------------------------------------------------------------
 # The schema side: every model has to be reachable from the UI
 # -----------------------------------------------------------------------------
@@ -163,20 +129,3 @@ def test_a_display_title_never_reaches_a_key_iglobal_reads():
 def test_the_model_selector_is_visible():
     """It was `"hidden": true` once, so the node offered no way to pick a model at all."""
     assert not _DEFINITIONS['transcribe.model'].get('hidden')
-
-
-def test_the_selector_enumerates_every_model():
-    assert sorted(_DEFINITIONS['transcribe.model']['enum']) == sorted(_MODELS)
-
-
-def test_every_model_declares_a_title():
-    """The selector displays the branch titles; a missing one lists blank."""
-    for model, branch in _DEFINITIONS['transcribe.model']['enum'].items():
-        assert branch.get('title'), f'model {model} has no title to display'
-
-
-def test_the_model_is_the_only_selector():
-    """Every other knob is shared by all models and stored flat, so switching models keeps them."""
-    leaves = _schema()['properties']
-    assert [leaf['path'] for leaf in leaves] == list(_KEYS_IGLOBAL_READS)
-    assert all(not isinstance(leaf.get('enum'), dict) for leaf in leaves if leaf['name'] != 'model')

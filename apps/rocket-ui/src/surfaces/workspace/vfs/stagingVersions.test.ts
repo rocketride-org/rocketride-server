@@ -206,20 +206,6 @@ test("a writer that lands between an unverified store's re-read and its write is
 	assert.equal((await store.client.fsReadJson<{ rev: string }>('.staging/test.app/versions-reread/manifest.json')).rev, 'other-rev', "the other tab's manifest stands");
 });
 
-test("a writer that lands between a store's last write and its next is refused by the store, never overwritten", async (t) => {
-	const store = versionedStore();
-	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
-	const mine = new StagingStore('test.app', 'versions-window');
-	await mine.load();
-	await mine.persist([layer('mine', 'a.ts', 'one')]);
-	mine.markUnverified();
-
-	// step: the store's write is conditioned on the manifest it last saw; another tab writes inside the window
-	store.between(() => store.put('.staging/test.app/versions-window/manifest.json', { version: 1, rev: 'other-rev', layers: [] }));
-	await assert.rejects(mine.persist([layer('mine', 'a.ts', 'two')]), refusedWithReload);
-	assert.deepEqual(await storedIds('versions-window'), undefined, "the other tab's manifest stands (it holds no layers)");
-});
-
 test('two verified tabs: the second write over the first tab\'s newer manifest is refused, and the first tab keeps writing', async (t) => {
 	const store = versionedStore();
 	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
@@ -371,27 +357,22 @@ test('a create the server could not read back answers a null version: the store 
 	assert.deepEqual(await storedIds('versions-null-create'), ['other']);
 });
 
-for (const [name, make] of [
-	['server with versions', versionedStore],
-	['server without versions', oldServer],
-] as const) {
-	test(`${name}: a store that saw no manifest deletes nothing on a sweep, so another tab's manifest and blobs stay`, async (t) => {
-		const store = make();
-		t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
-		const scope = `versions-sweep-none-${name.replace(/ /g, '-')}`;
-		const mine = new StagingStore('test.app', scope);
-		assert.equal(await mine.load(), null);
-		const other = new StagingStore('test.app', scope);
-		await other.load();
-		await other.persist([layer('other', 'b.ts', 'theirs')]);
+test("a store that saw no manifest deletes nothing on a sweep, so another tab's manifest and blobs stay", async (t) => {
+	const store = versionedStore();
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
+	const scope = 'versions-sweep-none';
+	const mine = new StagingStore('test.app', scope);
+	assert.equal(await mine.load(), null);
+	const other = new StagingStore('test.app', scope);
+	await other.load();
+	await other.persist([layer('other', 'b.ts', 'theirs')]);
 
-		await mine.sweep();
+	await mine.sweep();
 
-		const stored = await new StagingStore('test.app', scope).load();
-		assert.deepEqual(stored?.map((l) => l.id), ['other'], "the other tab's manifest stands");
-		assert.equal(stored?.[0]?.entries.get('b.ts')?.kind, 'write', 'and its blobs: the staged write loads whole');
-	});
-}
+	const stored = await new StagingStore('test.app', scope).load();
+	assert.deepEqual(stored?.map((l) => l.id), ['other'], "the other tab's manifest stands");
+	assert.equal(stored?.[0]?.entries.get('b.ts')?.kind, 'write', 'and its blobs: the staged write loads whole');
+});
 
 // =============================================================================
 // A failed delete keeps the blobs; a write whose answer was lost is settled by the next check

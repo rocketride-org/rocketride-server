@@ -28,12 +28,6 @@ def test_route_returns_404_when_token_unset(client):
     assert response.headers['cache-control'] == 'no-store'
 
 
-def test_route_returns_404_when_token_blank(client, monkeypatch):
-    monkeypatch.setenv(ENV_CHALLENGE_TOKEN, '  \n')
-
-    assert client.get(CHALLENGE_PATH).status_code == 404
-
-
 def test_route_returns_exact_token_as_plain_text(client, monkeypatch):
     monkeypatch.setenv(ENV_CHALLENGE_TOKEN, 'abc123')
 

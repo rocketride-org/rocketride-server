@@ -3,7 +3,6 @@ conftest.py — pytest fixtures and configuration for tools/sync_models/test/.
 
 Provides:
   - sys.path setup so tools/sync_models/src/ modules are importable
-  - mock_provider_api fixture for offline tests
   - sample_services_json fixture for patcher tests
 
 Per-provider skip markers live in markers.py so they can be imported
@@ -16,8 +15,7 @@ import os
 import sys
 import tempfile
 from pathlib import Path
-from typing import Dict, Any, List
-from unittest.mock import MagicMock
+from typing import Dict, Any
 
 import pytest
 
@@ -80,72 +78,6 @@ if load_dotenv is not None:
         import warnings
 
         warnings.warn(f'Could not load .env: {exc}', stacklevel=1)
-
-# ---------------------------------------------------------------------------
-# Mock provider API helper
-# ---------------------------------------------------------------------------
-
-
-def _make_model(model_id: str, context_window: int | None = None) -> MagicMock:
-    """Create a mock model object as returned by SDK list() calls."""
-    m = MagicMock()
-    m.id = model_id
-    m.context_window = context_window
-    return m
-
-
-def _make_model_list(model_ids: List[str]) -> MagicMock:
-    """Create a mock response from client.models.list()."""
-    response = MagicMock()
-    response.data = [_make_model(mid) for mid in model_ids]
-    return response
-
-
-@pytest.fixture
-def mock_openai_models() -> List[str]:
-    """Canned list of OpenAI model IDs for offline tests."""
-    return [
-        'gpt-4o',
-        'gpt-4o-mini',
-        'gpt-5',
-        'gpt-5-mini',
-        'o3',
-        'o3-mini',
-        # non-chat models that should be filtered out
-        'text-embedding-3-small',
-        'dall-e-3',
-        'whisper-1',
-        'tts-1',
-    ]
-
-
-@pytest.fixture
-def mock_anthropic_models() -> List[str]:
-    """Canned list of Anthropic model IDs for offline tests."""
-    return [
-        'claude-sonnet-4-6-20250514',
-        'claude-opus-4-6-20250514',
-        'claude-haiku-4-5-20251001',
-        'claude-3-5-sonnet-20241022',
-    ]
-
-
-@pytest.fixture
-def mock_provider_client(mock_openai_models) -> MagicMock:
-    """
-    Return a mock SDK client whose .models.list() returns the canned OpenAI model list.
-
-    Also mocks .chat.completions.create() to succeed (smoke test pass).
-    """
-    client = MagicMock()
-    client.models.list.return_value = _make_model_list(mock_openai_models)
-
-    completion = MagicMock()
-    completion.choices = [MagicMock()]
-    client.chat.completions.create.return_value = completion
-
-    return client
-
 
 # ---------------------------------------------------------------------------
 # Sample services.json fixture

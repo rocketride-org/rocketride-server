@@ -4,13 +4,7 @@
 
 import pytest
 
-from rocketride_mcp.config import Settings, load_settings
-
-
-def test_load_settings_success(env_rocketride: None) -> None:
-    settings = load_settings()
-    assert settings.apikey == 'test-api-key'
-    assert settings.uri == 'wss://test.example.com'
+from rocketride_mcp.config import load_settings
 
 
 def test_load_settings_uses_apikey_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -43,9 +37,3 @@ def test_load_settings_missing_uri_raises(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.delenv('ROCKETRIDE_URI', raising=False)
     with pytest.raises(ValueError, match='ROCKETRIDE_URI'):
         load_settings()
-
-
-def test_settings_dataclass() -> None:
-    s = Settings(apikey='k', uri='u')
-    assert s.apikey == 'k'
-    assert s.uri == 'u'

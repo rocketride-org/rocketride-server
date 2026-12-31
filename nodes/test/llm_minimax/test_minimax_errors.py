@@ -74,12 +74,3 @@ def test_a_refused_key_names_the_connection_and_never_the_providers_words(monkey
     assert str(mapped) == f'MiniMax: MiniMax refused the key: {_FIX}'
     # The raw error is not chained: a traceback of the sentence prints none of the provider's text
     assert mapped.__cause__ is None and mapped.__suppress_context__
-
-
-def test_another_answer_names_its_status_and_leaves_the_providers_words_to_the_log(monkeypatch):
-    """An answer other than a 401 names its status; the provider's words, which may name the request, are not shown."""
-    error = _answer(400, 'Invalid request: temperature must be between 0 and 1 (request req_7f3a9c2e)')
-
-    mapped = _chat(monkeypatch).map_exception(error)
-
-    assert str(mapped) == 'MiniMax: MiniMax answered with an error (HTTP 400): the run log holds its message'

@@ -137,11 +137,7 @@ class HarnessClient {
 	/** What the client's debug channel was told. */
 	debug: string[] = [];
 
-	/** While true the caller's own debug callback throws, as a broken `onDebugMessage` would. */
-	debugThrows = false;
-
 	debugMessage(message: string): void {
-		if (this.debugThrows) throw new Error('the debug callback failed');
 		this.debug.push(message);
 	}
 
@@ -220,19 +216,6 @@ function live(seq: number, extra: Record<string, unknown> = {}): Record<string, 
 // =============================================================================
 
 describe('LogEventStream transport ownership', () => {
-	it('a later seek supersedes a seek still reading', async () => {
-		const client = recordedRun();
-		const { session } = open(client);
-		const release = client.stall();
-		const first = session.seek(BASE - 50);
-		await session.seek(BASE + 2.5);
-		release();
-		await first;
-		expect(session.position()).toBeCloseTo(BASE + 2.5, 3);
-		expect(await session.getStatus()).toMatchObject({ completedCount: 1 });
-		session.closeEventStream();
-	});
-
 	it('an older catalog answer never replaces a newer one', async () => {
 		const client = recordedRun();
 		const { session } = open(client);

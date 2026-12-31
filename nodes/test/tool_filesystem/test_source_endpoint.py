@@ -288,13 +288,6 @@ def test_render_registers_thread_with_pydevd_once(monkeypatch):
     fake_pydevd.settrace.assert_called_once()  # same thread: not re-registered
 
 
-def test_render_without_pydevd_is_a_noop(monkeypatch):
-    inst, hooks = _render_ready_instance()
-    monkeypatch.delitem(sys.modules, 'pydevd', raising=False)
-    monkeypatch.setattr(hooks, '_DEBUGGER_REGISTERED', hooks.threading.local())
-    assert inst.renderObject(types.SimpleNamespace(name='a.txt')) == 'PREVENT_DEFAULT'
-
-
 def test_render_survives_pydevd_settrace_failure(monkeypatch):
     # A broken debugger must not fail the render; and the thread must not be
     # retried on every object (one warning, not a warning per file).

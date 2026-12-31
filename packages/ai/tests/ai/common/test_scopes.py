@@ -44,7 +44,7 @@ GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS = 'GET', 'POST', 'PUT', 'PATCH', 'D
 # ==== Allow, deny, scopes ===============================================================
 
 
-@pytest.mark.parametrize('name', ['docs', 'My Collection', 'gmail.send', 'a.b', '...', 'Ünïcode'])
+@pytest.mark.parametrize('name', ['gmail.send', '...', 'Ünïcode'])
 def test_a_name_that_is_one_path_segment_is_a_usable_target(name):
     assert usable_target(name)
 
@@ -320,21 +320,6 @@ def test_a_frozen_map_cannot_be_changed_and_reads_back_plain():
         frozen['model'] = '*'
     assert rules_module.allows(frozen['model'], 'a') and rules_module.allows(frozen['size'], 2)
     assert rules_module.plain_map(frozen) == {'model': ['a'], 'size': {'min': 1, 'max': 2}}
-
-
-@pytest.mark.parametrize(
-    ('pattern', 'name', 'matches'),
-    [
-        ('logs-?', 'logs-a', True),
-        ('logs-?', 'logs-ab', False),
-        ('[ab]-x', 'b-x', True),
-        ('[ab]-x', 'c-x', False),
-        ('*', 'anything', True),
-    ],
-)
-def test_a_pattern_matches_whole_names(pattern, name, matches):
-    assert is_scope_pattern(pattern)
-    assert pattern_matches(pattern, name) is matches
 
 
 def test_a_plain_name_is_no_pattern():

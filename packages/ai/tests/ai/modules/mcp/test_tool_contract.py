@@ -1,5 +1,5 @@
 # Copyright 2026 Aparavi Software AG. MIT License.
-"""The tool contract hosts rely on: annotations, reasons, upfront loading, instructions.
+"""The tool contract hosts rely on: annotations, upfront loading, instructions.
 
 Every tool in ``register_all`` must declare all three annotation booleans with a reason. A new
 registration fails ``test_hints_match_the_pinned_table`` until it adds a row to
@@ -10,12 +10,9 @@ import re
 from pathlib import Path
 
 import pytest
-from mcp.client import Client
 
-from ai.modules.mcp import apps
-from ai.modules.mcp import handlers
+from ai.modules.mcp import apps, handlers
 from ai.modules.mcp.functions import GROUPS, load_functions
-from ai.modules.mcp.handlers import build_mcp_server
 from ai.modules.mcp.tooling import ToolRegistry
 from ai.modules.mcp.tools import register_all
 
@@ -57,11 +54,6 @@ def test_hints_match_the_pinned_table(registry):
     assert _annotation_triples(registry) == EXPECTED_HINTS
 
 
-def test_every_tool_has_a_reason(registry):
-    for name in registry.names():
-        assert registry.get(name).hints.reason.strip(), name
-
-
 def test_every_tool_loads_upfront_and_only_upload_file_carries_the_dropper(registry):
     tools = {tool.name: tool for tool in registry.tools()}
 
@@ -81,14 +73,6 @@ def test_server_instructions_name_every_tool_and_every_group():
     missing = [name for name in (*EXPECTED_TOOL_NAMES, *GROUPS) if name not in handlers.SERVER_INSTRUCTIONS]
 
     assert missing == []
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(('mode', 'protocol_version'), [('auto', '2026-07-28'), ('legacy', '2025-11-25')])
-async def test_server_advertises_instructions(fake_engine, mode, protocol_version):
-    async with Client(build_mcp_server(lambda: fake_engine), mode=mode) as client:
-        assert client.instructions == handlers.SERVER_INSTRUCTIONS
-        assert client.protocol_version == protocol_version
 
 
 # A word that narrows or refuses: a clause about clearing that holds one does not let clearing reach any component

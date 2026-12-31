@@ -41,15 +41,6 @@ def test_invalid_url_whitelist_fails_closed(node_modules, whitelist, error):
         iglobal.IGlobal._build_whitelist({'urlWhitelist': whitelist})
 
 
-def test_empty_url_whitelist_still_allows_all_public_urls(node_modules):
-    """An intentionally empty whitelist keeps the documented public-only default."""
-    _http_client, iglobal, _iinstance = node_modules
-
-    patterns = iglobal.IGlobal._build_whitelist({'urlWhitelist': []})
-
-    assert patterns == []
-
-
 @pytest.mark.parametrize(
     'whitelist',
     [

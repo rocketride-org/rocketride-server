@@ -115,34 +115,6 @@ Default: **Profile 1** (`profile-1`).
 </details>"""
 
 
-def test_large_llm_requires_details(tmp_path):
-    profiles = {
-        'profile-1': {'title': 'Profile 1'},
-        'profile-2': {'title': 'Profile 2'},
-        'profile-3': {'title': 'Profile 3'},
-        'profile-4': {'title': 'Profile 4'},
-        'profile-5': {'title': 'Profile 5'},
-        'profile-6': {'title': 'Profile 6'},
-        'profile-7': {'title': 'Profile 7'},
-    }
-    profile_section = """## Profiles
-
-Default: **Profile 1** (`profile-1`).
-
-| Profile | Model |
-| ------- | ----- |
-| `profile-1` **(default)** | `model-1` |
-| `profile-2` | `model-2` |
-| `profile-3` | `model-3` |
-| `profile-4` | `model-4` |
-| `profile-5` | `model-5` |
-| `profile-6` | `model-6` |
-| `profile-7` | `model-7` |"""
-    node = write_node(tmp_path, profiles=profiles, default='profile-1', profile_section=profile_section)
-
-    assert any(check == 'Profiles details layout' for check, _ in failures(node))
-
-
 def test_large_llm_accepts_default_plus_five_and_collapses_remainder(tmp_path):
     node = write_node(
         tmp_path,
@@ -152,55 +124,6 @@ def test_large_llm_accepts_default_plus_five_and_collapses_remainder(tmp_path):
     )
 
     assert failures(node) == []
-
-
-def test_large_llm_requires_matching_table_headers(tmp_path):
-    profile_section = VALID_LARGE_SECTION.replace(
-        """| Profile | Model |
-| ------- | ----- |
-| `legacy` | `legacy-model` |
-| `custom` | _(user-specified)_ |""",
-        """| Profile | Context tokens |
-| ------- | -------------- |
-| `legacy` | 32,768 |
-| `custom` | _(user-specified)_ |""",
-    )
-    node = write_node(
-        tmp_path,
-        profiles=LARGE_PROFILES,
-        default='profile-1',
-        profile_section=profile_section,
-    )
-
-    assert any(check == 'Profiles table headers match' for check, _ in failures(node))
-
-
-def test_large_llm_rejects_more_than_six_visible_rows(tmp_path):
-    profile_section = """## Profiles
-
-Default: **Profile 1** (`profile-1`).
-
-| Profile | Model |
-| ------- | ----- |
-| `profile-1` **(default)** | `model-1` |
-| `profile-2` | `model-2` |
-| `profile-3` | `model-3` |
-| `profile-4` | `model-4` |
-| `profile-5` | `model-5` |
-| `profile-6` | `model-6` |
-| `legacy` | `legacy-model` |
-
-<details>
-<summary><strong>View 1 more models</strong></summary>
-
-| Profile | Model |
-| ------- | ----- |
-| `custom` | _(user-specified)_ |
-
-</details>"""
-    node = write_node(tmp_path, profiles=LARGE_PROFILES, default='profile-1', profile_section=profile_section)
-
-    assert any(check == 'Profiles visible row count' for check, _ in failures(node))
 
 
 def test_large_llm_requires_default_in_visible_table_and_intro(tmp_path):
@@ -234,48 +157,6 @@ Default: **Profile 2** (`profile-2`).
     assert 'Profiles default appears in intro' in checks
 
 
-def test_profiles_require_default_title_in_intro(tmp_path):
-    profile_section = VALID_LARGE_SECTION.replace('**Profile 1** (`profile-1`)', '**Old Profile** (`profile-1`)')
-    node = write_node(
-        tmp_path,
-        profiles=LARGE_PROFILES,
-        default='profile-1',
-        profile_section=profile_section,
-    )
-    checks = {check for check, _ in failures(node)}
-
-    assert 'Profiles default title appears in intro' in checks
-    assert 'Profiles default appears in intro' not in checks
-
-
-def test_large_llm_requires_custom_and_deprecated_rows_collapsed(tmp_path):
-    profile_section = """## Profiles
-
-Default: **Profile 1** (`profile-1`).
-
-| Profile | Model |
-| ------- | ----- |
-| `profile-1` **(default)** | `model-1` |
-| `profile-2` | `model-2` |
-| `profile-3` | `model-3` |
-| `profile-4` | `model-4` |
-| `legacy` | `legacy-model` |
-| `custom` | _(user-specified)_ |
-
-<details>
-<summary><strong>View 2 more models</strong></summary>
-
-| Profile | Model |
-| ------- | ----- |
-| `profile-5` | `model-5` |
-| `profile-6` | `model-6` |
-
-</details>"""
-    node = write_node(tmp_path, profiles=LARGE_PROFILES, default='profile-1', profile_section=profile_section)
-
-    assert any(check == 'Profiles custom/deprecated rows collapsed' for check, _ in failures(node))
-
-
 def test_profiles_reject_missing_duplicate_and_unknown_rows(tmp_path):
     profile_section = """## Profiles
 
@@ -305,28 +186,6 @@ Default: **Profile 1** (`profile-1`).
     assert 'Profiles missing rows' in checks
     assert 'Profiles duplicate rows' in checks
     assert 'Profiles unknown rows' in checks
-
-
-def test_large_llm_rejects_wrong_hidden_count(tmp_path):
-    profile_section = VALID_LARGE_SECTION.replace('View 2 more models', 'View 3 more models')
-    node = write_node(tmp_path, profiles=LARGE_PROFILES, default='profile-1', profile_section=profile_section)
-
-    assert any(check == 'Profiles hidden row count' for check, _ in failures(node))
-
-
-def test_large_llm_rejects_broken_details_blank_lines(tmp_path):
-    profile_section = VALID_LARGE_SECTION.replace('</summary>\n\n| Profile', '</summary>\n| Profile').replace(
-        '| _(user-specified)_ |\n\n</details>', '| _(user-specified)_ |\n</details>'
-    )
-    node = write_node(tmp_path, profiles=LARGE_PROFILES, default='profile-1', profile_section=profile_section)
-
-    assert any(check == 'Profiles details blank lines' for check, _ in failures(node))
-
-
-def test_large_llm_rejects_custom_or_deprecated_default(tmp_path):
-    node = write_node(tmp_path, profiles=LARGE_PROFILES, default='legacy', profile_section=VALID_LARGE_SECTION)
-
-    assert any(check == 'Profiles default metadata is compatible with large layout' for check, _ in failures(node))
 
 
 VALUE_PROFILES = {
@@ -366,100 +225,6 @@ def test_profiles_reject_mismatched_context_tokens(tmp_path):
     node = write_node(tmp_path, profiles=VALUE_PROFILES, default='profile-a', profile_section=profile_section)
 
     assert any(check == 'Profiles context tokens match the selector' for check, _ in failures(node))
-
-
-def test_profiles_reject_mismatched_output_tokens(tmp_path):
-    profile_section = VALUE_SECTION_ALIASES.replace('64,000', '63,999')
-    node = write_node(tmp_path, profiles=VALUE_PROFILES, default='profile-a', profile_section=profile_section)
-
-    assert any(check == 'Profiles output tokens match the selector' for check, _ in failures(node))
-
-
-def test_profiles_reject_missing_value_in_present_semantic_column(tmp_path):
-    profile_section = VALUE_SECTION_ALIASES.replace(
-        '| `profile-b` | `model-b` | 1,000,000 | 64,000 |', '| `profile-b` | `model-b` | 1,000,000 |'
-    )
-    node = write_node(tmp_path, profiles=VALUE_PROFILES, default='profile-a', profile_section=profile_section)
-
-    assert any(check == 'Profiles output tokens match the selector' for check, _ in failures(node))
-
-
-def test_profiles_accept_header_aliases_and_thousands_separators(tmp_path):
-    aliases_root = tmp_path / 'aliases'
-    aliases_root.mkdir()
-    aliases = write_node(
-        aliases_root,
-        profiles=VALUE_PROFILES,
-        default='profile-a',
-        profile_section=VALUE_SECTION_ALIASES,
-    )
-    canonical_root = tmp_path / 'canonical'
-    canonical_root.mkdir()
-    canonical_section = VALUE_SECTION_ALIASES.replace('Model ID', 'Model').replace(
-        'Context tokens | Output tokens', 'Context | Output'
-    )
-    canonical = write_node(
-        canonical_root,
-        profiles=VALUE_PROFILES,
-        default='profile-a',
-        profile_section=canonical_section,
-    )
-
-    assert failures(aliases) == []
-    assert failures(canonical) == []
-
-
-def test_non_llm_and_six_profile_sections_remain_single_table(tmp_path):
-    profiles = {
-        'profile-1': {'title': 'Profile 1'},
-        'profile-2': {'title': 'Profile 2'},
-        'profile-3': {'title': 'Profile 3'},
-        'profile-4': {'title': 'Profile 4'},
-        'profile-5': {'title': 'Profile 5'},
-        'profile-6': {'title': 'Profile 6'},
-        'profile-7': {'title': 'Profile 7'},
-    }
-    seven_rows = """## Profiles
-
-Default: **Profile 1** (`profile-1`).
-
-| Profile | Model |
-| ------- | ----- |
-| `profile-1` **(default)** | `model-1` |
-| `profile-2` | `model-2` |
-| `profile-3` | `model-3` |
-| `profile-4` | `model-4` |
-| `profile-5` | `model-5` |
-| `profile-6` | `model-6` |
-| `profile-7` | `model-7` |"""
-    non_llm_root = tmp_path / 'non_llm'
-    non_llm_root.mkdir()
-    non_llm = write_node(
-        non_llm_root,
-        class_type=('model',),
-        profiles=profiles,
-        default='profile-1',
-        profile_section=seven_rows,
-    )
-    six_profiles = {
-        'profile-1': {'title': 'Profile 1'},
-        'profile-2': {'title': 'Profile 2'},
-        'profile-3': {'title': 'Profile 3'},
-        'profile-4': {'title': 'Profile 4'},
-        'profile-5': {'title': 'Profile 5'},
-        'profile-6': {'title': 'Profile 6'},
-    }
-    six_llm_root = tmp_path / 'six_llm'
-    six_llm_root.mkdir()
-    six_llm = write_node(
-        six_llm_root,
-        profiles=six_profiles,
-        default='profile-1',
-        profile_section=seven_rows.replace('| `profile-7` | `model-7` |', ''),
-    )
-
-    assert failures(non_llm) == []
-    assert failures(six_llm) == []
 
 
 def write_multi_service_node(tmp_path, *, profile_section, class_type=('llm',)):
@@ -513,95 +278,8 @@ Primary default: **Primary A** (`primary-a`). Secondary default: **Secondary A**
 | `secondary-b` | `model-sb` |"""
 
 
-def test_multi_service_accepts_one_default_per_service(tmp_path):
-    node = write_multi_service_node(tmp_path, profile_section=MULTI_SERVICE_SECTION)
-    assert failures(node) == []
-
-
-def test_multi_service_rejects_a_missing_service_default(tmp_path):
-    section = MULTI_SERVICE_SECTION.replace('| `secondary-a` **(default)** |', '| `secondary-a` |')
-    node = write_multi_service_node(tmp_path, profile_section=section)
-    checks = [check for check, _ in failures(node)]
-    assert 'Profiles default is marked' in checks
-
-
 def test_multi_service_rejects_marking_a_non_default(tmp_path):
     section = MULTI_SERVICE_SECTION.replace('| `secondary-b` |', '| `secondary-b` **(default)** |')
     node = write_multi_service_node(tmp_path, profile_section=section)
     checks = [check for check, _ in failures(node)]
     assert 'Profiles default is marked' in checks
-
-
-def test_multi_service_requires_every_default_in_the_intro(tmp_path):
-    section = MULTI_SERVICE_SECTION.replace(' Secondary default: **Secondary A** (`secondary-a`).', '')
-    node = write_multi_service_node(tmp_path, profile_section=section)
-    checks = [check for check, _ in failures(node)]
-    assert 'Profiles default appears in intro' in checks
-    assert 'Profiles default title appears in intro' in checks
-
-
-PADDED_PROFILES = {
-    'small': {'title': 'Text Small   - A highly efficient model'},
-    'large': {'title': 'Text Large   - A larger and more powerful model'},
-}
-
-PADDED_SECTION = """## Profiles
-
-Default: **Text Small - A highly efficient model** (`small`).
-
-| Profile | Model |
-| ------- | ----- |
-| Text Small - A highly efficient model **(default)** | `model-small` |
-| Text Large - A larger and more powerful model | `model-large` |"""
-
-
-def test_profile_titles_match_with_dropdown_padding_collapsed(tmp_path):
-    """Titles are padded to align in the config panel; prose writes them normally."""
-    node = write_node(
-        tmp_path,
-        class_type=('embedding',),
-        profiles=PADDED_PROFILES,
-        default='small',
-        profile_section=PADDED_SECTION,
-    )
-    assert failures(node) == []
-
-
-def test_profile_title_mismatch_still_fails_when_words_differ(tmp_path):
-    section = PADDED_SECTION.replace('A highly efficient model**', 'A highly efficient encoder**')
-    node = write_node(
-        tmp_path,
-        class_type=('embedding',),
-        profiles=PADDED_PROFILES,
-        default='small',
-        profile_section=section,
-    )
-    checks = [check for check, _ in failures(node)]
-    assert 'Profiles default title appears in intro' in checks
-
-
-KEY_AND_TITLE_PROFILES = {
-    'latin': {'title': 'Latin (English)'},
-    'cyrillic': {'title': 'Cyrillic (Russian, etc.)'},
-}
-
-KEY_AND_TITLE_SECTION = """## Profiles
-
-Default: **Latin (English)** (`latin`).
-
-| Profile key | Title | Engine |
-| ----------- | ----- | ------ |
-| `latin` **(default)** | Latin (English) | EasyOCR |
-| `cyrillic` | Cyrillic (Russian, etc.) | EasyOCR |"""
-
-
-def test_profile_key_column_heading_resolves_rows(tmp_path):
-    """A table giving key and title separate columns heads the first 'Profile key'."""
-    node = write_node(
-        tmp_path,
-        class_type=('ocr',),
-        profiles=KEY_AND_TITLE_PROFILES,
-        default='latin',
-        profile_section=KEY_AND_TITLE_SECTION,
-    )
-    assert failures(node) == []

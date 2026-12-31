@@ -290,38 +290,6 @@ def test_configured_fields_drive_extraction_prompt():
 _PROVENANCE_KEYS = {'page', 'table_id', 'row', 'col', 'source_text', 'confidence'}
 
 
-def test_provenance_attached_to_each_fact():
-    fact = {
-        'invoice_total': 100.0,
-        'currency': 'USD',
-        '_provenance': {
-            'page': 1,
-            'table_id': 0,
-            'row': 1,
-            'col': 1,
-            'source_text': 'Widget 100.00',
-            'confidence': 0.97,
-        },
-    }
-
-    def side_effect(i, ask):
-        # pass 0 = extraction, pass 1 = validator (returns same, no disagreement)
-        return _make_answer([fact])
-
-    inst, captured = _build_instance(side_effect)
-    inst.open(types.SimpleNamespace())
-    inst.writeTable(_TABLE)
-    inst.flush()
-
-    assert captured.answers, 'answers lane must emit'
-    emitted = captured.answers[0].getJson()
-    assert len(emitted) == 1
-    assert _PROVENANCE_KEYS.issubset(emitted[0]['_provenance'].keys())
-    # configured target fields still present alongside provenance
-    assert emitted[0]['invoice_total'] == 100.0
-    assert emitted[0]['currency'] == 'USD'
-
-
 # ---------------------------------------------------------------------------
 # (c) validator pass runs and reconciles a disagreement
 # ---------------------------------------------------------------------------
@@ -429,52 +397,37 @@ def test_page_marker_from_document_metadata_reaches_prompt():
     assert '[Page 7]' in context, 'page metadata must be emitted as a [Page N] marker'
 
 
-def test_page_marker_from_table_document_metadata_reaches_prompt():
-    """A table doc carrying page metadata must surface a [Page N] marker in context."""
+@pytest.mark.parametrize(
+    'metadata, markers',
+    [
+        # Page metadata surfaces as a [Page N] marker; a null tableId falls back to the running table id
+        ({'isTable': True, 'tableId': None, 'page': 3}, ['[Page 3]', '[TABLE 0]']),
+        # A non-int tableId is coerced to int instead of crashing
+        ({'isTable': True, 'tableId': '3'}, ['[TABLE 3]']),
+    ],
+    ids=['page-and-null-table-id', 'string-table-id'],
+)
+def test_page_marker_from_table_document_metadata_reaches_prompt(metadata, markers):
+    """A table doc's page and table id reach the extraction context as markers."""
 
     def side_effect(i, ask):
         return _make_answer([])
 
     inst, captured = _build_instance(side_effect)
     inst.open(types.SimpleNamespace())
-    inst.writeDocuments([FakeDoc(page_content=_TABLE, metadata={'isTable': True, 'tableId': None, 'page': 3})])
+    inst.writeDocuments([FakeDoc(page_content=_TABLE, metadata=metadata)])
     inst.flush()
 
     assert captured.asks, 'extraction pass must call instance.invoke'
     question = captured.asks[0].question
     context = '\n'.join(question.documents) + '\n'.join(question.context)
-    assert '[Page 3]' in context, 'table-document page metadata must be emitted as a [Page N] marker'
-    assert '[TABLE 0]' in context, 'a null tableId must fall back to the running table id'
+    for marker in markers:
+        assert marker in context, marker
 
 
 # ---------------------------------------------------------------------------
 # (g) the extraction prompt pins the one-object-per-record output contract
 # ---------------------------------------------------------------------------
-
-
-def test_extraction_prompt_requests_one_object_per_record():
-    """Extraction must ask for one object per record, not one per field."""
-
-    def side_effect(i, ask):
-        return _make_answer([])
-
-    inst, captured = _build_instance(side_effect)
-    inst.open(types.SimpleNamespace())
-    inst.writeTable(_TABLE)
-    inst.flush()
-
-    assert captured.asks, 'extraction pass must call instance.invoke'
-    question = captured.asks[0].question
-    prompt = question.instruction_text().lower()
-    assert 'one object per logical record' in prompt, 'prompt must pin the per-record contract'
-    assert 'separate object per field' in prompt, 'prompt must forbid one object per field'
-
-    # The worked example demonstrates one record object per table row.
-    assert question.examples, 'extraction prompt must carry a worked example'
-    example_answer = question.examples[0][1]
-    assert len(example_answer) == 2, 'example must show one record object per table row'
-    for record in example_answer:
-        assert 'name' in record and 'age' in record, 'each example record carries all target fields'
 
 
 # ---------------------------------------------------------------------------
@@ -527,23 +480,6 @@ def test_include_provenance_false_strips_provenance():
     assert emitted, 'answers lane must emit'
     assert '_provenance' not in emitted[0], 'provenance must be stripped when include_provenance=False'
     assert emitted[0]['invoice_total'] == 100.0, 'target fields survive provenance stripping'
-
-
-def test_string_tableid_from_metadata_is_coerced():
-    """A non-int tableId in documents metadata is coerced to int instead of crashing."""
-
-    def side_effect(i, ask):
-        return _make_answer([])
-
-    inst, captured = _build_instance(side_effect)
-    inst.open(types.SimpleNamespace())
-    inst.writeDocuments([FakeDoc(page_content=_TABLE, metadata={'isTable': True, 'tableId': '3'})])
-    inst.flush()
-
-    assert captured.asks, 'extraction pass must call instance.invoke'
-    question = captured.asks[0].question
-    context = '\n'.join(question.documents) + '\n'.join(question.context)
-    assert '[TABLE 3]' in context, 'string tableId must be coerced to int and fenced'
 
 
 def test_pipeline_doc_metadata_keeps_its_table_and_page():

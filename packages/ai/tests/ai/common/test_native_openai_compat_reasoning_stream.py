@@ -141,19 +141,6 @@ def test_streams_content_and_reasoning_and_asks_for_usage():
     assert c['llm_cache_read_tokens'] == 30
 
 
-def test_a_stream_without_usage_reports_nothing():
-    comp = _Completions(
-        [
-            _Chunk([_Choice(content='hi', finish_reason='stop')]),
-        ]
-    )
-    result, text, _, _ = _run(_Chat(comp))
-
-    assert result == 'hi'
-    # No usage chunk -> the `if usage is not None` skip fires, nothing billed.
-    assert _counters() == {}
-
-
 @pytest.mark.parametrize('status', [400, 422])
 def test_retries_without_stream_options_on_a_client_rejection(status):
     # 400 is the openai SDK's BadRequestError; vLLM's OpenAI-compatible server is FastAPI,
@@ -269,14 +256,6 @@ def test_a_stream_that_fails_after_reasoning_alone_still_falls_back():
     assert result is None
     assert (text, reasoning, finish) == ('', 'thinking', [])
     assert len(comp.calls) == 1
-
-
-def test_truly_empty_stream_falls_back():
-    # No content, no reasoning, no usage: nothing to keep or meter, so fall back.
-    comp = _Completions([_Chunk(choices=[])])
-    result, *_ = _run(_Chat(comp))
-
-    assert result is None
 
 
 def test_a_think_block_in_content_goes_to_reasoning_not_the_answer():

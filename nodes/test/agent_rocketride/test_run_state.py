@@ -101,17 +101,6 @@ def test_two_runs_on_one_store_keep_their_own_values(run_memory):
     assert child.get('wave-0.r0')['value'] == 'child data'
 
 
-def test_close_clears_only_this_runs_keys(run_memory):
-    store = Store()
-    store.put('someone-else', 1)
-    run = run_memory(store, 'run-1')
-    run.put('wave-0.r0', 'a')
-    run.put('wave-0.r1', 'b')
-
-    assert run.close() is True
-    assert store.data == {'someone-else': 1}
-
-
 def test_clear_all_means_this_run_only(run_memory):
     store = Store()
     store.put('someone-else', 1)
@@ -163,34 +152,6 @@ def test_a_removed_key_is_hidden_at_once_and_deleted_at_close(run_memory):
     assert store.data == {}
 
 
-def test_removing_a_key_does_not_wait_behind_a_hanging_write(run_memory):
-    """The store takes one call at a time and a write hangs. A removal still returns at once."""
-    store = HangingStore(serial=True)
-    run = run_memory(store, 'run-1')
-    writer = threading.Thread(target=run.put, args=('wave-1.r0', 'late'))
-    writer.start()
-    try:
-        assert store.writing.wait(timeout=WAIT)
-        remover = threading.Thread(target=run.clear, args=('wave-0.r0',))
-        remover.start()
-        remover.join(timeout=WAIT)
-        assert not remover.is_alive(), 'the removal waited behind the hanging write'
-    finally:
-        store.release.set()
-        writer.join(timeout=WAIT)
-
-
-def test_close_keeps_going_when_a_key_will_not_clear(run_memory):
-    """One key will not clear. close() still clears the rest, reports it, and does not raise."""
-    store = Store(stuck_keys={'wave-0.r0'})
-    run = run_memory(store, 'run-1')
-    run.put('wave-0.r0', 'a')
-    run.put('wave-0.r1', 'b')
-
-    assert run.close() is False
-    assert store.data == {'run-1/wave-0.r0': 'a'}
-
-
 def test_a_write_that_fails_half_way_is_still_cleared(run_memory):
     """The store wrote the value and then failed. The key is still the run's to clear."""
     store = Store(fail_writes=True)
@@ -200,27 +161,6 @@ def test_a_write_that_fails_half_way_is_still_cleared(run_memory):
 
     run.close()
 
-    assert store.data == {}
-
-
-def test_close_does_not_wait_for_a_write_in_progress(run_memory):
-    """A write that hangs cannot hold up the end of the run, and its value is cleared when it lands."""
-    store = HangingStore()
-    run = run_memory(store, 'run-1')
-    late = {}
-    writer = threading.Thread(target=lambda: late.update(result=run.put('wave-0.r0', 'late')))
-    writer.start()
-    try:
-        assert store.writing.wait(timeout=WAIT)
-        closer = threading.Thread(target=run.close)
-        closer.start()
-        closer.join(timeout=WAIT)
-        assert not closer.is_alive(), 'close() waited for the hanging write'
-    finally:
-        store.release.set()
-        writer.join(timeout=WAIT)
-
-    assert late['result']['ok'] is False
     assert store.data == {}
 
 

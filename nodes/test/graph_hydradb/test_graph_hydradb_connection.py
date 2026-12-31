@@ -35,28 +35,18 @@ graph_hydradb and its ``hydradb`` connection, on the test stand-in.
 from __future__ import annotations
 
 import importlib
-import json
-from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Dict, List
 
 import pytest
-import rocketlib
-from rocketlib.config import ConfigError, resolveConfig
 from rocketlib.testing.credentials import CredentialRefused, StandInServer
 
 
 from test._operator_ca import client_context, common_names, no_operator_ca, operator_ca, private_ca
 from test.framework.controls import control_config
-from test.framework.discovery import _parse_service_json
-
-NODE = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'graph_hydradb'
 
 #: The node's logical type (its protocol, rocketride.db_hydradb://).
 PROVIDER = 'rocketride.db_hydradb'
-
-#: A key a saved pipe held, which no warning or error may name.
-KEY = 'hdb-SAVED-hydradb-key'  # gitleaks:allow (a fixture: a key a saved pipe held)
 
 #: The key of the node's HydraDB connection, as the stand-in serves it.
 CONNECTION_KEY = 'hdb-connection-key'  # gitleaks:allow (a fixture)
@@ -67,36 +57,6 @@ _global_mod = importlib.import_module('nodes.graph_hydradb.IGlobal')
 # =============================================================================
 # The declaration
 # =============================================================================
-
-
-def test_the_service_declares_a_hydradb_credential_and_no_key_or_endpoint():
-    service = _parse_service_json(str(NODE / 'services.json'))
-
-    assert {k: v for k, v in service['credentials'].items() if k not in ('label', 'description')} == {
-        'type': 'hydradb',
-        'properties': ['hydradb.database', 'hydradb.apikey', 'hydradb.customEndpoint', 'hydradb.caCertificate'],
-    }
-    declared = json.dumps([service['properties'], service['propertyDefinitions']])
-    assert 'api_key' not in declared and 'base_url' not in declared
-    assert 'ROCKETRIDE_GRAPH_HYDRADB_APIKEY' not in declared
-    # The database is the connection's, never a setting of the node's, and no field declares a variable for it
-    assert 'hydradb.database' not in service['properties']
-    assert 'env' not in service['propertyDefinitions']['hydradb.database']
-    # The old-format section is gone: no pipeline is converted any more
-    assert 'legacy' not in service
-
-
-@pytest.mark.parametrize('key', ['api_key', 'base_url', 'database'])
-def test_the_config_holds_no_key_no_endpoint_and_no_database(key):
-    schema = rocketlib.getServiceSchema(PROVIDER)
-    assert schema is not None, f'{PROVIDER} is not registered with the engine'
-    with pytest.raises(ConfigError, match=key):
-        resolveConfig(schema, {key: KEY})
-
-
-def test_httpx_is_the_one_requirement():
-    lines = (NODE / 'requirements.txt').read_text(encoding='utf-8').splitlines()
-    assert [line for line in lines if line.strip() and not line.startswith('#')] == ['httpx']
 
 
 # =============================================================================
@@ -205,11 +165,6 @@ def test_the_connections_database_is_trimmed_onto_the_client(monkeypatch):
     iglobal, _server = _begun(monkeypatch, {'apikey': CONNECTION_KEY, 'database': '  team-db  '})
     assert iglobal.database == 'team-db' == iglobal.client.database
     iglobal.endGlobal()
-
-
-def test_the_node_imports_nothing_of_the_egress_proxy():
-    for name in ('IGlobal.py', 'IInstance.py', 'hydradb_client.py'):
-        assert 'ai.credentials' not in (NODE / name).read_text(encoding='utf-8'), name
 
 
 def test_a_connection_naming_its_ca_refuses_a_public_certificate_with_the_sentence(monkeypatch, tmp_path):

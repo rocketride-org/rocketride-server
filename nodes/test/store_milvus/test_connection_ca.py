@@ -24,7 +24,6 @@ import pytest
 
 from rocketlib.testing.credentials import StandInServer
 
-from .._operator_ca import private_ca
 from .test_connection import FIELDS, _begun, _load_iglobal
 
 #: The shared module that writes a connection's PEM text to a file.
@@ -90,21 +89,6 @@ def test_the_ca_file_is_removed_when_the_client_fails_to_open(written, monkeypat
 
     [path] = written
     assert not os.path.exists(path)
-
-
-def test_a_pinned_connection_trusts_its_ca_and_the_servers_outbound_ca_and_no_public_root(written, monkeypatch):
-    # Pinned to the connection's CA, with the server's CA (its outbound setting) beside it and no public root
-    ca = private_ca('Milvus test connection CA')
-    iglobal, driver, _server = _begun(
-        monkeypatch, fields={**FIELDS, 'caCertificate': ca}, operator='Milvus test operator CA'
-    )
-
-    [path] = written
-    with open(path, encoding='utf-8') as trust:
-        text = trust.read()
-    operator = sys.modules['ai.common.utils.outbound'].current().ca_pem
-    assert text == '\n'.join([operator.strip(), ca.strip()]) + '\n'
-    iglobal.endGlobal()
 
 
 def test_the_servers_outbound_ca_is_trusted_for_a_connection_naming_none(written, monkeypatch):

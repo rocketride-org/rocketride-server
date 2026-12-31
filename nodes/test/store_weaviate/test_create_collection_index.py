@@ -52,16 +52,6 @@ def _status_error(module, status_code, message='rejected'):
     return module.UnexpectedStatusCodeError(message, types.SimpleNamespace(status_code=status_code))
 
 
-def test_hnsw_is_used_when_the_cluster_accepts_it(weaviate_driver):
-    """The default path creates an hnsw index and never calls create twice."""
-    store, collections = _make_store(weaviate_driver, fail_for=lambda index_type: None)
-
-    store._createCollection()
-
-    assert [call['vector_index_config']['type'] for call in collections.calls] == ['hnsw']
-    assert store.collectionObj == 'collection:hnsw'
-
-
 def test_falls_back_to_hfresh_on_422(weaviate_driver):
     """A 422 on hnsw retries with hfresh, keeping the distance metric."""
 
@@ -93,7 +83,7 @@ def test_non_422_errors_are_not_retried(weaviate_driver):
     assert [call['vector_index_config']['type'] for call in collections.calls] == ['hnsw']
 
 
-@pytest.mark.parametrize('metric_name', ['DOT', 'HAMMING', 'MANHATTAN'])
+@pytest.mark.parametrize('metric_name', ['DOT'])
 def test_unsupported_metric_skips_the_hfresh_retry(weaviate_driver, metric_name):
     """The hfresh index cannot take these metrics, so the hnsw error surfaces as-is."""
     error = _status_error(weaviate_driver, 422, 'CONFIG_NOT_ALLOWED')

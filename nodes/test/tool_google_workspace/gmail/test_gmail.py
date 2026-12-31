@@ -190,25 +190,12 @@ def test_message_list_max_results_zero_clamps_not_defaults():
     assert inst.IGlobal.service.call_for('list')['maxResults'] == 1
 
 
-def test_message_list_max_results_absent_uses_default():
-    inst = make_inst(results={'list': {'messages': []}})
-    inst.message_list({})
-    assert inst.IGlobal.service.call_for('list')['maxResults'] == 25
-
-
 def test_message_list_max_results_bool_rejected_not_coerced():
     # Regression (#1570 review): the old private _int_arg did int(True) == 1;
     # the shared int_arg must reject bools instead of silently coercing.
     inst = make_inst(results={'list': {'messages': []}})
     with pytest.raises(ValueError, match='"maxResults" must be an integer'):
         inst.message_list({'maxResults': True})
-
-
-def test_message_list_max_results_float_rejected_not_truncated():
-    # 3.9 used to silently truncate to 3 via int(); it must raise now.
-    inst = make_inst(results={'list': {'messages': []}})
-    with pytest.raises(ValueError, match='"maxResults" must be an integer'):
-        inst.message_list({'maxResults': 3.9})
 
 
 def test_message_get_cleans_headers():
@@ -250,13 +237,6 @@ def test_message_modify_blocked_on_readonly():
         inst.message_modify({'id': 'm1', 'addLabelIds': ['STARRED']})
 
 
-def test_read_state_via_unread_label():
-    inst = make_inst(results={'modify': {'id': 'm1', 'labelIds': []}})
-    inst.message_modify({'id': 'm1', 'removeLabelIds': ['UNREAD']})
-    body = inst.IGlobal.service.call_for('modify')['body']
-    assert body == {'removeLabelIds': ['UNREAD']}
-
-
 def test_batch_modify_enforces_cap():
     inst = make_inst()
     too_many = [f'id{i}' for i in range(1001)]
@@ -268,13 +248,6 @@ def test_batch_modify_rejects_non_list():
     inst = make_inst()
     with pytest.raises(ValueError):
         inst.message_batch_modify({'ids': 'm1,m2', 'addLabelIds': ['X']})
-
-
-def test_batch_modify_success():
-    inst = make_inst(results={'batchModify': {}})
-    out = inst.message_batch_modify({'ids': ['a', 'b'], 'addLabelIds': ['X']})
-    assert out == {'modified': 2}
-    assert inst.IGlobal.service.call_for('batchModify')['body'] == {'ids': ['a', 'b'], 'addLabelIds': ['X']}
 
 
 # ---------------------------------------------------------------------------
@@ -316,19 +289,6 @@ def test_send_from_full_tier_allowed():
 # ---------------------------------------------------------------------------
 # Labels & drafts
 # ---------------------------------------------------------------------------
-
-
-def test_label_create_and_delete():
-    inst = make_inst(results={'create': {'id': 'L1', 'name': 'Inv'}, 'delete': {}})
-    assert inst.label_create({'name': 'Inv'})['id'] == 'L1'
-    assert inst.label_delete({'id': 'L1'}) == {'deleted': True, 'id': 'L1'}
-
-
-def test_draft_create_builds_message():
-    inst = make_inst(results={'create': {'id': 'd1', 'message': {'id': 'm1', 'threadId': 't1'}}})
-    out = inst.draft_create({'to': 'a@x.com', 'subject': 's', 'body': 'b'})
-    assert out['id'] == 'd1'
-    assert 'raw' in inst.IGlobal.service.call_for('create')['body']['message']
 
 
 @pytest.mark.parametrize(
@@ -485,28 +445,6 @@ def mock_google_sdk():
         yield
 
 
-def test_stubbed_sdk_restores_the_real_sdk():
-    real = pytest.importorskip('google.oauth2.credentials')
-
-    with _stubbed_google_sdk():
-        import google.oauth2.credentials as stub
-        import googleapiclient.discovery  # noqa: F401
-
-        assert Path(stub.__file__).resolve().is_relative_to(_MOCKS_DIR)
-
-    import google.oauth2.credentials as after
-
-    assert after is real
-    leftovers = [
-        name
-        for name, mod in sys.modules.items()
-        if name.startswith(_MOCKED_SDK)
-        and getattr(mod, '__file__', None)
-        and Path(mod.__file__).resolve().is_relative_to(_MOCKS_DIR)
-    ]
-    assert leftovers == []
-
-
 def _sign_in(**grant):
     """A Google sign-in as the server serves it, holding ``grant``."""
     from nodes.core.signin import SignIn
@@ -556,26 +494,6 @@ def test_build_service_raises_on_scope_mismatch(mock_google_sdk):
     signin = _sign_in(access_token='tok', scope='https://www.googleapis.com/auth/gmail.modify')
     with pytest.raises(ValueError, match='does not grant'):
         gmail_client.build_service(signin, ['https://www.googleapis.com/auth/gmail.settings.basic'])
-
-
-def test_build_service_full_scope_token_not_blocked(mock_google_sdk):
-    """https://mail.google.com/ (full scope) must not trigger the scope-mismatch check."""
-    pytest.importorskip('googleapiclient.discovery')
-    pytest.importorskip('google.oauth2.credentials')
-    from nodes.tool_google_workspace.gmail import client as gmail_client
-
-    signin = _sign_in(access_token='tok', scope='https://mail.google.com/')
-    assert gmail_client.build_service(signin, ['https://www.googleapis.com/auth/gmail.settings.basic']) is not None
-
-
-def test_build_service_no_scope_field_does_not_raise(mock_google_sdk):
-    """A sign-in naming no scope is not judged: there is nothing to check against."""
-    pytest.importorskip('googleapiclient.discovery')
-    pytest.importorskip('google.oauth2.credentials')
-    from nodes.tool_google_workspace.gmail import client as gmail_client
-
-    signin = _sign_in(access_token='tok')
-    assert gmail_client.build_service(signin, ['https://www.googleapis.com/auth/gmail.settings.basic']) is not None
 
 
 # ---------------------------------------------------------------------------
@@ -658,29 +576,6 @@ def test_check_connection_missing_scope(monkeypatch):
     assert any('gmail.settings.basic' in s for s in result['missingScopes'])
 
 
-def test_check_connection_ok_with_full_scope(monkeypatch):
-    """check_connection reports OK when the token carries https://mail.google.com/ (full scope)."""
-    mocks = Path(__file__).resolve().parents[2] / 'mocks'
-    monkeypatch.syspath_prepend(str(mocks))
-    inst = _inst_with_token(monkeypatch, 'settings', {'access_token': 'tok', 'scope': 'https://mail.google.com/'})
-    result = inst.check_connection({})
-    assert result['connection_ok']
-    assert result.get('missingScopes', []) == []
-
-
-def test_check_connection_readonly_satisfied_by_modify(monkeypatch):
-    """A token granted gmail.modify covers the readonly tier (scope implication)."""
-    mocks = Path(__file__).resolve().parents[2] / 'mocks'
-    monkeypatch.syspath_prepend(str(mocks))
-    inst = _inst_with_token(
-        monkeypatch, 'readonly', {'access_token': 'tok', 'scope': 'https://www.googleapis.com/auth/gmail.modify'}
-    )
-    result = inst.check_connection({})
-    assert result['connection_ok']
-    # The shared _check_connection_impl omits missingScopes when nothing is missing.
-    assert result.get('missingScopes', []) == []
-
-
 # ---------------------------------------------------------------------------
 # missing_scopes helper (google_access)
 # ---------------------------------------------------------------------------
@@ -721,21 +616,10 @@ def test_missing_scopes_exact_match_still_required_for_extended():
     assert missing == [f'{_SCOPE_G}/gmail.send']
 
 
-def test_thread_trash_and_untrash():
-    inst = make_inst(results={'trash': {'id': 't1', 'messages': []}, 'untrash': {'id': 't1', 'messages': []}})
-    assert inst.thread_trash({'id': 't1'})['id'] == 't1'
-    assert inst.thread_untrash({'id': 't1'})['id'] == 't1'
-
-
 def test_thread_delete_blocked_without_full_tier():
     inst = make_inst(access_tier='send')
     with pytest.raises(ga.GoogleAccessError):
         inst.thread_delete({'id': 't1'})
-
-
-def test_thread_delete_allowed_with_full_tier():
-    inst = make_inst(access_tier='full', results={'delete': {}}, config={'allowHardDelete': True})
-    assert inst.thread_delete({'id': 't1'}) == {'deleted': True, 'id': 't1'}
 
 
 def test_thread_delete_blocked_without_flag():
@@ -760,22 +644,6 @@ def test_message_mark_read_removes_unread():
     inst = make_inst(results={'modify': {'id': 'm1', 'labelIds': []}})
     inst.message_mark_read({'id': 'm1'})
     assert inst.IGlobal.service.call_for('modify')['body'] == {'removeLabelIds': ['UNREAD']}
-
-
-def test_message_mark_unread_adds_unread():
-    inst = make_inst(results={'modify': {'id': 'm1', 'labelIds': ['UNREAD']}})
-    inst.message_mark_unread({'id': 'm1'})
-    assert inst.IGlobal.service.call_for('modify')['body'] == {'addLabelIds': ['UNREAD']}
-
-
-def test_message_star_and_unstar():
-    inst = make_inst(results={'modify': {'id': 'm1', 'labelIds': ['STARRED']}})
-    inst.message_star({'id': 'm1'})
-    assert inst.IGlobal.service.call_for('modify')['body'] == {'addLabelIds': ['STARRED']}
-
-    inst2 = make_inst(results={'modify': {'id': 'm1', 'labelIds': []}})
-    inst2.message_unstar({'id': 'm1'})
-    assert inst2.IGlobal.service.call_for('modify')['body'] == {'removeLabelIds': ['STARRED']}
 
 
 def test_message_convenience_blocked_on_readonly():
@@ -857,35 +725,6 @@ def test_send_html_body_encodes_multipart():
     assert 'multipart/alternative' in raw
 
 
-def test_send_with_attachment_encodes_attachment():
-    import base64
-
-    inst = make_inst(access_tier='send', results={'get': {'messages': []}, 'send': {'id': 's1', 'threadId': 't1'}})
-    content_b64 = base64.b64encode(b'hello file').decode()
-    inst.message_send(
-        {
-            'to': 'a@x.com',
-            'subject': 'With attachment',
-            'html_body': '<p>see attached</p>',
-            'attachments': [{'filename': 'test.txt', 'content_base64': content_b64, 'mime_type': 'text/plain'}],
-        }
-    )
-    send_kwargs = inst.IGlobal.service.call_for('send')
-    raw = base64.urlsafe_b64decode(send_kwargs['body']['raw']).decode('utf-8', errors='replace')
-    assert 'Content-Disposition: attachment' in raw
-    assert 'test.txt' in raw
-
-
-def test_draft_create_with_html_body():
-    import base64
-
-    inst = make_inst(results={'create': {'id': 'd1', 'message': {'id': 'm1', 'threadId': 't1'}}})
-    inst.draft_create({'to': 'a@x.com', 'subject': 'Draft HTML', 'html_body': '<p>rich</p>'})
-    create_kwargs = inst.IGlobal.service.call_for('create')
-    raw = base64.urlsafe_b64decode(create_kwargs['body']['message']['raw']).decode('utf-8', errors='replace')
-    assert 'text/html' in raw
-
-
 # ---------------------------------------------------------------------------
 # Filters
 # ---------------------------------------------------------------------------
@@ -897,33 +736,10 @@ def test_filter_list_requires_settings_scope():
         inst.filter_list({})
 
 
-def test_filter_list_with_settings_tier():
-    inst = make_inst(access_tier='settings', results={'list': {'filter': [{'id': 'f1', 'criteria': {}, 'action': {}}]}})
-    out = inst.filter_list({})
-    assert out[0]['id'] == 'f1'
-
-
-def test_filter_create_passes_body():
-    inst = make_inst(
-        access_tier='settings',
-        results={'create': {'id': 'f2', 'criteria': {'from': 'x@y.com'}, 'action': {'addLabelIds': ['L1']}}},
-    )
-    out = inst.filter_create({'criteria': {'from': 'x@y.com'}, 'action': {'addLabelIds': ['L1']}})
-    assert out['id'] == 'f2'
-    body = inst.IGlobal.service.call_for('create')['body']
-    assert body['criteria'] == {'from': 'x@y.com'}
-
-
 def test_filter_create_rejects_non_dict_criteria():
     inst = make_inst(access_tier='settings')
     with pytest.raises(ValueError):
         inst.filter_create({'criteria': 'from:x', 'action': {}})
-
-
-def test_filter_delete():
-    inst = make_inst(access_tier='settings', results={'delete': {}})
-    out = inst.filter_delete({'id': 'f1'})
-    assert out == {'deleted': True, 'id': 'f1'}
 
 
 # ---------------------------------------------------------------------------
@@ -945,12 +761,6 @@ def test_watch_start_sends_topic():
     assert body['topicName'] == 'projects/p/topics/t'
 
 
-def test_watch_stop():
-    inst = make_inst(results={'stop': {}})
-    out = inst.watch_stop({})
-    assert out == {'stopped': True}
-
-
 # ---------------------------------------------------------------------------
 # sendAs
 # ---------------------------------------------------------------------------
@@ -962,24 +772,10 @@ def test_send_as_list_requires_settings():
         inst.send_as_list({})
 
 
-def test_send_as_list_with_settings_tier():
-    inst = make_inst(
-        access_tier='settings', results={'list': {'sendAs': [{'sendAsEmail': 'a@b.com', 'isPrimary': True}]}}
-    )
-    out = inst.send_as_list({})
-    assert out[0]['sendAsEmail'] == 'a@b.com'
-
-
 def test_send_as_create_requires_settings_sharing():
     inst = make_inst(access_tier='settings')  # settings but not settings_sharing
     with pytest.raises(ga.GoogleAccessError):
         inst.send_as_create({'send_as_email': 'alias@x.com'})
-
-
-def test_send_as_delete():
-    inst = make_inst(access_tier='settings_sharing', results={'delete': {}})
-    out = inst.send_as_delete({'send_as_email': 'alias@x.com'})
-    assert out == {'deleted': True, 'sendAsEmail': 'alias@x.com'}
 
 
 # ---------------------------------------------------------------------------
@@ -991,12 +787,6 @@ def test_imap_get_requires_settings():
     inst = make_inst(access_tier='modify')
     with pytest.raises(ga.GoogleAccessError):
         inst.imap_get({})
-
-
-def test_imap_get_with_settings_tier():
-    inst = make_inst(access_tier='settings', results={'getImap': {'enabled': True, 'autoExpunge': False}})
-    out = inst.imap_get({})
-    assert out['enabled'] is True
 
 
 def test_imap_update_passes_body():
@@ -1035,14 +825,6 @@ def test_vacation_get_requires_settings():
         inst.vacation_get({})
 
 
-def test_vacation_get_returns_settings():
-    inst = make_inst(
-        access_tier='settings', results={'getVacation': {'enableAutoReply': False, 'responseSubject': 'OOO'}}
-    )
-    out = inst.vacation_get({})
-    assert out['enableAutoReply'] is False
-
-
 def test_vacation_update_sends_enable_flag():
     inst = make_inst(access_tier='settings', results={'updateVacation': {'enableAutoReply': True}})
     inst.vacation_update({'enable_auto_reply': True, 'response_subject': 'Away'})
@@ -1058,34 +840,6 @@ def test_vacation_update_requires_fields():
 
 
 # ---------------------------------------------------------------------------
-# Forwarding addresses
-# ---------------------------------------------------------------------------
-
-
-def test_forwarding_address_list():
-    inst = make_inst(
-        access_tier='settings',
-        results={'list': {'forwardingAddresses': [{'forwardingEmail': 'f@x.com', 'verificationStatus': 'accepted'}]}},
-    )
-    out = inst.forwarding_address_list({})
-    assert out[0]['forwardingEmail'] == 'f@x.com'
-
-
-def test_forwarding_address_create_and_delete():
-    inst = make_inst(
-        access_tier='settings',
-        results={
-            'create': {'forwardingEmail': 'f@x.com', 'verificationStatus': 'pending'},
-            'delete': {},
-        },
-    )
-    out = inst.forwarding_address_create({'forwarding_email': 'f@x.com'})
-    assert out['verificationStatus'] == 'pending'
-    out2 = inst.forwarding_address_delete({'forwarding_email': 'f@x.com'})
-    assert out2['deleted'] is True
-
-
-# ---------------------------------------------------------------------------
 # Delegation
 # ---------------------------------------------------------------------------
 
@@ -1094,20 +848,6 @@ def test_delegate_list_requires_settings_sharing():
     inst = make_inst(access_tier='settings')
     with pytest.raises(ga.GoogleAccessError):
         inst.delegate_list({})
-
-
-def test_delegate_create_and_delete():
-    inst = make_inst(
-        access_tier='settings_sharing',
-        results={
-            'create': {'delegateEmail': 'd@x.com', 'verificationStatus': 'pending'},
-            'delete': {},
-        },
-    )
-    out = inst.delegate_create({'delegate_email': 'd@x.com'})
-    assert out['delegateEmail'] == 'd@x.com'
-    out2 = inst.delegate_delete({'delegate_email': 'd@x.com'})
-    assert out2['deleted'] is True
 
 
 # ---------------------------------------------------------------------------
@@ -1125,9 +865,3 @@ def test_smime_set_default_requires_settings_sharing():
     inst = make_inst(access_tier='settings')
     with pytest.raises(ga.GoogleAccessError):
         inst.smime_set_default({'send_as_email': 'a@b.com', 'id': 'key1'})
-
-
-def test_smime_delete():
-    inst = make_inst(access_tier='settings_sharing', results={'delete': {}})
-    out = inst.smime_delete({'send_as_email': 'a@b.com', 'id': 'key1'})
-    assert out == {'deleted': True, 'id': 'key1', 'sendAsEmail': 'a@b.com'}

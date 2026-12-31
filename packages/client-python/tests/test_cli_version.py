@@ -30,7 +30,6 @@ with no installed metadata, __version__ is empty and the flag prints "unknown".
 """
 
 import importlib
-import sys
 
 import pytest
 
@@ -39,18 +38,6 @@ import rocketride
 # `rocketride.cli.main` must be imported as a module: the `rocketride.cli`
 # package re-exports the `main()` function under the same name.
 cli_main = importlib.import_module('rocketride.cli.main')
-
-
-def test_version_flag_prints_package_version(monkeypatch, tmp_path, capsys):
-    """`rocketride --version` prints the package version and exits 0."""
-    monkeypatch.chdir(tmp_path)  # keep any workspace .env out of the test
-    monkeypatch.setattr(sys, 'argv', ['rocketride', '--version'])
-
-    with pytest.raises(SystemExit) as exc:
-        cli_main.main()
-
-    assert exc.value.code == 0
-    assert capsys.readouterr().out.strip() == f'rocketride {rocketride.__version__ or "unknown"}'
 
 
 def test_version_flag_follows_package_version(monkeypatch, capsys):

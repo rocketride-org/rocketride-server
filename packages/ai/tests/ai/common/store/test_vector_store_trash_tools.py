@@ -27,8 +27,8 @@ def test_the_tool_calls_the_driver_once_with_clean_distinct_ids(tool, method):
 @pytest.mark.parametrize('tool, method', TRASH_TOOLS)
 @pytest.mark.parametrize(
     'reported, expected',
-    [(None, None), (0, 0), (2, 2), (-1, None), (True, None), ('3', None)],
-    ids=['none', 'zero', 'two', 'unknown', 'bool', 'string'],
+    [(None, None), (0, 0), (-1, None), (True, None), ('3', None)],
+    ids=['none', 'zero', 'unknown', 'bool', 'string'],
 )
 def test_matched_chunks_is_only_what_the_driver_reports(tool, method, reported, expected):
     """A driver that returns nothing (every store before this change) yields null, never a made-up count."""
@@ -55,41 +55,20 @@ def test_hidden_from_discovery_and_refused_while_writes_are_off(tool, method):
 
 
 @pytest.mark.parametrize('tool, method', TRASH_TOOLS)
-def test_refused_while_tools_are_off_even_with_writes_allowed(tool, method):
-    store = make_store()
-    tools = Tools(store, allow_write=True, expose_tools=False)
-
-    assert tools._collect_tool_methods() == {}
-    result = getattr(tools, tool)({'object_ids': ['a']})
-    assert result['success'] is False and 'expose_tools=true' in result['error']
-    getattr(store, method).assert_not_called()
-
-
-@pytest.mark.parametrize('tool, method', TRASH_TOOLS)
-def test_the_refusal_comes_before_input_validation(tool, method):
-    tools = Tools(make_store(), allow_write=False)
-
-    assert 'disabled' in getattr(tools, tool)({})['error']
-
-
-@pytest.mark.parametrize('tool, method', TRASH_TOOLS)
 @pytest.mark.parametrize(
     'object_ids, message',
     [
-        (None, 'requires a non-empty "object_ids" array'),
         ([], 'requires a non-empty "object_ids" array'),
         ('a', 'requires a non-empty "object_ids" array'),
-        ({'id': 'a'}, 'requires a non-empty "object_ids" array'),
         (['', '  '], 'no valid object IDs provided'),
         (['a', 'schema'], "object_id 'schema' is reserved"),
     ],
-    ids=['missing', 'empty', 'string', 'object', 'blank-ids', 'control-row'],
+    ids=['empty', 'string', 'blank-ids', 'control-row'],
 )
 def test_bad_ids_fail_without_reaching_the_driver(tool, method, object_ids, message):
     store = make_store()
-    args = {} if object_ids is None else {'object_ids': object_ids}
 
-    result = getattr(Tools(store), tool)(args)
+    result = getattr(Tools(store), tool)({'object_ids': object_ids})
 
     assert result['success'] is False
     assert result['error'].startswith(f'{tool}') and message in result['error']

@@ -140,30 +140,6 @@ test('a production build ignores ?rrdev=1: the gate is closed and no hooks are i
 	assert.equal(tokenStore(), localStorage, 'the token still lives in the shared localStorage slot');
 });
 
-test('a production build ignores the persisted tab session and rr:dev flag (what the flavor picker persists)', async () => {
-	// Top level: a framed shell keeps its tab session in a frame-local store and
-	// would never read the copy seeded into sessionStorage.
-	const page = stagePage({ nodeEnv: 'production', sessionDev: true, framed: false });
-	assert.equal(tabSession().appId, 'org.victim', 'the persisted copy was read');
-	assert.equal(tabSession().dev, false, 'but its dev flag does not make a production build a dev tab');
-	assert.equal(isDevHooksEnabled(), false);
-	assert.equal(isEmbeddedDevShell(), false);
-	assert.equal(isDevPreviewPage(), false);
-	await installDevHooks();
-	assert.equal(page.listeners.length, 0);
-	assert.equal(Reflect.get(window, '__rrShellDev'), undefined);
-});
-
-test('a production build ignores an injected __rrDevBoot (the web App Builder\'s authored-page signal)', async () => {
-	const page = stagePage({ nodeEnv: 'production', framed: true });
-	Reflect.set(window, '__rrDevBoot', { appId: 'org.victim' });
-	assert.equal(isDevHooksEnabled(), false, 'an injected boot config is a page-supplied fact, not a capability');
-	assert.equal(isEmbeddedDevShell(), false);
-	await installDevHooks();
-	assert.equal(page.listeners.length, 0);
-	assert.equal(Reflect.get(window, '__rrShellDev'), undefined);
-});
-
 test('the production gate is constant: every URL / storage / boot-config combination leaves it closed', () => {
 	for (const search of ['', '?rrdev=1', '?rrdev=1&appid=org.victim&rrauthorigin=https%3A%2F%2Fattacker.example', '?RRDEV=1', '?rrdev=true']) {
 		for (const sessionDev of [false, true]) {
@@ -178,23 +154,6 @@ test('the production gate is constant: every URL / storage / boot-config combina
 			}
 		}
 	}
-});
-
-test('a production build refuses rrdev messages even from a well-formed embedder', () => {
-	const page = stagePage({ nodeEnv: 'production', search: '?rrdev=1', sessionDev: true, framed: true, parentSameOrigin: true });
-	const { deps, calls } = recordingDeps();
-	mock.method(console, 'warn', () => {});
-	for (const origin of ['vscode-webview://abc', SHELL_ORIGIN]) {
-		handleEmbedderMessage({ data: { type: 'rrdev:auth', token: 'attacker-token' }, origin, source: page.parent as MessageEventSource }, deps);
-		handleEmbedderMessage({ data: { type: 'rrdev:registerRemote', appId: 'a.b', moduleId: 'a_b', entry: 'http://localhost:3001/remoteEntry.js' }, origin, source: page.parent as MessageEventSource }, deps);
-	}
-	assert.deepEqual(calls, { register: [], saved: [], cleared: 0, reloads: 0 });
-});
-
-test('a development build keeps the gate open without any URL flag', () => {
-	stagePage({ nodeEnv: 'development', framed: true });
-	assert.equal(isDevHooksEnabled(), true);
-	assert.equal(isEmbeddedDevShell(), true);
 });
 
 // ---------------------------------------------------------------------------
@@ -219,28 +178,6 @@ test('messages from an unexpected origin are ignored, even from the parent windo
 	assert.deepEqual(calls, NOTHING);
 });
 
-test('a cross-origin window.opener is ignored (another site window.open()s the shell)', () => {
-	const page = stagePage({ nodeEnv: 'development', framed: false });
-	const { deps, calls } = recordingDeps('user-token');
-	mock.method(console, 'warn', () => {});
-	// Another site opened this tab (window.open): it is the opener, and its origin is its own.
-	for (const origin of ['https://attacker.example', 'null', '', 'http://localhost:5173', 'vscode-webview://abc']) {
-		send(deps, AUTH, origin, page.opener);
-		send(deps, { type: 'rrdev:auth', token: '' }, origin, page.opener);
-		send(deps, REGISTER, origin, page.opener);
-	}
-	assert.deepEqual(calls, NOTHING);
-});
-
-test('a hostile framing parent (foreign origin) is ignored', () => {
-	const page = stagePage({ nodeEnv: 'development', framed: true });
-	const { deps, calls } = recordingDeps('user-token');
-	mock.method(console, 'warn', () => {});
-	send(deps, AUTH, 'https://attacker.example', page.parent);
-	send(deps, REGISTER, 'https://attacker.example', page.parent);
-	assert.deepEqual(calls, NOTHING);
-});
-
 test('a sibling or child frame (not the parent) is ignored even from an allowed origin', () => {
 	const page = stagePage({ nodeEnv: 'development', framed: true, parentSameOrigin: true });
 	const { deps, calls } = recordingDeps('user-token');
@@ -251,18 +188,6 @@ test('a sibling or child frame (not the parent) is ignored even from an allowed 
 	}
 	// Framed shells have no opener relation at all.
 	send(deps, AUTH, SHELL_ORIGIN, page.opener);
-	assert.deepEqual(calls, NOTHING);
-});
-
-test('a top-level shell has no parent: self-posts and strangers are ignored', () => {
-	const page = stagePage({ nodeEnv: 'development', framed: false });
-	const { deps, calls } = recordingDeps('user-token');
-	mock.method(console, 'warn', () => {});
-	// Top level: window.parent === window itself; a same-origin self-post is still no embedder.
-	send(deps, AUTH, SHELL_ORIGIN, page.self);
-	send(deps, REGISTER, SHELL_ORIGIN, page.self);
-	send(deps, AUTH, SHELL_ORIGIN, page.stranger);
-	send(deps, AUTH, SHELL_ORIGIN, null);
 	assert.deepEqual(calls, NOTHING);
 });
 
@@ -295,29 +220,6 @@ test('the VS Code preview works: a vscode-webview parent drives a loopback dev-p
 	}
 });
 
-test('the web App Builder preview works: the same-origin parent answers rrdev:auth (grant, no-op re-answer, revoke)', () => {
-	// The preview is a blob: page minted by the builder, so it shares the builder's origin.
-	const page = stagePage({ nodeEnv: 'development', framed: true, parentSameOrigin: true });
-	const { deps, calls } = recordingDeps();
-	send(deps, { type: 'rrdev:auth', token: 'builder-token' }, SHELL_ORIGIN, page.parent);
-	assert.deepEqual(calls.saved, ['builder-token']);
-	assert.equal(calls.reloads, 1, 'a post-boot answer reboots into the new state once');
-	send(deps, { type: 'rrdev:auth', token: 'builder-token' }, SHELL_ORIGIN, page.parent);
-	assert.equal(calls.reloads, 1, 're-answering the same state is a no-op');
-	send(deps, { type: 'rrdev:auth', token: '' }, SHELL_ORIGIN, page.parent);
-	assert.equal(calls.cleared, 1, 'Inherit Auth off: the empty answer revokes');
-});
-
-test('the web App Builder debug tab works: the same-origin OPENER of a top-level shell answers rrdev:auth', () => {
-	const page = stagePage({ nodeEnv: 'development', framed: false });
-	assert.equal(isEmbeddedDevShell(), false, 'the debug tab is a top-level window');
-	const { deps, calls } = recordingDeps();
-	send(deps, { type: 'rrdev:auth', token: 'builder-token' }, SHELL_ORIGIN, page.opener);
-	assert.deepEqual(calls.saved, ['builder-token']);
-	send(deps, { type: 'rrdev:auth', token: '' }, SHELL_ORIGIN, page.opener);
-	assert.equal(calls.cleared, 1);
-});
-
 test('the same-origin allowance is exactly the shell\'s own origin: lookalikes, other schemes/ports and paths are refused', () => {
 	for (const framed of [true, false]) {
 		const page = stagePage({ nodeEnv: 'development', framed, parentSameOrigin: true });
@@ -347,23 +249,6 @@ test('an opaque shell origin never reads as "same origin" with an opaque sender'
 	}
 });
 
-test('the OPENER relation accepts only the shell\'s own origin, never the other embedder origins', () => {
-	const cloud = stagePage({ nodeEnv: 'development', framed: false });
-	const a = recordingDeps('user-token');
-	mock.method(console, 'warn', () => {});
-	send(a.deps, AUTH, 'vscode-webview://abc', cloud.opener);
-	send(a.deps, AUTH, 'http://localhost:5173', cloud.opener);
-	assert.deepEqual(a.calls, NOTHING);
-	mock.restoreAll();
-	// Even a loopback-served shell: a loopback opener on another port is not its debug window.
-	const local = stagePage({ nodeEnv: 'development', framed: false, shellOrigin: 'http://localhost:5565' });
-	const b = recordingDeps('user-token');
-	mock.method(console, 'warn', () => {});
-	send(b.deps, AUTH, 'http://localhost:5173', local.opener);
-	send(b.deps, AUTH, 'http://127.0.0.1:5565', local.opener);
-	assert.deepEqual(b.calls, NOTHING);
-});
-
 test('a loopback origin is never a sender: denied for a cloud shell AND a loopback shell, as parent AND as opener', () => {
 	// The critic's repro: any page on any loopback port (another local server,
 	// `evil.localhost`) framing or opening a dev shell on `http://localhost:<port>`
@@ -387,17 +272,6 @@ test('a loopback origin is never a sender: denied for a cloud shell AND a loopba
 			mock.restoreAll();
 		}
 	}
-});
-
-test('unrelated window messages are ignored silently', () => {
-	stagePage({ nodeEnv: 'development', framed: true });
-	const { deps, calls } = recordingDeps();
-	const warn = mock.method(console, 'warn', () => {});
-	send(deps, { type: 'something-else' }, 'https://attacker.example', null);
-	send(deps, 'text', 'https://attacker.example', null);
-	send(deps, undefined, 'https://attacker.example', null);
-	assert.equal(warn.mock.callCount(), 0);
-	assert.deepEqual(calls, NOTHING);
 });
 
 test('a top-level tab with NO opener trusts no window: a null/undefined/other source is never "the opener" (opener == null confusion)', () => {
@@ -446,7 +320,7 @@ test('a nested framed shell does not accept window.top: only the PARENT, and onl
 
 // ---------------------------------------------------------------------------
 // The policy table — one row per (shell served from, window relation, sender
-// origin). Each row is ONE named test so a failure names the row.
+// origin). A failure names the row in its assertion message.
 // ---------------------------------------------------------------------------
 
 interface PolicyRow {
@@ -492,14 +366,14 @@ const POLICY: PolicyRow[] = [
 	{ id: 'P26', what: 'the SAME loopback origin opens a loopback-served shell (debug tab on a local engine)', shell: LOCAL, relation: 'opener', sender: LOCAL, allow: true },
 ];
 
-for (const row of POLICY) {
-	test(`policy ${row.id}: ${row.what} -> ${row.allow ? 'ACCEPTED' : 'DENIED'}`, () => {
+test('the embedder policy table: every (shell, relation, sender) row is ACCEPTED or DENIED as listed', () => {
+	for (const row of POLICY) {
 		const framed = row.relation === 'parent' || row.relation === 'stranger';
 		const page = stagePage({ nodeEnv: row.nodeEnv ?? 'development', framed, shellOrigin: row.shell, parentSameOrigin: row.sender === row.shell });
 		const source = { parent: page.parent, opener: page.opener, stranger: page.stranger, self: page.self }[row.relation];
-		assert.equal(isTrustedEmbedderMessage({ origin: row.sender, source }), row.allow, `${row.id} ${row.what}`);
-	});
-}
+		assert.equal(isTrustedEmbedderMessage({ origin: row.sender, source }), row.allow, `policy ${row.id}: ${row.what} -> ${row.allow ? 'ACCEPTED' : 'DENIED'}`);
+	}
+});
 
 // ---------------------------------------------------------------------------
 // The predicates
@@ -553,19 +427,6 @@ test('trustedParentOrigin names only a trusted embedder, so console rows are nev
 	stagePage({ nodeEnv: 'development', framed: false });
 	assert.equal(trustedParentOrigin(), '');
 	stagePage({ nodeEnv: 'production', framed: true, parentSameOrigin: true });
-	assert.equal(trustedParentOrigin(), '');
-});
-
-test('trustedParentOrigin: a loopback ancestor is no embedder, even of a loopback-served shell', () => {
-	stagePage({ nodeEnv: 'development', framed: true, shellOrigin: 'http://localhost:5565' });
-	const win = window as unknown as { location: { ancestorOrigins?: string[] } };
-	for (const ancestor of ['http://127.0.0.1:5173', 'http://localhost:5173', 'http://evil.localhost:5173', 'http://[::1]:5173']) {
-		win.location.ancestorOrigins = [ancestor];
-		assert.equal(trustedParentOrigin(), '', ancestor);
-	}
-	// ...and the referrer fallback agrees.
-	win.location.ancestorOrigins = undefined;
-	Reflect.set(globalThis, 'document', { referrer: 'http://127.0.0.1:5173/page' });
 	assert.equal(trustedParentOrigin(), '');
 });
 

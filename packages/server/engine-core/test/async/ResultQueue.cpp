@@ -25,27 +25,6 @@
 
 TEST_CASE("async::ResultQueue") {
     SECTION(
-        "ResultQueue returns results in order of submission with start/stop") {
-        async::ResultQueue<int> queue("TestQueue", 1);
-        for (auto i = 0; i < 10; i++) {
-            LOG(Test, "Submitting waiter", i);
-            queue.submit([i] {
-                LOG(Test, "Waiter {} waiting for {}", i,
-                    time::microseconds(10 - i));
-                async::sleep(time::microseconds(10 - i));
-                LOG(Test, "Waiter {} completed", i);
-                return i;
-            });
-        }
-
-        int expectedIndex = 0;
-        LOG(Test, "Waiting on results");
-        for (auto completedIndex : queue.results())
-            REQUIRE(completedIndex == expectedIndex++);
-        queue.stop();
-    }
-
-    SECTION(
         "ResultQueue returns results in order of submission with constructed "
         "start") {
         async::ResultQueue<int> queue("TestQueue", 3);

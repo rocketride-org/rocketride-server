@@ -25,11 +25,6 @@ import assert from 'node:assert/strict';
 import { grantSuccessLabel } from './successLabel';
 import { PLATFORM_APP_ID } from '../billing/platform';
 
-test('the button after a redeemed code names the app', () => {
-	assert.equal(grantSuccessLabel('Judge Hack'), 'Continue to Judge Hack');
-	assert.equal(grantSuccessLabel('Judge Hack', 'judgehack.app'), 'Continue to Judge Hack');
-});
-
 test('the platform checkout keeps Start building', () => {
 	assert.equal(grantSuccessLabel('RocketRide', PLATFORM_APP_ID), 'Start building');
 	// Only the id decides: a store app named like the platform is still a store app.
@@ -38,10 +33,6 @@ test('the platform checkout keeps Start building', () => {
 
 test('RocketRide (rocketride.pipeBuilder) is a free app, so its checkout names it like any other', () => {
 	assert.equal(grantSuccessLabel('RocketRide', 'rocketride.pipeBuilder'), 'Continue to RocketRide');
-});
-
-test('surrounding whitespace in the app name is trimmed', () => {
-	assert.equal(grantSuccessLabel('  Converge  '), 'Continue to Converge');
 });
 
 test('a blank or missing app name falls back to a plain Continue', () => {

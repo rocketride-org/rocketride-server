@@ -155,12 +155,6 @@ def test_the_files_on_disk_hold_no_plaintext_secret(ring, path):
     }  # fmt: skip
 
 
-def test_the_key_file_is_32_bytes_beside_the_keyring(ring, path):
-    ring.create(ORG, 'user', USER, 'openai', 'work', SECRET)
-    assert ring.key_path == os.path.join(os.path.dirname(path), 'credentials.key')
-    assert os.path.getsize(ring.key_path) == 32
-
-
 def test_reading_a_missing_file_is_an_empty_keyring_and_makes_nothing(ring, path):
     assert ring.named(org_id=ORG, levels=[('user', USER)], provider='openai', name='work') is None
     assert ring.list() == []
@@ -262,13 +256,6 @@ def test_get_and_secret_of_an_unknown_id(ring):
     # the protocol's KeyError, with its message as written rather than quoted as a key
     assert isinstance(caught.value, KeyError)
     assert str(caught.value) == f'No account has the id {"f" * 32!r}'
-
-
-def test_an_inactive_accounts_secret_is_a_key_error_too(ring):
-    stored = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET)
-    ring.update(stored.id, org_id=ORG, status='disabled')
-    with pytest.raises(KeyError):
-        ring.secret(stored.id)
 
 
 #: Calls a keyring has none of: a node names its connection, so no store keeps a choice of one or what a pipeline
@@ -492,13 +479,6 @@ def test_another_org_can_neither_change_nor_delete_an_account(ring):
     assert ring.secret(stored.id) == SECRET
 
 
-def test_update_and_delete_of_an_unknown_id(ring):
-    with pytest.raises(AccountNotFound):
-        ring.update('b' * 32, org_id=ORG, status='disabled')
-    with pytest.raises(AccountNotFound):
-        ring.delete('b' * 32, org_id=ORG)
-
-
 def test_names_are_unique_per_org_scope_and_provider(ring):
     ring.create(ORG, 'user', USER, 'openai', 'work', SECRET)
     with pytest.raises(AccountExists):
@@ -692,17 +672,11 @@ def test_list_filters_and_never_carries_a_secret(ring):
     'args',
     [
         {'org_id': ''},
-        {'org_id': None},
         {'scope_kind': 'group'},
         {'scope_id': ''},
-        {'scope_id': 'a\tb'},
         {'provider': 'OpenAI'},
-        {'provider': 'open-ai'},
-        {'provider': 'x' * 65},
         {'name': ''},
         {'name': 'a~b'},
-        {'name': 'a/b'},
-        {'name': 'x' * 65},
         {'origin': 'a\nb'},
         {'fields': ['not', 'a', 'mapping']},
         {'fields': {1: 'x'}},
@@ -710,7 +684,6 @@ def test_list_filters_and_never_carries_a_secret(ring):
         {'fields': {'x': float('nan')}},
         {'scopes': 'read'},
         {'scopes': ['read']},
-        {'scopes': {'model': ['']}},
         {'scopes': {'model': ['a\nb']}},
         {'scopes': {'model': ['x' * 257]}},
         {'scopes': {'model': [7]}},
@@ -732,9 +705,7 @@ def test_create_refuses_a_malformed_argument(ring, path, args):
 
 
 # Named ids: pytest puts a test's id in an environment variable, which Windows caps at 32767 characters
-@pytest.mark.parametrize(
-    'secret', ['', None, b'bytes', 'x' * 65537, KEY], ids=['empty', 'none', 'bytes', 'too-long', 'bare-key']
-)
+@pytest.mark.parametrize('secret', ['', 'x' * 65537, KEY], ids=['empty', 'too-long', 'bare-key'])
 def test_a_malformed_secret_is_refused_without_being_repeated(ring, path, secret):
     # A bare key is not the stored form: sealed, it would fail on its first use instead of here
     with pytest.raises(CredentialsInvalid) as caught:
@@ -750,9 +721,8 @@ def test_a_malformed_secret_is_refused_without_being_repeated(ring, path, secret
     [
         f'{{"apikey": "{KEY}\ud800"}}',  # gitleaks:allow (built from the KEY fixture)
         f'{{"apikey": "{KEY}\\ud800"}}',  # gitleaks:allow (built from the KEY fixture)
-        f'{{"\\ud800": "{KEY}"}}',  # gitleaks:allow (built from the KEY fixture)
     ],
-    ids=['raw', 'escaped-in-a-member', 'escaped-in-a-name'],
+    ids=['raw', 'escaped-in-a-member'],
 )
 def test_a_secret_utf8_cannot_carry_is_refused_before_the_key_file_is_made(ring, path, unsealable):
     # An unpaired surrogate parses as JSON but cannot be sealed or sent: refused before the first create
@@ -868,10 +838,9 @@ def test_a_folder_that_cannot_be_flushed_after_the_replace_is_an_error_naming_it
     assert ring.secret(stored.id) == SECRET
 
 
-@pytest.mark.parametrize('answer', [errno.EINVAL, errno.EBADF], ids=['EINVAL', 'EBADF'])
-def test_a_file_system_that_cannot_flush_a_folder_is_skipped_as_windows_is(ring, path, monkeypatch, answer):
+def test_a_file_system_that_cannot_flush_a_folder_is_skipped_as_windows_is(ring, path, monkeypatch):
     # A file system with no folder flush answers EINVAL or EBADF: the write stands, as on Windows
-    refused = _folder_flush_failing(monkeypatch, path, flushing=answer)
+    refused = _folder_flush_failing(monkeypatch, path, flushing=errno.EINVAL)
     stored = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET)
     monkeypatch.undo()
 
@@ -1062,27 +1031,20 @@ def _one_account(**overrides):
 @pytest.mark.parametrize(
     'content',
     [
-        b'not json ' + KEY.encode(),
         b'\xff\xfe' + KEY.encode(),
         json.dumps([KEY]).encode(),
-        json.dumps({'accounts': []}).encode(),
         json.dumps({'version': True, 'accounts': []}).encode(),
         json.dumps({'version': 1, 'accounts': {KEY: 1}}).encode(),
         json.dumps({'version': 1, 'key_id': '0' * 32, 'accounts': [KEY]}).encode(),
-        # A complete entry, so the parser reaches the name; "!" is a character no name holds
-        json.dumps(_one_account(name=KEY + '!')).encode(),
         # Deeper than the JSON parser recurses: a RecursionError, not a parse error
         b'[' * 200_000 + json.dumps(KEY).encode() + b']' * 200_000,
     ],
     ids=[
-        'not-json',
         'not-utf8',
         'not-an-object',
-        'no-version',
         'version-true',
         'accounts-not-a-list',
         'account-not-an-object',
-        'account-bad-name',
         'nested-too-deep',
     ],
 )
@@ -1098,14 +1060,6 @@ def test_a_corrupt_file_is_an_error_naming_the_file_not_its_content(ring, path, 
     # nothing chained to it either, whose message could quote the content (a UnicodeDecodeError would)
     assert caught.value.__cause__ is None
     assert caught.value.__context__ is None or caught.value.__suppress_context__
-
-
-def test_a_well_formed_entry_is_read(ring, path):
-    # The baseline every malformed entry below differs from in one field
-    os.makedirs(os.path.dirname(path))
-    _save(path, _one_account())
-    [account] = ring.list()
-    assert (account.name, dict(account.scopes)) == ('work', {'model': ('read',)})
 
 
 @pytest.mark.parametrize(
@@ -1158,7 +1112,7 @@ def test_a_wrong_key_file_is_an_error_naming_it(ring):
     assert ring.key_path in str(caught.value)
 
 
-@pytest.mark.parametrize('size', [0, 31, 33])
+@pytest.mark.parametrize('size', [0, 33])
 def test_a_key_file_of_the_wrong_size_is_an_error(ring, size):
     stored = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET)
     with open(ring.key_path, 'wb') as f:

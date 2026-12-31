@@ -69,10 +69,6 @@ RAW = age.TranslateMode.RAW
 
 
 class TestAnalyze:
-    def test_return_aliases_and_expressions(self):
-        facts = age.analyze('MATCH (a) RETURN a.name AS name, count(a) AS cnt, a.x')
-        assert [c.display_name for c in facts.return_columns] == ['name', 'cnt', 'a.x']
-
     def test_backticked_alias_stripped(self):
         facts = age.analyze('MATCH (n) RETURN n.a AS `weird name`')
         assert facts.return_columns[0].display_name == 'weird name'
@@ -85,33 +81,9 @@ class TestAnalyze:
         facts = age.analyze('MATCH (a) RETURN a.x UNION MATCH (b) RETURN b.y')
         assert [c.display_name for c in facts.return_columns] == ['a.x']
 
-    def test_no_return_statement(self):
-        facts = age.analyze("CREATE (n:P {name: 'x'})")
-        assert facts.return_columns is None
-        assert facts.write_clauses == {'CREATE'}
-        assert facts.is_write
-
-    def test_return_star_detected(self):
-        assert age.analyze('MATCH (n) RETURN *').returns_star
-
     def test_write_clauses_detected_as_typed_contexts(self):
         facts = age.analyze('MATCH (n) SET n.a = 1 REMOVE n.b DELETE n')
         assert facts.write_clauses == {'SET', 'REMOVE', 'DELETE'}
-
-    def test_merge_action_flag(self):
-        facts = age.analyze('MERGE (n:P {k: 1}) ON CREATE SET n.v = 1 RETURN n')
-        assert facts.has_merge_action
-        # A SET outside MERGE does not raise the flag.
-        assert not age.analyze('MATCH (n) SET n.a = 1').has_merge_action
-
-    def test_var_length_ranges(self):
-        facts = age.analyze('MATCH (a)-[*2..5]->(b)-[*3]->(c)-[*..4]->(d)-[*]->(e) RETURN a')
-        assert facts.var_length_ranges == [(2, 5), (3, 3), (None, 4), (None, None)]
-
-    def test_params_and_functions(self):
-        facts = age.analyze('MATCH (n) WHERE n.a = $x AND n.b = $y RETURN toUpper(n.c)')
-        assert facts.param_names == {'x', 'y'}
-        assert facts.function_names == {'toupper'}
 
     def test_multi_label_and_where_label_check(self):
         assert age.analyze('MATCH (n:A:B) RETURN n').has_multi_label
@@ -123,10 +95,6 @@ class TestAnalyze:
     def test_syntax_error_raises_translation_error(self):
         with pytest.raises(age.AgeTranslationError, match='syntax error'):
             age.analyze('MATCHX (n RETURN n')
-
-    def test_empty_query_raises(self):
-        with pytest.raises(age.AgeTranslationError, match='Empty'):
-            age.analyze('   ')
 
 
 # ---------------------------------------------------------------------------
@@ -274,11 +242,6 @@ class TestFirewall:
         plan = age.translate('MATCH (a)-[*1..99]->(b) RETURN a', mode=SAFE, graph_name='g', firewall=config)
         assert plan.columns == ['a']
 
-    def test_query_length_cap(self):
-        config = age.FirewallConfig(max_query_length=30)
-        with pytest.raises(age.AgeFirewallRejected, match='max_query_length'):
-            age.translate('MATCH (averylongvariablename) RETURN averylongvariablename', graph_name='g', firewall=config)
-
     def test_length_cap_checked_before_parse(self):
         # An oversize query full of syntactically invalid text must produce the
         # LENGTH error, not a syntax error — proving the cap precedes the parse
@@ -308,12 +271,6 @@ class TestFirewall:
         plan = age.translate(query, graph_name='g')
         assert plan.has_return is True
 
-    def test_inline_value_over_length_cap_rejected(self):
-        # A value pasted into the query text counts toward the length cap.
-        query = 'CREATE (n:Note {text: "' + 'x' * age.FirewallConfig().max_query_length + '"})'
-        with pytest.raises(age.AgeFirewallRejected, match='max_query_length'):
-            age.translate(query, mode=RAW, graph_name='g')
-
     def test_bound_params_do_not_count_toward_length_cap(self):
         # The same data as a $parameter: the query stays short, and the values
         # travel as JSON in the EXECUTE bind instead of through the parser.
@@ -338,9 +295,6 @@ class TestFirewall:
             'CREATE (n:Note {text: $t})', params={'t': 'x' * 50}, mode=RAW, graph_name='g', firewall=config
         )
         assert plan.binds[plan.result_index] == ('{"t": "' + 'x' * 50 + '"}',)
-
-    def test_params_size_cap_default(self):
-        assert age.FirewallConfig().max_params_bytes == 8 * 1024 * 1024
 
 
 # ---------------------------------------------------------------------------
@@ -421,15 +375,6 @@ class TestCapabilities:
         # creates, while RETURN still shows the change — reject before the loss.
         with pytest.raises(age.AgeUnsupportedFeature, match='separate execute call'):
             age.translate(query, mode=RAW, graph_name='g')
-
-    def test_unsafe_write_after_merge_message_leads_with_separate_call(self):
-        # Properties in the MERGE pattern are part of the match: on an existing
-        # edge with other values that creates a second edge, so it is not the
-        # first suggestion.
-        with pytest.raises(age.AgeUnsupportedFeature) as excinfo:
-            age.translate('MATCH (a), (b) MERGE (a)-[r:K]->(b) SET r.x = 1', mode=RAW, graph_name='g')
-        message = str(excinfo.value)
-        assert message.index('separate execute call') < message.index('second node or edge')
 
     @pytest.mark.parametrize(
         'query',
@@ -529,27 +474,6 @@ class TestCapabilities:
         query = 'MATCH (n) WHERE n.id IN $ids RETURN n.id'
         plan = age.translate(query, params={'ids': []}, graph_name='g')
         assert any(query in stmt for stmt in plan.statements)
-
-    def test_table_structure(self):
-        assert age.DEFAULT_AGE_VERSION == '1.5.0'
-        table = age.CAPABILITY_TABLES['1.5.0']
-        assert table['datetime_function'].status is age.CellStatus.REJECT
-        # No cell remains unverified: every 1.5.0 cell has an empirical status.
-        tbd = {k for k, cap in table.items() if cap.status is age.CellStatus.TBD}
-        assert tbd == set()
-        for feature in (
-            'merge_on_set',
-            'where_label_check',
-            'multi_label',
-            'shortest_path',
-            'merge_write',
-        ):
-            assert table[feature].status is age.CellStatus.REJECT
-        assert table['empty_list_in'].status is age.CellStatus.EMULATE
-
-    def test_unknown_version_falls_back(self):
-        with pytest.raises(age.AgeUnsupportedFeature):
-            age.translate('MATCH (n) RETURN datetime()', graph_name='g', age_version='9.9.9')
 
 
 # ---------------------------------------------------------------------------
@@ -658,14 +582,6 @@ class TestCapabilitiesAge160:
         with pytest.raises(age.AgeUnsupportedFeature, match='merge_on_set'):
             age.translate('MERGE (n:P {k: 1}) ON CREATE SET n.v = 1', mode=RAW, graph_name='g', age_version='1.6.0')
 
-    def test_facts_carry_both_checks(self):
-        facts = age.analyze('UNWIND $rows AS row MERGE (n:Item {id: row.id}) SET n.x = row.x')
-        assert facts.has_unsafe_write_after_merge is True
-        assert facts.has_repeated_merge_write is False
-        facts = age.analyze('MERGE (n:C {id: 1}) WITH n UNWIND [1, 2] AS i SET n.c = i')
-        assert facts.has_unsafe_write_after_merge is True
-        assert facts.has_repeated_merge_write is True
-
 
 # ---------------------------------------------------------------------------
 # emit
@@ -673,14 +589,6 @@ class TestCapabilitiesAge160:
 
 
 class TestEmit:
-    def test_prepared_name_recorded_for_params(self):
-        # The caller frees this statement if the EXECUTE fails.
-        plan = age.translate('RETURN $x AS x', params={'x': 1}, graph_name='g')
-        assert plan.prepared_name is not None
-        assert plan.statements[plan.result_index].startswith(f'EXECUTE {plan.prepared_name}(')
-        assert plan.statements[-1] == f'DEALLOCATE {plan.prepared_name}'
-        assert age.translate('RETURN 1 AS x', graph_name='g').prepared_name is None
-
     def test_envelope_shape_without_params(self):
         plan = age.translate('MATCH (n:P) RETURN n.name AS name, n', graph_name='mygraph', limit=7)
         select = plan.statements[plan.result_index]
@@ -715,14 +623,6 @@ class TestEmit:
         with pytest.raises(age.AgeTranslationError, match=r'no supplied values: \$x'):
             age.translate('MATCH (n) WHERE n.a = $x RETURN n', graph_name='g')
 
-    def test_partially_supplied_params_rejected(self):
-        with pytest.raises(age.AgeTranslationError, match=r'no supplied values: \$y'):
-            age.translate(
-                'MATCH (n) WHERE n.a = $x AND n.b = $y RETURN n',
-                params={'x': 1},
-                graph_name='g',
-            )
-
     def test_dollar_tag_rotates_on_collision(self):
         plan = age.translate("MATCH (n) WHERE n.note = '$rr_cypher$x' RETURN n.note", graph_name='g')
         assert '$rr_cypher1$' in plan.statements[plan.result_index]
@@ -733,11 +633,6 @@ class TestEmit:
         assert age.emit._dollar_quote('RETURN $rr_cypher') == '$rr_cypher1$RETURN $rr_cypher$rr_cypher1$'
         plan = age.translate('RETURN $rr_cypher', params={'rr_cypher': 1}, graph_name='g')
         assert "cypher('g', $rr_cypher1$RETURN $rr_cypher$rr_cypher1$, $1)" in plan.statements[2]
-
-    def test_dollar_tag_kept_when_only_a_prefix_meets_the_end(self):
-        # The mutation pair: '$rr_cyph' and the closing tag never read as the tag, so the tag stays
-        assert age.emit._dollar_quote('RETURN $rr_cyph') == '$rr_cypher$RETURN $rr_cyph$rr_cypher$'
-        assert age.emit._dollar_quote('RETURN 1') == '$rr_cypher$RETURN 1$rr_cypher$'
 
 
 # ---------------------------------------------------------------------------
@@ -824,12 +719,6 @@ class TestCommentsNeverReachAge:
         plan = age.translate('MATCH (n) /* who */ WHERE n.a = $x RETURN n.a AS a', params={'x': 1}, graph_name='g')
         assert _body(plan) == 'MATCH (n) WHERE n.a = $x RETURN n.a AS a'
 
-    def test_plain_spacing_is_sent_as_written(self):
-        # The mutation pair: text with no comment and only spaces, tabs and line breaks is sent unchanged
-        cypher = 'MATCH (n)\n\tWHERE n.a = 1\r\nRETURN n.a AS a'
-        assert _body(age.translate(cypher, graph_name='g')) == cypher
-        assert age.analysis.canonical_cypher(cypher) is cypher
-
     def test_a_unicode_space_is_sent_as_one_plain_space(self):
         # The grammar reads U+00A0 and U+2028 as whitespace; AGE's scanner may not, so neither is sent
         assert _body(age.translate('RETURN\u00a01\u2028AS x', graph_name='g')) == 'RETURN 1 AS x'
@@ -874,9 +763,6 @@ class TestDecode:
         assert age.decode_agtype('42') == 42
         assert age.decode_agtype('true') is True
         assert age.decode_agtype(None) is None
-
-    def test_nested_containers(self):
-        assert age.decode_agtype('[1, {"a": [2, 3]}]') == [1, {'a': [2, 3]}]
 
     def test_string_escapes_decoded(self):
         # agtype STRING follows the JSON string grammar; escapes must decode

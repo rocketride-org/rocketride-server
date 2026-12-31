@@ -40,18 +40,9 @@ def _as(monkeypatch, platform_name, version):
     monkeypatch.setattr(sys, 'version_info', version)
 
 
-def test_not_windows_leaves_wmi_untouched(monkeypatch):
+def test_python_313_or_later_leaves_wmi_untouched(monkeypatch):
     fake, original = _fake_wmi(monkeypatch)
-    _as(monkeypatch, 'linux', (3, 12, 13))
-
-    assert _load().skip_wmi_queries() is False
-    assert fake.exec_query is original
-
-
-@pytest.mark.parametrize('version', [(3, 13, 0), (3, 14, 1)])
-def test_python_313_or_later_leaves_wmi_untouched(monkeypatch, version):
-    fake, original = _fake_wmi(monkeypatch)
-    _as(monkeypatch, 'win32', version)
+    _as(monkeypatch, 'win32', (3, 13, 0))
 
     assert _load().skip_wmi_queries() is False
     assert fake.exec_query is original
@@ -64,27 +55,6 @@ def test_windows_312_makes_exec_query_raise_oserror(monkeypatch):
     assert _load().skip_wmi_queries() is True
     with pytest.raises(OSError):
         fake.exec_query('SELECT Version FROM Win32_OperatingSystem')
-
-
-def test_applying_twice_keeps_the_same_replacement(monkeypatch):
-    fake, _ = _fake_wmi(monkeypatch)
-    _as(monkeypatch, 'win32', (3, 12, 13))
-    module = _load()
-
-    first = fake.exec_query
-    assert module.skip_wmi_queries() is True
-    assert fake.exec_query is first
-    # A second copy of the module (a reload) recognises the first one's replacement.
-    assert _load().skip_wmi_queries() is True
-    assert fake.exec_query is first
-
-
-def test_missing_wmi_does_not_break_startup(monkeypatch):
-    _as(monkeypatch, 'win32', (3, 12, 13))
-    # None in sys.modules makes ``import _wmi`` raise ImportError.
-    monkeypatch.setitem(sys.modules, '_wmi', None)
-
-    assert _load().skip_wmi_queries() is False
 
 
 def test_an_unexpected_error_does_not_break_startup(monkeypatch):

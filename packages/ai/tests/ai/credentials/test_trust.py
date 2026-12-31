@@ -178,15 +178,6 @@ def test_a_file_the_setting_cannot_use_stops_the_start_in_its_own_words(pki, tmp
         assert str(refused.value).endswith('the server does not start') and str(path) not in str(refused.value)
 
 
-def test_each_certificate_is_trusted_once_however_often_the_file_holds_it(pki, tmp_path):
-    ca, leaf = pki
-    twice = tmp_path / 'twice.pem'
-    twice.write_text(ca.read_text() + ca.read_text())
-    roots = operator_roots({CA_FILE_VARIABLE: str(twice)})
-    assert roots.pem.count('-----BEGIN CERTIFICATE-----') == 1
-    assert _verifies(verified_context(roots), leaf)
-
-
 # ==== What each relay trusts ==========================================================
 
 

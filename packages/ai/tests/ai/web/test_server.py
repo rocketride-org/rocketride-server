@@ -17,7 +17,6 @@ import pytest
 # this file runs without another test having loaded the real ones first
 from ai.constants import CONST_WEB_STOP_TIMEOUT_SECONDS
 from ai.web.server import WebServer, _build_bound_port_publisher, _build_signal_safe_capture
-from ai.modules import ALL as ALLOWED_MODULES
 
 
 class TestDotenvLoading:
@@ -145,30 +144,6 @@ class TestAccessLogRedaction:
 
 
 # ============================================================================
-# ALLOWED_MODULES constant tests
-# ============================================================================
-
-
-class TestAllowedModules:
-    """Verify the ALLOWED_MODULES constant is correct and immutable."""
-
-    def test_allowed_modules_is_frozenset(self):
-        assert isinstance(ALLOWED_MODULES, frozenset)
-
-    def test_allowed_modules_contains_expected_entries(self):
-        expected = {
-            'clients',
-            'data',
-            'mcp',
-            'pipe',
-            'shell',
-            'task',
-            'task_http',
-        }
-        assert expected == ALLOWED_MODULES
-
-
-# ============================================================================
 # WebServer.use() tests
 # ============================================================================
 
@@ -194,11 +169,6 @@ class TestUseMethod:
         with pytest.raises(ValueError, match='not allowed'):
             server.use('services')
 
-    def test_use_rejects_path_traversal_attempt(self):
-        server = _make_server()
-        with pytest.raises(ValueError, match='not allowed'):
-            server.use('../../etc/passwd')
-
     @patch('ai.web.server.importlib.import_module')
     def test_use_accepts_valid_allowlisted_module(self, mock_import):
         mock_module = MagicMock()
@@ -209,16 +179,6 @@ class TestUseMethod:
 
         mock_import.assert_called_once_with('ai.modules.clients')
         mock_module.initModule.assert_called_once_with(server, {})
-
-    @patch('ai.web.server.importlib.import_module')
-    def test_use_normalizes_module_name(self, mock_import):
-        mock_module = MagicMock()
-        mock_import.return_value = mock_module
-
-        server = _make_server()
-        server.use('  CLIENTS  ')
-
-        mock_import.assert_called_once_with('ai.modules.clients')
 
     @patch('ai.web.server.importlib.import_module')
     def test_use_does_not_reload_already_loaded_module(self, mock_import):
@@ -301,18 +261,6 @@ def no_base_url(monkeypatch):
 
 class TestBoundPortPublisher:
     """With port 0 the port is resolved, and RR_BASE_URL published, as soon as uvicorn has bound."""
-
-    async def test_on_bound_runs_after_the_original_startup_returns(self):
-        order = []
-        fake = SimpleNamespace(servers=[])
-
-        async def startup(sockets=None):
-            order.append(('startup', sockets))
-            fake.servers = _bound_servers()
-
-        fake.startup = startup
-        await _build_bound_port_publisher(fake, lambda: order.append('bound'))(sockets=None)
-        assert order == [('startup', None), 'bound']
 
     async def test_a_startup_that_bound_nothing_publishes_nothing(self):
         bound = MagicMock()

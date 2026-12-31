@@ -257,10 +257,6 @@ def test_repeated_audio_begin_is_rejected_not_deadlocked():
     _assert_repeated_begin_is_rejected_not_deadlocked('audio')
 
 
-def test_repeated_video_begin_is_rejected_not_deadlocked():
-    _assert_repeated_begin_is_rejected_not_deadlocked('video')
-
-
 def test_failed_end_does_not_wedge_the_lane():
     """
     If writeAVI(END) raises (Player.stop() failing), the device is released

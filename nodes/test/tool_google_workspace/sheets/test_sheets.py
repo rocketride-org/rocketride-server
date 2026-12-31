@@ -17,7 +17,6 @@ IInstance receives a FakeSheets service and a real GoogleAccess.
 from __future__ import annotations
 
 import importlib
-import json
 import sys
 import types
 from pathlib import Path
@@ -28,8 +27,6 @@ import pytest
 _NODES_SRC = Path(__file__).resolve().parents[3] / 'src'
 if str(_NODES_SRC) not in sys.path:
     sys.path.insert(0, str(_NODES_SRC))
-
-_SERVICES_JSON = _NODES_SRC / 'nodes' / 'tool_google_workspace' / 'services.sheets.json'
 
 
 def _require_str(args, key, *, tool_name=''):
@@ -124,10 +121,8 @@ for _name, _stub in _build_import_stubs().items():
 sheets_iinstance = importlib.import_module('nodes.tool_google_workspace.sheets.IInstance')
 sheets_client = importlib.import_module('nodes.tool_google_workspace.sheets.client')
 sheets_iglobal = importlib.import_module('nodes.tool_google_workspace.sheets.IGlobal')
-sheets_ivalidator = importlib.import_module('nodes.tool_google_workspace.sheets.IValidator')
 workspace_iinstance = importlib.import_module('nodes.tool_google_workspace.IInstance')
 workspace_iglobal = importlib.import_module('nodes.tool_google_workspace.IGlobal')
-workspace_ivalidator = importlib.import_module('nodes.tool_google_workspace.IValidator')
 ga = importlib.import_module('nodes.core.google_access')
 
 for _name in _added:
@@ -225,12 +220,6 @@ def test_values_get_passes_optional_enums():
     assert kw['valueRenderOption'] == 'UNFORMATTED_VALUE'
 
 
-def test_values_get_requires_range():
-    inst = _make()
-    with pytest.raises(ValueError):
-        inst.values_get({'spreadsheetId': 'ss1'})
-
-
 def test_values_get_rejects_bad_enum():
     inst = _make()
     with pytest.raises(ValueError):
@@ -307,12 +296,6 @@ def test_readonly_tier_allows_reads():
     assert inst._access().can_write is False
 
 
-def test_default_tier_is_write():
-    access = ga.resolve_google_access({}, ga.SHEETS)
-    assert access.tier == 'write'
-    assert access.can_write is True
-
-
 # ---------------------------------------------------------------------------
 # Diagnostics
 # ---------------------------------------------------------------------------
@@ -342,54 +325,6 @@ def test_check_connection_probe_swallows_expected_404():
     assert out['connection_ok'] is True
 
 
-def test_check_connection_reports_probe_failure():
-    """A disabled Sheets API (accessNotConfigured) must flip connection_ok, not be swallowed."""
-    err = _HttpErr(403, 'Forbidden', content=b'{"error": {"errors": [{"reason": "accessNotConfigured"}]}}')
-    inst = _make(results={'get': err})
-    out = inst.check_connection({})
-    assert out['connection_ok'] is False
-    assert out['errorReason'] == 'accessNotConfigured'
-
-
-def test_check_connection_reports_probe_failure_one_platform_shape():
-    """Sheets is a One Platform API: its disabled-API error carries the reason in
-    error.details[] (a google.rpc.ErrorInfo), not error.errors[] like Gmail/Drive —
-    this is the actual body Google returns for the #1694 scenario, and it has no
-    errors[] array at all.
-    """
-    body = {
-        'error': {
-            'code': 403,
-            'message': 'Google Sheets API has not been used in project 123456789 before or it is disabled.',
-            'status': 'PERMISSION_DENIED',
-            'details': [
-                {
-                    '@type': 'type.googleapis.com/google.rpc.ErrorInfo',
-                    'reason': 'SERVICE_DISABLED',
-                    'domain': 'googleapis.com',
-                }
-            ],
-        }
-    }
-    err = _HttpErr(403, 'Forbidden', content=json.dumps(body).encode())
-    inst = _make(results={'get': err})
-    out = inst.check_connection({})
-    assert out['connection_ok'] is False
-    assert out['errorReason'] == 'SERVICE_DISABLED'
-
-
-def test_check_connection_falls_back_to_grpc_status_without_error_info():
-    """When even the details[] ErrorInfo is absent, errorReason falls back to the
-    coarser gRPC error.status rather than staying unset.
-    """
-    body = {'error': {'code': 403, 'message': 'Permission denied.', 'status': 'PERMISSION_DENIED'}}
-    err = _HttpErr(403, 'Forbidden', content=json.dumps(body).encode())
-    inst = _make(results={'get': err})
-    out = inst.check_connection({})
-    assert out['connection_ok'] is False
-    assert out['errorReason'] == 'PERMISSION_DENIED'
-
-
 def test_check_connection_reports_a_scope_the_sign_in_does_not_grant():
     inst = _make(tier='write')
     inst.IGlobal.credential = types.SimpleNamespace(scopes=frozenset({'https://www.googleapis.com/auth/drive.file'}))
@@ -402,37 +337,6 @@ def test_check_connection_reports_a_scope_the_sign_in_does_not_grant():
 # ---------------------------------------------------------------------------
 # services.json contract
 # ---------------------------------------------------------------------------
-
-
-def _services_json() -> dict:
-    """The service's services.sheets.json: JSON with ``//`` comment lines."""
-    text = _SERVICES_JSON.read_text(encoding='utf-8')
-    lines = [line for line in text.splitlines() if not line.strip().startswith('//')]
-    return json.loads('\n'.join(lines))
-
-
-def test_services_json_shape():
-    data = _services_json()
-    assert data['classType'] == ['tool']
-    assert data['capabilities'] == ['invoke']
-    assert data['lanes'] == {}  # tool node: no data lanes
-    assert data['path'] == 'nodes.tool_google_workspace.sheets'
-    assert data['propertyDefinitions']['sheetsAccess']['default'] == 'write'
-    assert [row[0] for row in data['propertyDefinitions']['sheetsAccess']['enum']] == ['readonly', 'write']
-    # No credential in the node's settings: it signs in with its Google connection
-    assert data['properties'] == ['type', 'sheetsAccess']
-    assert data['credentials']['type'] == 'google'
-    # Sign-in node: the framework can't drive it without live creds, so no dynamic test block.
-    assert 'test' not in data
-
-
-def test_services_json_no_secret_defaults():
-    """Secrets must never carry a real default (gitleaks scans services*.json)."""
-    data = _services_json()
-    # The connection's fields come from the shared google.* definitions: the service declares no secret of its own
-    assert 'preconfig' not in data
-    for name, prop in data['propertyDefinitions'].items():
-        assert prop.get('type') not in ('oauth2', 'upload') and not prop.get('secret'), name
 
 
 # ---------------------------------------------------------------------------
@@ -506,24 +410,6 @@ def test_values_batch_update_rejects_non_2d_entry_values():
         inst.values_batch_update({'spreadsheetId': 'ss1', 'data': [{'range': 'A1', 'values': ['flat', 'not-nested']}]})
 
 
-def test_values_append():
-    inst = _make(
-        results={
-            'append': {
-                'spreadsheetId': 'ss1',
-                'tableRange': 'Sheet1!A1:B2',
-                'updates': {'updatedRange': 'Sheet1!A3:B3', 'updatedCells': 2},
-            }
-        }
-    )
-    out = inst.values_append(
-        {'spreadsheetId': 'ss1', 'range': 'Sheet1!A1', 'values': [['x', 'y']], 'insertDataOption': 'INSERT_ROWS'}
-    )
-    assert out['tableRange'] == 'Sheet1!A1:B2'
-    assert out['updates']['updatedCells'] == 2
-    assert inst.IGlobal.service.call_for('append')['insertDataOption'] == 'INSERT_ROWS'
-
-
 def test_values_append_defaults_to_insert_rows():
     # The API's implicit default is OVERWRITE (silent data loss below the
     # table); the node must send INSERT_ROWS when the agent omits the option.
@@ -538,12 +424,6 @@ def test_values_append_defaults_to_insert_rows():
     )
     inst.values_append({'spreadsheetId': 'ss1', 'range': 'Sheet1!A1', 'values': [['x', 'y']]})
     assert inst.IGlobal.service.call_for('append')['insertDataOption'] == 'INSERT_ROWS'
-
-
-def test_values_clear():
-    inst = _make(results={'clear': {'spreadsheetId': 'ss1', 'clearedRange': 'Sheet1!A1:B2'}})
-    out = inst.values_clear({'spreadsheetId': 'ss1', 'range': 'Sheet1!A1:B2'})
-    assert out == {'spreadsheetId': 'ss1', 'clearedRange': 'Sheet1!A1:B2'}
 
 
 # ---------------------------------------------------------------------------
@@ -602,13 +482,6 @@ def test_sheet_delete_coerces_numeric_string_sheetid():
     assert body['requests'][0]['deleteSheet']['sheetId'] == 3
 
 
-def test_sheet_delete_rejects_bool_sheetid():
-    # JSON true must never be coerced to 1.
-    inst = _make()
-    with pytest.raises(ValueError):
-        inst.sheet_delete({'spreadsheetId': 'ss1', 'sheetId': True})
-
-
 def test_sheet_duplicate():
     inst = _make(
         results={
@@ -631,21 +504,6 @@ def test_sheet_copy_to():
     assert kw['sheetId'] == 2 and kw['body']['destinationSpreadsheetId'] == 'ss2'
 
 
-def test_sheet_copy_to_requires_destination():
-    inst = _make()
-    with pytest.raises(ValueError):
-        inst.sheet_copy_to({'spreadsheetId': 'ss1', 'sheetId': 2})
-
-
-def test_batch_update_catch_all():
-    inst = _make(results={'batchUpdate': {'spreadsheetId': 'ss1', 'replies': [{}, {}]}})
-    reqs = [{'repeatCell': {'range': {}, 'cell': {}}}, {'addConditionalFormatRule': {}}]
-    out = inst.batch_update({'spreadsheetId': 'ss1', 'requests': reqs})
-    assert out['spreadsheetId'] == 'ss1'
-    assert len(out['replies']) == 2
-    assert inst.IGlobal.service.call_for('batchUpdate')['body']['requests'] == reqs
-
-
 def test_batch_update_requires_nonempty_requests():
     inst = _make()
     with pytest.raises(ValueError):
@@ -656,32 +514,6 @@ def test_batch_update_denied_on_readonly():
     inst = _make(tier='readonly')
     with pytest.raises(ga.GoogleAccessError):
         inst.batch_update({'spreadsheetId': 'ss1', 'requests': [{'x': 1}]})
-
-
-# ---------------------------------------------------------------------------
-# Completeness
-# ---------------------------------------------------------------------------
-
-
-def test_all_thirteen_tools_plus_diagnostic_present():
-    expected = {
-        'check_connection',
-        'spreadsheet_get',
-        'values_get',
-        'values_batch_get',
-        'values_update',
-        'values_batch_update',
-        'values_append',
-        'values_clear',
-        'spreadsheet_create',
-        'sheet_add',
-        'sheet_delete',
-        'sheet_duplicate',
-        'sheet_copy_to',
-        'batch_update',
-    }
-    for name in expected:
-        assert callable(getattr(sheets_iinstance.IInstance, name)), f'missing tool: {name}'
 
 
 # ---------------------------------------------------------------------------

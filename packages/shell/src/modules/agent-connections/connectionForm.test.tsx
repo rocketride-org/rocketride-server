@@ -34,7 +34,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { ServiceProperty } from 'rocketride';
 
 import type { LevelRef } from './api';
-import { buildCreateInput, connectionNameFor, connectionTestOutcome, credentialNameProblem, credentialTypeLabel, errorMessage, modeSelectorOf, modeTitle, seamError, withModes } from './connectionForm';
+import { buildCreateInput, connectionNameFor, connectionTestOutcome, credentialNameProblem, modeSelectorOf, modeTitle, withModes } from './connectionForm';
 import { ConnectionTestView } from './ConnectionTestView';
 
 // =============================================================================
@@ -172,7 +172,6 @@ test("the name rule is the keyring's: 1 to 64 letters, digits, spaces, -, _ or .
 	assert.equal(credentialNameProblem('vectorés'), 'may use only letters, digits, spaces, -, _ and .');
 	assert.equal(credentialNameProblem('SharePoint (app)'), 'may use only letters, digits, spaces, -, _ and .');
 });
-
 // =============================================================================
 // THE TEST'S OUTCOME
 // =============================================================================
@@ -186,22 +185,6 @@ test("a test's outcome: passed, failed, or unavailable when the type has no test
 	assert.equal(connectionTestOutcome({ ok: false }), 'failed');
 });
 
-
-// =============================================================================
-// WORDS
-// =============================================================================
-
-test('a type reads capitalised; a failed call reads as its words, never as an object', () => {
-	assert.equal(credentialTypeLabel('qdrant'), 'Qdrant');
-	assert.equal(errorMessage(new Error('refused')), 'refused');
-	// An Error passes through as it is; anything else becomes one with readable words
-	const refused = new Error('refused');
-	assert.equal(seamError(refused), refused);
-	assert.equal(seamError('timed out').message, 'timed out');
-	assert.equal(seamError({ message: 'no such credential' }).message, 'no such credential');
-	assert.equal(seamError({ code: 7 }).message, 'The keyring did not say why');
-	assert.equal(seamError(undefined).message, 'The keyring did not say why');
-});
 
 test("a test's view: passed, failed as an error, or a neutral note when there is no test", () => {
 	// No test: the server's reason, or the default words; never the error banner

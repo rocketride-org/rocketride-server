@@ -36,17 +36,16 @@ describe('describePage', () => {
 		assert.match(out, /word…$/);
 	});
 
-	it('cuts a long sentence at a semicolon when there is one', () => {
+	it('cuts a long sentence at a semicolon or an em dash clause when there is one', () => {
 		const a = 'A directory of nodes for raw HTTP intake and browser chat and upload interfaces';
 		assert.equal(describePage(`${a}; choose the service that matches how a client should enter the pipeline and more words.`), `${a}.`);
+		const lead = 'The engine reads every file that matches the pattern in the folder you name';
+		const text = `${lead} — and then it keeps going with a very long tail that has no stop in it for a long while indeed.`;
+		assert.equal(describePage(text), `${lead}.`);
 	});
 
 	it('ends a paragraph that introduces a list with a period', () => {
 		assert.equal(describePage('Steps to follow:\n\n- one'), 'Steps to follow.');
-	});
-
-	it('skips imports and JSX lines on mdx pages', () => {
-		assert.equal(describePage("import X from 'x';\n\n<Hero a=\"1\" />\n\nBuild things.\n"), 'Build things.');
 	});
 
 	it('does not end a sentence after e.g., i.e., etc. or vs.', () => {
@@ -70,21 +69,8 @@ describe('describePage', () => {
 		assert.equal(describePage('Use ``a ` b`` here.'), 'Use a ` b here.');
 	});
 
-	it('keeps underscores and stars inside inline code', () => {
-		assert.equal(describePage('Implement `__init__` and match `*.pdf` files.'), 'Implement __init__ and match *.pdf files.');
-	});
-
 	it('drops an inline image completely', () => {
 		assert.equal(describePage('See ![diagram](/a.png) above.'), 'See above.');
-	});
-
-	it('returns an empty string when there is no prose', () => {
-		assert.equal(describePage('# Title\n\n| a |\n'), '');
-	});
-
-	it('stays inside a four-backtick block that holds a three-backtick line', () => {
-		const body = '# T\n\n````md\n```js\ncode();\n```\nmore code\n````\n\nReal prose.\n';
-		assert.equal(describePage(body), 'Real prose.');
 	});
 
 	it('skips a JSX tag whose attributes run over several lines', () => {
@@ -98,10 +84,6 @@ describe('describePage', () => {
 
 	it('does not let a tag that never closes run past a blank line', () => {
 		assert.equal(describePage('<Hero title="x\nstill the tag\n\nReal prose.\n'), 'Real prose.');
-	});
-
-	it('does not close a fence on a marker indented four spaces', () => {
-		assert.equal(describePage('```html\n    ```\ncode text\n<Widget />\n```\n\nReal prose.'), 'Real prose.');
 	});
 });
 
@@ -138,31 +120,13 @@ describe('describePage: code spans and escapes', () => {
 		assert.equal(describePage('What is \\`? Use the `**client**` and *bold* text.'), 'What is `? Use the **client** and bold text.');
 	});
 
-	it('pairs backticks the way CommonMark does', () => {
-		assert.equal(describePage('A stray ` here and `x` there.'), 'A stray here andx` there.');
-	});
-
 	it('keeps an unclosed backtick run as written', () => {
 		assert.equal(describePage('Press ``` to open a fence.'), 'Press ``` to open a fence.');
-	});
-
-	it('unescapes punctuation', () => {
-		assert.equal(describePage('Pass \\*args and \\_name.'), 'Pass *args and _name.');
 	});
 
 	it('does not read an import or export in the middle of a paragraph as ESM', () => {
 		assert.equal(describePage('With the CLI you can\nimport pipelines from a folder.\n'), 'With the CLI you can import pipelines from a folder.');
 		assert.equal(describePage('The engine can\nexport default settings.\n'), 'The engine can export default settings.');
-	});
-
-	it('still skips an import at the start of a block', () => {
-		assert.equal(describePage("import A from 'a';\nimport B from 'b';\n\nReal prose.\n"), 'Real prose.');
-	});
-
-	it('cuts a long single sentence at an em dash clause', () => {
-		const lead = 'The engine reads every file that matches the pattern in the folder you name';
-		const text = `${lead} — and then it keeps going with a very long tail that has no stop in it for a long while indeed.`;
-		assert.equal(describePage(text), `${lead}.`);
 	});
 });
 

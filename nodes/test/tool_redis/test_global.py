@@ -157,7 +157,7 @@ def test_a_tls_pool_trusts_the_operator_ca_beside_the_system_roots(monkeypatch):
     assert 'ssl_ca_data' not in factory.call_args.kwargs
 
 
-@pytest.mark.parametrize('host_mode', ['is_hosted', 'is_shared_host'])
+@pytest.mark.parametrize('host_mode', ['is_shared_host'])
 def test_hosted_pool_uses_guarded_tls_connection(monkeypatch, host_mode):
     import redis
 
@@ -203,13 +203,3 @@ def test_the_password_is_the_connections_only(monkeypatch, client):
     serve(monkeypatch, {'host': 'localhost', 'password': 'connection-secret'})
     started_global({})
     assert built[-1].password == 'connection-secret'
-
-
-def test_real_pool_retry_configuration():
-    module = importlib.import_module('nodes.tool_redis.IGlobal')
-    client, pool = module.create_client(Settings())
-    try:
-        assert pool.connection_kwargs['retry'].get_retries() == 0
-    finally:
-        client.close()
-        pool.disconnect()

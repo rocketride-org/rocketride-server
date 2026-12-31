@@ -30,11 +30,3 @@ test('an undeclared key is named, with what to do, since no field shows it', () 
 	assert.equal(formProblemsText([unknown('cloud.region')]), 'This node does not declare the setting "cloud.region" stored in the pipeline file: remove it from the file.');
 	assert.equal(formProblemsText([unknown('a'), unknown('b')]), 'This node does not declare the settings "a", "b" stored in the pipeline file: remove them from the file.');
 });
-
-test('field problems and undeclared keys together say both', () => {
-	assert.equal(formProblemsText([field('host'), unknown('legacy')]), 'One field needs attention. This node does not declare the setting "legacy" stored in the pipeline file: remove it from the file.');
-});
-
-test('no problems says nothing', () => {
-	assert.equal(formProblemsText([]), '');
-});

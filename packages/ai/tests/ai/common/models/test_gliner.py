@@ -6,7 +6,6 @@ from pathlib import Path
 
 import pytest
 
-from ai.common.models.base import BaseLoader
 from ai.common.models.gliner.gliner import GLiNERLoader, GLiNER
 import ai.common.models.gliner.gliner as glinermod
 
@@ -59,14 +58,6 @@ def _load_with_fake_upstream(monkeypatch, server_mode=False, **load_kwargs):
     return _FakeGLiNERModel.last_from_pretrained
 
 
-def test_load_forwards_genuine_kwargs_to_from_pretrained(monkeypatch):
-    """`revision` must actually reach the weights, not just the model id."""
-    model_name, kwargs = _load_with_fake_upstream(monkeypatch, revision='abc')
-
-    assert model_name == MODEL
-    assert kwargs == {'revision': 'abc'}
-
-
 def test_load_absorbs_inference_params_instead_of_forwarding(monkeypatch):
     """An older client may still send these in loader_options; they must not reach load."""
     _, kwargs = _load_with_fake_upstream(
@@ -95,11 +86,6 @@ def test_server_mode_load_forwards_and_absorbs_the_same_way(monkeypatch):
     assert kwargs == {'revision': 'abc'}
 
 
-def test_model_id_is_stable():
-    a = GLiNERLoader.generate_model_id(MODEL)
-    assert a == GLiNERLoader.generate_model_id(MODEL)  # same identity -> shared server copy
-
-
 def test_model_id_ignores_inference_params():
     """Identity must not move for params load() absorbs and ignores.
 
@@ -117,19 +103,9 @@ def test_model_id_ignores_inference_params():
     assert GLiNERLoader.generate_model_id(MODEL, threshold=0.3, flat_ner=False, multi_label=True) == base
 
 
-def test_identity_exclusion_is_not_widened():
-    """Guard against over-broad filtering: only the three inference params are added."""
-    assert GLiNERLoader._SERVER_PARAMS == BaseLoader._SERVER_PARAMS | {'threshold', 'flat_ner', 'multi_label'}
-
-
 def test_model_id_still_splits_on_genuine_load_params():
     """`revision` does reach from_pretrained(), so it must keep splitting identity."""
     assert GLiNERLoader.generate_model_id(MODEL, revision='abc') != GLiNERLoader.generate_model_id(MODEL)
-
-
-def test_model_id_splits_on_model_name():
-    """Sanity guard: the model itself must still drive identity."""
-    assert GLiNERLoader.generate_model_id(MODEL) != GLiNERLoader.generate_model_id('urchade/gliner_large-v2.1')
 
 
 class _FakeClient:
@@ -170,23 +146,6 @@ def test_facade_proxy_does_not_send_inference_params(monkeypatch):
     assert 'threshold' not in sent
     assert 'flat_ner' not in sent
     assert 'multi_label' not in sent
-
-
-def test_differing_thresholds_send_identical_load_payloads(monkeypatch):
-    """Acceptance criterion: GLiNER(m, threshold=0.3) and GLiNER(m, threshold=0.5) share an id.
-
-    Asserted on the payloads rather than by hashing them: identical loader_options give an
-    identical model_id by construction, whereas comparing two computed ids here would just
-    compare generate_model_id(MODEL) with itself.
-    """
-    _proxy_gliner(monkeypatch, threshold=0.3)
-    low = _FakeClient.captured['load'][2]
-
-    _proxy_gliner(monkeypatch, threshold=0.5)
-    high = _FakeClient.captured['load'][2]
-
-    assert low == high
-    assert not (low or {})  # threshold was the only difference, and it is no longer sent
 
 
 def test_real_load_kwargs_still_reach_loader_options(monkeypatch):

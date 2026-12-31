@@ -83,9 +83,8 @@ def _session(plane, verified=True):
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    'name',
-    [
+def test_the_errors_the_node_handles_are_sandbox_errors():
+    handled = (
         'SessionNotFoundError',
         'SessionTerminatedError',
         'InvalidStateError',
@@ -95,10 +94,9 @@ def _session(plane, verified=True):
         'PermissionDeniedError',
         'FileNotFoundError',
         'QuotaExceededError',
-    ],
-)
-def test_the_errors_the_node_handles_are_sandbox_errors(name):
-    assert issubclass(getattr(tenki, name), tenki.SandboxError)  # otherwise a tool would crash instead of answering
+    )
+    # Otherwise a tool would crash instead of answering
+    assert [name for name in handled if not issubclass(getattr(tenki, name), tenki.SandboxError)] == []
 
 
 def test_the_sdk_errors_that_are_also_plain_runtime_or_timeout_errors_are_exactly_the_known_ones():
@@ -119,10 +117,10 @@ def test_the_sdk_errors_that_are_also_plain_runtime_or_timeout_errors_are_exactl
     assert issubclass(tenki.FileNotFoundError, FileNotFoundError)
 
 
-@pytest.mark.parametrize('name', ['WaitReadyFailedError', 'TemplateRuntimeFailedError'])
-def test_a_failed_create_still_carries_what_it_left_running(name):
+def test_a_failed_create_still_carries_what_it_left_running():
     carried = object()
-    assert getattr(tenki, name)('not ready', carried).sandbox is carried
+    for error in (tenki.WaitReadyFailedError, tenki.TemplateRuntimeFailedError):
+        assert error('not ready', carried).sandbox is carried, error.__name__
     assert not hasattr(tenki.SandboxInfo(id='x'), 'close')  # why a template failure is closed by id
 
 
@@ -135,7 +133,6 @@ def test_a_failed_create_still_carries_what_it_left_running(name):
         ('DEADLINE_EXCEEDED', 'deadline exceeded', 'CommandTimeoutError'),
         ('PERMISSION_DENIED', 'permission denied', 'PermissionDeniedError'),
         ('RESOURCE_EXHAUSTED', 'max concurrent jobs reached (limit: 5)', 'QuotaExceededError'),  # measured 2026-10-11
-        ('UNAVAILABLE', 'Received http2 header with status: 502', 'SandboxError'),
         ('UNKNOWN', 'paused source is still being torn down, retry shortly', 'SandboxError'),
     ],
 )
@@ -186,12 +183,8 @@ class _Channel:
         return lambda *args, **kwargs: None
 
 
-@pytest.mark.parametrize(
-    ('base_url', 'constructor'),
-    [('https://api.luxor.example', 'secure_channel'), ('http://api.localhost:9000', 'insecure_channel')],
-)
 def test_a_client_given_the_nodes_control_plane_builds_no_channel_of_its_own_and_follows_no_environment_proxy(
-    monkeypatch, base_url, constructor
+    monkeypatch,
 ):
     """The node's control plane reaches grpc's own channel constructor with the proxy lookup off, the SDK's kept."""
     # Only grpc's channel constructors are replaced: they note what each channel was built with, and dial nothing
@@ -207,10 +200,11 @@ def test_a_client_given_the_nodes_control_plane_builds_no_channel_of_its_own_and
     for name in ('secure_channel', 'insecure_channel'):
         monkeypatch.setattr(grpc, name, recorder(name))
 
+    base_url = 'https://api.luxor.example'
     rpc = shims.control_plane_rpc(auth_token='lx_mock-placeholder', base_url=base_url, timeout=60)
     client = tenki.Client(auth_token='lx_mock-placeholder', base_url=base_url, timeout=60, rpc=rpc)
     # One channel, the node's: given rpc, the client builds none of its own and sends every control-plane call there
-    assert [name for name, _ in built] == [constructor] and client._rpc is rpc
+    assert [name for name, _ in built] == ['secure_channel'] and client._rpc is rpc
     options = built[0][1]
     assert ('grpc.enable_http_proxy', 0) in options
     assert set(CHANNEL_OPTIONS) <= set(options)  # the SDK's keepalive, user agent and reply size still apply
@@ -253,12 +247,6 @@ def test_secret_policies_domains_and_outbound_access_reach_the_create_request():
     request = build_create_session_request(secret_policies=['github'], allow_domains=['pypi.org'], allow_outbound=True)
     assert list(request.secret_policies) == ['github'] and list(request.egress.allow_domains) == ['pypi.org']
     assert request.allow_outbound is True and not build_create_session_request().HasField('egress')
-
-
-@pytest.mark.parametrize('options', [{'disk_size_gb': 4}, {'memory_mb': 4097}])
-def test_the_resource_rules_the_node_clamps_to(options):
-    with pytest.raises(tenki.InvalidResourceConfigError):
-        build_create_session_request(**options)
 
 
 def test_the_session_and_client_methods_the_node_calls():

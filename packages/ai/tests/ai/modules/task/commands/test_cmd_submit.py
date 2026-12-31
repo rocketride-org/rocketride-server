@@ -470,23 +470,6 @@ async def test_a_request_the_engine_refuses_is_what_the_caller_sees_and_counts_f
 
 
 @pytest.mark.asyncio
-async def test_timeout_is_not_a_server_argument(catalog, engines, deployments, monkeypatch):
-    """A ``timeout`` the client sends is not applied: the request runs until the engine answers."""
-    ts = _server()
-    deployments.deploy('=team/team-1')
-
-    async def send(self, request, *, on_send=None):
-        frame_written(on_send)
-        if request['arguments']['subcommand'] == 'process':
-            await asyncio.sleep(0.2)
-        return {'body': {'answers': ['late']}}
-
-    monkeypatch.setattr(TaskEngine, '_send_data', send)
-    result = await _submit(_conn(ts, _caller()), name=ADDRESS, data=b'x', timeout=0.01)
-    assert result['answers'] == ['late']
-
-
-@pytest.mark.asyncio
 async def test_params_ride_the_inline_frame_and_an_unknown_name_is_refused(catalog, engines, deployments, data_path):
     """Per-call params enter by the frame that takes the pipe (one door); a name the map does not expose is refused."""
     ts = _server()

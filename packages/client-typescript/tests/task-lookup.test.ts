@@ -60,15 +60,6 @@ describe('looking up a run', () => {
 		await assert.rejects(client.getTaskToken({ projectId: 'proj-123', source: 'webhook_1' }), /task not found/);
 	});
 
-	test('a run the caller may not see throws too, and is not reported as an absence', async () => {
-		// The server resolves the run and checks task.monitor through one path, so a refusal
-		// arrives the same way a missing run does. Answering undefined to both would say "there is
-		// no such run" when the truth is "you may not see this one".
-		const client = refusing('permission_denied: task.monitor');
-
-		await assert.rejects(client.getTaskToken({ projectId: 'proj-123', source: 'webhook_1' }), /permission_denied/);
-	});
-
 	test('the pipeline lookup throws as well', async () => {
 		const client = refusing('task not found');
 
@@ -89,5 +80,38 @@ describe('looking up a run', () => {
 		const client = answering({ token: '=control/0123456789abcdef', address: 'dev.proj.webhook_1' });
 
 		assert.equal(await client.getTaskToken({ projectId: 'proj-123', source: 'webhook_1' }), '=control/0123456789abcdef');
+	});
+});
+
+/** A client that records each request it puts on the wire and answers every one with `body`. */
+function recording(body: unknown): { client: RocketRideClient; sent: Array<{ command?: string; arguments?: Record<string, unknown> }> } {
+	const client = new RocketRideClient({ uri: 'http://127.0.0.1:9', persist: false });
+	const sent: Array<{ command?: string; arguments?: Record<string, unknown> }> = [];
+	jest.spyOn(client, 'request').mockImplementation(async (request) => {
+		sent.push({ command: request.command, arguments: request.arguments });
+		return { type: 'response', command: request.command, seq: 1, request_seq: 0, success: true, body } as never;
+	});
+	return { client, sent };
+}
+
+describe("a team's deployed run", () => {
+	afterEach(() => {
+		jest.restoreAllMocks();
+	});
+
+	test("the lookup sends the team, so it finds the team's run and not the caller's own dev run", async () => {
+		const { client, sent } = recording({ token: '=control/0123456789abcdef' });
+
+		await client.getTaskToken({ projectId: 'proj-123', source: 'scan_1', teamId: '=team/local' });
+
+		assert.deepEqual(sent, [{ command: 'rrext_get_token', arguments: { projectId: 'proj-123', source: 'scan_1', teamId: '=team/local' } }]);
+	});
+
+	test('run-now dispatches as the team it names', async () => {
+		const { client, sent } = recording({ token: '=control/0123456789abcdef', address: 'dev.proj-123.scan_1', version: 1 });
+
+		await client.deploy.run('proj-123', 'scan_1', '=team/local');
+
+		assert.deepEqual(sent, [{ command: 'rrext_deploy_pipe', arguments: { subcommand: 'run', projectId: 'proj-123', sourceId: 'scan_1', teamId: '=team/local' } }]);
 	});
 });

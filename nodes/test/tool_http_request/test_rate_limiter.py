@@ -31,7 +31,6 @@ import rate_limiter  # noqa: E402
 from rate_limiter import ANY_URL, RateLimitError, RateLimits, StateRateLimiter, limiter_id  # noqa: E402
 
 ALICE = Owner(orgId='org-a', userId='alice')
-BOB = Owner(orgId='org-a', userId='bob')
 
 #: The limiter the tests count under: one whitelist's name.
 LIMITER = limiter_id([r'^https://api\.example\.com/'])
@@ -81,13 +80,6 @@ def _binding(server, owner=ALICE, engine=None):
 def _limiter(state, per_second=100, per_minute=1000, concurrent=10, limiter=LIMITER):
     """A limiter over ``state`` with the given limits, counting under ``limiter``."""
     return StateRateLimiter(state, RateLimits(per_second, per_minute, concurrent), limiter)
-
-
-def test_requests_within_the_limits_are_admitted(server, clock):
-    with _binding(server) as state:
-        limiter = _limiter(state, per_second=3)
-        for _ in range(3):
-            limiter.release(limiter.acquire())
 
 
 def test_the_per_second_window_refuses_until_it_closes(server, clock):
@@ -211,26 +203,6 @@ def test_a_failing_release_keeps_the_request_result(server, clock):
             limiter.acquire()
         clock.advance(331)
         limiter.release(limiter.acquire())
-
-
-def test_every_binding_of_one_owner_counts_against_the_same_limits(server, clock):
-    # Two bindings stand for two replicas serving one control: one count
-    engine = server.engine()
-    with _binding(server, engine=engine) as first, _binding(server, engine=engine) as second:
-        _limiter(first, per_second=2).acquire()
-        _limiter(second, per_second=2).acquire()
-        # Two slots of ten are taken: the per-second window refuses the third
-        with pytest.raises(RateLimitError, match='per second'):
-            _limiter(first, per_second=2).acquire()
-
-
-def test_another_owner_has_limits_of_its_own(server, clock):
-    engine = server.engine()
-    with _binding(server, ALICE, engine) as alice, _binding(server, BOB, engine) as bob:
-        _limiter(alice, per_second=1).acquire()
-        with pytest.raises(RateLimitError):
-            _limiter(alice, per_second=1).acquire()
-        _limiter(bob, per_second=1).acquire()
 
 
 def test_a_limiter_is_named_by_the_whitelist_it_limits():

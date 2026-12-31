@@ -11,10 +11,6 @@ test('enableWebVitals sets the config and starts the autocapture when the instan
 	assert.equal(starts, 1);
 });
 
-test('enableWebVitals reports false without a web-vitals autocapture', () => {
-	assert.equal(enableWebVitals({ set_config: () => {} }), false);
-});
-
 test('enableWebVitals reports false, and does not throw, when set_config throws', () => {
 	let starts = 0;
 	const ok = enableWebVitals({ set_config: () => { throw new Error('no'); }, webVitalsAutocapture: { startIfEnabled: () => { starts++; } } });

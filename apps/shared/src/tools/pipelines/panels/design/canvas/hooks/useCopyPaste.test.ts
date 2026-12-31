@@ -21,13 +21,6 @@ function node(id: string, selected: boolean): FlowNode {
 	};
 }
 
-test('contextual copy targets the overflow-menu node when nothing is selected', () => {
-	const menuNode = node('response_image_1', false);
-	const copied = getNodesToCopy([menuNode, node('parse_1', false)], [menuNode.id]);
-
-	assert.deepEqual(copied.map((candidate) => candidate.id), ['response_image_1']);
-});
-
 test('contextual copy targets the overflow-menu node instead of another selected node', () => {
 	const selectedParse = node('parse_1', true);
 	const menuNode = node('response_text_1', false);

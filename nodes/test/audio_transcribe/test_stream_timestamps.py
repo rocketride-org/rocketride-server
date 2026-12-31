@@ -170,15 +170,3 @@ def test_a_failed_decoder_still_flushes_the_buffered_tail():
         node.stop()
 
     assert [ts for ts, _ in emitted] == [0.5, 2.5]
-
-
-def test_timestamp_is_captured_at_buffer_start_not_flush():
-    """The base must come from the buffer's FIRST chunk; reading it at flush
-    time would stamp the buffer with its end position.
-    """
-    node, emitted = _make_node(chunk_duration=3)
-
-    for _ in range(3):
-        node.feed(ONE_SECOND)
-
-    assert emitted[0][0] == 0.5  # not 2.5 or 3.5

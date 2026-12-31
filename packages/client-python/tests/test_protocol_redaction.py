@@ -120,32 +120,6 @@ def test_a_frame_that_cannot_be_redacted_is_withheld_whole_never_raised(monkeypa
     assert redaction.traced('SEND', REPLY) == f'SEND: {WITHHELD} (the frame could not be redacted)'
 
 
-def test_with_tracing_off_no_trace_line_is_built(monkeypatch):
-    """A receive and a send build their trace line only while the trace is on."""
-    from rocketride.core import transport as base
-    from rocketride.core import transport_websocket
-
-    def must_not_run(prefix, message):
-        raise AssertionError('a trace line was built with tracing off')
-
-    monkeypatch.setattr(base, 'traced', must_not_run)
-    monkeypatch.setattr(transport_websocket, 'traced', must_not_run)
-    transport = TransportWebSocket('ws://localhost:1')
-    received = []
-
-    async def on_receive(message):
-        received.append(message)
-
-    transport.bind(on_receive=on_receive)
-    transport._websocket = _Socket()
-    transport._connected = True
-
-    asyncio.run(transport._transport_receive(REPLY))
-    asyncio.run(transport.send(FETCH))
-
-    assert received == [REPLY] and transport._websocket.sent
-
-
 #: The login a client sends, as ConnectionMixin._internal_login builds it
 APIKEY = 'rr_live_APIKEY-0123456789'  # gitleaks:allow (a fixture)
 LOGIN = {

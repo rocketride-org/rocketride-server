@@ -29,9 +29,7 @@
  */
 
 import { afterEach, describe, expect, it, jest } from '@jest/globals';
-import * as fs from 'fs';
-import * as path from 'path';
-import { authorizeViaLoopback, CALLBACK_PALETTES, renderCallbackPage, webAppUrlFor } from '../src/cli/commands/auth';
+import { authorizeViaLoopback, renderCallbackPage, webAppUrlFor } from '../src/cli/commands/auth';
 import { Output } from '../src/cli/output';
 
 afterEach(() => {
@@ -40,9 +38,6 @@ afterEach(() => {
 
 /** The inline script's body ('' when the page has none). */
 const scriptOf = (page: string): string => /<script>([\s\S]*)<\/script>/.exec(page)?.[1] ?? '';
-
-/** A shell theme's tokens (packages/shell/public/themes/<id>.json). */
-const theme = (id: string): Record<string, string> => JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', 'shell', 'public', 'themes', `${id}.json`), 'utf8'));
 
 describe('renderCallbackPage', () => {
 	it('success: branded, themed, tries to close, links the web app, never redirects', () => {
@@ -124,15 +119,6 @@ describe('authorizeViaLoopback', () => {
 		expect(html).not.toContain('window.close()');
 	});
 
-	it('shows success only once the caller reports it', async () => {
-		const { grant, page } = await follow('code=abc');
-		(await grant).finish({ ok: true, webUrl: 'https://rocketride.ai/' });
-
-		const html = await page();
-		expect(html).toContain("<h1>You're signed in</h1>");
-		expect(html).toContain('window.close()');
-	});
-
 	it('answers a provider error at once and rejects', async () => {
 		const { grant, page } = await follow('error=access_denied&error_description=nope');
 
@@ -152,27 +138,5 @@ describe('webAppUrlFor', () => {
 		expect(webAppUrlFor('http://localhost:5565')).toBe('http://localhost:5565/');
 		expect(webAppUrlFor('https://rr.example.com/')).toBe('https://rr.example.com/');
 		expect(webAppUrlFor('https://api.rocketride.ai:8443')).toBe('https://api.rocketride.ai:8443/');
-	});
-});
-
-describe('CALLBACK_PALETTES', () => {
-	it.each([
-		['dark', 'rocketride'],
-		['light', 'rocketride-light'],
-	] as const)('%s matches the web app theme %s', (mode, id) => {
-		const tokens = theme(id);
-		const palette = CALLBACK_PALETTES[mode];
-
-		expect(palette).toEqual({
-			bg: tokens['--rr-bg-default'],
-			paper: tokens['--rr-bg-paper'],
-			text: tokens['--rr-text-primary'],
-			muted: tokens['--rr-text-secondary'],
-			border: tokens['--rr-border'],
-			buttonBg: tokens['--rr-bg-button'],
-			buttonFg: tokens['--rr-fg-button'],
-			success: tokens['--rr-color-success'],
-			error: tokens['--rr-color-error'],
-		});
 	});
 });

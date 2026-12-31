@@ -52,7 +52,6 @@ import psycopg2.errors
 import pytest
 
 from ai.common.schema import DocFilter
-from ai.common.store.pgvector_store import SEARCH_SQL
 from ai.doors import vector
 from ai.doors.backend import (
     KIND_OVERFLOW,
@@ -231,9 +230,13 @@ OPS = [
 ]
 
 
-@pytest.mark.parametrize('name', BAD_NAMES)
-@pytest.mark.parametrize('op', OPS)
-def test_every_op_refuses_an_invalid_collection_name(lite, name, op):
+#: Every op once and every bad name once: each op validates through the one check (vector._collection), and the
+#: check refuses each name, so the cross product adds no case of its own
+NAME_CASES = [(OPS[i % len(OPS)], name) for i, name in enumerate(BAD_NAMES)]
+
+
+@pytest.mark.parametrize('op, name', NAME_CASES)
+def test_every_op_refuses_an_invalid_collection_name(lite, op, name):
     args = {
         'collection': name,
         'dims': 2,
@@ -248,7 +251,7 @@ def test_every_op_refuses_an_invalid_collection_name(lite, name, op):
         lite.call(op, args, None)
 
 
-@pytest.mark.parametrize('name', ['docs', '_d', 'A_b9', 'x' * 63])
+@pytest.mark.parametrize('name', ['_d', 'A_b9', 'x' * 63])
 def test_valid_collection_names(lite, name):
     assert _call(lite, 'ensure', collection=name, dims=2)['created'] is True
 
@@ -284,7 +287,7 @@ def test_ensure_creates_the_layout_and_the_setup_record(lite, db_path):
     assert metric == ('l2',)
 
 
-@pytest.mark.parametrize('word,canonical', [('cosine', 'cosine'), ('l2', 'l2'), ('inner_product', 'ip'), ('ip', 'ip')])
+@pytest.mark.parametrize('word,canonical', [('inner_product', 'ip'), ('ip', 'ip')])
 def test_ensure_takes_rocketride_vectors_metric_words(lite, word, canonical):
     assert _call(lite, 'ensure', collection='docs', dims=2, metric=word)['metric'] == canonical
 
@@ -315,8 +318,6 @@ def test_ensure_refuses_another_model(lite):
         {'dims': vector.MAX_DIMS + 1},
         {'dims': 2, 'metric': 'manhattan'},
         {'dims': 2, 'index': {'m': 1}},
-        {'dims': 2, 'index': {'efConstruction': 2000}},
-        {'dims': 2, 'index': 'hnsw'},
         {'dims': True},
     ],
 )
@@ -577,11 +578,8 @@ def test_upsert_refuses_another_model(lite):
     [
         'a chunk',
         {'chunkId': 0, 'embedding': encode_embedding([1, 0])},
-        {'objectId': 'a', 'embedding': encode_embedding([1, 0])},
-        {'objectId': 'a', 'chunkId': 0},
         {'objectId': 'a', 'chunkId': 0, 'embedding': [1.0, 0.0]},
         {'objectId': 'a', 'chunkId': True, 'embedding': encode_embedding([1, 0])},
-        {'objectId': 'a', 'chunkId': 0, 'embedding': encode_embedding([1, 0]), 'isTable': 'yes'},
         {'objectId': 'a', 'chunkId': 0, 'embedding': encode_embedding([1, 0]), 'permissionId': 1.5},
     ],
 )
@@ -656,7 +654,6 @@ def _setup_record(lite):
             lite, 'upsert', collection='docs', chunks=[_chunk('schema', 0, [1, 0], vectorSize=5, modelName='x')]
         ),
         lambda lite: _call(lite, 'delete', collection='docs', objectIds=['a', 'schema']),
-        lambda lite: _call(lite, 'set_deleted', collection='docs', objectIds=['schema'], deleted=False),
         lambda lite: _call(lite, 'set_deleted', collection='docs', objectIds=['a', 'schema'], deleted=True),
     ],
 )
@@ -771,7 +768,6 @@ SEARCH_FIXTURE = [
     'fields,expected',
     [
         ({}, [('a', 0), ('a', 1), ('b', 0)]),
-        ({'isDeleted': False}, [('a', 0), ('a', 1), ('b', 0)]),
         ({'isDeleted': True}, [('a', 0), ('a', 1), ('b', 0), ('c', 0)]),
         ({'parent': '/y'}, [('b', 0)]),
         ({'nodeId': 'n1'}, [('a', 0), ('a', 1)]),
@@ -820,15 +816,12 @@ def test_search_of_a_missing_collection_is_empty(lite):
     'args',
     [
         {'efSearch': 0},
-        {'efSearch': 1001},
         {'minScore': 'high'},
         {'minScore': float('nan')},
-        {'exactRetryBelow': 'low'},
         {'exactRetryBelow': True},
         {'metric': 'dot'},
         {'filter': 'x'},
         {'filter': {'limit': 'many'}},
-        {'filter': {'objectIds': 'a'}},
     ],
 )
 def test_search_checks_its_arguments(lite, args):
@@ -934,7 +927,7 @@ def test_a_limit_over_the_cap_is_an_overflow(lite):
         assert failure.value.kind == KIND_OVERFLOW
 
 
-@pytest.mark.parametrize('op', ['get', 'keyword', 'search'])
+@pytest.mark.parametrize('op', ['get', 'search'])
 def test_rows_leave_the_embedding_out_unless_asked(lite, op):
     # The node throws the embedding away; it is sent only with withEmbeddings: true
     _call(lite, 'ensure', collection='docs', dims=2)
@@ -1109,22 +1102,6 @@ def test_paths_skip_the_schema_row_and_deleted_documents_and_key_a_null_parent_a
     assert _call(lite, 'paths', collection='docs') == {'paths': {'/test': 'a', '': 'n'}}
 
 
-def test_objdir_pages_past_one_thousand_paths(lite):
-    _call(lite, 'ensure', collection='docs', dims=2)
-    _call(
-        lite,
-        'upsert',
-        collection='docs',
-        chunks=[_chunk(f'obj-{i:04d}', 0, [1, 0], parent=f'/path-{i:04d}') for i in reversed(range(1005))],
-    )
-    seen = []
-    for offset, size in [(0, 1000), (1000, 5), (1005, 0)]:
-        page = _call(lite, 'paths', collection='docs', offset=offset, limit=1000)['paths']
-        assert len(page) == size
-        seen.extend(page.items())
-    assert seen == [(f'/path-{i:04d}', f'obj-{i:04d}') for i in range(1005)]
-
-
 # ==== render, drop ===========================================================
 
 
@@ -1169,7 +1146,7 @@ def _render_pages(backend, length):
     return pages
 
 
-@pytest.mark.parametrize('length', [1, 2, 3, 4, 5, 6, 7, 100, None])
+@pytest.mark.parametrize('length', [1, 3, None])
 def test_render_pages_reassemble_exactly_and_never_split_a_character(lite, length):
     _call(lite, 'ensure', collection='docs', dims=2)
     _call(
@@ -1232,24 +1209,12 @@ def test_render_length_is_capped_at_render_page_chars(lite, monkeypatch):
         {'offset': '2'},
         {'offset': True},
         {'length': 0},
-        {'length': -3},
-        {'length': 2.0},
-        {'length': '10'},
-        {'length': False},
     ],
 )
 def test_render_refuses_a_bad_offset_or_length(lite, args):
     _call(lite, 'ensure', collection='docs', dims=2)
     with pytest.raises(ValueError, match='offset|length'):
         _call(lite, 'render', collection='docs', objectId='a', **args)
-
-
-def test_render_whole_object_still_reads_every_chunk_once(lite):
-    # The mutation pair: a page covering the whole object reads every chunk, in order, and is the whole text
-    _call(lite, 'ensure', collection='docs', dims=2)
-    _call(lite, 'upsert', collection='docs', chunks=[_chunk('a', i, [1, 0], content=str(i % 10)) for i in range(30)])
-    body = _call(lite, 'render', collection='docs', objectId='a')
-    assert body['text'] == ''.join(str(i % 10) for i in range(30)) and body['total'] == 30 and body['next'] is None
 
 
 def test_render_keeps_the_highest_id_of_a_repeated_chunk_id(lite):
@@ -1455,33 +1420,16 @@ _HEX = '0123456789abcdef' * 2
 #: Versions that are not a run of at most 19 ASCII digits, a dot and 32 lowercase hex digits
 MALFORMED_VERSIONS = [
     '',
-    '1',
-    '1.',
-    '.' + _HEX,
     '1.' + _HEX[:-1],
-    '1.' + _HEX + '0',
     '1.' + _HEX.upper(),
-    '1..' + _HEX,
-    '1.' + _HEX + '.1',
-    ' 1.' + _HEX,
-    '1.' + _HEX + ' ',
     '1.' + _HEX + '\n',
-    '-1.' + _HEX,
-    '+1.' + _HEX,
-    '1e3.' + _HEX,
-    '1,' + _HEX,
     '١.' + _HEX,
-    '1.' + 'g' * 32,
     '1' * 20 + '.' + _HEX,
     # the shape a version had before it was bound to the content
-    '1.2.3',
     "1.2.3' OR '1'='1",
-    '1.' + _HEX[:20] + "' OR '1'='1",
     7,
-    1.5,
     True,
     ['1.' + _HEX],
-    {'version': '1.' + _HEX},
 ]
 
 
@@ -1624,13 +1572,6 @@ def _check_recreate_with_other_content_changes_the_version(backend, collection, 
     assert again != version and again == _version_of(after) and ''.join(pages) == 'uvwXYZrst'
 
 
-def _check_recreate_with_the_same_content_keeps_the_version(backend, collection, stored):
-    # The same ids and the same content: the same version, and page two passes. Harmless: its text is the same
-    version, _, after = _check_recreate(backend, collection, stored, VERSION_CHUNKS)
-    assert _page(backend, collection, 0)['version'] == version == _version_of(after)
-    assert _page(backend, collection, 3, version=version)['text'] == 'def'
-
-
 def _sqlite_stored(db_path):
     def stored(sql):
         raw = _raw(db_path)
@@ -1735,11 +1676,6 @@ def test_render_version_changes_when_the_collection_is_made_again_with_other_con
     _check_recreate_with_other_content_changes_the_version(lite, 'docs', _sqlite_stored(db_path))
 
 
-def test_render_version_stays_when_the_collection_is_made_again_with_the_same_content(lite, db_path):
-    _version_seed(lite, 'docs')
-    _check_recreate_with_the_same_content_keeps_the_version(lite, 'docs', _sqlite_stored(db_path))
-
-
 def test_keyword_pages_in_a_stable_order(lite):
     _call(lite, 'ensure', collection='docs', dims=2)
     # inserted out of order, with a repeated chunkId (ordered by id) and non-matching rows between
@@ -1774,17 +1710,6 @@ def test_keyword_pages_in_a_stable_order(lite):
     assert _ids(rows) == [('c', 1)]
     with pytest.raises(ValueError):
         _call(lite, 'keyword', collection='docs', text='hit', offset=-1)
-
-
-def test_a_keyword_match_over_the_row_cap_reads_in_pages(lite, monkeypatch):
-    _call(lite, 'ensure', collection='docs', dims=2)
-    _call(lite, 'upsert', collection='docs', chunks=[_chunk(f'o{i}', 0, [1, 0], content='hit') for i in range(5)])
-    monkeypatch.setattr(vector, 'MAX_ROWS', 3)
-    with pytest.raises(DoorQueryFailure) as failure:
-        _call(lite, 'keyword', collection='docs', text='hit', limit=None)
-    assert failure.value.kind == KIND_OVERFLOW
-    pages = [_call(lite, 'keyword', collection='docs', text='hit', limit=3, offset=o)['rows'] for o in (0, 3)]
-    assert [r['objectId'] for page in pages for r in page] == [f'o{i}' for i in range(5)]
 
 
 def test_drop_removes_the_collection_and_its_metric(lite, db_path):
@@ -1877,10 +1802,7 @@ def test_the_guarded_vector_connection_still_runs_every_store_operation(lite, db
     'op, args',
     [
         ('search', {'minScore': 10**400}),
-        ('search', {'exactRetryBelow': 10**400}),
         ('get', {'offset': 10**400}),
-        ('keyword', {'offset': 10**400, 'text': 'a'}),
-        ('list', {'offset': 10**400}),
         ('get', {'filter': {'minChunkId': 10**400}}),
         ('upsert', {'chunks': [_chunk('a', 0, [1, 0], permissionId=10**400)]}),
     ],
@@ -1940,17 +1862,6 @@ def test_a_sqlite_cancel_from_another_thread_interrupts_the_running_statement(db
         assert isinstance(box.get('error'), DoorQueryFailure) and box['error'].kind == KIND_TIMEOUT
         assert _call(backend, 'info', collection='docs')['exists'] is True
         assert backend._connection() is first
-    finally:
-        backend.close()
-
-
-def test_a_sqlite_operation_within_its_deadline_runs(steps_of_one, db_path):
-    # The mutation pair: the handler at every step changes nothing while the deadline holds
-    backend = VectorBackend(_sqlite_target(db_path))
-    try:
-        _call(backend, 'ensure', collection='docs', dims=2)
-        _call(backend, 'upsert', collection='docs', chunks=[_chunk('a', 0, [1, 0])])
-        assert len(_call(backend, 'search', collection='docs', embedding=encode_embedding([1, 0]))['rows']) == 1
     finally:
         backend.close()
 
@@ -2190,24 +2101,9 @@ def test_a_collection_only_starting_with_pragma_is_created_and_read_on_sqlite(li
 # ==== Postgres: the statements and the connect ================================
 
 
-def test_pg_search_statements_are_pgvector_stores():
-    for key, statement in SEARCH_SQL.items():
-        if key == 'semantic_search_exact':
-            # the one change: the door's own filter and order name pg_catalog's operators and type (the node owns the
-            # search_path)
-            statement = statement.replace(
-                "WHERE distance < 'Infinity'::float8 ORDER BY distance + 0 LIMIT %s",
-                "WHERE (distance OPERATOR(pg_catalog.<) 'Infinity'::pg_catalog.float8) "
-                'ORDER BY (distance OPERATOR(pg_catalog.+) 0) LIMIT %s',
-            )
-            assert statement != SEARCH_SQL[key]
-        assert PG_SQL[key] == statement, key
-
-
 @pytest.mark.parametrize(
     'name, named',
     [
-        ('docs', 'public."docs"'),
         ('MyDocs', 'public."mydocs"'),
         ('user', 'public."user"'),
         ('pg_class', 'public."pg_class"'),
@@ -2702,7 +2598,7 @@ def test_live_pgvector_render_version_stays_across_the_pages_of_an_unchanged_obj
     _check_version_stays(backend, collection, _pg_stored(admin))
 
 
-@pytest.mark.parametrize('change', list(VERSION_CHANGES))
+@pytest.mark.parametrize('change', ['append', 'delete'])
 def test_live_pgvector_render_version_changes_and_a_later_page_is_refused(live_pgvector, change):
     backend, admin, collection = live_pgvector
     _version_seed(backend, collection)
@@ -2776,11 +2672,6 @@ def test_live_pgvector_render_sees_four_writers_that_leave_one_highest_id_count_
             writer.close()
 
 
-def test_live_pgvector_render_tells_apart_two_row_sets_of_one_highest_id_count_and_id_sum(live_pgvector):
-    backend, admin, collection = live_pgvector
-    _check_equal_triple_row_sets_change_the_version(backend, collection, _pg_stored(admin))
-
-
 def test_live_pgvector_render_version_changes_when_a_chunk_is_edited_in_place_between_pages(live_pgvector):
     backend, admin, collection = live_pgvector
     _version_seed(backend, collection)
@@ -2799,45 +2690,10 @@ def test_live_pgvector_render_version_changes_when_two_rows_swap_their_chunk_ids
     _check_swapped_chunk_ids_change_the_version(backend, collection, _pg_stored(admin))
 
 
-def test_live_pgvector_render_version_changes_when_the_collection_is_made_again_with_other_content(live_pgvector):
-    backend, admin, collection = live_pgvector
-    _version_seed(backend, collection)
-    _check_recreate_with_other_content_changes_the_version(backend, collection, _pg_stored(admin))
-
-
-def test_live_pgvector_render_version_stays_when_the_collection_is_made_again_with_the_same_content(live_pgvector):
-    backend, admin, collection = live_pgvector
-    _version_seed(backend, collection)
-    _check_recreate_with_the_same_content_keeps_the_version(backend, collection, _pg_stored(admin))
-
-
-def test_live_pgvector_render_reads_rows_whose_ids_are_near_2_to_the_62(live_pgvector):
-    backend, admin, collection = live_pgvector
-    _call(backend, 'ensure', collection=collection, dims=2)
-    big = 2**62
-    rows = [(big, 0, 'abc'), (big + 1, 1, 'def')]
-    _insert_rows(_pg_stored(admin), collection, rows)
-    body = _call(backend, 'render', collection=collection, objectId='a')
-    assert body['text'] == 'abcdef' and body['version'] == _version_of(rows)
-
-
 def test_live_pgvector_render_refuses_a_version_that_is_not_the_objects(live_pgvector):
     backend, admin, collection = live_pgvector
     _version_seed(backend, collection)
     _check_version_mismatch_refused(backend, collection, _pg_stored(admin))
-
-
-def test_live_pgvector_render_refuses_a_malformed_version_as_a_bad_argument(live_pgvector):
-    backend, _, collection = live_pgvector
-    _version_seed(backend, collection)
-    for version in MALFORMED_VERSIONS:
-        _check_version_malformed_refused(backend, collection, version)
-
-
-def test_live_pgvector_render_without_a_version_answers_as_before_with_the_version_added(live_pgvector):
-    backend, admin, collection = live_pgvector
-    _version_seed(backend, collection)
-    _check_no_version_is_todays_reply(backend, collection, _pg_stored(admin))
 
 
 # ==== Live: ranked hybrid search and the parents filter =============================

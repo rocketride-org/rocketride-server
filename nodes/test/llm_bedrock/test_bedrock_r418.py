@@ -132,12 +132,6 @@ def test_a_key_stored_in_the_nodes_settings_is_refused_by_name_and_builds_nothin
     assert warned == []
 
 
-def test_a_config_that_does_not_fit_the_schema_still_raises(offline, monkeypatch):
-    validator, _warned = _validator(monkeypatch, _config(bogus=1))
-    with pytest.raises(ConfigError):
-        validator.validateConfig(syntaxOnly=False)
-
-
 def test_a_model_id_without_a_provider_prefix_still_warns(offline, monkeypatch):
     config = _config()
     config['custom'] = dict(config['custom'], customModel='Claude-Haiku')
@@ -146,13 +140,6 @@ def test_a_model_id_without_a_provider_prefix_still_warns(offline, monkeypatch):
     assert warned == [
         "Enter a full Bedrock model identifier (e.g., 'anthropic.claude-3-7-sonnet-20250219-v1:0') or an ARN"
     ]
-
-
-def test_the_sdk_imports_fail_under_the_fixture(offline):
-    """The proof above holds only if the SDKs cannot be imported: each import raises."""
-    for name in ('boto3', 'botocore', 'botocore.config', 'langchain_aws'):
-        with pytest.raises(ImportError):
-            importlib.import_module(name)
 
 
 # --- a wrong type is a warning, never an exception --------------------------

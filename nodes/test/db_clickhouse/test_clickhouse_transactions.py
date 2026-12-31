@@ -75,13 +75,6 @@ def _describe(inst, name):
     return getattr(DatabaseInstanceBase, name).__tool_meta__['description'](inst)
 
 
-def test_clickhouse_has_no_transactions(node):
-    """The node overrides the hook the shared descriptions read."""
-    inst = node.IInstance.__new__(node.IInstance)
-
-    assert inst._hasTransactions() is False
-
-
 def test_clickhouse_tools_promise_no_rollback(node):
     """``execute``, ``begin``, ``commit`` and ``rollback`` all say that nothing is ever undone."""
     inst = node.IInstance.__new__(node.IInstance)

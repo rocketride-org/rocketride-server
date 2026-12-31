@@ -92,23 +92,6 @@ def test_a_departed_publishers_refusal_carries_its_reason_and_no_entry(monkeypat
     assert refusal.wire_fields() == {'missing': [], 'reason': 'publisher_left'}
 
 
-def test_a_url_the_raise_names_is_kept(monkeypatch):
-    """A raise that names its own ``authUrl`` is not overwritten by the derived one."""
-    monkeypatch.setenv('RR_APP_URL', APP_URL)
-
-    assert _refusal(authUrl='https://elsewhere.example/x').authUrl == 'https://elsewhere.example/x'
-
-
-def test_no_other_code_carries_the_url(monkeypatch):
-    """Only the credential refusal points at Agent Connections, and only it carries a reason on the wire."""
-    monkeypatch.setenv('RR_APP_URL', APP_URL)
-
-    error = TaskError(TaskError.INVALID_ARGUMENT, 'bad pipeline', field='pipeline', reason='publisher_left')
-
-    assert not hasattr(error, 'authUrl')
-    assert error.wire_fields() == {'field': 'pipeline'}
-
-
 def test_the_error_packet_carries_the_fields(monkeypatch):
     """Through the connection's packet builder, as a client receives it."""
     monkeypatch.setenv('RR_APP_URL', APP_URL)

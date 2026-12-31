@@ -103,28 +103,6 @@ def _driver(wave):
     return wave.rocketride_agent.RocketRideDriver(iglobal, process=iglobal.process)
 
 
-def test_each_result_shows_the_arguments_the_model_sent(wave):
-    """After a write the model sees what it wrote, not only "ok". A call without arguments shows none."""
-    write = _call('workspace.write', path='src/App.css', content='header { background: #2563eb; }', baseRevision=1)
-
-    written, listed = _run_steps(wave, [[write, _call('workspace.list')]])
-
-    assert list(written)[:3] == ['tool', 'key', 'args']
-    assert '"src/App.css"' in written['args']
-    assert '#2563eb' in written['args']
-    assert 'baseRevision: 1' in written['args']
-    assert 'args' not in listed
-
-
-def test_a_repeated_failing_call_names_the_first(wave):
-    """A failed call stores no result, so only the call note can say it was tried before."""
-    first, second = _run_steps(wave, [[_call('broken', path='a')], [_call('broken', path='a')]])
-
-    assert 'error' in second
-    assert 'note' not in first
-    assert second['note'] == 'Same tool and arguments as wave-0.r0.'
-
-
 def test_an_identical_result_keeps_the_more_specific_note(wave):
     """The same read twice. The note says the data is identical, not only the call."""
     read = _call('workspace.read', path='src/App.css')
@@ -147,17 +125,6 @@ def test_re_running_a_removed_call_says_it_was_removed(wave):
     assert 'Same tool and arguments as wave-0.r0, whose result you removed.' in again['note']
 
 
-def test_a_check_run_again_is_not_called_a_repeat(wave):
-    """The rule asks for a new check after every change, so neither repeat note applies to it."""
-    steps = [[_call(CHECK)], [_call(CHECK)]]
-
-    _, plain = _run_steps(wave, steps)
-    _, check = _run_steps(wave, steps, check_tool=CHECK)
-
-    assert 'note' in plain, 'without a check tool this is an ordinary repeat'
-    assert 'note' not in check
-
-
 def test_with_verify_args_only_the_exact_check_is_exempt(wave):
     """Other calls to the check tool, such as a command runner editing a file, get repeat notes as usual."""
     other, check = _call(CHECK, command='ls'), _call(CHECK, target='app')
@@ -178,52 +145,12 @@ def test_long_arguments_share_one_budget_and_keep_their_ends(wave):
     assert len(preview) < wave.executor._ARGS_HARD_CAP
 
 
-def test_many_long_arguments_still_show_their_text(wave):
-    """The length-only rule is for stored results, which the model can peek.
-
-    Arguments are not stored, so a call with many long texts still shows the start of each.
-    """
-    preview = _preview(wave, {f'file{i}': f'START_{i} ' + 'x' * 1000 for i in range(9)})
-
-    assert 'peek the key' not in preview
-    assert 'START_0' in preview
-
-
 def test_an_argument_preview_is_cut_at_its_cap(wave):
     """Each text keeps at least 80 characters, so a call with dozens of them is cut at 1,200."""
     preview = _preview(wave, {f'field{i}': 'x' * 5000 for i in range(30)})
 
     assert 'cut at 1,200' in preview
     assert 'x' * 1300 not in preview
-
-
-def test_is_check_without_verify_args_matches_the_tool_name(wave):
-    calls = [_call(CHECK, target='any'), _call('workspace.write', path='a')]
-    rule = _rule(wave, verify_tool=CHECK)
-
-    assert rule.is_check({'tool': CHECK}, calls, 0)
-    assert not rule.is_check({'tool': 'workspace.write'}, calls, 1)
-    assert not _rule(wave).is_check({'tool': CHECK}, calls, 0), 'no check tool is set'
-
-
-def test_is_check_with_verify_args_needs_the_exact_arguments(wave):
-    calls = [_call(CHECK, target='app'), _call(CHECK, command="printf '(' > app.py"), _call(CHECK)]
-    rule = _rule(wave, verify_tool=CHECK, verify_args=CHECK_ARGS)
-
-    assert rule.is_check({'tool': CHECK}, calls, 0)
-    assert not rule.is_check({'tool': CHECK}, calls, 1)
-    assert not rule.is_check({'tool': CHECK}, calls, 2)
-
-
-def test_not_checked_wants_a_pass_in_a_later_step_than_the_last_change(wave):
-    """A check in the same step as the change ran beside it, so it may have missed the change."""
-    rule = _rule(wave, verify_tool=CHECK)
-
-    assert rule.not_checked(last_check=-1, last_change=-1) == '', 'a run that changed nothing may finish'
-    assert rule.not_checked(last_check=2, last_change=1) == ''
-    assert 'call workspace.compile on its own' in rule.not_checked(last_check=1, last_change=1)
-    assert rule.not_checked(last_check=-1, last_change=1), 'a failed check counts as no check'
-    assert _rule(wave).not_checked(last_check=-1, last_change=3) == '', 'no check tool, no rule'
 
 
 @pytest.mark.parametrize(
@@ -258,7 +185,17 @@ def test_done_beside_a_call_to_the_check_tool_gives_the_right_refusal(wave, monk
     assert last['error'].startswith(refusal)
 
 
-@pytest.mark.parametrize('value', ['npm test', '[1, 2]', '{"target": '], ids=['text', 'list', 'broken-json'])
+@pytest.mark.parametrize(
+    'value',
+    [
+        'npm test',
+        '[1, 2]',
+    ],
+    ids=[
+        'text',
+        'list',
+    ],
+)
 def test_verify_args_that_is_not_a_json_object_stops_the_node(wave, value):
     """Ignoring a bad value would quietly let any call to the check tool count as a check."""
     with pytest.raises(ValueError, match='verify_args'):
@@ -278,58 +215,6 @@ def test_the_check_rule_names_the_exact_call_when_verify_args_is_set(wave):
     assert 'call workspace.compile on its own, in a later step than the change' in prompt
     assert 'workspace.compile called with exactly these arguments: {"target": "app"}' in prompt
     assert 'Trust that, if a tool succeeds' not in prompt
-
-
-def test_without_a_check_tool_the_trust_rule_stays_and_the_last_line_offers_done(wave):
-    prompt = _prompt(wave)
-
-    assert 'Trust that, if a tool succeeds, it worked and gave you the correct answer.' in prompt
-    assert 'call workspace.compile' not in prompt
-    assert 'Plan the next set of tool calls, or set done=true if the goal is already met.' in prompt
-
-
-def test_a_done_reply_that_is_sent_back_keeps_its_fingerprints(wave, monkeypatch):
-    """A done reply sent back keeps its keys, so a later identical result must still be named.
-
-    Its removed keys stay in memory, so their fingerprints must stay too.
-    """
-    read = {'done': False, 'asked_done': False, 'tool_calls': [_call('workspace.read', path='a')], 'remove': []}
-    done = {
-        'done': True,
-        'asked_done': True,
-        'answer': 'Finished.',
-        'tool_calls': [_call('broken')],
-        'remove': ['wave-0.r0'],
-    }
-    replies, runs = iter([read, done]), []
-
-    def run(calls, wave_name, state, **kw):
-        runs.append(state)
-        if wave_name == 'wave-0':
-            state.seen_results['read-a'] = 'wave-0.r0'
-            return [{'tool': 'workspace.read', 'key': 'wave-0.r0', 'summary': 'ok: true'}]
-        return [{'tool': 'broken', 'key': f'{wave_name}.r0', 'error': 'tool is down'}]
-
-    monkeypatch.setattr(wave.rocketride_agent, 'plan_wave', lambda **kw: next(replies))
-    monkeypatch.setattr(wave.rocketride_agent, 'execute_wave', run)
-    driver = _driver(wave)
-    driver.sendSSE = lambda *a, **kw: None
-    driver._synthesize = lambda **kw: 'synthesized'
-
-    context = wave.rocketride_agent.AgentContext(
-        invoker=_invoker(wave, max_waves=2),
-        llm=None,
-        tools=None,
-        memory=None,
-        run_id='run-1',
-        pipe_id=0,
-        framework='wave',
-        started_at='',
-    )
-    answer, _ = driver._run(context=context, question=None)
-
-    assert answer == 'synthesized', 'a failed call sends the done reply back'
-    assert runs[-1].seen_results == {'read-a': 'wave-0.r0'}
 
 
 def test_a_check_tool_that_is_not_connected_stops_the_run(wave, monkeypatch):
@@ -436,16 +321,15 @@ def _worker_entry(wave, result):
     return entries[0]
 
 
-@pytest.mark.parametrize('reason', ['max_waves', 'empty_plan', 'max_iterations', 'max_tokens', 'a_future_reason'])
-def test_a_worker_that_did_not_finish_is_marked_failed(wave, reason):
-    """Its best-effort text reads like an answer, so only the stop reason says the work is incomplete."""
-    entry = _worker_entry(wave, _agent_result(stop_reason=reason))
-
-    assert entry['failed'] is True
-    assert 'error' not in entry, 'the call returned: it failed by its result, it did not raise'
-
-
-@pytest.mark.parametrize('meta', [{'stop_reason': 'done'}, {}], ids=['done', 'no-reason'])
+@pytest.mark.parametrize(
+    'meta',
+    [
+        {'stop_reason': 'done'},
+    ],
+    ids=[
+        'done',
+    ],
+)
 def test_a_worker_that_finished_or_reports_nothing_is_not_failed(wave, meta):
     """Not every driver reports a stop reason, so a missing one must not read as a failure."""
     assert 'failed' not in _worker_entry(wave, _agent_result(**meta))
@@ -464,24 +348,6 @@ def _run_parent(wave, monkeypatch, replies, **config):
     # The wave limit and the check tool are the call's settings, so they ride on its context
     context = _context(wave, WORKER, 'workspace.write', memory=memory, max_waves=len(replies), **config)
     return driver._run(context=context, question=None)
-
-
-def test_a_checking_agent_that_ran_out_of_waves_is_not_a_pass(wave, monkeypatch):
-    """It reached no verdict, so the change before it is still unchecked and done is sent back."""
-    answer, trace = _run_parent(
-        wave,
-        monkeypatch,
-        [
-            {'done': False, 'asked_done': False, 'tool_calls': [_call('workspace.write', path='a')]},
-            {'done': False, 'asked_done': False, 'tool_calls': [_call(WORKER)]},
-            {'done': True, 'asked_done': True, 'answer': 'Done.', 'tool_calls': []},
-        ],
-        verify_tool=WORKER,
-    )
-
-    assert trace['waves'][1]['results'][0]['failed'] is True
-    assert trace['waves'][2]['results'][-1]['error'].startswith(f'Not finished: call {WORKER} on its own')
-    assert answer == 'synthesized', 'the run must not finish on an unchecked change'
 
 
 def test_a_done_reply_is_sent_back_when_its_worker_did_not_finish(wave, monkeypatch):

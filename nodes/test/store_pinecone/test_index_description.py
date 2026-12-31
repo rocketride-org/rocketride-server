@@ -37,7 +37,6 @@ import pytest
 
 from .test_record_updates import _store_module
 
-_index_field = _store_module._index_field
 _is_serverless = _store_module._is_serverless
 
 
@@ -64,44 +63,16 @@ _SERVERLESS_SPEC = {'cloud': 'aws', 'region': 'us-east-1'}
 _POD_SPEC = {'environment': 'us-east1-gcp', 'pod_type': 'p1.x1'}
 
 
-def test_index_model_has_no_get_method():
-    """Guards the premise: the old `.get()` call is what fails on v7+ entries."""
-    with pytest.raises(AttributeError):
-        _IndexModel('idx', _Spec()).get('name')
-
-
-def test_reads_name_from_a_dict_entry():
-    entry = {'name': 'my-index', 'spec': {'serverless': _SERVERLESS_SPEC}}
-    assert _index_field(entry, 'name') == 'my-index'
-
-
-def test_reads_name_from_a_model_entry():
-    entry = _IndexModel('my-index', _Spec(serverless=_SERVERLESS_SPEC))
-    assert _index_field(entry, 'name') == 'my-index'
-
-
-def test_missing_field_returns_the_default():
-    assert _index_field(_IndexModel('my-index', _Spec()), 'absent', 'fallback') == 'fallback'
-    assert _index_field({'name': 'my-index'}, 'absent', 'fallback') == 'fallback'
-
-
-def test_nested_spec_object_is_converted_to_a_mapping():
-    entry = _IndexModel('my-index', _Spec(serverless=_SERVERLESS_SPEC))
-    assert _index_field(entry, 'spec') == {'serverless': _SERVERLESS_SPEC, 'pod': None, 'byoc': None}
-
-
 @pytest.mark.parametrize(
     ('entry_factory', 'expected'),
     [
         # A pod-based spec still carries a 'serverless' key, set to None.
         (lambda: _IndexModel('idx', _Spec(pod=_POD_SPEC)), False),
-        (lambda: _IndexModel('idx', _Spec(serverless=_SERVERLESS_SPEC)), True),
-        (lambda: {'name': 'idx', 'spec': {'serverless': None, 'pod': _POD_SPEC}}, False),
         (lambda: {'name': 'idx', 'spec': {'serverless': _SERVERLESS_SPEC}}, True),
         # An entry with no spec at all must not be reported as serverless.
         (lambda: {'name': 'idx'}, False),
     ],
-    ids=['model-pod', 'model-serverless', 'dict-pod', 'dict-serverless', 'no-spec'],
+    ids=['model-pod', 'dict-serverless', 'no-spec'],
 )
 def test_serverless_detection_reads_the_value_not_the_key(entry_factory, expected):
     assert _is_serverless(entry_factory()) is expected

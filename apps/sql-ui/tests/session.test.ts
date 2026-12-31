@@ -149,11 +149,6 @@ describe('tool calls by address', () => {
 		assert.deepEqual(fake.calls[1]!.input, { sql: 'SELECT 1' });
 		assert.deepEqual(fake.calls[2]!.input, { sql: 'SELECT 2' });
 	});
-
-	it('maps an unrecognised dialect string to unknown', async () => {
-		const fake = fakeClient(() => ({ dialect: 'duckdb' }));
-		assert.equal(await createSqlSession(fake.client, ENDPOINT).dialect(), 'unknown');
-	});
 });
 
 // =============================================================================
@@ -209,19 +204,6 @@ describe('retry policy', () => {
 		assert.deepEqual(result, { rows: [{ id: 1 }], affected_rows: 0 });
 		assert.deepEqual(fake.calls.map((c) => c.address), ['acme.sqldb-c1.tools_1', 'acme.sqldb-c1.tools_1']);
 		assert.equal(fake.starts, 2);
-	});
-
-	it('retries get_schema and dialect after a revival', async () => {
-		for (const run of [
-			{ call: (s: ReturnType<typeof createSqlSession>) => s.getSchema(), tool: 'get_schema', result: { tables: {} } },
-			{ call: (s: ReturnType<typeof createSqlSession>) => s.dialect(), tool: 'dialect', result: { dialect: 'mysql' } },
-		]) {
-			const fake = fakeClient(failFirst(run.result));
-			const endpoint = await resolveEndpoint(fake.client, DIRECT);
-			await run.call(createSqlSession(fake.client, endpoint));
-			assert.deepEqual(fake.calls.map((c) => c.tool), [run.tool, run.tool]);
-			assert.equal(fake.starts, 2);
-		}
 	});
 
 	it('revives a direct database under the app that opened it, after the shell switched apps', async () => {

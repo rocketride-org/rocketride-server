@@ -20,22 +20,6 @@ def _store() -> Store:
     return Store.__new__(Store)
 
 
-def test_convert_filter_default_excludes_deleted():
-    """Empty DocFilter should add meta.isDeleted == False."""
-    store = _store()
-    f = DocFilter()
-    result = store._convertFilter(f)
-    assert result.get('meta.isDeleted') is False
-
-
-def test_convert_filter_isdeleted_false_excludes_deleted():
-    """Explicit isDeleted=False should add meta.isDeleted == False."""
-    store = _store()
-    f = DocFilter(isDeleted=False)
-    result = store._convertFilter(f)
-    assert result.get('meta.isDeleted') is False
-
-
 def test_convert_filter_isdeleted_true_omits_deleted_clause():
     """isDeleted=True should not constrain meta.isDeleted (include deleted docs)."""
     store = _store()

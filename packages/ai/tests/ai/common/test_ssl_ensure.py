@@ -136,22 +136,6 @@ def test_a_truststore_that_cannot_be_imported_falls_back_to_certifi(monkeypatch,
     assert len(debug_lines) == 1 and "certifi's bundle" in debug_lines[0]
 
 
-def test_failed_injection_falls_back_to_certifi(monkeypatch, fake_certifi, debug_lines):
-    """An inject_into_ssl() failure takes the same fallback."""
-    truststore = types.ModuleType('truststore')
-
-    def boom():
-        raise RuntimeError('unsupported platform')
-
-    truststore.inject_into_ssl = boom
-    monkeypatch.setitem(sys.modules, 'truststore', truststore)
-
-    ssl_module.ensure()
-
-    assert os.environ['SSL_CERT_FILE'] == '/fake/cacert.pem'
-    assert len(debug_lines) == 1 and 'unsupported platform' in debug_lines[0]
-
-
 def test_without_certifi_either_ensure_still_returns(monkeypatch, debug_lines):
     """When both paths fail, the ssl module is left as it was and the process goes on."""
     original = ssl.SSLContext

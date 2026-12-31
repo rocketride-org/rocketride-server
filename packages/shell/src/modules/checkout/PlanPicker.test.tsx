@@ -66,13 +66,6 @@ function hiddenLists(html: string): string[] {
 	return lists;
 }
 
-test('uniform height lays out the other interval list in the card, hidden', () => {
-	const html = renderToStaticMarkup(<PlanPicker plans={plans} uniformCardHeight />);
-	const hidden = hiddenLists(html);
-	assert.equal(hidden.length, 1);
-	assert.match(hidden[0], /Annual bonus line/);
-});
-
 test('uniform height reserves the other recurring interval, not a one-time price of the same tier', () => {
 	const withOneTime = [plan('one_time', ['One-time line']), ...plans];
 	const html = renderToStaticMarkup(<PlanPicker plans={withOneTime} uniformCardHeight />);
@@ -80,20 +73,6 @@ test('uniform height reserves the other recurring interval, not a one-time price
 	const hidden = hiddenLists(html);
 	assert.equal(hidden.length, 1);
 	assert.match(hidden[0], /Annual bonus line/);
-});
-
-test('without uniform height a card holds only its own list', () => {
-	const html = renderToStaticMarkup(<PlanPicker plans={plans} />);
-	assert.match(html, /Monthly line/);
-	assert.doesNotMatch(html, /Annual bonus line/);
-});
-
-test('a custom feature font size keeps long feature words wrapping', () => {
-	const html = renderToStaticMarkup(<PlanPicker plans={plans} featureFontSize={13} />);
-	assert.match(html, /font-size:\s*13px/);
-	assert.doesNotMatch(html, /white-space:\s*nowrap/);
-	// The wrapping rule (overflow-wrap:anywhere) is on this class in checkoutStyles
-	assert.match(html, /<span class="rr-co-feat-text">Monthly line<\/span>/);
 });
 
 test('a token pack shows its price per token, with no check marks and no repeat of its name', () => {

@@ -2,8 +2,7 @@
 """The one call path (`handlers.build_mcp_server`) and the resources it keeps.
 
 Dispatch tests register small tools through the `registry=` seam, isolating the call path from
-the five real tools (`test_list_tools_reflects_real_register_all` covers those against
-`conftest.EXPECTED_TOOL_NAMES`, and test_tool_layer.py covers their behavior).
+the five real tools (test_tool_layer.py covers those).
 """
 
 import json
@@ -79,26 +78,6 @@ async def test_arguments_off_the_tools_schema_are_refused_before_the_handler_run
     assert payload['error_type'] == 'InvalidArguments'
     assert payload['schema'] == _Named.model_json_schema() and payload['hint']
     assert 'secret-value' not in result.content[0].text
-
-
-@pytest.mark.asyncio
-async def test_hard_error_surfaces_message_as_mcp_error(fake_engine):
-    async def _boom(call):
-        raise ConnectionError('engine unreachable')  # HARD_EXC_NAMES member
-
-    server = build_mcp_server(lambda: fake_engine, registry=_registry_with('boom', _boom))
-
-    # Catch inside the `async with` block: an MCPError propagating out of it makes
-    # Client.__aexit__ tear down its task group mid-exception, which anyio re-wraps.
-    caught = None
-    async with Client(server) as client:
-        try:
-            await client.call_tool('boom', {})
-        except MCPError as exc:
-            caught = exc
-
-    assert caught is not None
-    assert 'engine unreachable' in str(caught)
 
 
 @pytest.mark.asyncio
@@ -301,31 +280,6 @@ async def test_a_call_over_the_account_limit_is_refused_before_any_engine_client
 
 
 @pytest.mark.asyncio
-async def test_list_tools_reflects_registry(fake_engine):
-    async def _handler(call):
-        return Outcome({'ok': True})
-
-    server = build_mcp_server(lambda: fake_engine, registry=_registry_with('one_tool', _handler))
-    async with Client(server) as client:
-        result = await client.list_tools()
-
-    assert {t.name for t in result.tools} == {'one_tool'}
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize('local_engine', [True, False])
-async def test_list_tools_reflects_real_register_all(fake_engine, local_engine):
-    """Local and deployed engines list the same five tools."""
-    from .conftest import EXPECTED_TOOL_NAMES
-
-    server = build_mcp_server(lambda: fake_engine, local_engine=local_engine)
-    async with Client(server) as client:
-        result = await client.list_tools()
-
-    assert tuple(t.name for t in result.tools) == EXPECTED_TOOL_NAMES
-
-
-@pytest.mark.asyncio
 async def test_list_resources_returns_exactly_status_and_pipelines(fake_engine, tmp_path):
     # Isolate from whatever MCP Apps widget bundles are built on disk (apps/dist):
     # this test is about the two JSON resources, not the ui:// widget surface.
@@ -392,17 +346,6 @@ async def test_server_info_reports_engine_version_from_dict(monkeypatch, fake_en
     server = handlers_mod.build_mcp_server(lambda: fake_engine)
     async with Client(server) as client:
         assert client.server_info.version == '9.9.9.1'
-
-
-@pytest.mark.asyncio
-async def test_server_info_version_falls_back_when_version_is_empty(monkeypatch, fake_engine):
-    import ai.modules.mcp.handlers as handlers_mod
-
-    _fake_rocketlib(monkeypatch, lambda: {'version': '', 'hash': '', 'stamp': ''})
-
-    server = handlers_mod.build_mcp_server(lambda: fake_engine)
-    async with Client(server) as client:
-        assert client.server_info.version == '0.0.0'
 
 
 @pytest.mark.asyncio

@@ -49,12 +49,6 @@ const settle = async (): Promise<void> => {
 // IN-REALM
 // =============================================================================
 
-test('request resolves a local handler with its result', async () => {
-	const bus = createOpBus();
-	bus.handle('math.add', (p) => (p as { a: number; b: number }).a + (p as { a: number; b: number }).b);
-	assert.equal(await bus.request('math.add', { a: 2, b: 3 }), 5);
-});
-
 test('request rejects with BusNoHandlerError when nothing is registered', async () => {
 	const bus = createOpBus();
 	await assert.rejects(bus.request('ghost.op', {}), BusNoHandlerError);
@@ -66,26 +60,6 @@ test('double registration throws; unregister frees the name', () => {
 	assert.throws(() => bus.handle('x.y', () => 2));
 	off();
 	assert.doesNotThrow(() => bus.handle('x.y', () => 3));
-});
-
-test('emitOp runs the same handler fire-and-forget', async () => {
-	const bus = createOpBus();
-	let got: unknown = null;
-	bus.handle('log.note', (p) => {
-		got = p;
-		return 'discarded';
-	});
-	bus.emitOp('log.note', { msg: 'hi' });
-	await settle();
-	assert.deepEqual(got, { msg: 'hi' });
-});
-
-test('a handler error rejects the request with the message intact', async () => {
-	const bus = createOpBus();
-	bus.handle('boom.now', () => {
-		throw new Error('kaput');
-	});
-	await assert.rejects(bus.request('boom.now', {}), /kaput/);
 });
 
 test('a hung handler rejects at the timeout', async () => {

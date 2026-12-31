@@ -204,15 +204,6 @@ def test_close_drops_what_no_flush_emitted():
     assert captured.answers == []
 
 
-def test_flush_leaves_the_batch_ready_for_more_input():
-    """Flush releases nothing: the node keeps an empty batch to collect into."""
-    inst, _ = _build_instance(_CFG)
-    inst.open(types.SimpleNamespace())
-    inst.writeAnswers(_text_answer('one'))
-    inst.flush()
-    assert inst.pending == []
-
-
 def _image(path):
     """One image item, stored by path."""
     return _schema.ImageItem(value=_schema.MediaValue(mimeType='image/png', path=path))

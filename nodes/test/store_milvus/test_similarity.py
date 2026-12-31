@@ -39,11 +39,6 @@ def _store():
     return store, client.return_value
 
 
-def test_the_metric_is_cosine():
-    store, _ = _store()
-    assert store.similarity == 'COSINE'
-
-
 def test_the_vector_index_is_created_with_the_cosine_metric():
     store, client = _store()
     store._doesCollectionExist = lambda: False

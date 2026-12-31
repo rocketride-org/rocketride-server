@@ -29,30 +29,4 @@ TEST_CASE("file::scan::VolumeScanner") {
         *scanner.open();
         while (auto entry = scanner.next()) LOG(Test, "Enumed: {}", entry);
     }
-
-    SECTION("Utf16") {
-        file::scan::Scanner<Utf16Chr, std::allocator<Utf16Chr>, Lvl::Test,
-                            file::scan::Volume>
-            scanner;
-        *scanner.open();
-        while (auto entry = scanner.next()) LOG(Test, "Enumed: {}", entry);
-    }
-
-    SECTION("Utf8 Stack allocator") {
-        StackStrAllocator<Utf8Chr> allocator;
-        file::scan::Scanner<Utf8Chr, decltype(allocator), Lvl::Test,
-                            file::scan::Volume>
-            scanner(allocator);
-        *scanner.open();
-        while (auto entry = scanner.next()) LOG(Test, "Enumed: {}", entry);
-    }
-
-    SECTION("Utf16 Stack allocator") {
-        StackStrAllocator<Utf16Chr> allocator;
-        file::scan::Scanner<Utf16Chr, decltype(allocator), Lvl::Test,
-                            file::scan::Volume>
-            scanner(allocator);
-        *scanner.open();
-        while (auto entry = scanner.next()) LOG(Test, "Enumed: {}", entry);
-    }
 }

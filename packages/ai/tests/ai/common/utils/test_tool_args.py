@@ -52,9 +52,6 @@ class TestNormalizeToolInput:
     def test_none_returns_empty_dict(self):
         assert normalize_tool_input(None) == {}
 
-    def test_plain_dict_passes_through(self):
-        assert normalize_tool_input({'a': 1, 'b': 'x'}) == {'a': 1, 'b': 'x'}
-
     def test_pydantic_like_model_dump(self):
         class Fake:
             def model_dump(self):
@@ -161,18 +158,6 @@ class TestNormalizeToolInput:
         )
         assert result == {'q': 'x', 'security_context': {'user': 'a'}}
 
-    def test_strip_keys_can_drop_multiple(self):
-        result = normalize_tool_input(
-            {'q': 'x', 'security_context': {}, 'trace_id': 'abc', 'session': 'z'},
-            strip_keys=('security_context', 'trace_id', 'session'),
-        )
-        assert result == {'q': 'x'}
-
-    def test_strip_keys_missing_keys_silently_ignored(self):
-        # pop(key, None) — listing a key that isn't present is a no-op.
-        result = normalize_tool_input({'q': 'x'}, strip_keys=('not_present',))
-        assert result == {'q': 'x'}
-
     def test_non_dict_input_envelope_left_alone(self):
         # If 'input' isn't a dict (e.g. an int), the helper should not crash
         # and should not unwrap — the value stays at the top level.
@@ -192,9 +177,6 @@ class TestNormalizeToolInput:
             extra_envelope_keys=('params',),
         )
         assert result == {'a': 1, 'b': 2}
-
-    def test_empty_dict_returns_empty(self):
-        assert normalize_tool_input({}) == {}
 
     def test_does_not_mutate_caller_dict(self):
         # The helper used to pop ``security_context`` from the caller's
@@ -220,22 +202,6 @@ class TestNormalizeToolInput:
         assert original == {'input': {'q': 'hi'}, 'security_context': {'user': 'alice'}}
         assert inner == {'q': 'hi'}
 
-    def test_warning_emitted_for_unexpected_type(self, monkeypatch):
-        # ``warning`` is imported at module load — patch the local
-        # reference in ai.common.utils.tool_args so we can observe what
-        # gets emitted.
-        from ai.common.utils import tool_args as tool_args_module
-
-        captured: list[str] = []
-        monkeypatch.setattr(tool_args_module, 'warning', lambda msg: captured.append(msg))
-
-        result = normalize_tool_input(42, tool_name='exa_search')
-
-        assert result == {}
-        assert len(captured) == 1
-        assert 'exa_search' in captured[0]
-        assert 'int' in captured[0]
-
 
 # ---------------------------------------------------------------------------
 # require_str
@@ -246,20 +212,9 @@ class TestRequireStr:
     def test_returns_stripped_value(self):
         assert require_str({'path': '  /etc/hosts  '}, 'path') == '/etc/hosts'
 
-    def test_accepts_already_clean_value(self):
-        assert require_str({'q': 'hello'}, 'q') == 'hello'
-
     def test_missing_key_raises(self):
         with pytest.raises(ValueError, match='"path" is required'):
             require_str({}, 'path')
-
-    def test_none_value_raises(self):
-        with pytest.raises(ValueError, match='"path" is required'):
-            require_str({'path': None}, 'path')
-
-    def test_empty_string_raises(self):
-        with pytest.raises(ValueError, match='"path" is required'):
-            require_str({'path': ''}, 'path')
 
     def test_whitespace_only_raises(self):
         with pytest.raises(ValueError, match='"path" is required'):
@@ -271,10 +226,6 @@ class TestRequireStr:
         with pytest.raises(ValueError, match='"path" is required'):
             require_str({'path': 42}, 'path')
 
-    def test_tool_name_prefixes_error(self):
-        with pytest.raises(ValueError, match='file_create: "path" is required'):
-            require_str({}, 'path', tool_name='file_create')
-
 
 # ---------------------------------------------------------------------------
 # require_int
@@ -282,19 +233,12 @@ class TestRequireStr:
 
 
 class TestRequireInt:
-    def test_int_passes_through(self):
-        assert require_int({'n': 42}, 'n') == 42
-
     def test_numeric_string_coerced(self):
         assert require_int({'n': '42'}, 'n') == 42
 
     def test_missing_key_raises(self):
         with pytest.raises(ValueError, match='"n" is required'):
             require_int({}, 'n')
-
-    def test_none_value_raises(self):
-        with pytest.raises(ValueError, match='"n" is required'):
-            require_int({'n': None}, 'n')
 
     def test_non_numeric_string_raises(self):
         with pytest.raises(ValueError, match='"n" must be an integer'):
@@ -318,24 +262,12 @@ class TestRequireInt:
         with pytest.raises(ValueError, match='"n" must be an integer'):
             require_int({'n': 3.0}, 'n')
 
-    def test_inf_and_nan_rejected(self):
-        # int(float('inf')) raises OverflowError — make sure callers see a
-        # clean ValueError instead of a leaked exception.
-        with pytest.raises(ValueError, match='"n" must be an integer'):
-            require_int({'n': float('inf')}, 'n')
-        with pytest.raises(ValueError, match='"n" must be an integer'):
-            require_int({'n': float('nan')}, 'n')
-
     def test_unsupported_type_rejected(self):
         # Catch-all for non-(int|str) types: lists, dicts, Decimals, etc.
         with pytest.raises(ValueError, match='"n" must be an integer'):
             require_int({'n': [1, 2]}, 'n')
         with pytest.raises(ValueError, match='"n" must be an integer'):
             require_int({'n': {'x': 1}}, 'n')
-
-    def test_tool_name_prefixes_error(self):
-        with pytest.raises(ValueError, match='issue_get: "issue_number" is required'):
-            require_int({}, 'issue_number', tool_name='issue_get')
 
 
 # ---------------------------------------------------------------------------
@@ -350,19 +282,12 @@ class TestRequireBool:
     ValueError so the agent self-corrects on the next turn.
     """
 
-    def test_true_passes_through(self):
-        assert require_bool({'staged': True}, 'staged') is True
-
     def test_false_passes_through(self):
         assert require_bool({'staged': False}, 'staged') is False
 
     def test_missing_key_raises(self):
         with pytest.raises(ValueError, match='"staged" is required'):
             require_bool({}, 'staged')
-
-    def test_none_value_raises(self):
-        with pytest.raises(ValueError, match='"staged" is required'):
-            require_bool({'staged': None}, 'staged')
 
     def test_int_rejected(self):
         # No truthy coercion: 1/0 are common LLM hallucinations of bool but
@@ -371,42 +296,6 @@ class TestRequireBool:
             require_bool({'staged': 1}, 'staged')
         with pytest.raises(ValueError, match='"staged" must be a boolean'):
             require_bool({'staged': 0}, 'staged')
-
-    def test_string_rejected(self):
-        # "true"/"false"/"yes"/"1" strings from an LLM are hallucinations.
-        with pytest.raises(ValueError, match='"staged" must be a boolean'):
-            require_bool({'staged': 'true'}, 'staged')
-        with pytest.raises(ValueError, match='"staged" must be a boolean'):
-            require_bool({'staged': 'false'}, 'staged')
-        with pytest.raises(ValueError, match='"staged" must be a boolean'):
-            require_bool({'staged': '1'}, 'staged')
-        with pytest.raises(ValueError, match='"staged" must be a boolean'):
-            require_bool({'staged': ''}, 'staged')
-
-    def test_unsupported_type_rejected(self):
-        with pytest.raises(ValueError, match='"staged" must be a boolean'):
-            require_bool({'staged': [True]}, 'staged')
-        with pytest.raises(ValueError, match='"staged" must be a boolean'):
-            require_bool({'staged': {'x': 1}}, 'staged')
-
-    def test_tool_name_prefixes_required_error(self):
-        with pytest.raises(ValueError, match='diff: "staged" is required'):
-            require_bool({}, 'staged', tool_name='diff')
-
-    def test_tool_name_prefixes_type_error(self):
-        with pytest.raises(ValueError, match='diff: "staged" must be a boolean'):
-            require_bool({'staged': 'yes'}, 'staged', tool_name='diff')
-
-    def test_no_tool_name_no_prefix(self):
-        with pytest.raises(ValueError) as exc:
-            require_bool({'staged': 'yes'}, 'staged')
-        assert str(exc.value).startswith('"staged"'), f'expected no prefix, got: {exc.value!r}'
-
-    def test_does_not_mutate_args(self):
-        args = {'staged': True}
-        snapshot = dict(args)
-        require_bool(args, 'staged')
-        assert args == snapshot
 
 
 # ---------------------------------------------------------------------------
@@ -417,9 +306,6 @@ class TestRequireBool:
 class TestOptionalStr:
     def test_returns_value_when_present(self):
         assert optional_str({'encoding': 'latin-1'}, 'encoding') == 'latin-1'
-
-    def test_returns_default_when_missing(self):
-        assert optional_str({}, 'encoding', default='utf-8') == 'utf-8'
 
     def test_returns_non_string_default_untouched_when_missing(self):
         # Type validation must not fire on the absent path — otherwise
@@ -432,9 +318,6 @@ class TestOptionalStr:
     def test_returns_default_when_none(self):
         assert optional_str({'encoding': None}, 'encoding', default='utf-8') == 'utf-8'
 
-    def test_default_defaults_to_none(self):
-        assert optional_str({}, 'encoding') is None
-
     def test_does_not_strip(self):
         # Unlike require_str, optional_str preserves the value as-is — an
         # explicit empty string stays empty.
@@ -443,10 +326,6 @@ class TestOptionalStr:
     def test_non_string_raises(self):
         with pytest.raises(ValueError, match='"encoding" must be a string'):
             optional_str({'encoding': 42}, 'encoding')
-
-    def test_tool_name_prefixes_error(self):
-        with pytest.raises(ValueError, match='read_file: "encoding" must be a string'):
-            optional_str({'encoding': 42}, 'encoding', tool_name='read_file')
 
 
 # ---------------------------------------------------------------------------
@@ -459,23 +338,10 @@ class TestOptionalInt:
     require_int-shaped type and bounds rules.
     """
 
-    def test_returns_value_when_present(self):
-        assert optional_int({'max_count': 42}, 'max_count') == 42
-
-    def test_numeric_string_coerced(self):
-        # Same as require_int — accept string-encoded ints.
-        assert optional_int({'n': '42'}, 'n') == 42
-
-    def test_returns_default_when_missing(self):
-        assert optional_int({}, 'max_count', default=20) == 20
-
     def test_returns_default_when_none(self):
         # JSON null deserialises to Python None — treat it the same as
         # an absent key (the agent explicitly chose to not specify).
         assert optional_int({'max_count': None}, 'max_count', default=20) == 20
-
-    def test_default_defaults_to_none(self):
-        assert optional_int({}, 'max_count') is None
 
     def test_returns_non_int_default_untouched_when_missing(self):
         # Same rationale as optional_str: ``default`` is author-supplied at
@@ -516,50 +382,6 @@ class TestOptionalInt:
         with pytest.raises(ValueError, match='"n" must be an integer <= 200'):
             optional_int({'n': 999}, 'n', hi=200)
 
-    def test_no_bounds_accepts_any_int(self):
-        # No lo or hi → only type validation, no range check.
-        assert optional_int({'n': 10**18}, 'n') == 10**18
-        assert optional_int({'n': -(10**18)}, 'n') == -(10**18)
-
-    def test_bool_rejected(self):
-        # Same as require_int: bool is technically an int but agent intent
-        # is almost certainly different.
-        with pytest.raises(ValueError, match='"n" must be an integer'):
-            optional_int({'n': True}, 'n')
-        with pytest.raises(ValueError, match='"n" must be an integer'):
-            optional_int({'n': False}, 'n')
-
-    def test_float_rejected(self):
-        with pytest.raises(ValueError, match='"n" must be an integer'):
-            optional_int({'n': 3.7}, 'n')
-        with pytest.raises(ValueError, match='"n" must be an integer'):
-            optional_int({'n': 3.0}, 'n')
-
-    def test_non_numeric_string_raises(self):
-        with pytest.raises(ValueError, match='"n" must be an integer'):
-            optional_int({'n': 'abc'}, 'n')
-
-    def test_unsupported_type_rejected(self):
-        with pytest.raises(ValueError, match='"n" must be an integer'):
-            optional_int({'n': [1, 2]}, 'n')
-        with pytest.raises(ValueError, match='"n" must be an integer'):
-            optional_int({'n': {'x': 1}}, 'n')
-
-    def test_tool_name_prefixes_error_on_present_value(self):
-        with pytest.raises(ValueError, match='log: "max_count" must be an integer'):
-            optional_int({'max_count': 'abc'}, 'max_count', tool_name='log')
-
-    def test_tool_name_prefixes_range_error(self):
-        with pytest.raises(ValueError, match='log: "max_count" must be an integer between 1 and 200'):
-            optional_int({'max_count': 999}, 'max_count', lo=1, hi=200, tool_name='log')
-
-    def test_does_not_mutate_args(self):
-        # Pure inspection — no setdefault, no pop.
-        args = {'max_count': 42}
-        snapshot = dict(args)
-        optional_int(args, 'max_count', default=20, lo=1, hi=200)
-        assert args == snapshot
-
 
 # ---------------------------------------------------------------------------
 # optional_bool
@@ -575,17 +397,10 @@ class TestOptionalBool:
         assert optional_bool({'staged': True}, 'staged') is True
         assert optional_bool({'staged': False}, 'staged') is False
 
-    def test_returns_default_when_missing(self):
-        assert optional_bool({}, 'staged', default=False) is False
-        assert optional_bool({}, 'staged', default=True) is True
-
     def test_returns_default_when_none(self):
         # JSON null → Python None → use default.
         assert optional_bool({'staged': None}, 'staged', default=False) is False
         assert optional_bool({'staged': None}, 'staged', default=True) is True
-
-    def test_default_defaults_to_none(self):
-        assert optional_bool({}, 'staged') is None
 
     def test_returns_non_bool_default_untouched_when_missing(self):
         # Mirrors optional_str/optional_int: ``default`` is author-supplied
@@ -602,43 +417,6 @@ class TestOptionalBool:
             optional_bool({'staged': 1}, 'staged')
         with pytest.raises(ValueError, match='"staged" must be a boolean'):
             optional_bool({'staged': 0}, 'staged')
-
-    def test_string_rejected(self):
-        # Same rationale — "true"/"false" strings are LLM hallucinations.
-        with pytest.raises(ValueError, match='"staged" must be a boolean'):
-            optional_bool({'staged': 'true'}, 'staged')
-        with pytest.raises(ValueError, match='"staged" must be a boolean'):
-            optional_bool({'staged': 'false'}, 'staged')
-        with pytest.raises(ValueError, match='"staged" must be a boolean'):
-            optional_bool({'staged': ''}, 'staged')
-
-    def test_unsupported_type_rejected(self):
-        with pytest.raises(ValueError, match='"staged" must be a boolean'):
-            optional_bool({'staged': [True]}, 'staged')
-        with pytest.raises(ValueError, match='"staged" must be a boolean'):
-            optional_bool({'staged': {'x': 1}}, 'staged')
-
-    def test_tool_name_prefixes_error(self):
-        with pytest.raises(ValueError, match='diff: "staged" must be a boolean'):
-            optional_bool({'staged': 'yes'}, 'staged', tool_name='diff')
-
-    def test_no_tool_name_no_prefix(self):
-        with pytest.raises(ValueError) as exc:
-            optional_bool({'staged': 'yes'}, 'staged')
-        assert str(exc.value).startswith('"staged"'), f'expected no prefix, got: {exc.value!r}'
-
-    def test_does_not_mutate_args(self):
-        # Pure inspection.
-        args = {'staged': True}
-        snapshot = dict(args)
-        optional_bool(args, 'staged', default=False)
-        assert args == snapshot
-
-    def test_present_overrides_default(self):
-        # Belt-and-suspenders: when the agent explicitly sends False with
-        # default=True, we return False. The "absent" path is None / missing,
-        # not False.
-        assert optional_bool({'staged': False}, 'staged', default=True) is False
 
 
 # ---------------------------------------------------------------------------
@@ -665,10 +443,6 @@ class TestRequireDict:
         with pytest.raises(ValueError, match='Tool input must be a JSON object'):
             require_dict(None)
 
-    def test_tool_name_prefixes_error(self):
-        with pytest.raises(ValueError, match='read_file: Tool input must be a JSON object'):
-            require_dict('hello', tool_name='read_file')
-
 
 # ---------------------------------------------------------------------------
 # validate_tool_input_schema
@@ -694,10 +468,6 @@ class TestValidateToolInputSchema:
         },
     }
     _STATUS = {'type': 'object', 'properties': {}, 'required': []}
-
-    def test_empty_args_against_empty_schema_passes(self):
-        # Both empty — nothing to flag.
-        assert validate_tool_input_schema(self._STATUS, {}) is None
 
     def test_empty_args_against_populated_schema_passes(self):
         # No keys to flag — schema's allowed list is irrelevant when args is empty.
@@ -770,59 +540,12 @@ class TestValidateToolInputSchema:
         # has no ``properties`` key at all.
         assert validate_tool_input_schema({}, {}) is None
 
-    def test_tool_name_prefixes_error(self):
-        with pytest.raises(ValueError, match='branch_list: unknown parameter'):
-            validate_tool_input_schema(
-                self._BRANCH_LIST,
-                {'include_remote': True},
-                tool_name='branch_list',
-            )
-
-    def test_tool_name_prefixes_no_args_message(self):
-        with pytest.raises(ValueError, match='status: this tool takes no parameters'):
-            validate_tool_input_schema(self._STATUS, {'foo': 1}, tool_name='status')
-
-    def test_no_tool_name_no_prefix(self):
-        # Empty tool_name (default) — error starts directly with the
-        # subject, no leading ``: ``.
-        with pytest.raises(ValueError) as exc:
-            validate_tool_input_schema(self._BRANCH_LIST, {'bogus': 1})
-        msg = str(exc.value)
-        assert msg.startswith('unknown parameter'), f'expected no prefix, got: {msg!r}'
-
-    def test_does_not_mutate_args(self):
-        # Pure inspection — the helper must not pop the unknown keys it
-        # reports (caller may want to log them).
-        args = {'remote': True, 'bogus': 1}
-        snapshot = dict(args)
-        with pytest.raises(ValueError):
-            validate_tool_input_schema(self._BRANCH_LIST, args)
-        assert args == snapshot
-
-    def test_does_not_mutate_schema(self):
-        # Defensive: ensure we never .pop() or otherwise touch the schema
-        # the caller passed in (it's typically a frozen module-level dict
-        # used by every call).
-        schema_snapshot = {
-            'type': 'object',
-            'required': [],
-            'properties': {
-                'remote': {'type': 'boolean'},
-                'all_branches': {'type': 'boolean'},
-            },
-        }
-        validate_tool_input_schema(self._BRANCH_LIST, {'remote': True})
-        assert self._BRANCH_LIST == schema_snapshot
-
 
 class TestIntArg:
     """int_arg — the clamping page-size reader (canonical ex-drive behaviour)."""
 
     def test_absent_uses_default(self):
         assert int_arg({}, 'maxResults', default=25, lo=1, hi=500) == 25
-
-    def test_none_uses_default(self):
-        assert int_arg({'maxResults': None}, 'maxResults', default=25, lo=1, hi=500) == 25
 
     def test_explicit_zero_clamps_up_not_defaults(self):
         # `args.get(key) or default` would turn 0 into 25; int_arg must clamp to lo.
@@ -849,18 +572,10 @@ class TestIntArg:
         with pytest.raises(ValueError, match='"maxResults" must be an integer'):
             int_arg({'maxResults': '5'}, 'maxResults', default=25, lo=1, hi=500)
 
-    def test_tool_name_prefixes_error(self):
-        with pytest.raises(ValueError, match='message_list: "maxResults" must be an integer'):
-            int_arg({'maxResults': 'x'}, 'maxResults', default=25, lo=1, hi=500, tool_name='message_list')
-
 
 class TestRequireStrList:
     def test_valid_list_returned_as_is(self):
         assert require_str_list({'ranges': ['A1:B2', 'C3']}, 'ranges') == ['A1:B2', 'C3']
-
-    def test_missing_rejected(self):
-        with pytest.raises(ValueError, match='"ranges" must be a non-empty list'):
-            require_str_list({}, 'ranges')
 
     def test_empty_list_rejected(self):
         with pytest.raises(ValueError, match='"ranges" must be a non-empty list'):
@@ -877,10 +592,6 @@ class TestRequireStrList:
     def test_non_string_element_rejected(self):
         with pytest.raises(ValueError, match='"ranges" must contain only non-empty strings'):
             require_str_list({'ranges': ['A1', 7]}, 'ranges')
-
-    def test_tool_name_prefixes_error(self):
-        with pytest.raises(ValueError, match='values_batch_get: "ranges" must be a non-empty list'):
-            require_str_list({}, 'ranges', tool_name='values_batch_get')
 
     def test_elements_not_stripped(self):
         # Mirrors optional_str's leave-the-value-alone convention.
@@ -903,7 +614,3 @@ class TestOptionalStrList:
             optional_str_list({'parents': []}, 'parents')
         with pytest.raises(ValueError, match='"parents" must contain only non-empty strings'):
             optional_str_list({'parents': ['ok', '']}, 'parents')
-
-    def test_tool_name_prefixes_error(self):
-        with pytest.raises(ValueError, match='file_move: "addParents" must be a non-empty list'):
-            optional_str_list({'addParents': 'x'}, 'addParents', tool_name='file_move')

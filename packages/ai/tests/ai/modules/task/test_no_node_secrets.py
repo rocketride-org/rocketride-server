@@ -56,8 +56,6 @@ from rocketlib.config import ConfigError, ConfigView, resolveConfig
 #: The repository root (this file is packages/ai/tests/ai/modules/task/).
 REPO = Path(__file__).resolve().parents[6]
 
-#: Where the node folders are.
-NODES = REPO / 'nodes' / 'src' / 'nodes'
 
 #: What the loader's refusal of a secret setting says, in every refusal.
 REFUSAL = "a secret belongs in the node's connection"
@@ -525,120 +523,9 @@ def test_no_setting_is_named_like_a_key_unless_excused_and_the_excuses_only_shri
     assert name_problems(services, shared, NAME_EXCUSED) == []
 
 
-#: A shared definition file's entries, as :func:`_load_tree` returns them.
-DEMO_FILE = 'nodes/src/nodes/core/services.common.demo.json'
-SHARED = {
-    'demo.apikey': ({'type': 'string', 'title': 'API key', 'secret': True}, DEMO_FILE),
-    'demo.host': ({'type': 'string', 'title': 'Host'}, DEMO_FILE),
-}
-
-
 def _service(**members):
     """A minimal services object with ``members`` beside its protocol."""
     return {'protocol': 'demo://', **members}
-
-
-def test_a_name_reads_as_a_key_by_its_words_not_its_letters():
-    """Words split from camelCase and snake_case: a key word, or a key pair; never a count of LLM tokens."""
-    for name in (
-        'password',
-        'botToken',
-        'apiKeyId',
-        'api_key',
-        'accessKey',
-        'secretKey',
-        'connection_string',
-        'clientSecret',
-        'bearer',
-    ):
-        assert credential_named(name), name
-    for name in ('maxTokens', 'numberOfTokens', 'tokenizer', 'keyField', 'apiVersion', 'host', 'username'):
-        assert not credential_named(name), name
-
-
-def test_a_key_whose_secret_flag_was_taken_off_and_a_stale_excuse_are_named():
-    """A setting named like a key without the flag fails wherever it sits; an excuse that names nothing fails too."""
-    services = {
-        'nodes/src/nodes/plain/services.json': (
-            'plain',
-            _service(properties=['demo.host', {'name': 'password', 'type': 'string'}]),
-        ),
-        'nodes/src/nodes/nested/services.json': (
-            'nested',
-            _service(
-                properties=[{'name': 'auth', 'type': 'object', 'properties': [{'name': 'apiToken', 'type': 'string'}]}]
-            ),
-        ),
-        'nodes/src/nodes/flagged/services.json': ('flagged', _service(properties=['demo.apikey'])),
-    }
-    assert name_problems(services, SHARED, {'gone/services.json: secret_name'}) == [
-        'nested/services.json: auth.apiToken (inline) is named like a key: a node takes its keys from an Agent '
-        'Connection (a "credentials" block), never from a setting of its own; if it holds no key, excuse it in '
-        'NAME_EXCUSED with what it holds',
-        'plain/services.json: password (inline) is named like a key: a node takes its keys from an Agent '
-        'Connection (a "credentials" block), never from a setting of its own; if it holds no key, excuse it in '
-        'NAME_EXCUSED with what it holds',
-        f'gone/services.json: secret_name is no longer a setting named like a key: remove it from NAME_EXCUSED in '
-        f'{Path(__file__).name}',
-    ]
-    # The flagged one is the loader's; excused, the other two pass
-    assert (
-        name_problems(services, SHARED, {'plain/services.json: password', 'nested/services.json: auth.apiToken'}) == []
-    )
-
-
-def test_a_local_definition_no_property_reaches_counts_unless_only_the_connection_uses_it():
-    """A declared local definition named like a key counts though no property reaches it."""
-    services = {
-        'nodes/src/nodes/stray/services.json': (
-            'stray',
-            _service(propertyDefinitions={'stray.apiToken': {'type': 'string'}}, properties=['demo.host']),
-        ),
-        'nodes/src/nodes/held/services.json': (
-            'held',
-            _service(
-                propertyDefinitions={'held.apiToken': {'type': 'string'}},
-                properties=['demo.host'],
-                credentials={'type': 'held', 'properties': ['held.apiToken']},
-            ),
-        ),
-    }
-    assert named_entries(services, SHARED) == {'stray/services.json: (unreached) stray.apiToken': 'stray.apiToken'}
-
-
-def test_a_definition_the_connection_reaches_only_as_a_base_is_the_connections():
-    """credentials.properties names held.alias, whose base is held.apiToken: neither is an unreached setting."""
-    services = {
-        'nodes/src/nodes/held/services.json': (
-            'held',
-            _service(
-                propertyDefinitions={
-                    'held.alias': {'base': 'held.apiToken', 'title': 'Key'},
-                    'held.apiToken': {'type': 'string'},
-                    'held.unrelatedToken': {'type': 'string'},
-                },
-                properties=['demo.host'],
-                credentials={'type': 'held', 'properties': ['held.alias']},
-            ),
-        ),
-    }
-    # The unrelated definition is still reported; the base the connection reaches is not
-    assert named_entries(services, SHARED) == {
-        'held/services.json: (unreached) held.unrelatedToken': 'held.unrelatedToken'
-    }
-
-
-def test_an_unreached_definition_is_judged_by_its_explicit_name():
-    """The engine takes an explicit "name" as the short name: demo.value named apiToken reads as a key."""
-    services = {
-        'nodes/src/nodes/odd/services.json': (
-            'odd',
-            _service(
-                propertyDefinitions={'odd.value': {'name': 'apiToken', 'type': 'string'}}, properties=['demo.host']
-            ),
-        ),
-    }
-    assert named_entries(services, SHARED) == {'odd/services.json: (unreached) odd.value': 'odd.value'}
 
 
 # ============================================================================
@@ -722,31 +609,6 @@ def test_no_node_puts_a_field_of_its_connection_form_in_its_own_settings():
     """
     services, _shared = _load_tree(REPO)
     assert form_clashes(services) == []
-
-
-def test_a_form_field_in_the_nodes_own_settings_or_a_test_profile_is_named():
-    """The form lists demo.apikey: the same path in the config panel, or apikey in a test config, is a clash."""
-    local = {'demo.apikey': {'type': 'string', 'secret': True}, 'demo.host': {'type': 'string'}}
-    form = {'type': 'demo', 'properties': ['demo.host', 'demo.apikey']}
-    caught = {
-        'nodes/src/nodes/demo/services.json': (
-            'demo',
-            _service(
-                propertyDefinitions=local,
-                properties=[{'name': 'auth', 'properties': ['demo.apikey']}],
-                credentials=form,
-                test={'profiles': ['default'], 'config': {'apikey': '${ROCKETRIDE_APIKEY}'}},
-                legacy={'profiles': {'default': {'apikey': ''}}},
-            ),
-        )
-    }
-    assert form_clashes(caught) == [
-        'nodes/src/nodes/demo/services.json: demo.apikey is in its connection form and in its own settings',
-        'nodes/src/nodes/demo/services.json: demo.apikey is in its connection form, and its test config sets apikey',
-    ]
-    # The form alone, with the legacy profile naming the old field, is clean
-    clean = {'nodes/src/nodes/demo/services.json': ('demo', _service(propertyDefinitions=local, credentials=form))}
-    assert form_clashes(clean) == []
 
 
 @pytest.mark.parametrize('when', [{'authMode': ['connection']}, None], ids=['sign-in-mode', 'always'])

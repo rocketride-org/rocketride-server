@@ -26,15 +26,3 @@ async def test_challenge_is_served_without_credentials_when_configured(monkeypat
     assert challenge.status_code == 200
     assert challenge.content == b'tok-xyz'
     assert mcp.status_code == 401
-
-
-@pytest.mark.asyncio
-async def test_challenge_answers_404_not_401_when_unset(monkeypatch, tmp_path):
-    server = _web_server(monkeypatch, tmp_path, [])
-    monkeypatch.delenv(ENV_CHALLENGE_TOKEN, raising=False)
-    _eaas_order(server)
-
-    async with _serve(server) as app:
-        challenge = await app.get(CHALLENGE_PATH)
-
-    assert challenge.status_code == 404

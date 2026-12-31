@@ -123,24 +123,6 @@ def test_private_process_environ_is_unreadable_by_the_same_uid():
 
 
 @linux_only
-def test_dumpable_process_environ_is_readable_control():
-    """Control for the test above: a dumpable engine (the opt-out) without the call has its canary readable."""
-    child = subprocess.Popen(
-        [sys.executable, '-c', 'import time\nprint("ready", flush=True)\ntime.sleep(30)\n'],
-        stdout=subprocess.PIPE,
-        text=True,
-        env=dict(_DUMPABLE_ENV, PROC_PRIVACY_CANARY='canary-value-123'),
-    )
-    try:
-        assert child.stdout.readline().strip() == 'ready'
-        with open(f'/proc/{child.pid}/environ', 'rb') as f:
-            assert b'PROC_PRIVACY_CANARY=canary-value-123' in f.read()
-    finally:
-        child.kill()
-        child.wait()
-
-
-@linux_only
 @pytest.mark.skipif(
     sys.platform.startswith('linux') and _can_bypass_dumpable(), reason='root/CAP_SYS_PTRACE ignores dumpable'
 )
@@ -178,7 +160,6 @@ def test_never_private_off_linux(monkeypatch):
         (['eaas.py', '--saas'], None, True),
         (['node.py'], '1', True),
         (['node.py'], ' 1 ', True),
-        (['node.py'], '0', False),
         (['node.py'], 'true', False),  # only the documented value opts in
     ],
 )

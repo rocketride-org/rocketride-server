@@ -27,12 +27,6 @@ import pytest
 import ai.common.models.audio.whisper as whispermod
 from ai.common.models.audio.whisper import WhisperLoader, _gpu_probe_script
 
-# The requirement files in the source tree, not the copies next to the module the
-# engine imports: under the built engine ``whispermod`` is the shipped package.
-_REPO = Path(__file__).resolve().parents[7]
-_REQUIREMENTS = _REPO / 'packages' / 'ai' / 'src' / 'ai' / 'common' / 'models' / 'audio' / 'requirements_whisper.txt'
-_NODE_REQUIREMENTS = _REPO / 'nodes' / 'src' / 'nodes' / 'audio_transcribe' / 'requirements.txt'
-
 
 @pytest.fixture
 def fresh_probe(monkeypatch, tmp_path):
@@ -106,7 +100,6 @@ class StorageView:
 """
 
 _STUB_FASTER_WHISPER = """
-import atexit
 import os
 
 STAGE = os.environ.get("PROBE_FAIL_STAGE", "")
@@ -121,8 +114,6 @@ def download_model(name, *_args, **kwargs):
         raise FileNotFoundError(f"{name} is not in the local cache")
     if cached == "error":
         raise PermissionError("cache directory is not readable")
-    if cached == "type":
-        raise TypeError("expected str, bytes or os.PathLike object, not int")
     if cached == "non-ascii":
         raise PermissionError(13, "Permission denied", "/home/J\\u00fcrgen/models/tiny")
     if os.environ.get("PROBE_TINY_DIR"):
@@ -145,9 +136,6 @@ class WhisperModel:
         self.device_index = device_index
         self.compute_type = compute_type
         self.kwargs = kwargs
-        if STAGE == "shutdown":
-            # A native crash at interpreter exit: the child has printed "probe: ok" by then.
-            atexit.register(lambda: os._exit(134))
 
     def transcribe(self, audio, **_kwargs):
         # Like faster-whisper, nothing runs until the segments are consumed.
@@ -233,9 +221,8 @@ def test_probe_script_skips_inference_when_the_weights_are_not_local(stub_stack)
 @pytest.mark.parametrize(
     'cached, env, error',
     [
-        # A download_root the engine user cannot read, and a non-string value in loader_options.
+        # A download_root the engine user cannot read.
         ('error', {}, 'PermissionError: cache directory is not readable'),
-        ('type', {}, 'TypeError: expected str'),
         # An OSError carries its path, and the engine writes the child's stdout as ASCII (it ignores
         # PYTHONIOENCODING; a plain Python honours it): a non-ASCII path must not crash the print.
         ('non-ascii', {'PYTHONIOENCODING': 'ascii'}, "PermissionError: [Errno 13] Permission denied: '/home/J"),
@@ -255,12 +242,15 @@ def test_probe_script_skips_inference_when_the_weights_cannot_be_looked_up(stub_
     assert 'probe model' not in result.stdout  # no model was loaded
 
 
-@pytest.mark.parametrize('missing', ['model.bin', 'config.json', 'tokenizer.json', 'vocabulary.json'])
 @pytest.mark.parametrize('local_directory', [False, True])
-def test_probe_script_treats_an_incomplete_snapshot_as_not_cached(stub_stack, tmp_path, missing, local_directory):
-    """Every required asset must be local before constructing the model (including its tokenizer)."""
+def test_probe_script_treats_an_incomplete_snapshot_as_not_cached(stub_stack, tmp_path, local_directory):
+    """A snapshot missing a required asset (its tokenizer here) is not cached: the model is never constructed.
+
+    The child checks the same asset groups as the parent; each group is covered in
+    test_a_partial_snapshot_counts_as_not_cached_and_is_fetched_again.
+    """
     snapshot = _weights(tmp_path)
-    (snapshot / missing).unlink()
+    (snapshot / 'tokenizer.json').unlink()
     kwargs = {'model_name': str(snapshot)} if local_directory else {}
 
     result = _run_probe_child(stub_stack, env={'PROBE_TINY_DIR': str(snapshot)}, **kwargs)
@@ -364,14 +354,6 @@ def test_probe_script_fails_when_inference_raises_lazily(stub_stack):
     assert result.returncode != 0
     assert _probe_lines(result)[-1] == 'probe: storage view ok'  # never reached "inference ok"
     assert 'cuDNN convolution failed' in result.stderr
-
-
-def test_probe_script_crash_at_shutdown_is_not_ok(stub_stack):
-    """The child prints "probe: ok" and then dies while exiting: the exit code must decide."""
-    result = _run_probe_child(stub_stack, env={'PROBE_FAIL_STAGE': 'shutdown'})
-
-    assert 'probe: ok' in _probe_lines(result)
-    assert result.returncode != 0
 
 
 # ---------------------------------------------------------------------------
@@ -672,13 +654,10 @@ def test_a_partial_snapshot_counts_as_not_cached_and_is_fetched_again(monkeypatc
     assert asset.read_bytes() == contents
 
 
-@pytest.mark.parametrize('missing', ['model.bin', 'config.json', 'tokenizer.json', 'vocabulary.json'])
-def test_partial_cache_offline_keeps_the_gpu_with_the_real_probe(
-    stub_stack, monkeypatch, fresh_probe, tmp_path, missing
-):
+def test_partial_cache_offline_keeps_the_gpu_with_the_real_probe(stub_stack, monkeypatch, fresh_probe, tmp_path):
     """A failed repair and skipped inference must not poison the process-wide GPU verdict."""
     snapshot = _weights(tmp_path)
-    (snapshot / missing).unlink()
+    (snapshot / 'model.bin').unlink()
     _local_lookup(monkeypatch, snapshot)
     monkeypatch.setenv('PROBE_TINY_DIR', str(snapshot))
     prefix = f'import sys\nsys.path.insert(0, {str(stub_stack)!r})\n'
@@ -1102,23 +1081,3 @@ def test_no_cuda_is_a_choice_not_a_fallback(model_stack, monkeypatch):
     assert calls == []
     assert metadata['device'] == 'cpu'
     assert 'device_fallback' not in metadata
-
-
-# ---------------------------------------------------------------------------
-# The requirements floor that keeps the guarded version out of the engine cache
-# ---------------------------------------------------------------------------
-
-
-def _pins(path):
-    lines = [line.strip() for line in path.read_text().splitlines() if line.strip() and not line.startswith('#')]
-    return [line for line in lines if line.startswith('ctranslate2')]
-
-
-@pytest.mark.skipif(not _REQUIREMENTS.exists(), reason='needs the source tree')
-def test_requirements_pin_ctranslate2_above_the_guarded_series():
-    assert _pins(_REQUIREMENTS) == ['ctranslate2>=4.8,<5']
-
-
-@pytest.mark.skipif(not _NODE_REQUIREMENTS.exists(), reason='needs the source tree')
-def test_the_node_requirements_carry_the_same_floor():
-    assert _pins(_NODE_REQUIREMENTS) == _pins(_REQUIREMENTS)

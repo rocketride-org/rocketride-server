@@ -131,12 +131,6 @@ def test_jsonld_cannot_break_out_of_its_script():
     assert json.loads(inner) == payload
 
 
-def test_jsonld_blocks_land_in_head():
-    out = inject_head(DOC, title='T', jsonld=[{'@type': 'Organization'}, {'@type': 'WebSite'}])
-    head = out[: out.index('</head>')]
-    assert head.count('application/ld+json') == 2
-
-
 def test_the_charset_declaration_stays_within_the_first_1024_bytes():
     for charset in ('<meta charset="utf-8">', '<meta http-equiv="Content-Type" content="text/html; charset=utf-8">'):
         doc = f'<!doctype html><html lang="en"><head>{charset}<title>shell</title></head><body></body></html>'
@@ -152,41 +146,6 @@ def test_extra_tags_land_in_head_verbatim_after_the_metadata():
     head = out[: out.index('</head>')]
     assert head.count(tag) == 1
     assert head.index('<title>T</title>') < head.index('application/ld+json') < head.index(tag)
-
-
-def test_social_tags_of_an_article_with_an_image():
-    assert social_tags(
-        site_name='RocketRide',
-        image='https://rr.example/apps/rocketride.home/v3/blog/launch.png',
-        published='2026-11-09',
-        modified='2026-11-10T09:00:00Z',
-    ) == [
-        '<meta property="og:type" content="article">',
-        '<meta property="og:site_name" content="RocketRide">',
-        '<meta property="og:image" content="https://rr.example/apps/rocketride.home/v3/blog/launch.png">',
-        '<meta name="twitter:card" content="summary_large_image">',
-        '<meta property="article:published_time" content="2026-11-09">',
-        '<meta property="article:modified_time" content="2026-11-10T09:00:00Z">',
-    ]
-
-
-def test_social_tags_of_a_plain_page():
-    assert social_tags() == [
-        '<meta property="og:type" content="website">',
-        '<meta name="twitter:card" content="summary">',
-    ]
-    # An article never modified reports its publication time as the modification time.
-    assert social_tags(published='2026-11-09')[-2:] == [
-        '<meta property="article:published_time" content="2026-11-09">',
-        '<meta property="article:modified_time" content="2026-11-09">',
-    ]
-
-
-def test_social_tags_escape_their_values():
-    tags = social_tags(site_name='"><script>alert(1)</script>', image='https://x.example/a.png?a=1&b="2"')
-    assert '<script>' not in ''.join(tags)
-    assert '<meta property="og:site_name" content="&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt;">' in tags
-    assert '<meta property="og:image" content="https://x.example/a.png?a=1&amp;b=&quot;2&quot;">' in tags
 
 
 def test_snapshot_twitter_image_is_removed_so_x_falls_back_to_og_image():

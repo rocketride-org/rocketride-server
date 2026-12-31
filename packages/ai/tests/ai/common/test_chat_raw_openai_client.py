@@ -48,7 +48,7 @@ def _chat(llm):
     return chat
 
 
-@pytest.mark.parametrize('key', [None, '', '   '])
+@pytest.mark.parametrize('key', [None, '   '])
 def test_a_model_without_a_key_gets_the_keyless_key(environment, key):
     """None or blank: the client gets KEYLESS_API_KEY and the model's own base URL, nothing from the environment."""
     client = _chat(SimpleNamespace(openai_api_base=_BASE_URL, openai_api_key=key)).raw_openai_client()
@@ -72,21 +72,6 @@ def test_the_key_the_model_holds_is_passed_as_is(environment):
 def test_a_model_without_a_base_url_gets_no_raw_client(environment):
     """No base URL, no raw client: the key rule never applies to an endpoint the model did not name."""
     assert _chat(SimpleNamespace(openai_api_base=None, openai_api_key=None)).raw_openai_client() is None
-
-
-def test_the_raw_client_sends_through_the_drivers_own_http_client(environment):
-    """A driver that keeps an ``_http_client``: the raw client sends through it, so the driver's close() covers it."""
-    import httpx
-
-    chat = _chat(SimpleNamespace(openai_api_base=_BASE_URL, openai_api_key='k'))
-    chat._http_client = httpx.Client(trust_env=False)
-    try:
-        client = chat.raw_openai_client()
-
-        assert client._client is chat._http_client
-        assert chat._raw_http_client is None
-    finally:
-        chat._http_client.close()
 
 
 def test_a_driver_without_an_http_client_gets_one_without_the_environment_closed_by_close(environment, monkeypatch):

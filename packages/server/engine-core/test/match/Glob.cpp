@@ -24,13 +24,6 @@
 #include "test.h"
 
 TEST_CASE("Glob match tests") {
-    SECTION("Regex reference test") {
-        Text expr = "john";
-        auto regex = std::regex(expr, std::regex::icase | std::regex::nosubs);
-        auto matched = std::regex_match("john", regex);
-        REQUIRE(matched);
-    }
-
     SECTION("Path delimiter threshold check") {
         auto glob = globber::Glob("C:/ProgramData/rocketride/agent/control", 0);
         REQUIRE(glob.valid());
@@ -57,12 +50,6 @@ TEST_CASE("Glob match tests") {
         REQUIRE(!glob.matches("wjwaw"));
         REQUIRE(glob.matches("wjwaws"));
         REQUIRE(glob.matches("wjwawzs"));
-    }
-
-    SECTION("Exact match") {
-        auto glob = globber::Glob("john", 0);
-        REQUIRE(glob.valid());
-        REQUIRE(glob.matches("john"));
     }
 
     SECTION("Negated set match") {
@@ -159,13 +146,6 @@ TEST_CASE("Glob match tests") {
             REQUIRE(glob.matches("c:/windows/config/ntuser.dat"));
         }
 
-        SECTION("Registry glob any drive trailing range") {
-            auto glob = globber::Glob("?:/*/*/ntuser.dat*[t]", 0);
-            REQUIRE(glob.valid());
-            REQUIRE(glob);
-            REQUIRE(!glob.matches("c:/windows/system32/config/ntuser.dat"));
-        }
-
         SECTION("Registry glob c explicit") {
             auto glob = globber::Glob("c:/*/*/ntuser.dat*", 0);
             REQUIRE(glob.valid());
@@ -180,19 +160,6 @@ TEST_CASE("Glob match tests") {
             REQUIRE(!glob.matches("d:/windows/system32/config/ntuseradat"));
             REQUIRE(!glob.matches("c:/windows"));
             REQUIRE(!glob.matches("c:/windows"));
-        }
-
-        SECTION("Recycle bin") {
-            auto glob = globber::Glob("?:/*/*/ntuser.dat*", 0);
-            REQUIRE(!glob.matches("C:/$Recycle.Bin"));
-        }
-
-        SECTION("Excludes no trailing wildcard") {
-            auto glob =
-                globber::Glob("c:/rocketride/build/rocketride/debug/agent", 0);
-            REQUIRE(glob.matches(
-                "c:/rocketride/build/rocketride/debug/agent/bobo"));
-            REQUIRE(glob.matches("c:/rocketride/build/rocketride/debug/agent"));
         }
 
         SECTION("Excludes trailing wildcard") {

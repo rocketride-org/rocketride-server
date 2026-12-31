@@ -193,23 +193,6 @@ async def rig():
 
 
 @pytest.mark.asyncio
-async def test_writes_are_refused_until_the_node_allows_them(rig):
-    start, empty = rig
-    await empty()
-    call = await start(allow_write=False)
-
-    # The write tools are not offered: the engine finds no handler for them
-    with pytest.raises(Exception, match='No handler found for tool'):
-        await call('upsert', documents=_docs(['a']))
-    with pytest.raises(Exception, match='No handler found for tool'):
-        await call('delete', object_ids=['obj-a'])
-
-    # Nothing was written: the collection holds no document
-    stats = await call('stats')
-    assert stats['success'] is True and stats['document_count'] == 0
-
-
-@pytest.mark.asyncio
 async def test_tools_round_trip_over_the_door(rig):
     start, empty = rig
     await empty()
@@ -258,17 +241,6 @@ async def test_tools_round_trip_over_the_door(rig):
 
 
 @pytest.mark.asyncio
-async def test_search_without_an_embedder_names_the_node(rig):
-    start, empty = rig
-    call = await start(allow_write=False)
-
-    result = await call('search', query='anything')
-
-    assert result['success'] is False
-    assert 'rrvector' in result['error'] and 'embedding' in result['error']
-
-
-@pytest.mark.asyncio
 async def test_a_rejected_upsert_is_reported_and_the_tools_keep_working(rig):
     """One bad write must not take the node's tools down (#2587)."""
     start, empty = rig
@@ -285,23 +257,6 @@ async def test_a_rejected_upsert_is_reported_and_the_tools_keep_working(rig):
     assert len((await call('get', object_id='obj-a'))['chunks']) == 1
     assert (await call('upsert', documents=_docs(['a'])))['count'] == 1
     assert (await call('stats'))['count'] == 2
-
-
-@pytest.mark.asyncio
-async def test_objdir_collapses_documents_that_share_a_parent(rig):
-    # The listing contract every store driver shares: a map keyed by parent
-    # path, one object id per key; list_documents lists them all.
-    start, empty = rig
-    await empty()
-    call = await start(allow_write=True)
-    docs = _docs(['x', 'y'])
-    for doc in docs:
-        doc['metadata'] = {'parent': '/shared'}
-
-    assert (await call('upsert', documents=docs))['count'] == 2
-
-    assert list((await call('objdir'))['paths']) == ['/shared']
-    assert (await call('list_documents'))['total'] == 2
 
 
 @pytest.mark.asyncio

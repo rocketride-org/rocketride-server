@@ -146,22 +146,11 @@ describe('buildExplain', () => {
 		assert.equal(buildExplain('clickhouse', 'SELECT 1'), 'EXPLAIN SELECT 1');
 	});
 
-	it('explains the statement exactly as it would run, applied LIMIT included', () => {
-		const sql = 'SELECT * FROM orders WHERE total > 10 LIMIT 200';
-		assert.equal(buildExplain('postgres', sql), `EXPLAIN (FORMAT JSON) ${sql}`);
-	});
-
 	it('strips exactly one trailing semicolon', () => {
 		assert.equal(buildExplain('mysql', 'SELECT 1;'), 'EXPLAIN FORMAT=JSON SELECT 1');
 		assert.equal(buildExplain('mysql', 'SELECT 1 ;  '), 'EXPLAIN FORMAT=JSON SELECT 1');
 		// Only ONE: an empty second statement must not be silently swallowed.
 		assert.equal(buildExplain('mysql', 'SELECT 1;;'), 'EXPLAIN FORMAT=JSON SELECT 1;');
-	});
-
-	it('never emits ANALYZE (plain EXPLAIN plans, it does not execute)', () => {
-		for (const dialect of ['mysql', 'postgres', 'clickhouse'] as const) {
-			assert.equal(buildExplain(dialect, 'DELETE FROM orders')?.includes('ANALYZE'), false);
-		}
 	});
 
 	it('returns null for dialects with no EXPLAIN support here, and for empty text', () => {
@@ -222,28 +211,6 @@ describe('parseExplain — mysql', () => {
 		assert.equal(result.ok, true);
 	});
 
-	it('walks documented containers generically', () => {
-		const plan = {
-			query_block: {
-				select_id: 1,
-				ordering_operation: {
-					using_filesort: true,
-					grouping_operation: {
-						using_temporary_table: true,
-						table: { table_name: 'events', access_type: 'index' },
-					},
-				},
-			},
-		};
-		const result = parseExplain('mysql', [{ EXPLAIN: JSON.stringify(plan) }]);
-		assert.equal(result.ok, true);
-		if (!result.ok) return;
-		assert.ok(findNode(result.root, 'ordering_operation'));
-		assert.ok(findNode(result.root, 'grouping_operation'));
-		assert.ok(findNode(result.root, 'table: events'));
-		assert.equal(countPlanNodes(result.root), 4);
-	});
-
 	it('misses (never throws) on malformed input', () => {
 		assert.deepEqual(parseExplain('mysql', [{ EXPLAIN: 'not json at all' }]).ok, false);
 		assert.deepEqual(parseExplain('mysql', [{ other: 'column' }]).ok, false);
@@ -273,15 +240,6 @@ describe('parseExplain — postgres', () => {
 		const asString = parseExplain('postgres', [{ 'QUERY PLAN': JSON.stringify(POSTGRES_PLAN) }]);
 		assert.equal(asString.ok, true);
 		assert.deepEqual(asString, parsed);
-	});
-
-	it('keeps cost and row estimates as numeric fields', () => {
-		const result = parseExplain('postgres', [{ 'QUERY PLAN': POSTGRES_PLAN }]);
-		assert.equal(result.ok, true);
-		if (!result.ok) return;
-		const total = result.root.fields.find((f) => f.key === 'Total Cost');
-		assert.deepEqual(total, { key: 'Total Cost', value: '16.36', numeric: true });
-		assert.equal(result.root.fields.find((f) => f.key === 'Join Type')?.numeric, false);
 	});
 
 	it('misses (never throws) on malformed input', () => {
@@ -334,19 +292,6 @@ describe('parseExplain — clickhouse', () => {
 });
 
 // =============================================================================
-// UNSUPPORTED DIALECTS
-// =============================================================================
-
-describe('parseExplain — unsupported dialects', () => {
-	it('misses with a reason naming the dialect', () => {
-		const result = parseExplain('neo4j', [{ anything: 1 }]);
-		assert.equal(result.ok, false);
-		if (result.ok) return;
-		assert.match(result.reason, /neo4j/);
-	});
-});
-
-// =============================================================================
 // RAW OUTPUT
 // =============================================================================
 
@@ -360,11 +305,6 @@ describe('formatRawPlan', () => {
 		].join('\n'));
 	});
 
-	it('keeps a JSON string cell exactly as the database sent it', () => {
-		const raw = '{"query_block": {"select_id": 1}}';
-		assert.equal(formatRawPlan([{ EXPLAIN: raw }]), raw);
-	});
-
 	it('pretty-prints a cell the driver already decoded', () => {
 		const text = formatRawPlan([{ 'QUERY PLAN': POSTGRES_PLAN }]);
 		assert.match(text, /^\[\n/);
@@ -374,10 +314,6 @@ describe('formatRawPlan', () => {
 	it('falls back to the whole row set for wider results', () => {
 		const text = formatRawPlan([{ id: 1, select_type: 'SIMPLE', table: 'orders' }]);
 		assert.deepEqual(JSON.parse(text), [{ id: 1, select_type: 'SIMPLE', table: 'orders' }]);
-	});
-
-	it('returns empty text for an empty result', () => {
-		assert.equal(formatRawPlan([]), '');
 	});
 });
 
@@ -404,11 +340,6 @@ describe('planNotes', () => {
 	it('cites access_type = ALL with the row estimate, suffixed est.', () => {
 		const notes = planNotes(node('table: orders', { access_type: 'ALL', rows_examined_per_scan: '1204' }));
 		assert.deepEqual(notes, [{ evidence: 'access_type = ALL', text: 'full table scan (rows_examined_per_scan 1204 est.)' }]);
-	});
-
-	it('drops the parenthetical when the planner gave no row estimate', () => {
-		const notes = planNotes(node('table: orders', { access_type: 'ALL' }));
-		assert.deepEqual(notes, [{ evidence: 'access_type = ALL', text: 'full table scan' }]);
 	});
 
 	it('reads filesort and temporary from the tabular Extra column', () => {

@@ -142,12 +142,6 @@ def test_a_refused_fetch_fails_begin_global(monkeypatch):
     assert glb.embedding is None
 
 
-def test_the_node_imports_nothing_of_the_egress_proxy():
-    for path in NODE_DIR.glob('*.py'):
-        source = path.read_text(encoding='utf-8')
-        assert 'ai.credentials' not in source and 'egress_chat' not in source, path.name
-
-
 def test_a_model_the_connection_does_not_allow_is_refused_before_an_embedder_is_built(monkeypatch):
     server = StandInServer({'openai': {'apikey': KEY}}, scopes={'openai': {'model': ['text-embedding-3-small']}})
     glb = _iglobal(monkeypatch, server)

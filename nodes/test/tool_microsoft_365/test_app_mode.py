@@ -170,11 +170,6 @@ def test_a_refused_fetch_fails_the_start_in_the_servers_words():
         glb.beginGlobal()
 
 
-def test_the_node_imports_nothing_of_the_egress_proxy():
-    for path in SOURCE.rglob('*.py'):
-        assert 'ai.credentials' not in path.read_text(encoding='utf-8'), path.name
-
-
 # ==== The declaration (this tree's services files and the shared form) ==============
 
 

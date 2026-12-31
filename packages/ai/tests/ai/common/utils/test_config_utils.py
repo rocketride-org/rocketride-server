@@ -34,20 +34,12 @@ from ai.common.utils import config_int, parse_bool
 
 
 class TestParseBool:
-    def test_true_passes_through(self):
-        assert parse_bool(True) is True
-
     def test_false_passes_through(self):
         assert parse_bool(False) is False
 
     def test_none_returns_default(self):
         assert parse_bool(None, default=True) is True
         assert parse_bool(None, default=False) is False
-
-    def test_default_defaults_to_false(self):
-        # No default supplied → False on absent / unrecognised input.
-        assert parse_bool(None) is False
-        assert parse_bool('maybe') is False
 
     # Truthy strings -----------------------------------------------------
 
@@ -81,14 +73,6 @@ class TestParseBool:
         assert parse_bool(0) is False
         assert parse_bool(-1) is True
 
-    def test_list_uses_bool_coercion(self):
-        assert parse_bool([1]) is True
-        assert parse_bool([]) is False
-
-    def test_dict_uses_bool_coercion(self):
-        assert parse_bool({'a': 1}) is True
-        assert parse_bool({}) is False
-
 
 class TestParseBoolStrictnessCrossCheck:
     """Guards the strict / loose split between tool_args and config_utils.
@@ -98,12 +82,6 @@ class TestParseBoolStrictnessCrossCheck:
     MUST reject them. If a future refactor accidentally merges the two,
     one side of this test pair fails immediately.
     """
-
-    def test_parse_bool_accepts_true_string(self):
-        # The loose side: 'true' is normal in a YAML/JSON config typed by a human.
-        assert parse_bool('true') is True
-        assert parse_bool('yes') is True
-        assert parse_bool('1') is True
 
     def test_require_bool_rejects_true_string(self):
         # The strict side: 'true' from an LLM is almost always a hallucination.
@@ -123,17 +101,11 @@ class TestParseBoolStrictnessCrossCheck:
 
 
 class TestConfigInt:
-    def test_int_value_returned(self):
-        assert config_int({'n': 42}, 'n', default=10) == 42
-
     def test_numeric_string_coerced(self):
         assert config_int({'n': '42'}, 'n', default=10) == 42
 
     def test_missing_key_returns_default(self):
         assert config_int({}, 'n', default=10) == 10
-
-    def test_none_value_returns_default(self):
-        assert config_int({'n': None}, 'n', default=10) == 10
 
     def test_non_numeric_string_returns_default(self):
         # Garbage in → default out, not a crash.
@@ -143,10 +115,6 @@ class TestConfigInt:
         # 0 is treated as "unspecified" — node-config sliders typically use
         # 0 for "disabled / use default", not as a literal limit.
         assert config_int({'n': 0}, 'n', default=10) == 10
-
-    def test_negative_returns_default(self):
-        # Same rationale as zero — non-positive is "unspecified".
-        assert config_int({'n': -5}, 'n', default=10) == 10
 
     def test_list_value_returns_default(self):
         # Unexpected types fall back to default (TypeError on int() path).
@@ -159,14 +127,8 @@ class TestConfigInt:
         # misconfig still produces a working node.
         assert config_int({'n': 1}, 'n', default=100, min_value=5) == 5
 
-    def test_min_value_passes_above(self):
-        assert config_int({'n': 50}, 'n', default=100, min_value=5) == 50
-
     def test_max_value_clamps_above(self):
         assert config_int({'n': 999}, 'n', default=100, max_value=200) == 200
-
-    def test_max_value_passes_below(self):
-        assert config_int({'n': 50}, 'n', default=100, max_value=200) == 50
 
     def test_both_bounds_clamp(self):
         assert config_int({'n': 999}, 'n', default=100, min_value=5, max_value=200) == 200

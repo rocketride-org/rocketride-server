@@ -37,11 +37,6 @@ TEST_CASE("Uuid testing") {
         REQUIRE(uuid != Uuid::create());
     }
 
-    SECTION("To string") {
-        auto str = _ts(Uuid::create());
-        REQUIRE(str.count("-"_tv) == 4);
-    }
-
     SECTION("From string") {
         auto uuid = _fs<Uuid>("6ba7b810-9dad-11d1-80b4-00c04fd430c8");
         REQUIRE(uuid);

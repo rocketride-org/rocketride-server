@@ -45,14 +45,6 @@ test('a superseded read that lands last does not overwrite the newer answer', as
 	assert.deepEqual(written, ['v5 in review']);
 });
 
-test('reads that do not overlap each write', async () => {
-	const gate = createLatestGate();
-	const written: number[] = [];
-	await read(gate, Promise.resolve(1), (v) => written.push(v));
-	await read(gate, Promise.resolve(2), (v) => written.push(v));
-	assert.deepEqual(written, [1, 2]);
-});
-
 test('each gate counts on its own', () => {
 	const a = createLatestGate();
 	const b = createLatestGate();

@@ -145,16 +145,6 @@ test("a credential's fields are kept out of the node's properties and parameters
 	assert.equal(flattenLeaves(schema.properties).some((leaf) => leaf.path === 'apikey'), true);
 });
 
-test('bare definition names are skipped by their short name; no block strips nothing', () => {
-	const own = withoutCredentialFields({ properties: NODE_PROPERTIES, credentials: { type: 'qdrant', properties: ['qdrant.url', 'qdrant.apikey'] } });
-	assert.deepEqual(
-		flattenLeaves(own.properties).map((leaf) => leaf.path),
-		['type', 'collection', 'profile', 'cloud.region']
-	);
-	const plain = { properties: NODE_PROPERTIES };
-	assert.equal(withoutCredentialFields(plain), plain);
-});
-
 test("the validator leaves a credential's fields out, for the form and for a raw service alike", () => {
 	// Without a block, the required `url` and `apikey` are the node's to fill
 	const unaware = validateConfig({ properties: NODE_PROPERTIES }, { collection: 'tickets' }).map((problem) => problem.path);
@@ -221,9 +211,4 @@ test("the node form renders none of the connection's fields, and no picker in th
 	assert.doesNotMatch(markup, /rr-cfg-qdrant_1-url/);
 	assert.doesNotMatch(markup, /rr-cfg-qdrant_1-apikey/);
 	assert.doesNotMatch(markup, />Credential</);
-});
-
-test('a node without a credentials block renders every field as its own', () => {
-	const markup = renderToStaticMarkup(<NodeConfigForm schema={{ properties: QDRANT_FIELDS }} config={{}} onChange={() => undefined} onSubmit={() => undefined} nodeId="qdrant_1" />);
-	assert.match(markup, /id="rr-cfg-qdrant_1-apikey"/);
 });

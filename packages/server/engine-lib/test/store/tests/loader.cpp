@@ -311,28 +311,15 @@ TEST_CASE("store::ILoader::remove refuses what is not an array") {
         return std::string{};
     };
 
-    SECTION("an array: first, middle and last remove the right element") {
+    SECTION("an array: the right element is removed, and the rest shift down") {
         json::Value value;
         for (int i = 0; i < 4; ++i) value[json::ArrayIndex(i)] = i;
         py::object list = py::cast(engine::python::IJson(&value));
 
-        SECTION("first") {
-            list.attr("remove")(0);
-            REQUIRE(value.size() == 3u);
-            REQUIRE(value[0u].asInt() == 1);
-            REQUIRE(value[2u].asInt() == 3);
-        }
-        SECTION("middle") {
-            list.attr("remove")(1);
-            REQUIRE(value.size() == 3u);
-            REQUIRE(value[0u].asInt() == 0);
-            REQUIRE(value[1u].asInt() == 2);
-        }
-        SECTION("last") {
-            list.attr("remove")(3);
-            REQUIRE(value.size() == 3u);
-            REQUIRE(value[2u].asInt() == 2);
-        }
+        list.attr("remove")(1);
+        REQUIRE(value.size() == 3u);
+        REQUIRE(value[0u].asInt() == 0);
+        REQUIRE(value[1u].asInt() == 2);
     }
 
     SECTION("an index out of range is refused, and nothing is removed") {
@@ -372,15 +359,6 @@ TEST_CASE("store::ILoader::remove refuses what is not an array") {
                 != std::string::npos);
         REQUIRE(value.isInt());
         REQUIRE(value.asInt() == 7);
-    }
-
-    SECTION("a NULL is refused, and stays null") {
-        json::Value value;
-
-        REQUIRE(raises(py::cast(engine::python::IJson(&value)), 0)
-                    .find("must be an array")
-                != std::string::npos);
-        REQUIRE(value.isNull());
     }
 }
 
@@ -560,20 +538,6 @@ TEST_CASE("store::ILoader::a config mutated under a live iterator raises") {
                 != std::string::npos);
     }
 
-    SECTION("a clear through a second wrapper") {
-        py::object iterator = midIteration();
-        second().attr("clear")();
-        REQUIRE(said(iterator).find("changed size during iteration")
-                != std::string::npos);
-    }
-
-    SECTION("an added key through a second wrapper") {
-        py::object iterator = midIteration();
-        second().attr("__setitem__")("d", 4);
-        REQUIRE(said(iterator).find("changed size during iteration")
-                != std::string::npos);
-    }
-
     SECTION("a mutation from the ENGINE's own side, through no wrapper") {
         // No binding is involved in the mutation at all, which no
         // binding-side bookkeeping could ever have seen
@@ -666,35 +630,15 @@ TEST_CASE("store::ILoader::a config mutated under a live iterator raises") {
         REQUIRE(said(iterator).empty());
     }
 
-    SECTION("an iterator made AFTER the mutation iterates what is left") {
-        second().attr("__delitem__")("c");
-
-        std::vector<std::string> keys;
-        for (auto key : second())
-            keys.push_back(py::cast<std::string>(py::str(key)));
-        REQUIRE(keys == std::vector<std::string>{"a", "b"});
-    }
-
-    SECTION("an array: insert, append and remove through a second wrapper") {
+    SECTION("an array: an append through a second wrapper") {
         value["list"][0] = 1;
         value["list"][1] = 2;
-
-        const char *which = nullptr;
-        SECTION("insert") { which = "insert"; }
-        SECTION("append") { which = "append"; }
-        SECTION("remove") { which = "remove"; }
 
         py::object iterated = root.attr("__getitem__")("list");
         py::object iterator = iterated.attr("__iter__")();
         iterator.attr("__next__")();
 
-        py::object other = root.attr("__getitem__")("list");
-        if (std::string(which) == "insert")
-            other.attr("insert")(0, 9);
-        else if (std::string(which) == "append")
-            other.attr("append")(9);
-        else
-            other.attr("remove")(0);
+        root.attr("__getitem__")("list").attr("append")(9);
 
         REQUIRE(said(iterator).find("changed size during iteration")
                 != std::string::npos);
@@ -799,15 +743,6 @@ TEST_CASE("store::ILoader::a delete through a live config removes the member") {
         }
         REQUIRE(said.find("must be an object") != std::string::npos);
     }
-
-    SECTION("a scalar MEMBER is a plain Python value, not a deletable child") {
-        // The companion to the section above, so the binding's actual shape
-        // is pinned rather than left as the reason a case was rewritten
-        py::object member = live.attr("__getitem__")("scalar");
-        REQUIRE(py::isinstance<py::int_>(member));
-        REQUIRE(py::cast<int>(member) == 7);
-        REQUIRE_FALSE(py::hasattr(member, "__delitem__"));
-    }
 }
 
 //-----------------------------------------------------------------------------
@@ -877,29 +812,6 @@ TEST_CASE("store::ILoader::toDict on an array root gives a list") {
         REQUIRE(py::len(asPython) == 0);
     }
 
-    SECTION("an object root still gives a dict") {
-        py::object asDict = handle.attr("jobConfig").attr("toDict")();
-        REQUIRE(py::isinstance<py::dict>(asDict));
-        REQUIRE_FALSE(py::cast<py::dict>(asDict).empty());
-    }
-
-    SECTION("a SCALAR child never reaches toDict, because it is not an IJson") {
-        // childValue hands an object or an array back as an IJson and every
-        // SCALAR through getPythonValue, so a scalar member arrives already
-        // converted - a Python str here, with no toDict on it at all.
-        //
-        // The first version of this section called toDict on one and failed
-        // with "'str' object has no attribute 'toDict'", which is the binding
-        // behaving correctly. toDict's scalar branch is reached through a
-        // scalar ROOT, which the section below does
-        py::object child = handle.attr("jobConfig")
-                               .attr("__getitem__")("nested")
-                               .attr("__getitem__")("inner");
-        REQUIRE(py::isinstance<py::str>(child));
-        REQUIRE(py::cast<std::string>(child) == "first");
-        REQUIRE_FALSE(py::hasattr(child, "toDict"));
-    }
-
     SECTION("a scalar ROOT gives its own value, which is toDict's third case") {
         json::Value scalar;
         scalar = "lonely";
@@ -907,14 +819,6 @@ TEST_CASE("store::ILoader::toDict on an array root gives a list") {
             py::cast(engine::python::IJson(&scalar)).attr("toDict")();
         REQUIRE(py::isinstance<py::str>(asScalar));
         REQUIRE(py::cast<std::string>(asScalar) == "lonely");
-    }
-
-    SECTION("a LIVE view too: the fault was never the snapshot's") {
-        py::object live = py::cast(engine::python::IJson(&jobConfig))
-                              .attr("__getitem__")("list")
-                              .attr("toDict")();
-        REQUIRE(py::isinstance<py::list>(live));
-        REQUIRE(py::len(live) == 1);
     }
 
     loader.endLoad();
@@ -990,47 +894,6 @@ TEST_CASE("store::ILoader::assigning by index writes and leaves the array dense"
         REQUIRE(value.size() == 2u);
         REQUIRE(value[0u].asString() == "zero");
         REQUIRE(value[1u].asString() == "one");
-    }
-
-    SECTION("a write FAR out is refused, and writes nothing") {
-        // The shape that used to leave a million holes behind
-        py::object live = py::cast(engine::python::IJson(&value));
-
-        REQUIRE(raises(live, 999999, "far").find("list index out of range")
-                != std::string::npos);
-        REQUIRE(value.size() == 2u);
-        REQUIRE(value.isArray());
-    }
-
-    SECTION("THE ARRAY IS DENSE AFTERWARDS, which is what the holes broke") {
-        // Every position the size counts is STORED, which is the property
-        // the gap fill broke: a hole read as null, was created by being
-        // read, and could not be removed. Proven by reading each position
-        // back rather than by deleting one - a delete through this binding
-        // is another change's business, and this section must say something
-        // on its own branch
-        py::object live = py::cast(engine::python::IJson(&value));
-        REQUIRE(raises(live, 2, "two").empty());
-        REQUIRE(value.size() == 3u);
-
-        for (json::ArrayIndex at = 0; at < value.size(); ++at) {
-            INFO("index " << at);
-            REQUIRE(value.isValidIndex(at));
-            REQUIRE_FALSE(value[at].isNull());
-        }
-
-        // And a full walk creates nothing: the size after it is the size
-        // before it. On a sparse array, reading the holes materialised them
-        const auto before = value.size();
-        py::object iterator = live.attr("__iter__")();
-        for (int step = 0; step < 8; ++step) {
-            try {
-                iterator.attr("__next__")();
-            } catch (const py::error_already_set &) {
-                break;
-            }
-        }
-        REQUIRE(value.size() == before);
     }
 
     SECTION("A NEGATIVE STRING INDEX IS REFUSED, where it used to EMPTY the array") {

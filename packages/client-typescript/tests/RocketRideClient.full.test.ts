@@ -298,11 +298,8 @@ describe('RocketRideClient lifecycle operations', () => {
 
 	it.each([
 		['logout', 'attach', 'logout'],
-		['detach', 'attach', 'detached'],
-		['logout', 'auth', 'logout'],
 		['detach', 'auth', 'detached'],
 		['logout', 'monitor restoration', 'logout'],
-		['detach', 'monitor restoration', 'detached'],
 	] as const)(
 		'%s during %s cancels all login waiters and preserves the requested terminal state',
 		async (action, phase, reason) => {

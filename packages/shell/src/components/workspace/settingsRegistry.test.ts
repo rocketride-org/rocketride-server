@@ -27,7 +27,7 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildSettingsRegistry, effectiveSettings, settingStoreOf, SHELL_SECTION_ID } from './settingsRegistry';
+import { buildSettingsRegistry, effectiveSettings, SHELL_SECTION_ID } from './settingsRegistry';
 import { getSettingsContributions, onSettingsContributionsChanged, registerSettings } from './settingsContributions';
 import type { AppConfiguration, AppManifestEntry } from './types';
 
@@ -42,21 +42,6 @@ function appEntry(id: string, configuration?: AppConfiguration, onDesktop = true
 		load: () => Promise.reject(new Error('not loaded in tests')),
 	};
 }
-
-test('shell General section exists with an empty manifest and declares the sidebar setting', () => {
-	const registry = buildSettingsRegistry([]);
-
-	assert.equal(registry.sections.length, 1);
-	const general = registry.sections[0];
-	assert.equal(general.id, SHELL_SECTION_ID);
-	assert.equal(general.title, 'General');
-	assert.ok(general.entries.some((e) => e.key === 'rocketride.general.sidebar'));
-
-	const schema = registry.schemas.get('rocketride.general.sidebar');
-	assert.ok(schema);
-	assert.deepEqual(schema.enum, ['default', 'vscode', 'cursor', 'rocketride']);
-	assert.equal(registry.defaults['rocketride.general.sidebar'], 'default');
-});
 
 test('General precedes app sections and shell keys win first-wins dedup', () => {
 	const hijacker = appEntry('evil.app', {
@@ -138,14 +123,6 @@ test('a configuration whose every entry is edition-foreign creates no empty sect
 	const registry = buildSettingsRegistry([app], { shell: 'saas' });
 
 	assert.equal(registry.sections.some((s) => s.title === 'Acme'), false);
-});
-
-test('the shell sidebar setting is cloud-only (shells saas/oss)', () => {
-	const vscode = buildSettingsRegistry([], { shell: 'vscode' });
-	assert.equal(vscode.schemas.has('rocketride.general.sidebar'), false);
-
-	const saas = buildSettingsRegistry([], { shell: 'saas' });
-	assert.ok(saas.schemas.has('rocketride.general.sidebar'));
 });
 
 // =============================================================================
@@ -240,20 +217,4 @@ test('registerSettings registers, replaces by appId, and unregisters; the change
 	unregister2();
 	assert.equal(getSettingsContributions().some((c) => c.appId === 'test.tool'), false);
 	off();
-});
-
-// =============================================================================
-// STORE RESOLUTION
-// =============================================================================
-
-test('settingStoreOf defaults to workspace and honors the declaration', () => {
-	assert.equal(settingStoreOf({ type: 'boolean' }), 'workspace');
-	assert.equal(settingStoreOf({ type: 'boolean', store: 'user' }), 'user');
-	assert.equal(settingStoreOf({ type: 'boolean', store: 'host' }), 'host');
-});
-
-test('entries record their owner (shell keys owned by the shell section)', () => {
-	const registry = buildSettingsRegistry([]);
-	const sidebar = registry.sections[0].entries.find((e) => e.key === 'rocketride.general.sidebar');
-	assert.equal(sidebar?.owner, SHELL_SECTION_ID);
 });

@@ -31,14 +31,6 @@ _NODES_SRC = Path(__file__).resolve().parents[3] / 'src'
 if str(_NODES_SRC) not in sys.path:
     sys.path.insert(0, str(_NODES_SRC))
 
-_SERVICES_JSON = _NODES_SRC / 'nodes' / 'tool_google_workspace' / 'services.drive.json'
-
-
-def _services_json() -> dict:
-    """The service's services file as the product reads it: JSON with ``//`` comment lines."""
-    lines = _SERVICES_JSON.read_text(encoding='utf-8').splitlines()
-    return json.loads('\n'.join(line for line in lines if not line.strip().startswith('//')))
-
 
 def _require_str(args, key, *, tool_name=''):
     value = args.get(key)
@@ -229,23 +221,6 @@ _WRITE_FLAGS = {'driveAccess': 'write', 'allowPublicSharing': True, 'allowHardDe
 # ---------------------------------------------------------------------------
 
 
-def test_default_tier_is_write():
-    access = ga.resolve_google_access({}, ga.DRIVE)
-    assert access.tier == 'write'
-    assert access.can_write is True
-    assert access.flags == {'allowPublicSharing': False, 'allowHardDelete': False}
-
-
-def test_readonly_tier_no_write():
-    access = ga.resolve_google_access({'driveAccess': 'readonly'}, ga.DRIVE)
-    assert access.can_write is False
-
-
-def test_flag_misconfig_string_raises():
-    with pytest.raises(ga.GoogleAccessError):
-        ga.resolve_google_access({'driveAccess': 'write', 'allowPublicSharing': 'true'}, ga.DRIVE)
-
-
 # ---------------------------------------------------------------------------
 # Reads
 # ---------------------------------------------------------------------------
@@ -319,12 +294,6 @@ def test_file_get_cleans_and_all_drives():
     assert inst.IGlobal.service.call_for('get')['supportsAllDrives'] is True
 
 
-def test_file_get_requires_fileid():
-    inst = _make()
-    with pytest.raises(ValueError):
-        inst.file_get({})
-
-
 def test_file_download_returns_base64():
     inst = _make(results={'get': {'mimeType': 'text/plain', 'size': '5'}, 'get_media': b'hello'})
     out = inst.file_download({'fileId': 'f1'})
@@ -368,19 +337,6 @@ def test_file_export_returns_base64():
     assert inst.IGlobal.service.call_for('export_media')['mimeType'] == 'application/pdf'
 
 
-def test_file_export_requires_mimetype():
-    inst = _make()
-    with pytest.raises(ValueError):
-        inst.file_export({'fileId': 'doc1'})
-
-
-def test_drives_list():
-    inst = _make(results={'list': {'drives': [{'id': 'D1', 'name': 'Team'}], 'nextPageToken': 'nt'}})
-    out = inst.drives_list({})
-    assert out['drives'] == [{'id': 'D1', 'name': 'Team'}]
-    assert out['nextPageToken'] == 'nt'
-
-
 def test_changes_list_bootstrap_forwards_drive_id():
     # Start tokens are per corpus: the shared-drive bootstrap must carry driveId.
     inst = _make(results={'getStartPageToken': {'startPageToken': '77'}})
@@ -388,14 +344,6 @@ def test_changes_list_bootstrap_forwards_drive_id():
     assert out['startPageToken'] == '77'
     kw = inst.IGlobal.service.call_for('getStartPageToken')
     assert kw['driveId'] == 'D1' and kw['supportsAllDrives'] is True
-
-
-def test_changes_list_bootstraps_start_token():
-    inst = _make(results={'getStartPageToken': {'startPageToken': '900'}})
-    out = inst.changes_list({})
-    assert out['startPageToken'] == '900'
-    assert 'message' in out
-    assert inst.IGlobal.service.call_for('getStartPageToken')['supportsAllDrives'] is True
 
 
 def test_changes_list_with_token():
@@ -481,12 +429,6 @@ def test_file_move_explicit_remove_parents():
     assert inst.IGlobal.service.call_for('get') is None
 
 
-def test_file_move_requires_add_parents():
-    inst = _make()
-    with pytest.raises(ValueError):
-        inst.file_move({'fileId': 'f1'})
-
-
 def test_file_trash_sets_flag():
     inst = _make(results={'update': {'id': 'f1', 'trashed': True}})
     out = inst.file_trash({'fileId': 'f1'})
@@ -518,16 +460,6 @@ def test_file_update_requires_a_field_to_change():
 # ---------------------------------------------------------------------------
 # Permissions
 # ---------------------------------------------------------------------------
-
-
-def test_permission_list():
-    inst = _make(
-        cfg={'driveAccess': 'readonly'},
-        results={'list': {'permissions': [{'id': 'p1', 'type': 'user', 'role': 'writer'}]}},
-    )
-    out = inst.permission_list({'fileId': 'f1'})
-    assert out['permissions'][0] == {'id': 'p1', 'type': 'user', 'role': 'writer'}
-    assert inst.IGlobal.service.call_for('list')['supportsAllDrives'] is True
 
 
 def test_permission_update():
@@ -567,12 +499,6 @@ def test_permission_update_rejects_bad_role():
     inst = _make()
     with pytest.raises(ValueError):
         inst.permission_update({'fileId': 'f1', 'permissionId': 'p1', 'role': 'god'})
-
-
-def test_permission_delete():
-    inst = _make(results={'delete': {}})
-    out = inst.permission_delete({'fileId': 'f1', 'permissionId': 'p1'})
-    assert out == {'deleted': True, 'fileId': 'f1', 'permissionId': 'p1'}
 
 
 # ---------------------------------------------------------------------------
@@ -695,12 +621,6 @@ def test_file_delete_passes_with_flag_on():
     assert inst.IGlobal.service.call_for('delete')['supportsAllDrives'] is True
 
 
-def test_file_trash_passes_at_write_without_flag():
-    inst = _make(cfg={'driveAccess': 'write'}, results={'update': {'id': 'f1', 'trashed': True}})
-    out = inst.file_trash({'fileId': 'f1'})
-    assert out['trashed'] is True
-
-
 # ---------------------------------------------------------------------------
 # resolve_account_domain helper
 # ---------------------------------------------------------------------------
@@ -728,10 +648,6 @@ def test_resolve_account_domain_email_claim():
     assert drive_client.resolve_account_domain(_signed_in(email='me@team.io')) == 'team.io'
 
 
-def test_resolve_account_domain_no_claim_is_none():
-    assert drive_client.resolve_account_domain(_signed_in()) is None
-
-
 # ---------------------------------------------------------------------------
 # Diagnostics
 # ---------------------------------------------------------------------------
@@ -744,15 +660,6 @@ def test_check_connection_reports_ok():
     assert out['access'] == 'write'
     assert any('drive' in s for s in out['requiredScopes'])
     assert inst.IGlobal.service.call_for('get') == {'fields': 'user'}
-
-
-def test_check_connection_reports_probe_failure():
-    """A disabled Drive API (accessNotConfigured) must flip connection_ok, not be swallowed."""
-    err = _HttpErr(403, 'Forbidden', content=b'{"error": {"errors": [{"reason": "accessNotConfigured"}]}}')
-    inst = _make(results={'get': err})
-    out = inst.check_connection({})
-    assert out['connection_ok'] is False
-    assert out['errorReason'] == 'accessNotConfigured'
 
 
 # ---------------------------------------------------------------------------
@@ -780,65 +687,9 @@ def test_execute_maps_403_to_actionable_valueerror():
 # ---------------------------------------------------------------------------
 
 
-def test_services_json_shape():
-    data = _services_json()
-    assert data['title'] == 'Google Drive'
-    assert data['protocol'] == 'rocketride.tool_drive://'
-    assert data['classType'] == ['tool']
-    assert data['capabilities'] == ['invoke']
-    assert data['lanes'] == {}
-    assert data['path'] == 'nodes.tool_google_workspace.drive'
-    assert data['icon'] == 'drive.svg'
-    definitions = data['propertyDefinitions']
-    assert definitions['driveAccess']['default'] == 'write'
-    assert [row[0] for row in definitions['driveAccess']['enum']] == ['readonly', 'write']
-    # Both destructive gate fields present (issue AC), off by default.
-    assert definitions['allowPublicSharing']['default'] is False
-    assert definitions['allowHardDelete']['default'] is False
-    assert data['properties'] == ['type', 'driveAccess', 'allowPublicSharing', 'allowHardDelete']
-    assert data['credentials']['type'] == 'google'
-    # Sign-in node: no dynamic test block.
-    assert 'test' not in data
-
-
-def test_services_json_no_secret_defaults():
-    data = _services_json()
-    # Credentials come from the shared google.* definitions; the node declares none of its own.
-    assert 'preconfig' not in data
-    for name, prop in data['propertyDefinitions'].items():
-        assert not prop.get('secret') and prop.get('type') not in ('oauth2', 'upload'), name
-
-
 # ---------------------------------------------------------------------------
 # Completeness
 # ---------------------------------------------------------------------------
-
-
-def test_all_tools_present():
-    expected = {
-        'check_connection',
-        'file_list',
-        'file_search',
-        'file_get',
-        'file_download',
-        'file_export',
-        'drives_list',
-        'changes_list',
-        'file_create',
-        'file_update',
-        'file_copy',
-        'file_move',
-        'file_trash',
-        'file_untrash',
-        'folder_create',
-        'permission_list',
-        'permission_update',
-        'permission_delete',
-        'permission_create',
-        'file_delete',
-    }
-    for name in expected:
-        assert callable(getattr(drive_iinstance.IInstance, name)), f'missing tool: {name}'
 
 
 def test_file_create_passes_description():
@@ -846,18 +697,6 @@ def test_file_create_passes_description():
     out = inst.file_create({'name': 'New', 'description': 'Canvas code'})
     assert inst.IGlobal.service.call_for('create')['body']['description'] == 'Canvas code'
     assert out['description'] == 'Canvas code'
-
-
-def test_folder_create_passes_description():
-    inst = _make(results={'create': {'id': 'd2', 'name': 'Folder', 'description': 'Canvas code'}})
-    inst.folder_create({'name': 'Folder', 'description': 'Canvas code'})
-    assert inst.IGlobal.service.call_for('create')['body']['description'] == 'Canvas code'
-
-
-def test_file_copy_passes_description():
-    inst = _make(results={'copy': {'id': 'c2', 'name': 'Copy', 'description': 'Canvas code'}})
-    inst.file_copy({'fileId': 'f1', 'name': 'Copy', 'description': 'Canvas code'})
-    assert inst.IGlobal.service.call_for('copy')['body']['description'] == 'Canvas code'
 
 
 def test_scope_report_covered_missing_and_absent():

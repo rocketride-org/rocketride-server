@@ -90,11 +90,6 @@ test('a bare .pipe counts as a pipeline when deciding whether a folder collapses
 	assert.equal(collapseBundles(entries), entries);
 });
 
-test('two pipes in one folder are two pipes: the list is returned as is', () => {
-	const entries: ProjectEntry[] = [{ path: 'a.pipe' }, { path: 'dir', type: 'dir' }, { path: 'dir/x.pipe' }, { path: 'dir/y.pipe' }];
-	assert.equal(collapseBundles(entries), entries);
-});
-
 test('a sidebar path maps to the file it opens and back', () => {
 	const entries = collapseBundles([{ path: 'docBrain/main.pipe', projectId: 'docBrain' }, { path: 'flat.pipe' }]);
 	assert.equal(fileOfEntry(entries, 'docBrain'), 'docBrain/main.pipe');

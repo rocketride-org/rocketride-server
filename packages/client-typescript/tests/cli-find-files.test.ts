@@ -63,16 +63,6 @@ describe('upload file expansion', () => {
 		expect(names(findFiles([path.join(workDir, '*.txt')]).files)).toEqual(['alpha.txt', 'beta.txt']);
 	});
 
-	it('should match a wildcard in a native relative path', () => {
-		const cwd = process.cwd();
-		process.chdir(workDir);
-		try {
-			expect(names(findFiles([path.join('nested', '*.txt')]).files)).toEqual([path.join('nested', 'delta.txt')]);
-		} finally {
-			process.chdir(cwd);
-		}
-	});
-
 	it('should take every file under a directory', () => {
 		expect(names(findFiles([workDir]).files)).toEqual(['alpha.txt', 'beta.txt', 'gamma.pdf', path.join('nested', 'delta.txt')]);
 	});

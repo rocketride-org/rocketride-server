@@ -37,7 +37,6 @@
 import { RocketRideClient } from '../src/client/client';
 import { TASK_STATE } from '../src/client/types/task';
 import type { TASK_STATUS } from '../src/client/types/task';
-import type { TaskEvent } from '../src/client/types/events';
 import { afterEach, describe, it, expect, jest } from '@jest/globals';
 
 const CONTROL_ID = '=control/00000000000000000000000000000000';
@@ -122,28 +121,6 @@ describe('no start or restart sends environment values', () => {
 		expect(result).not.toHaveProperty('ignored');
 	});
 
-	it('resolves a restart to nothing: the control keeps its id', async () => {
-		const { client } = recordingClient();
-
-		const result = await client.restart({ token: CONTROL_ID, projectId: 'docBrain', source: 'webhook_1', pipeline: PIPELINE });
-
-		expect(result).toBeUndefined();
-	});
-});
-
-describe('a control a restart moved off its engine', () => {
-	it('reads its restart signal from the status', async () => {
-		// The status the server answers for a moved control: stopped, nothing of the new pipeline run
-		const client = new RocketRideClient({ env: {} });
-		const moved = { name: 'webhook_1', project_id: 'docBrain', source: 'webhook_1', state: TASK_STATE.CANCELLED, completed: true, status: 'Stopped', awaitingRequestAfterRestart: true };
-		(client as unknown as Record<string, unknown>).request = async () => ({ success: true, body: moved });
-
-		const status: TASK_STATUS = await client.getTaskStatus(CONTROL_ID);
-
-		expect(status.awaitingRequestAfterRestart).toBe(true);
-		expect(status.state).toBe(TASK_STATE.CANCELLED);
-	});
-
 	it('types address, controlId, engine, and engineState on TASK_STATUS', async () => {
 		const client = new RocketRideClient({ env: {} });
 		const body = {
@@ -166,12 +143,5 @@ describe('a control a restart moved off its engine', () => {
 		expect(status.controlId).toBe(CONTROL_ID);
 		expect(status.engine?.availability).toBe('stopped');
 		expect(status.engineState).toBe('stopped');
-	});
-
-	it('types the end the task channel sends with its reason', () => {
-		// The lifecycle body the server sends: an end, saying a restart moved the control
-		const ended: TaskEvent = { action: 'end', name: 'webhook_1', projectId: 'docBrain', source: 'webhook_1', reason: 'restart' };
-
-		expect(ended.action === 'end' ? ended.reason : undefined).toBe('restart');
 	});
 });

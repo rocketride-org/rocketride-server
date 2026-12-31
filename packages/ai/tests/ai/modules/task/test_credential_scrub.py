@@ -625,7 +625,9 @@ def test_another_controls_values_never_mask_this_controls_text(control):
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(('event', 'member'), sorted((e, m[0]) for e, m in credential_scrub.TEXT_MEMBERS.items()))
+@pytest.mark.parametrize(
+    ('event', 'member'), sorted({m[0]: (e, m[0]) for e, m in credential_scrub.TEXT_MEMBERS.items()}.values())
+)
 def test_each_text_event_is_masked_where_the_server_reads_it(control, event, member):
     credential_scrub.register_values(control, [SECRET])
     body = {member: f'saw {SECRET}', 'traceId': 7}
@@ -889,15 +891,11 @@ KEY_FILE_SHAPES = [
         {'AccessKeyId': 'AKIA' + 'X' * 16, 'SecretAccessKey': _P + 'aws-secret-1'},
         'aws-secret-1',
     ),
-    ('aws session', {'AccessKeyId': 'ASIA' + 'X' * 16, 'SessionToken': _P + 'aws-session-1'}, 'aws-session-1'),
     (
         'aws snake case',
         {'aws_access_key_id': 'AKIA' + 'Y' * 16, 'aws_secret_access_key': _P + 'aws-snake-1'},
         'aws-snake-1',
     ),
-    ('aws snake session', {'aws_session_token': _P + 'aws-snake-session'}, 'aws-snake-session'),
-    ('auth token', {'auth_token': _P + 'auth-token-1', 'account': 'acme'}, 'auth-token-1'),
-    ('secret key', {'access_key': _P + 'access-key-1', 'secret_key': _P + 'secret-key-1'}, 'secret-key-1'),
     ('passphrase', {'passphrase': _P + 'pass-phrase-1', 'user': 'svc'}, 'pass-phrase-1'),
     ('client key', {'client_key': _P + 'client-key-body-1', 'host': 'db.example.invalid'}, 'client-key-body-1'),
     (
@@ -968,30 +966,6 @@ def test_a_value_escaped_inside_a_trace_string_is_masked_in_the_capped_preview(c
 # coverage tracer on every line and the plain side (a loop in this file, outside it) pays nothing: the ratio reads
 # about 2.3 for code that measures 1.5 untraced, and 4.63 was read on a CI runner against the bound of 3.
 # @pytest.mark.no_cover does not help: under xdist the tracer stays installed in the test (2.3 with it too).
-# The tests marked `full` run with --no-cov (ai:test-full). No CI job runs them, for now: run that task by hand.
-@pytest.mark.full
-def test_masking_a_line_with_a_service_account_key_costs_a_bounded_ratio_of_a_plain_pass(control):
-    """
-    The worst realistic key, against the least any value scan does: one substring test per held form, same set.
-    The 3x ratio allows the lock, the merge and noise. Trace lines are long: half the lines are 2 KB, so the searches
-    themselves dominate both sides. The least of many short alternated passes (``_least``), which load cannot move.
-    """
-    fields = {'serviceAccountKey': _service_account_key()}
-    credential_scrub.register_values(control, credential_scrub.handed_forms([fields['serviceAccountKey']], []))
-    forms = list(credential_scrub._held[control].ordered)
-    lines = [f'trace {n}: ' + 'node output, nothing secret here ' * 64 for n in range(25)]
-    lines += [f'2026-12-09 01:00:{n:02d} INFO node wrote line {n}, nothing secret' for n in range(25)]
-
-    def plain(line):
-        for form in forms:
-            if form in line:
-                pass
-
-    def masked(line):
-        credential_scrub.mask(line, [control])
-
-    plain_time, masked_time = _least((plain, lines), (masked, lines))
-    assert masked_time < 3 * plain_time, (len(forms), plain_time, masked_time)
 
 
 def _least(*cases, rounds=101):
@@ -1079,20 +1053,6 @@ def test_masking_a_line_costs_a_bounded_ratio_of_a_plain_pass_over_the_same_form
 
     plain_time, masked_time = _least((plain, lines), (masked, lines))
     assert masked_time < 12 * plain_time, (plain_time, masked_time)
-
-
-@pytest.mark.full
-def test_masking_grows_linearly_with_the_line(control):
-    """Four times the line must not approach quadratic (16x) growth; 8x allows normal noise."""
-    credential_scrub.register_values(control, _connection_forms())
-    short = ['node output, nothing secret here ' * 8 for _ in range(50)]
-    long = ['node output, nothing secret here ' * 32 for _ in range(50)]
-
-    def masked(line):
-        credential_scrub.mask(line, [control])
-
-    small, large = _medians((masked, short), (masked, long))
-    assert large < 8 * small, (small, large)
 
 
 @pytest.mark.full

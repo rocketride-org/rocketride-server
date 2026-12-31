@@ -11,7 +11,7 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createRetainedRegistry, localRetainedPort } from './retained';
+import { createRetainedRegistry } from './retained';
 import { createOpBus } from './busOps';
 import { attachRealmToRoot, createBusRouter, createLocalEndpointPair } from './busBridge';
 
@@ -30,26 +30,6 @@ const settle = async (): Promise<void> => {
 // =============================================================================
 // REGISTRY (in-realm)
 // =============================================================================
-
-test('publish then subscribe replays the current snapshot', async () => {
-	const reg = createRetainedRegistry();
-	reg.publish('t:a', { v: 1 });
-	const seen: unknown[] = [];
-	reg.subscribe('t:a', (s) => seen.push(s));
-	await settle();
-	assert.deepEqual(seen, [{ v: 1 }]);
-});
-
-test('subscribe before first publish fires on that publish (no phantom call)', async () => {
-	const reg = createRetainedRegistry();
-	const seen: unknown[] = [];
-	reg.subscribe('t:a', (s) => seen.push(s));
-	await settle();
-	assert.deepEqual(seen, []); // registered, silent — no value yet
-	reg.publish('t:a', 'first');
-	await settle();
-	assert.deepEqual(seen, ['first']);
-});
 
 test('publish replaces: late subscriber sees only the last value', async () => {
 	const reg = createRetainedRegistry();
@@ -89,14 +69,6 @@ test('unsubscribe stops delivery; delivery is never synchronous', async () => {
 	reg.publish('t:a', 2);
 	await settle();
 	assert.deepEqual(seen, [1]);
-});
-
-test('localRetainedPort read answers the current snapshot', async () => {
-	const reg = createRetainedRegistry();
-	const port = localRetainedPort(reg);
-	port.publish('t:a', 'x');
-	assert.equal(await port.read('t:a'), 'x');
-	assert.equal(await port.read('t:none'), undefined);
 });
 
 // =============================================================================

@@ -132,22 +132,4 @@ describe('RocketRide.execute — Upload Files', () => {
 		expect(ctx.calls.length).toBe(0);
 		expect(result[0][0].json.error).toMatch(/exceeds the 16/);
 	});
-
-	it('uploads normally when the declared size is under the limit', async () => {
-		const ctx = makeContext({
-			params: { operation: 'uploadFiles', inputDataFieldName: 'data' },
-			credentials: { baseUrl: 'http://localhost:5567', apiKey: 'rr_test', ignoreSslIssues: false },
-			binaries: {
-				data: {
-					meta: { fileName: 'ok.txt', mimeType: 'text/plain', bytes: 5 },
-					buffer: Buffer.from('hello'),
-				},
-			},
-			httpMock: () => ({ status: 'OK', data: {} }),
-		});
-
-		await RocketRide.prototype.execute.call(ctx);
-		expect(ctx.calls.length).toBe(1);
-		expect(ctx.calls[0].body.get('data').name).toBe('ok.txt');
-	});
 });

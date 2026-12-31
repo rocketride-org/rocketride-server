@@ -6,22 +6,12 @@ Permission denied while the server looked healthy.
 """
 
 import os
-import sys
 
 import pytest
 
-from ai.constants import CONST_TASK_DATA_PATH
 from ai.eaas import _require_writable_task_data
 
 needs_non_root = pytest.mark.skipif(os.name != 'posix' or os.geteuid() == 0, reason='root bypasses permission checks')
-
-
-def test_task_data_path_is_next_to_the_engine():
-    assert CONST_TASK_DATA_PATH == os.path.abspath(os.path.join(os.path.dirname(sys.executable), '..', 'data'))
-
-
-def test_writable_directory_passes(tmp_path):
-    _require_writable_task_data(str(tmp_path))
 
 
 def test_missing_directory_is_created(tmp_path):

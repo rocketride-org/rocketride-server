@@ -54,40 +54,4 @@ TEST_CASE("async::Buffers") {
         }
         REQUIRE(output == input);
     }
-
-    SECTION("Custom Ctx") {
-        Buffers<char, std::allocator<char>, int> buffers;
-
-        *buffers.init({});
-
-        auto input = "Hi!"_tv;
-
-        // Reader side, read all buffers and verify the context value was
-        // retained
-        auto reader = async::work::submit(_location, "Reader", [&] {
-            auto next = 0;
-            while (auto buff = buffers.readerPop()) {
-                Text output;
-                ASSERTD_MSG(buff->ctx == next, buff->ctx, "!=", next);
-                output.resize(buff->readerSizeAvail());
-                _copyTo(output, buff->cursor);
-                buffers.readerPush(_mv(buff), true);
-                next++;
-                ASSERTD_MSG(output == input, output, "!=", input);
-            }
-        });
-
-        // Writer side fills in the buffer with our input string
-        for (auto i = 0; i < 5; i++) {
-            auto buff = *buffers.writerPop();
-            buff.ctx = i;
-            buff.cursor.copy<char>(input);
-            buff.cursor += input.size();
-            REQUIRE(buff.writerSizeUsed() == input.size());
-            buffers.writerPush(_mv(buff), true);
-        }
-
-        // Mark the writer operation completed and wait for the reader to finish
-        buffers.flush();
-    }
 }

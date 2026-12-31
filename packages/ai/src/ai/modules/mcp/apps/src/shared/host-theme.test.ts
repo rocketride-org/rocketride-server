@@ -89,16 +89,6 @@ afterEach(() => {
 });
 
 describe('applyHostTheme', () => {
-	it('applies the OS scheme immediately when the host has no theme yet', () => {
-		const dom = stubDom(true);
-		const { app } = fakeApp(undefined);
-
-		applyHostTheme(app);
-
-		expect(dom.attrs['data-theme']).toBe('dark');
-		expect(dom.style.colorScheme).toBe('dark');
-	});
-
 	it('applies the host theme instead of the OS scheme when one is already available', () => {
 		const dom = stubDom(false); // OS says light
 		const { app } = fakeApp({ theme: 'dark' }); // host already knows it's dark

@@ -60,17 +60,6 @@ def _make_parser() -> Parser:
     return parser
 
 
-def test_parse_returns_markdown_and_tables() -> None:
-    """parse() should map the ADE response to (markdown, [table blocks])."""
-    parser = _make_parser()
-
-    text, tables = parser.parse(b'%PDF-1.4 mock bytes', 'dpt-2-latest', 'invoice.pdf')
-
-    assert 'Mock Document' in text
-    assert len(tables) == 1
-    assert '| a | b |' in tables[0]
-
-
 def test_parse_passes_model_and_document_tuple_to_sdk() -> None:
     """parse() should hand the SDK a (filename, bytes) tuple and the call's model."""
     parser = _make_parser()

@@ -76,21 +76,3 @@ async def test_app_handler_delegates_to_account_handle_app(monkeypatch, handler_
 
     fake_handler.assert_awaited_once_with(conn, request)
     assert result == {'type': 'response', 'body': {'ok': True}}
-
-
-# ---------------------------------------------------------------------------
-# Constructors are no-ops
-# ---------------------------------------------------------------------------
-
-
-def test_account_commands_init_is_noop():
-    """AccountCommands.__init__ accepts the standard args and does nothing."""
-    instance = AccountCommands.__new__(AccountCommands)
-    AccountCommands.__init__(instance, connection_id=1, server=None, transport=None)
-    # No attributes are added — the mixin is intentionally stateless.
-
-
-def test_app_commands_init_is_noop():
-    """AppCommands.__init__ accepts the standard args and does nothing."""
-    instance = AppCommands.__new__(AppCommands)
-    AppCommands.__init__(instance, connection_id=1, server=None, transport=None)

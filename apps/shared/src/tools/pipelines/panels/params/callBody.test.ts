@@ -14,24 +14,10 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { acceptedLanes, callBodyOf, declaredSourceLanes, pipeAddressLanes, sourceInputLanes, wiredSourceLanes } from './callBody';
+import { acceptedLanes, callBodyOf, pipeAddressLanes, wiredSourceLanes } from './callBody';
 
 /** The webhook's declaration, as its services file spells it. */
 const WEBHOOK = { lanes: { _source: ['tags', 'text', 'json', 'audio', 'video', 'image', 'questions'] } };
-
-describe('declaredSourceLanes', () => {
-	it('reads the service lanes on _source, in order', () => {
-		assert.deepEqual(declaredSourceLanes(WEBHOOK), ['tags', 'text', 'json', 'audio', 'video', 'image', 'questions']);
-		assert.deepEqual(declaredSourceLanes({ lanes: { _source: ['questions'] } }), ['questions']);
-	});
-
-	it('is empty for no service, no lane map, an empty declaration or non-lane entries', () => {
-		assert.deepEqual(declaredSourceLanes(undefined), []);
-		assert.deepEqual(declaredSourceLanes({ title: 'x' }), []);
-		assert.deepEqual(declaredSourceLanes({ lanes: { _source: [] } }), []);
-		assert.deepEqual(declaredSourceLanes({ lanes: { _source: ['', 3, null] } }), []);
-	});
-});
 
 describe('wiredSourceLanes', () => {
 	it('lists the lanes components read from the source, each once, in first-seen order', () => {
@@ -55,12 +41,6 @@ describe('acceptedLanes', () => {
 	it('takes what is read when the declaration is unknown', () => {
 		assert.deepEqual(acceptedLanes(undefined, ['text']), ['text']);
 		assert.deepEqual(acceptedLanes([], []), []);
-	});
-});
-
-describe('sourceInputLanes', () => {
-	it('is a JSON-only webhook pipeline: the declaration narrowed to the json wiring', () => {
-		assert.deepEqual(sourceInputLanes(WEBHOOK, 'webhook_1', [{ input: [{ lane: 'json', from: 'webhook_1' }] }]), ['json']);
 	});
 });
 

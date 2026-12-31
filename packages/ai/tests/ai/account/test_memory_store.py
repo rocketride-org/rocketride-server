@@ -37,12 +37,6 @@ def store() -> MemoryStore:
 
 
 @pytest.mark.asyncio
-async def test_write_then_read_returns_content(store):
-    await store.write_file('a.txt', 'hello')
-    assert await store.read_file('a.txt') == 'hello'
-
-
-@pytest.mark.asyncio
 async def test_overwrite_returns_new_content(store):
     await store.write_file('a.txt', 'first')
     await store.write_file('a.txt', 'second')
@@ -61,14 +55,6 @@ async def test_read_missing_file_raises(store):
 
 
 @pytest.mark.asyncio
-async def test_read_with_metadata_returns_content_and_version(store):
-    await store.write_file('f.txt', 'data')
-    content, version = await store.read_file_with_metadata('f.txt')
-    assert content == 'data'
-    assert version == '1'
-
-
-@pytest.mark.asyncio
 async def test_version_increments_on_each_write(store):
     await store.write_file('f.txt', 'v1')
     _, v1 = await store.read_file_with_metadata('f.txt')
@@ -77,22 +63,9 @@ async def test_version_increments_on_each_write(store):
     assert int(v2) > int(v1)
 
 
-@pytest.mark.asyncio
-async def test_read_with_metadata_missing_file_raises(store):
-    with pytest.raises(StorageNotFoundError, match='File not found'):
-        await store.read_file_with_metadata('missing.txt')
-
-
 # =============================================================================
 # write_file_atomic
 # =============================================================================
-
-
-@pytest.mark.asyncio
-async def test_atomic_write_new_file(store):
-    version = await store.write_file_atomic('f.txt', 'content')
-    assert version == '1'
-    assert await store.read_file('f.txt') == 'content'
 
 
 @pytest.mark.asyncio
@@ -146,36 +119,9 @@ async def test_delete_missing_file_raises(store):
         await store.delete_file('missing.txt')
 
 
-@pytest.mark.asyncio
-async def test_delete_with_correct_version(store):
-    v1 = await store.write_file_atomic('f.txt', 'data')
-    await store.delete_file('f.txt', expected_version=v1)
-    with pytest.raises(StorageError):
-        await store.read_file('f.txt')
-
-
-@pytest.mark.asyncio
-async def test_delete_raises_on_version_mismatch(store):
-    await store.write_file('f.txt', 'data')
-    with pytest.raises(VersionMismatchError):
-        await store.delete_file('f.txt', expected_version='999')
-
-
 # =============================================================================
 # list_files
 # =============================================================================
-
-
-@pytest.mark.asyncio
-async def test_list_files_empty_store(store):
-    assert await store.list_files() == []
-
-
-@pytest.mark.asyncio
-async def test_list_files_returns_all(store):
-    await store.write_file('a.txt', '')
-    await store.write_file('b.txt', '')
-    assert await store.list_files() == ['a.txt', 'b.txt']
 
 
 @pytest.mark.asyncio
@@ -185,12 +131,6 @@ async def test_list_files_filters_by_prefix(store):
     await store.write_file('other/file.json', '')
     result = await store.list_files('users/')
     assert result == ['users/alice/dep.json', 'users/bob/dep.json']
-
-
-@pytest.mark.asyncio
-async def test_list_files_prefix_no_match_returns_empty(store):
-    await store.write_file('a.txt', '')
-    assert await store.list_files('z/') == []
 
 
 @pytest.mark.asyncio

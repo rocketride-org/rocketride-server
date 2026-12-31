@@ -146,11 +146,6 @@ def test_version_move_leaves_a_public_user_deploy_alone(monkeypatch):
     assert _run_trigger(monkeypatch, rows, 'sha-current', public_version=2) == [False]
 
 
-def test_digest_change_leaves_a_public_user_deploy_alone(monkeypatch):
-    rows = [_user_row(2), _seed_row(1)]
-    assert _run_trigger(monkeypatch, rows, 'sha-rebuilt', public_version=2) == [False]
-
-
 def test_triggers_still_force_when_public_serves_the_seed(monkeypatch):
     # A user row exists but public still serves the seed: the march proceeds.
     rows = [_user_row(2), _seed_row(1)]

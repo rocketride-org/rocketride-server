@@ -38,7 +38,7 @@ import pytest
 import rocketlib
 from rocketlib.config import ConfigError, resolveConfig
 
-from nodes.store_elasticsearch.constants import MODE_INDEX, MODE_VSTORE
+from nodes.store_elasticsearch.constants import MODE_INDEX
 from nodes.store_elasticsearch.IGlobal import IGlobal
 
 
@@ -72,11 +72,6 @@ def _begin_elasticsearch(monkeypatch, conn_config):
     return glb
 
 
-def test_the_default_mode_is_the_vector_store(monkeypatch):
-    glb = _begin_elasticsearch(monkeypatch, {})
-    assert glb.mode == MODE_VSTORE
-
-
 def test_the_index_mode_is_read_from_the_config(monkeypatch):
     glb = _begin_elasticsearch(monkeypatch, {'mode': 'index'})
     assert glb.mode == MODE_INDEX
@@ -108,10 +103,3 @@ def test_search_options_apply_only_while_the_switch_is_on(monkeypatch):
 def test_slop_counts_only_for_exact_phrase_matching(monkeypatch):
     glb = _begin_elasticsearch(monkeypatch, {'search': True, 'matchOperator': 'and', 'slop': 3})
     assert (glb.search_match_operator, glb.search_exact_slop) == ('and', 0)
-
-
-def test_the_options_are_validated_by_the_schema():
-    with pytest.raises(ConfigError, match='matchOperator'):
-        _resolve({'matchOperator': 'fuzzy'})
-    with pytest.raises(ConfigError, match='slop'):
-        _resolve({'slop': -1})

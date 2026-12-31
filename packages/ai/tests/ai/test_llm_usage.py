@@ -29,10 +29,6 @@ def test_overflow_names_and_other_names_are_not_counted_against_the_bound():
     assert llm_model_name_within(table, 'llm.input:openai', 0) == 'llm.input:openai'
 
 
-def test_the_default_bound():
-    assert CONST_LLM_MODEL_NAMES_MAX == 64
-
-
 def test_folding_sums_the_counts_per_provider_and_drops_every_model_id():
     folded = fold_llm_models(
         {

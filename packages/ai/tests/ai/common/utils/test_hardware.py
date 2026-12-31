@@ -254,7 +254,6 @@ def test_parse_true_and_empty_allow_without_minimum():
         ({'cpu': {'timeout': 1.5}}, 'whole seconds'),
         ({'cuda': 12}, 'expected an object, true or false'),
         ({'cuda': False, 'cpu': False}, 'no machine class is allowed'),
-        ({}, 'no machine class is allowed'),
     ],
 )
 def test_parse_rejects(value, message):

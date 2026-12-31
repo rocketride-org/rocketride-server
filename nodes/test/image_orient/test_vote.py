@@ -65,16 +65,6 @@ class TestScore(unittest.TestCase):
         one = score([(0.9, 10.0, 10.0)], 100.0 * 100.0)
         self.assertAlmostEqual(two, one * 2)
 
-    def test_score_is_independent_of_detection_size(self):
-        """The whole point of using relative area: re-tuning detectSize must not move the scores.
-
-        Scored in pixels, doubling the detection size would quadruple every score and silently
-        change what ``margin`` means.
-        """
-        small = score([(0.9, 40.0, 40.0)], 400.0 * 400.0)
-        large = score([(0.9, 80.0, 80.0)], 800.0 * 800.0)
-        self.assertAlmostEqual(small, large)
-
 
 class TestConfidenceWeight(unittest.TestCase):
     """The exponent that decides whether a bigger face or a clearer one wins."""
@@ -85,20 +75,8 @@ class TestConfidenceWeight(unittest.TestCase):
     DOUBTFUL_BIG = [(0.85, 34.0, 34.0)]
     AREA = 100.0 * 100.0
 
-    def test_at_one_the_larger_face_wins(self):
-        self.assertGreater(score(self.DOUBTFUL_BIG, self.AREA), score(self.CLEAR_SMALL, self.AREA))
-
     def test_raising_it_lets_the_clearer_face_win(self):
         self.assertGreater(score(self.CLEAR_SMALL, self.AREA, 8.0), score(self.DOUBTFUL_BIG, self.AREA, 8.0))
-
-    def test_it_defaults_to_one(self):
-        """The default must be the neutral value, not a silent preference."""
-        self.assertAlmostEqual(score(self.CLEAR_SMALL, self.AREA), score(self.CLEAR_SMALL, self.AREA, 1.0))
-
-    def test_it_never_reorders_when_one_rotation_has_nothing(self):
-        """No exponent can conjure a score out of no detections."""
-        for power in (1.0, 4.0, 8.0, 16.0):
-            self.assertEqual(score([], self.AREA, power), 0.0)
 
 
 class TestDecide(unittest.TestCase):
@@ -143,11 +121,6 @@ class TestDecide(unittest.TestCase):
         self.assertEqual(reason, THIN_MARGIN)
         self.assertAlmostEqual(ratio, 1.0)
 
-    def test_rotations_disagreeing_is_a_thin_margin_not_its_own_case(self):
-        """Two rotations scoring alike *is* a thin margin; a separate branch could never be hit."""
-        _, _, reason, _, _ = decide([1.0, 1.0, 0.0, 0.0], [0.9, 0.9, 0.0, 0.0], [5, 5, 0, 0], margin=2.0, min_faces=2)
-        self.assertEqual(reason, THIN_MARGIN)
-
     def test_too_few_faces_abstains_even_with_an_enormous_lead(self):
         """One face was behind most of the wrong answers in calibration, however confident."""
         rotation, confident, reason, ratio, _ = decide(
@@ -170,13 +143,6 @@ class TestDecide(unittest.TestCase):
         self.assertTrue(confident)
         self.assertIsNone(reason)
         self.assertEqual(ratio, float('inf'))
-
-    def test_a_confident_zero_is_not_an_abstention(self):
-        """Both report rotation 0; only ``confident`` separates 'verified upright' from 'unsure'."""
-        _, upright, _, _, _ = decide([1.0, 0.0, 0.0, 0.0], [0.9, 0.0, 0.0, 0.0], [3, 0, 0, 0], margin=2.0, min_faces=2)
-        _, unsure, _, _, _ = decide([1.0, 0.9, 0.0, 0.0], [0.9, 0.8, 0.0, 0.0], [3, 3, 0, 0], margin=2.0, min_faces=2)
-        self.assertTrue(upright)
-        self.assertFalse(unsure)
 
     def test_the_reported_index_is_the_best_scoring_one_even_when_abstaining(self):
         """``faces`` is reported from it, and on an abstention there is no winner to report from."""

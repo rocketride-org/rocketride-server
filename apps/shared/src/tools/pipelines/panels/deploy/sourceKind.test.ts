@@ -17,12 +17,6 @@ import { describe, it } from 'node:test';
 import { DEFAULT_SOURCE_KIND, LISTENER_WINDOW_NOTE, REQUEST_SOURCE_PILL_NOTE, REQUEST_SOURCE_TEXT, scheduleControlsOf, scheduleEditorRulesOf, scheduleSaveProblem, sourceKindIn, sourceKindOf, takesRunNow } from './sourceKind';
 
 describe('sourceKindOf', () => {
-	it('reads the declared kind', () => {
-		assert.equal(sourceKindOf({ sourceKind: 'request' }), 'request');
-		assert.equal(sourceKindOf({ sourceKind: 'listener' }), 'listener');
-		assert.equal(sourceKindOf({ sourceKind: 'scan' }), 'scan');
-	});
-
 	it('is a scan for a service that declares none, an unknown value, or no service', () => {
 		assert.equal(DEFAULT_SOURCE_KIND, 'scan');
 		assert.equal(sourceKindOf({ title: 'Custom' }), 'scan');

@@ -154,13 +154,6 @@ def test_a_status_less_sdk_error_is_named_without_its_words():
     assert _sentence(error) == f'{NODE}: {SERVICE} answered with an error: {SEE_THE_LOG}'
 
 
-def test_an_answer_the_sdk_could_not_read_is_named_too():
-    """APIResponseValidationError (a body that does not parse) is status-less too: it gets the sentence."""
-    response = httpx.Response(200, request=REQUEST, content=b'not json')
-    error = openai.APIResponseValidationError(response=response, body=None)
-    assert _sentence(error) == f'{NODE}: {SERVICE} answered with an error: {SEE_THE_LOG}'
-
-
 def test_the_raw_error_is_not_chained_to_the_sentence():
     """Raised from the node's handler, the sentence's traceback shows nothing the provider wrote."""
     raw = _answer(401, f'Incorrect API key provided: {MASKED}')

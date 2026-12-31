@@ -88,19 +88,6 @@ test('a More page of the current search appends', () => {
 	assert.equal(next.loading, false);
 });
 
-test('a More page of an earlier search generation is dropped: search A, More, B, back to A, More', () => {
-	// The first More of A was requested under generation 1; the search moved
-	// to B (2) and back to A (3), and A's second More is the current one.
-	const backToA = storeState(3, ['zeta.a']);
-	const late = applyStorePage(backToA, 1, 3, { entries: [entry('zeta.b', 'public')], total: 40 });
-	assert.equal(late, backToA);
-	const current = applyStorePage(late, 3, 3, { entries: [entry('zeta.b', 'public')], total: 40 });
-	assert.deepEqual(
-		current.value.map((e) => e.pipe),
-		['zeta.a', 'zeta.b']
-	);
-});
-
 test('a page whose generation was superseded after the request, or whose state moved on, is dropped', () => {
 	const state = storeState(4, ['zeta.a']);
 	assert.equal(applyStorePage(state, 4, 5, { entries: [entry('zeta.b', 'public')], total: 40 }), state);

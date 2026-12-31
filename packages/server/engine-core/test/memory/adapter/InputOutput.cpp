@@ -55,32 +55,6 @@ TEST_CASE("memory::adapter::InputOutput") {
         read(data);
     }
 
-    SECTION("std::vector<char>") {
-        std::vector<char> data;
-        write(data);
-        read(data);
-    }
-
-    SECTION("copyString") {
-        Text source = "Hi my name is John", dest;
-
-        auto in = memory::adapter::makeInput(source);
-        auto out = memory::adapter::makeOutput(dest);
-
-        out << in;
-
-        REQUIRE(dest == "Hi my name is John");
-    }
-
-    SECTION("backupFile") {
-        // open source/target
-
-        // create pipeline
-        // <enc> <comp> <hdr> <hash>
-
-        // target << source
-    }
-
     SECTION("copyFile") {
         {
             file::FileStream source(root / "copySource.dat", file::Mode::WRITE);

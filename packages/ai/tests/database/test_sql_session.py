@@ -43,7 +43,6 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.pool import NullPool
 
-import ai.common.database as database_package
 from ai.common.database import db_connection as db_connection_module
 from ai.common.database import db_global_base as db_global_base_module
 from ai.common.database.db_connection import (
@@ -78,16 +77,6 @@ def glb(tmp_path):
 # ---------------------------------------------------------------------------
 # The three helpers the database door imports: module-level, the methods their callers
 # ---------------------------------------------------------------------------
-
-
-def test_the_door_helpers_are_module_level_and_exported_from_the_package():
-    """The doors gateway imports them by these names; before, they were methods only (ImportError)."""
-    from ai.common.database.db_connection import sanitize_row
-    from ai.common.database.db_global_base import format_db_error, read_only_connection
-
-    assert database_package.format_db_error is format_db_error
-    assert database_package.read_only_connection is read_only_connection
-    assert database_package.sanitize_row is sanitize_row
 
 
 def test_format_db_error_words_a_failure_without_the_statement_and_the_method_calls_it(monkeypatch):

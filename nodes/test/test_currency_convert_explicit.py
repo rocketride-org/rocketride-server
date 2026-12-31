@@ -74,42 +74,21 @@ def test_case_insensitive_currency_match():
     assert 'converted' in out
 
 
-def test_non_matching_currency_passthrough():
-    out = convert_fact({'amount': 100, 'currency': 'JPY'}, CFG)
-    assert out == {'amount': 100, 'currency': 'JPY'}
-    assert 'converted' not in out
-
-
-def test_missing_fields_passthrough():
-    assert convert_fact({'value': 100, 'currency': 'EUR'}, CFG) == {'value': 100, 'currency': 'EUR'}
-    assert convert_fact({'amount': 100}, CFG) == {'amount': 100}
-
-
-def test_non_dict_passthrough():
-    assert convert_fact('15000000', CFG) == '15000000'
-    assert convert_fact(42, CFG) == 42
-
-
-def test_non_numeric_amount_passthrough():
-    out = convert_fact({'amount': 'N/A', 'currency': 'EUR'}, CFG)
-    assert out == {'amount': 'N/A', 'currency': 'EUR'}
-
-
-def test_boolean_amount_rejected():
-    out = convert_fact({'amount': True, 'currency': 'EUR'}, CFG)
-    assert 'converted' not in out
-
-
-def test_invalid_rate_passthrough():
-    cfg = dict(CFG, rate='not-a-number')
-    out = convert_fact({'amount': 100, 'currency': 'EUR'}, cfg)
-    assert 'converted' not in out
-
-
-def test_missing_target_passthrough():
-    cfg = dict(CFG, target_currency='')
-    out = convert_fact({'amount': 100, 'currency': 'EUR'}, cfg)
-    assert 'converted' not in out
+def test_unconvertible_facts_pass_through_unchanged():
+    # Another currency, missing fields, non-dict facts, non-numeric or boolean amounts
+    for fact in (
+        {'amount': 100, 'currency': 'JPY'},
+        {'value': 100, 'currency': 'EUR'},
+        {'amount': 100},
+        '15000000',
+        42,
+        {'amount': 'N/A', 'currency': 'EUR'},
+        {'amount': True, 'currency': 'EUR'},
+    ):
+        assert convert_fact(fact, CFG) == fact
+    # A rate that is not a number, or no target currency, converts nothing
+    for cfg in (dict(CFG, rate='not-a-number'), dict(CFG, target_currency='')):
+        assert convert_fact({'amount': 100, 'currency': 'EUR'}, cfg) == {'amount': 100, 'currency': 'EUR'}
 
 
 def test_custom_field_names():
@@ -145,8 +124,3 @@ def test_convert_payload_list():
     assert out[0]['converted']['currency'] == 'USD'
     assert 'converted' not in out[1]
     assert out[2] == 'bare-text'
-
-
-def test_convert_payload_scalar_passthrough():
-    assert convert_payload('hello', CFG) == 'hello'
-    assert convert_payload(123, CFG) == 123

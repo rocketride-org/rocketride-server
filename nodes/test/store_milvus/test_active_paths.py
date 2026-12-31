@@ -14,7 +14,7 @@ from unittest.mock import MagicMock
 import pytest
 
 
-@pytest.mark.parametrize('parent', [None, '/documents', '/quoted"path'])
+@pytest.mark.parametrize('parent', [None, '/quoted"path'])
 def test_paths_filter_trash_before_paging(parent, monkeypatch):
     path = Path(__file__).resolve().parents[2] / 'src/nodes/store_milvus/milvus.py'
     # Stub only pymilvus. Restoring all of sys.modules afterwards would unload

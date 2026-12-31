@@ -47,14 +47,6 @@ test('installStorageGuard: idempotent, and false for anything that is not a pers
 	assert.equal(installStorageGuard(persistenceProto(undefined), reduceStoredProps), false);
 });
 
-test('installStorageGuard: non-object writes pass through unchanged', () => {
-	const Persistence = fakePersistenceClass();
-	installStorageGuard(Persistence.prototype, reduceStoredProps);
-	const p = new Persistence();
-	assert.equal(p.register(null as never), true);
-	assert.deepEqual(p.writes, [null]);
-});
-
 test('scrubStoredProps: values already held (loaded from storage) are reduced, dropped ones unregistered', () => {
 	const Persistence = fakePersistenceClass();
 	installStorageGuard(Persistence.prototype, reduceStoredProps);

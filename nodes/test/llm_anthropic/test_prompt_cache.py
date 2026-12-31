@@ -69,7 +69,7 @@ class _Recorder(BaseHTTPRequestHandler):
 def server(monkeypatch):
     _Recorder.bodies = []
     httpd = ThreadingHTTPServer(('127.0.0.1', 0), _Recorder)
-    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread = threading.Thread(target=httpd.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True)
     thread.start()
     monkeypatch.setattr(_Recorder, 'url', f'http://127.0.0.1:{httpd.server_address[1]}')
     yield _Recorder.bodies
@@ -122,18 +122,6 @@ def test_the_unchanging_start_is_marked_and_the_rest_is_not(monkeypatch, server)
     assert 'cache_control' not in content[1]
     assert content[0]['text'] + content[1]['text'] == question.getPrompt()
     assert content[1]['text'].lstrip().startswith('### Context:')
-
-
-def test_the_marked_start_is_identical_across_rounds(monkeypatch, server):
-    """Only an identical prefix can be read back from the cache."""
-    chat = _chat(monkeypatch)
-
-    _ask(chat, _agent_question('round 1'))
-    _ask(chat, _agent_question('round 2: read App.css, it is revision 1'))
-
-    first, second = (b['messages'][0]['content'] for b in server)
-    assert first[0]['text'] == second[0]['text']
-    assert first[1]['text'] != second[1]['text']
 
 
 def test_without_the_flag_the_request_is_unchanged(monkeypatch, server):

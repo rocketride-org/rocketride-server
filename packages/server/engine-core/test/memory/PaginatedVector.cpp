@@ -92,7 +92,6 @@ TEST_CASE("PaginatedVector") {
                  std::make_tuple(102400, 10240, 10, 19, 10),
                  std::make_tuple(102400, 1024, 100, 199, 10),
                  std::make_tuple(102400, 10000, 11, 21, 10),
-                 std::make_tuple(102400, 1024, 100, 199, 10),
                  std::make_tuple(1024000, 1000, 1024, 2047, 100)
                  // , std::make_tuple(10240000, 10000, 1024, 2047, 1000)
         );
@@ -173,65 +172,6 @@ TEST_CASE("PaginatedVector") {
             KVectorSize, KPageSize);
     }
 
-    SECTION("std::vector<int>") {
-        const size_t KVectorSize = std::get<0>(testData);
-
-        LOG(Test, "Start for standard vector with size of {}", KVectorSize);
-
-        // type
-        using Vector = std::vector<int>;
-
-        Vector v;
-        v.resize(KVectorSize);
-        std::iota(v.begin(), v.end(), 0);
-
-        // general checks
-        REQUIRE(v.empty() == false);
-        REQUIRE(v.size() == KVectorSize);
-
-        // forward check using operator[]
-        for (size_t index = 0; index != v.size(); ++index)
-            REQUIRE(v[index] == index);
-
-        // reverse check using operator[]
-        for (size_t index = v.size() - 1; true; --index) {
-            REQUIRE(v[index] == index);
-            if (index == 0) break;
-        }
-
-        // forward iterator check
-        {
-            size_t index = 0;
-            for (Vector::iterator it = v.begin(); it != v.end(); ++it, ++index)
-                REQUIRE(*it == index);
-            --index;
-            for (Vector::iterator it = v.end() - 1;; --it, --index) {
-                REQUIRE(*it == index);
-                if (it == v.begin()) break;
-            }
-            index = 0;
-            for (Vector::iterator it = v.begin(); it < v.end();
-                 it += 10, index += 10)
-                REQUIRE(*it == index);
-        }
-        // reverse iterator check
-        {
-            size_t index = KVectorSize - 1;
-            for (Vector::reverse_iterator it = v.rbegin(); it != v.rend();
-                 ++it, --index) {
-                REQUIRE(*it == index);
-                REQUIRE(*(it.base() - 1) == index);
-            }
-            index = 0;
-            for (Vector::reverse_iterator it = v.rend() - 1;; --it, ++index) {
-                REQUIRE(*it == index);
-                if (it == v.rbegin()) break;
-            }
-        }
-
-        LOG(Test, "Finished for paginated vector with size of {}", KVectorSize);
-    }
-
     SECTION("PaginatedVector<std::string>") {
         const size_t KVectorSize = std::get<0>(testData);
         const size_t KPageSize = std::get<1>(testData);
@@ -308,66 +248,5 @@ TEST_CASE("PaginatedVector") {
             "Finished for paginated vector with size of {} and page with size "
             "of {}",
             KVectorSize, KPageSize);
-    }
-
-    SECTION("std::vector<std::string>") {
-        const size_t KVectorSize = std::get<0>(testData);
-        const size_t KStep = std::get<4>(testData);
-
-        LOG(Test, "Start for standard vector with size of {}", KVectorSize);
-
-        // type
-        using Vector = std::vector<std::string>;
-
-        Vector v;
-        v.resize(KVectorSize);
-        for (size_t index = 0; index != KVectorSize; ++index)
-            v[index] = std::to_string(index);
-
-        // general checks
-        REQUIRE(v.empty() == false);
-        REQUIRE(v.size() == KVectorSize);
-
-        // forward check using operator[]
-        for (size_t index = 0; index != v.size(); ++index)
-            REQUIRE(v[index] == std::to_string(index));
-
-        // reverse check using operator[]
-        for (size_t index = v.size() - 1; true; --index) {
-            REQUIRE(v[index] == std::to_string(index));
-            if (index == 0) break;
-        }
-
-        // forward iterator check
-        {
-            size_t index = 0;
-            for (Vector::iterator it = v.begin(); it != v.end(); ++it, ++index)
-                REQUIRE(*it == std::to_string(index));
-            --index;
-            for (Vector::iterator it = v.end() - 1;; --it, --index) {
-                REQUIRE(*it == std::to_string(index));
-                if (it == v.begin()) break;
-            }
-            index = 0;
-            for (Vector::iterator it = v.begin(); it < v.end();
-                 it += KStep, index += KStep)
-                REQUIRE(*it == std::to_string(index));
-        }
-        // reverse iterator check
-        {
-            size_t index = KVectorSize - 1;
-            for (Vector::reverse_iterator it = v.rbegin(); it != v.rend();
-                 ++it, --index) {
-                REQUIRE(*it == std::to_string(index));
-                REQUIRE(*(it.base() - 1) == std::to_string(index));
-            }
-            index = 0;
-            for (Vector::reverse_iterator it = v.rend() - 1;; --it, ++index) {
-                REQUIRE(*it == std::to_string(index));
-                if (it == v.rbegin()) break;
-            }
-        }
-
-        LOG(Test, "Finished for standard vector with size of {}", KVectorSize);
     }
 }

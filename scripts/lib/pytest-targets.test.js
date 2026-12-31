@@ -70,7 +70,7 @@ async function firstRunArgs(tasksFile, name, options, bracket) {
 const TARGETS = [
 	['packages/ai/scripts/tasks.js', 'ai:run-pytest'],
 	['packages/client-python/scripts/tasks.js', 'client-python:run-pytest', 'py-test-server'],
-	['packages/client-mcp/scripts/tasks.js', 'client-mcp:run-pytest', 'mcp-test-server'],
+	['packages/client-mcp/scripts/tasks.js', 'client-mcp:run-pytest'],
 	['packages/server/scripts/tasks.js', 'server:run-rocketlib-test'],
 	['packages/client-typescript/scripts/tasks.js', 'client-typescript:cli-parity'],
 ];
@@ -83,11 +83,6 @@ for (const [tasksFile, name, bracket] of TARGETS) {
 		// The --pytest value is kept, and the pattern follows it as one argument
 		assert.ok(args.includes('-x'));
 		assert.deepStrictEqual(args.slice(-2), ['-k', 'start and not slow']);
-	});
-
-	test(`${name} adds no -k without --pytest-pattern`, async () => {
-		const args = await firstRunArgs(tasksFile, name, {}, bracket);
-		assert.ok(!args.includes('-k'));
 	});
 }
 

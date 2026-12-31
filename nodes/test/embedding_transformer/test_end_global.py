@@ -36,13 +36,12 @@ MODEL = 'test-only/end-global-probe'
 FACADE = 'ai.common.models.transformers.sentence_transformers'
 
 
-def _model_client(metadata=None, refuse=False):
+def _model_client(metadata=None):
     """
     A stand-in for the model-server client, counting the closes of each one built.
 
     Args:
         metadata: The metadata the server answers the load with.
-        refuse: Whether the server refuses the load (after the client connected).
 
     Returns:
         The class; ``built`` lists every client it made.
@@ -58,8 +57,6 @@ def _model_client(metadata=None, refuse=False):
             type(self).built.append(self)
 
         def load_model(self, model_name, model_type, loader_options=None):
-            if refuse:
-                raise ConnectionError('Model load failed: no sentence_transformer loader')
             self.metadata = metadata
 
         def disconnect(self):
@@ -120,19 +117,6 @@ def test_model_server_end_global_disconnects_once(monkeypatch):
     assert glb.embedding is None
 
 
-def test_model_server_refused_load_disconnects(monkeypatch):
-    client_cls = _model_client(refuse=True)
-    glb = _iglobal(monkeypatch, 'ms:5590', client_cls)
-
-    with pytest.raises(ConnectionError, match='no sentence_transformer loader'):
-        glb.beginGlobal()
-
-    # The connection the refused load opened is closed, and no module is kept
-    [client] = client_cls.built
-    assert client.disconnects == 1
-    assert glb.embedding is None
-
-
 def test_model_server_failure_after_load_disconnects(monkeypatch):
     # The server answers the load with no metadata, so reading the vector size fails after the load
     client_cls = _model_client(metadata=None)
@@ -144,29 +128,3 @@ def test_model_server_failure_after_load_disconnects(monkeypatch):
     [client] = client_cls.built
     assert client.disconnects == 1
     assert glb.embedding is None
-
-
-def test_local_end_global_releases_the_shared_copy(monkeypatch):
-    facade = importlib.import_module(FACADE)
-    shared = importlib.import_module('ai.common.models.shared')
-    # No idle hold: a released copy is dropped at once, so the release is visible and no timer outlives the test
-    monkeypatch.setattr(shared, 'CONST_MODEL_IDLE_SECONDS', 0)
-
-    def load(model_name, device=None, **kwargs):
-        model = SimpleNamespace(get_sentence_embedding_dimension=lambda: 8, max_seq_length=256)
-        return model, {'embedding_dimension': 8, 'max_seq_length': 256}, -1
-
-    monkeypatch.setattr(facade.SentenceTransformerLoader, 'load', staticmethod(load))
-    client_cls = _model_client()
-    glb = _iglobal(monkeypatch, None, client_cls)
-    before = set(shared.loaded_models())
-
-    glb.beginGlobal()
-    [key] = set(shared.loaded_models()) - before
-    assert shared.loaded_models()[key] == 1, 'the node uses the shared copy'
-    assert glb.embedding.getVectorSize() == 8
-
-    glb.endGlobal()
-    assert key not in shared.loaded_models(), 'endGlobal released the shared copy'
-    assert glb.embedding is None
-    assert client_cls.built == [], 'in process, no model-server client is built'

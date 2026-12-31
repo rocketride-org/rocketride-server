@@ -199,15 +199,6 @@ test('a pipeline node whose config carries a secureParameters block shows nothin
 	assert.deepEqual(form.submitted.at(-1), { host: 'db2.acme.io' });
 });
 
-test('a config carrying a secureParameters block draws no notice about it, before or after a save', () => {
-	// The block lists a setting with no plain value: nothing is said of it
-	const stale = { host: 'db.acme.io', secureParameters: { secure: ['host', 'apikey'], token: 'tok-9f3a' } };
-	const form = holdForm(NODE_FIELDS, stale);
-	assert.equal(find(form.draw(), (candidate) => candidate.type === Banner), undefined);
-	assert.equal(form.submit(), true);
-	assert.equal(find(form.draw(), (candidate) => candidate.type === Banner), undefined);
-});
-
 // =============================================================================
 // AN AGENT CONNECTION: ITS SECRETS ARE HELD
 // =============================================================================

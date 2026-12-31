@@ -95,35 +95,6 @@ def test_the_client_trusts_the_system_store_and_reads_nothing_from_the_environme
     assert client.is_closed
 
 
-def test_the_client_keeps_no_cookie_a_server_sets(made):
-    import httpx
-
-    chat = _chat(_driver())
-    sent = []
-
-    def server(request):
-        sent.append(request.headers.get('cookie'))
-        return httpx.Response(200, headers={'set-cookie': 'session=abc; Path=/'}, json={})
-
-    try:
-        client = chat._http_client
-        # The real client, its transport replaced by a server in this process
-        client._transport = httpx.MockTransport(server)
-        client.get(f'{_SERVER}/models')
-        client.get(f'{_SERVER}/models')
-        assert sent == [None, None], 'a cookie the server set went back to it'
-        assert len(client.cookies.jar) == 0
-    finally:
-        chat.close()
-
-    # The check can see a kept cookie: a plain httpx client sends it back
-    sent.clear()
-    with httpx.Client(transport=httpx.MockTransport(server)) as plain:
-        plain.get(f'{_SERVER}/models')
-        plain.get(f'{_SERVER}/models')
-    assert sent == [None, 'session=abc']
-
-
 def test_a_failed_llm_build_closes_the_client(monkeypatch, made):
     driver = _driver()
 

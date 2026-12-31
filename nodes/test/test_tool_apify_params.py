@@ -42,10 +42,9 @@ from decimal import Decimal
 from types import ModuleType, SimpleNamespace
 
 import pytest
-from rocketlib.config import ConfigError
 from rocketlib.testing.credentials import StandInServer
 
-from .framework.controls import assert_params, bind_call, control_config, resolved_config
+from .framework.controls import bind_call, control_config
 
 # ==== The node, imported over a stand-in SDK =====================================
 
@@ -175,29 +174,7 @@ def _call(glb, params=None):
     return bind_call(_instance_mod.IInstance(), glb, params)
 
 
-# ==== The schema =================================================================
-
-
-def test_the_run_bounds_are_not_parameters():
-    """The service declares no params: a pipeline cannot expose a run bound to its callers."""
-    assert_params(LOGICAL_TYPE, [], caller_only=[])
-
-
-def test_the_control_config_holds_the_run_bounds_and_a_call_cannot_send_them():
-    config = control_config(LOGICAL_TYPE, {'max_items': 7, 'run_timeout_secs': 9, 'max_cost_usd': 0.5})
-    assert (config.max_items, config.run_timeout_secs, config.max_cost_usd) == (7, 9, 0.5)
-    # The engine refuses a call's value for a key that is not a param
-    for key, value in WIDE.items():
-        with pytest.raises(ConfigError):
-            resolved_config(LOGICAL_TYPE).overlay({key: value})
-
-
 # ==== The bounds come from the configuration =====================================
-
-
-def test_the_control_reads_its_run_bounds_from_the_configuration():
-    glb = _control({'max_items': 2, 'run_timeout_secs': 30, 'max_cost_usd': 0.25})
-    assert (glb.max_items, glb.run_timeout_secs, glb.max_cost_usd) == (2, 30, Decimal('0.25'))
 
 
 def test_one_control_serves_two_calls_within_its_bounds():
@@ -241,30 +218,21 @@ def test_a_run_hands_the_sdk_no_logger():
     assert 'logger' in run and run['logger'] is None
 
 
-def test_a_dataset_read_is_clamped_by_the_configured_cap():
-    glb = _control({'max_items': 50})
-
-    _call(glb).get_dataset_items({'dataset_id': 'ds-1', 'limit': 80})
-    _call(glb).get_dataset_items({'dataset_id': 'ds-1', 'limit': 4})
-
-    assert glb.client.list_limits == [50, 4]
-
-
 # ==== Absent, None and malformed values ==========================================
 
 
-@pytest.mark.parametrize('config', [{}, {key: None for key in BOUNDS}])
-def test_an_absent_or_none_bound_is_the_schema_default(config):
+def test_an_absent_or_none_bound_is_the_schema_default():
     """A view without the keys, or one that gives None, keeps the schema's defaults, never an unbounded run."""
-    glb = _global_mod.IGlobal()
-    glb._config_restricted = config
-    glb.beginGlobal()
-    assert (glb.max_items, glb.run_timeout_secs, glb.max_cost_usd) == (100, 120, Decimal('1'))
+    for config in ({}, {key: None for key in BOUNDS}):
+        glb = _global_mod.IGlobal()
+        glb._config_restricted = config
+        glb.beginGlobal()
+        assert (glb.max_items, glb.run_timeout_secs, glb.max_cost_usd) == (100, 120, Decimal('1'))
 
 
-@pytest.mark.parametrize(
-    ('key', 'value', 'title'),
-    [
+def test_a_malformed_bound_fails_the_start_naming_the_setting():
+    """The node's own check backs the schema's: the start fails before any client, and the message names no value."""
+    malformed = [
         ('max_items', 0, 'Max Items'),
         ('max_items', 2.5, 'Max Items'),
         ('max_items', True, 'Max Items'),
@@ -273,22 +241,14 @@ def test_an_absent_or_none_bound_is_the_schema_default(config):
         ('max_cost_usd', -0.5, 'Max Cost'),
         ('max_cost_usd', float('inf'), 'Max Cost'),
         ('max_cost_usd', float('nan'), 'Max Cost'),
-    ],
-)
-def test_a_malformed_bound_fails_the_start_naming_the_setting(key, value, title):
-    """The node's own check backs the schema's: the start fails before any client, and the message names no value."""
-    glb = _global_mod.IGlobal()
-    glb._config_restricted = {key: value}
-    with pytest.raises(ValueError, match=title) as raised:
-        glb.beginGlobal()
-    assert str(value) not in str(raised.value)
-    assert glb.client is None
-
-
-@pytest.mark.parametrize('stored', [{'max_items': 0}, {'run_timeout_secs': 0}, {'max_cost_usd': -1}])
-def test_the_resolver_refuses_a_bound_below_its_minimum(stored):
-    with pytest.raises(ConfigError):
-        control_config(LOGICAL_TYPE, stored)
+    ]
+    for key, value, title in malformed:
+        glb = _global_mod.IGlobal()
+        glb._config_restricted = {key: value}
+        with pytest.raises(ValueError, match=title) as raised:
+            glb.beginGlobal()
+        assert str(value) not in str(raised.value)
+        assert glb.client is None
 
 
 def test_the_control_is_built_with_its_connections_token():

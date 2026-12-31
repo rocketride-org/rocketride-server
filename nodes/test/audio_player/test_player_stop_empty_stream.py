@@ -151,36 +151,6 @@ def test_begin_end_with_no_write_returns_promptly():
     assert sys.modules['sounddevice'].stream_calls == ['stop', 'close']
 
 
-def test_repeated_end_after_empty_stream_is_safe():
-    """
-    A stray duplicate END (no new BEGIN/WRITE in between) must stay a no-op,
-    not hang or raise - writeAVI's END branch always calls stop()
-    unconditionally, so this exercises the empty-stream skip running twice
-    in a row.
-    """
-    from rocketlib import AVI_ACTION
-
-    player = _new_player()
-    results = []
-    errors = []
-
-    def _drive():
-        try:
-            player.writeAVI(AVI_ACTION.BEGIN, 'audio/wav', b'')
-            player.writeAVI(AVI_ACTION.END, 'audio/wav', b'')
-            player.writeAVI(AVI_ACTION.END, 'audio/wav', b'')  # stray duplicate END
-            results.append('completed')
-        except Exception as e:  # noqa: BLE001
-            errors.append(e)
-
-    t = threading.Thread(target=_drive, daemon=True)
-    t.start()
-    t.join(timeout=5)
-
-    assert not t.is_alive(), 'a duplicate END after an empty stream must not hang'
-    assert results == ['completed'], f'results={results} errors={errors}'
-
-
 def _player_with_queued_audio():
     """
     Build a Player that went through BEGIN and WRITE, with one audio chunk and

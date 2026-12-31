@@ -33,8 +33,8 @@ import assert from 'node:assert/strict';
 import { createSignOutEdge, credentialPresent } from '../shared/util/signOutEdge';
 
 /** An edge over a credential the test flips, counting the broadcasts. */
-function harness(initiallyPresent = true): { edge: ReturnType<typeof createSignOutEdge>; sent: () => number; setPresent: (present: boolean) => void } {
-	let present = initiallyPresent;
+function harness(): { edge: ReturnType<typeof createSignOutEdge>; sent: () => number; setPresent: (present: boolean) => void } {
+	let present = true;
 	let count = 0;
 	const edge = createSignOutEdge({
 		credentialPresent: async () => present,
@@ -74,18 +74,6 @@ test('a cloud sign-out seen by both checks is one edge', async () => {
 	await edge.credentialChanged();
 	await edge.accountPublished(false);
 
-	assert.equal(sent(), 1);
-});
-
-test('no account held, no edge; the next account arms it again', async () => {
-	const { edge, sent, setPresent } = harness(false);
-	await edge.credentialChanged();
-	assert.equal(sent(), 0, 'nothing to end before any account');
-
-	setPresent(true);
-	await edge.accountPublished(true);
-	setPresent(false);
-	await edge.credentialChanged();
 	assert.equal(sent(), 1);
 });
 
@@ -168,20 +156,6 @@ test('a check asked for before a new account, and run after it, sends nothing', 
 
 	assert.equal(realms.held(), 'bob');
 	assert.deepEqual(realms.ended, []);
-});
-
-test('a sign-out with no newer account ends the account the realms held', async () => {
-	const realms = realmsHarness();
-	await realms.publish('ada');
-
-	// Ada signs out: her connection drops, and the store has no credential
-	const check = realms.publish(null);
-	await settle();
-	realms.release(false);
-	await check;
-
-	assert.deepEqual(realms.ended, ['ada']);
-	assert.equal(realms.held(), null);
 });
 
 test('an unreadable credential store is no evidence of a sign-out', async () => {

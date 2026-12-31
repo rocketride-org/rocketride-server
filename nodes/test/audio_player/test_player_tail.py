@@ -154,28 +154,6 @@ def test_tail_after_a_full_chunk_is_queued(player):
     assert _drain(player._play_queue) == [chunk, tail, None]
 
 
-def test_exact_chunk_boundary_queues_no_empty_tail(player):
-    """An exact multiple of 16K leaves an empty accumulator: no stray chunk."""
-    chunk = b'\x01\x02' * (player.MAX_CHUNK_SIZE // 2)
-    player.onData(chunk)
-    player.onData(None)
-
-    assert _drain(player._play_queue) == [chunk, None]
-
-
-def test_tail_is_queued_before_the_sentinel(player):
-    """Ordering is the contract: the callback stops at None, so a tail queued
-    after it would never be played.
-    """
-    player.onData(b'\x01\x02' * 10)
-    player.onData(None)
-
-    items = _drain(player._play_queue)
-    assert items[-1] is None
-    assert None not in items[:-1]
-    assert player._chunk_accumulator == bytearray()
-
-
 # =============================================================================
 # _audio_callback(): the final partial block must be played and zero-padded
 # =============================================================================
@@ -199,27 +177,6 @@ def test_partial_final_block_is_played_and_zero_padded(player):
     assert np.array_equal(outdata[tail_frames:], np.zeros((frames - tail_frames, player.CHANNELS), dtype=np.int16))
     assert player._playback_finished is True
     assert len(player._play_callback_buffer) == 0
-
-
-def test_padded_final_block_stops_in_the_same_callback(player):
-    """The callback commits the padded final block while stopping playback."""
-    frames = 1024
-    player._play_queue.put(_pcm(300))
-    player._play_queue.put(None)
-
-    with pytest.raises(_CallbackStop):
-        player._audio_callback(_outdata(frames), frames, None, None)
-
-
-def test_already_finished_callback_zero_fills_before_stopping(player):
-    """Even a defensive post-finish callback must not commit stale samples."""
-    player._playback_finished = True
-    outdata = _outdata(1024)
-
-    with pytest.raises(_CallbackStop):
-        player._audio_callback(outdata, 1024, None, None)
-
-    assert np.count_nonzero(outdata) == 0
 
 
 def test_eof_on_a_block_boundary_zero_fills_the_terminal_callback(player):

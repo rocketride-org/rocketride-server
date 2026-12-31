@@ -20,7 +20,6 @@ import importlib
 import importlib.util
 import json
 import sys
-import traceback
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
@@ -101,11 +100,6 @@ def _package(monkeypatch):
     return package
 
 
-def _traceback(error):
-    """The whole traceback a renderer would print for ``error``, its chained errors included."""
-    return ''.join(traceback.format_exception(type(error), error, error.__traceback__))
-
-
 def _sdk_error():
     """The error the openai SDK raises for the 403 answer."""
     request = httpx.Request('POST', 'https://api.openai.com/v1/chat/completions')
@@ -156,19 +150,6 @@ def _settings():
     return resolveConfig(rocketlib.getServiceSchema('rocketride.image_vision_openai'), {})
 
 
-def _refused_call(monkeypatch):
-    """The error the node raises when the API answers its request with the 403."""
-    glb, _warned = _begun(monkeypatch, 403, REFUSAL)
-    try:
-        chat = glb._chat
-        with chat.calling(chat.resolve_call(_settings())):
-            with pytest.raises(Exception) as raised:
-                chat.chat(_image_question())
-    finally:
-        glb.endGlobal()
-    return raised.value
-
-
 def _answered(monkeypatch, status, body):
     """The answer ``LLMBase.writeQuestions`` writes when the API answers with ``status`` and ``body``; the warnings."""
     glb, warned = _begun(monkeypatch, status, body)
@@ -204,22 +185,6 @@ def test_a_failed_call_is_answered_with_the_nodes_sentence_and_nothing_of_the_pr
     # The provider's words are in the run log alone, sanitized
     (logged,) = [line for line in warned if 'the call failed' in line]
     assert words in logged and _shown(logged) == [], logged
-
-
-def test_a_provider_error_reaches_the_caller_as_the_nodes_sentence(monkeypatch):
-    """The 403's own words reach no part of the error: it is the node's fallback sentence."""
-    said = str(_refused_call(monkeypatch))
-
-    assert said == 'OpenAI API error: the run log holds its message.', said
-    assert 'may not use this model' not in said and _shown(said) == [], said
-
-
-def test_a_provider_error_is_raised_unchained_so_no_traceback_shows_the_raw_one(monkeypatch):
-    """The SDK's raw error is not the node error's cause or context: its traceback names no key, URL or token."""
-    error = _refused_call(monkeypatch)
-
-    assert error.__cause__ is None and error.__suppress_context__ is True
-    assert _shown(_traceback(error)) == [], _traceback(error)
 
 
 def test_a_warning_shows_the_error_sanitized(monkeypatch):

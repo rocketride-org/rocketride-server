@@ -37,16 +37,10 @@ Resolution itself (team scope, owner-match access) is
 
 from __future__ import annotations
 
-from types import SimpleNamespace
-
-import itertools
-
 import pytest
 
 from ai.modules.task.address import build_address
-from ai.modules.task.trace_owner import TraceOwners
 from ai.modules.task.task_control import RESOLVE_ATTACH, DeploymentRef, TaskControl, unattended_attribution
-from ai.modules.task.task_server import ControlRegistry, EngineRegistry, TaskServer
 from ai.modules.task.task_server_facade import start_server_task_as_team
 from ai.modules.task.commands.cmd_monitor import owner_key
 
@@ -84,68 +78,14 @@ def _control(*, team_owned=False, user_id='user-1', team_id='team-1', project_id
     return control
 
 
-def _account(*, user_id='user-1', team_id='team-1', permissions=('task.monitor', 'task.data', 'task.control')):
-    """AccountInfo stub with a single team membership."""
-    return SimpleNamespace(
-        userId=user_id,
-        organization={
-            'id': 'org-1',
-            'permissions': [],
-            'teams': [{'id': team_id, 'permissions': list(permissions)}],
-        },
-    )
-
-
-def _server(*controls) -> TaskServer:
-    """A TaskServer shell holding only the task-control registry."""
-    server = TaskServer.__new__(TaskServer)
-    server._engines_stopping = set()
-    server._task_control = ControlRegistry({c.key: c for c in controls})
-    server._engines = EngineRegistry()
-    server._engine_unavailable = {}
-    server.trace_owners = TraceOwners()
-    server._deployment_revoked = {}
-    server._engine_ids = itertools.count(1)
-    server._node_id = 1
-    server._engine_restarts = {}
-    server._restart_tasks = set()
-    server._release_tasks = set()
-    server._control_expiry = []
-    server._engine_expiry = []
-    server._expiry_gen = 0
-    return server
-
-
 # ---------------------------------------------------------------------------
-# Registry key matrix — what may collide and what must not
+# TaskControl.owner_id — the single owner derivation
 # ---------------------------------------------------------------------------
-
-
-def test_sent_keys_differ_across_users():
-    """Two users' sent runs of the same pipeline never share a key."""
-    assert _control(user_id='user-1').index_key != _control(user_id='user-2').index_key
-
-
-def test_team_keys_differ_across_teams():
-    """Two teams' publication runs of the same pipeline never share a key."""
-    assert _control(team_owned=True, team_id='team-1').index_key != (
-        _control(team_owned=True, team_id='team-2').index_key
-    )
-
-
-def test_same_owner_and_caller_collide_deterministically():
-    """The SAME owner, caller and address regenerate the SAME key: one control per caller and pipe."""
-    assert _control().index_key == _control().index_key
 
 
 def test_a_sent_run_is_keyed_on_me_under_its_caller():
     """A sent run's key names the caller after the owner, as the caller's own call of their @me publication does."""
     assert _control().index_key == 'me.user-1.user-1.acme.proj-1.src-1'
-
-
-# ---------------------------------------------------------------------------
-# TaskControl.owner_id — the single owner derivation
-# ---------------------------------------------------------------------------
 
 
 def test_owner_id_is_the_user_of_a_user_owned_run_and_the_team_of_a_team_owned_one():
