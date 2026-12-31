@@ -131,7 +131,8 @@ def parse_policy(answer: Any) -> CustomNodePolicy:
         value = answer.get(name)
         if value is None:
             return None
-        if isinstance(value, bool) or not isinstance(value, kinds) or value < 0:
+        # No nan and no infinity: every count compares false with the one and stays under the other, so no limit
+        if isinstance(value, bool) or not isinstance(value, kinds) or not value >= 0 or value == math.inf:
             raise ValueError(f'{name} is a number, zero or more, or None')
         return value
 
@@ -407,7 +408,8 @@ async def relay_box_log(
                 await passed_on(line)
             left -= len(line)
             line, cut = b'', True
-        # A line still without its end counts too: whoever sent it may have stopped at the same limit
+        # A line still without its end counts too: whoever sent it may have stopped at the same limit. It is not
+        # passed on: only a whole line is masked whole, and this one may end inside a value
         if left <= len(line):
             left, line = 0, b''
             await say(f'This custom node wrote more than {limit // 1024} KB of output: the rest is not shown.')

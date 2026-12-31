@@ -402,6 +402,7 @@ async def test_engines_with_custom_nodes_are_refused_when_every_place_is_taken(c
     await _custom(ts, 'docD', org='org-4')
 
 
+@pytest.mark.full  # real time: it sleeps, then expects the restarts to have been tried
 @pytest.mark.asyncio
 async def test_a_listener_with_no_slot_to_restart_in_waits_for_one_and_keeps_its_tries(
     catalog, engines, custom_nodes, monkeypatch
@@ -428,6 +429,7 @@ async def test_a_listener_with_no_slot_to_restart_in_waits_for_one_and_keeps_its
     assert listener.task.is_live and not ts._restart_tasks
 
 
+@pytest.mark.full  # real time: it sleeps, then expects the restarts to have been tried
 @pytest.mark.asyncio
 async def test_a_listener_whose_restart_may_have_run_in_part_uses_up_its_tries(
     catalog, engines, custom_nodes, monkeypatch
@@ -800,6 +802,16 @@ async def test_a_line_longer_than_what_is_left_of_the_limit_is_cut_to_it():
     assert said == ['1234', 'éxxx', 'This custom node wrote more than 0 KB of output: the rest is not shown.']
 
 
+@pytest.mark.parametrize('value', [float('nan'), float('inf'), -1, True, '1'])
+def test_a_limit_that_is_no_count_is_refused_and_lifts_nothing(value):
+    from ai.modules.task.custom_node_control import parse_policy
+
+    with pytest.raises(ValueError, match='hoursPerDay is a number, zero or more, or None'):
+        parse_policy({'hoursPerDay': value})
+    assert parse_policy({'hoursPerDay': None}).hours_per_day is None
+    assert parse_policy({'hoursPerDay': 0.5, 'startsPerHour': 10**400}).hours_per_day == 0.5
+
+
 @pytest.mark.asyncio
 async def test_what_a_box_writes_reaches_the_log_masked_and_up_to_its_limit():
     """Lines cut anywhere arrive whole and masked, an endless line is cut, and what is over the limit is read and dropped."""
@@ -840,7 +852,24 @@ async def test_a_box_whose_output_stops_at_the_limit_is_told_so():
     stream = asyncio.StreamReader()
     relay = asyncio.ensure_future(relay_box_log(stream, str, say, 2048))
     stream.feed_data((b'a line\n' * 300)[:2048])
-    await asyncio.sleep(0.05)
+    for _ in range(10):
+        await asyncio.sleep(0)
     relay.cancel()
 
+    # The line cut at the limit ('a li') is withheld: only a whole line is masked whole
     assert said[-2:] == ['a line', 'This custom node wrote more than 2 KB of output: the rest is not shown.']
+
+
+@pytest.mark.asyncio
+async def test_a_line_cut_at_the_limit_shows_no_part_of_a_value_it_was_cut_in():
+    said = []
+
+    async def say(text):
+        said.append(text)
+
+    stream = asyncio.StreamReader()
+    stream.feed_data(b'ok\nkey hun')
+    stream.feed_eof()
+    await asyncio.wait_for(relay_box_log(stream, lambda text: text.replace('hunter2', '***'), say, 10), 5)
+
+    assert said == ['ok', 'This custom node wrote more than 0 KB of output: the rest is not shown.']

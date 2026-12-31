@@ -292,7 +292,8 @@ which holds Python and no engine. Get it as you get the node image: pull
 `./builder container:build-box`.
 
 A node runs in a box once it is uploaded after this was set. One uploaded before, and one that cannot run alone, runs
-with its whole pipeline in a task container, so keep the node image too. After a server upgrade that changes the
+with its whole pipeline in a task container, and the other published nodes of that pipeline run there with it: a
+pipeline uses boxes only where every published node it names can. So keep the node image too. After a server upgrade that changes the
 packages of the box image, a node with packages runs that way as well until it is uploaded again; the engine's log
 names each such version once. The container that prepares a node's packages during the upload needs its own route to the
 package index.
@@ -719,7 +720,9 @@ crash dump that stays in the container, an exit code that is the container's
 engine ending as `Stopped unexpectedly`. The network one is docker's: a pod reaches whatever the
 cluster's network allows, so restrict its egress with a NetworkPolicy in the
 tasks' namespace if tasks must not reach your internal network or the cloud's
-metadata address (`169.254.169.254`). A NetworkPolicy
+metadata address (`169.254.169.254`). A NetworkPolicy covers the pods of its own
+namespace only: where `RR_NODE_BOX_NAMESPACE` names another one for the boxes,
+put the policy there too (by default the boxes run in the tasks' namespace). A NetworkPolicy
 has an effect only where the cluster's network plugin enforces it: check that
 yours does.
 

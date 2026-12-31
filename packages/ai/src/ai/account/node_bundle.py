@@ -277,6 +277,8 @@ async def _in_a_box(launcher: Any, module: str, data: bytes, path: str) -> Dict[
     from ai.nodebox import wire
 
     ours, theirs = await asyncio.to_thread(lambda: (wire.identity(), wire.identity()))
+    # Before the box exists: whatever fails here leaves nothing to end
+    secured = await asyncio.to_thread(wire.link, *ours, theirs[0], False)
     line = json.dumps({'certificate': theirs[0], 'key': theirs[1], 'pipeline': ours[0]}).encode() + b'\n'
     box_id = f'rr-box-{uuid.uuid4().hex[:12]}'
     try:
@@ -291,7 +293,7 @@ async def _in_a_box(launcher: Any, module: str, data: bytes, path: str) -> Dict[
         for stream in (launch.process.stdout, launch.process.stderr)
         if stream is not None
     ]
-    link = _Link(launch.address, wire.link(*ours, theirs[0], False))
+    link = _Link(launch.address, secured)
     working = asyncio.ensure_future(asyncio.to_thread(link.build, module, data, path))
     ending = asyncio.ensure_future(launch.wait())
     try:

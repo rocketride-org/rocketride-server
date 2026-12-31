@@ -192,10 +192,10 @@ def unfit(module):
 
     # The node's own folder, whether its IInstance is a file or a package in it
     folder = next(iter(importlib.util.find_spec(module).submodule_search_locations))
-    found = {}
-    for at, _, names in os.walk(folder):
+    found, engine_only = {}, set()
+    for at, _, files in os.walk(folder):
         # Every services file an upload may hold: services*.json, in any case
-        for name in sorted(n for n in names if n.endswith('.py') or re.fullmatch(r'services.*\.json', n.casefold())):
+        for name in sorted(n for n in files if n.endswith('.py') or re.fullmatch(r'services.*\.json', n.casefold())):
             with open(os.path.join(at, name), 'rb') as file:
                 source = file.read()
             if not name.endswith('.py'):
@@ -206,10 +206,11 @@ def unfit(module):
                 continue
             try:
                 # The bytes, read as the import reads them: a byte order mark and a coding line count
-                nodes = list(ast.walk(ast.parse(source)))
+                tree = ast.parse(source)
             except (SyntaxError, ValueError):
                 # No Python the node could import (a template, a sample): it uses none of those names
                 continue
+            nodes = list(ast.walk(tree))
             held = {  # the names the object is kept under: ``obj = self.instance.currentObject``
                 target.id
                 for n in nodes
@@ -217,26 +218,61 @@ def unfit(module):
                 for target in n.targets
                 if isinstance(target, ast.Name)
             }
-            used = {getattr(n, 'attr', None) or getattr(n, 'name', None) for n in nodes} - {'response'}
-            # Only the object's own, never a web client's ``reply.response``
-            used |= {
+            # Class by class, and the file outside its classes: what one class makes is its own and its
+            # subclasses', and no other's
+            scopes, todo_scopes = [], [tree]
+            while todo_scopes:
+                scope = todo_scopes.pop()
+                inside, todo = [], list(ast.iter_child_nodes(scope))
+                while todo:
+                    n = todo.pop()
+                    inside.append(n)
+                    if isinstance(n, ast.ClassDef):
+                        todo_scopes.append(n)
+                    else:
+                        todo.extend(ast.iter_child_nodes(n))
+                names = {getattr(n, 'attr', None) or getattr(n, 'name', None) for n in inside} - {'response'}
+                # Only the object's own, never a web client's ``reply.response``
+                names |= {
+                    n.attr
+                    for n in inside
+                    if isinstance(n, ast.Attribute)
+                    and n.attr == 'response'
+                    and (getattr(n.value, 'attr', '') == 'currentObject' or getattr(n.value, 'id', None) in held)
+                }
+                # Not a name the class makes itself: ``self.logger = ...`` and ``def graph`` are its own. A hook is
+                # the engine's name
+                own = {n.name for n in inside if isinstance(n, ast.FunctionDef)} - {'validateConfig', 'writeTag'}
+                own |= {
+                    n.attr
+                    for n in inside
+                    if isinstance(n, ast.Attribute)
+                    and isinstance(n.ctx, ast.Store)
+                    and getattr(n.value, 'id', '') == 'self'
+                }
+                scopes.append((scope, names, own))
+            made = {scope.name: (scope, own) for scope, _, own in scopes if isinstance(scope, ast.ClassDef)}
+            for scope, names, own in scopes:
+                parents, seen = list(getattr(scope, 'bases', ())), set()
+                while parents:  # the classes of this file it extends, and theirs
+                    parent = getattr(parents.pop(), 'id', None)
+                    if parent in made and parent not in seen:
+                        seen.add(parent)
+                        own = own | made[parent][1]
+                        parents.extend(made[parent][0].bases)
+                found.update({name: UNFIT_NAMES[name].format(name) for name in (names - own) & set(UNFIT_NAMES)})
+            # What the engine's instance alone answers: ``self.instance.open``, never a file's ``open``
+            engine_only |= {
                 n.attr
                 for n in nodes
                 if isinstance(n, ast.Attribute)
-                and n.attr == 'response'
-                and (getattr(n.value, 'attr', '') == 'currentObject' or getattr(n.value, 'id', None) in held)
+                and n.attr in engLib._ENGINE_ONLY
+                and getattr(n.value, 'attr', '') == 'instance'
             }
-            # Not a name the node makes itself: ``self.logger = ...`` and ``def graph`` are its own. A hook is the
-            # engine's name
-            own = {n.name for n in nodes if isinstance(n, ast.FunctionDef)} - {'validateConfig', 'writeTag'}
-            used -= own | {
-                n.attr
-                for n in nodes
-                if isinstance(n, ast.Attribute)
-                and isinstance(n.ctx, ast.Store)
-                and getattr(n.value, 'id', '') == 'self'
-            }
-            found.update({name: UNFIT_NAMES[name].format(name) for name in used & set(UNFIT_NAMES)})
+    if engine_only:
+        found['instance'] = "the engine's own {0}, which does not cross to a container".format(
+            ', '.join(f'self.instance.{name}' for name in sorted(engine_only))
+        )
     whole = 'it runs with the whole pipeline, not in a container of its own'
     return [f'this node uses {why}: {whole}' for why in dict.fromkeys(found.values())]
 

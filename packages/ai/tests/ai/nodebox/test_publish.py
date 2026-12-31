@@ -309,6 +309,19 @@ async def test_an_upload_that_gets_no_temporary_file_leaves_its_organization_fre
     assert not node_bundle._building and launcher.boxes == []
 
 
+@pytest.mark.asyncio
+async def test_a_link_that_cannot_be_made_starts_no_box(launcher, monkeypatch):
+    from ai.nodebox import wire
+
+    def no_room(*_):
+        raise OSError(28, 'No space left on device')
+
+    monkeypatch.setattr(wire, 'link', no_room)
+    with pytest.raises(OSError, match='No space left'):
+        await node_bundle.build_bundle(launcher, 'org-1', 'acme__echo', _package())
+    assert not node_bundle._building and launcher.boxes == []
+
+
 @pytest.mark.full
 @pytest.mark.asyncio
 async def test_a_build_that_never_answers_ends_with_its_box(launcher, monkeypatch):

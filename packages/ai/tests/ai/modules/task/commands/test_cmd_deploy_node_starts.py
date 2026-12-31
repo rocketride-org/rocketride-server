@@ -74,3 +74,31 @@ async def test_an_upload_refused_while_another_is_built_is_not_one_of_the_hours_
     # A node with an IEndpoint has nothing built: it is added while the other build goes on
     added = await _add(conn, _package(files={'IEndpoint.py': ''}))
     assert added['body']['box']['route'] == 'whole' and len(await _versions()) == 1
+    assert used.starts_in_hour('org-1') == 0  # and nothing started for it
+
+
+@pytest.mark.asyncio
+async def test_a_node_with_an_endpoint_is_no_start_of_the_hour(rail, monkeypatch):  # noqa: F811
+    """Nothing is built for it: it is added with the hour's starts used up, and uses none."""
+
+    async def policy(org_id, user_id, nodes):
+        return {'startsPerHour': 1}
+
+    monkeypatch.setattr(account, 'custom_node_policy', policy)
+    conn = _conn()
+    conn._server.custom_node_launcher.return_value = SimpleNamespace(isolated=True)
+
+    class _Unread(CustomNodeControl):
+        """It has no store to read."""
+
+        async def read_usage(self, org_id):
+            return None
+
+    used = conn._server._custom_nodes = _Unread()
+    used.note_start('org-1')
+    with pytest.raises(PermissionError, match='used up'):
+        await _add(conn, _package())
+
+    added = await _add(conn, _package(files={'IEndpoint.py': ''}))
+    assert added['body']['box']['route'] == 'whole' and len(await _versions()) == 1
+    assert used.starts_in_hour('org-1') == 1

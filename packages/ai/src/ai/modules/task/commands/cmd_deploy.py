@@ -1072,9 +1072,11 @@ class DeployCommands(_DeployBase):
         stored_node['uploaded'] = True
 
         # The build runs the uploader's code in a container, so it is one of the org's starts this hour: uploads
-        # without end are not free of the limits a run has
+        # without end are not free of the limits a run has. A node with an IEndpoint has no build: nothing starts
+        # for it, so it is no start
         launcher = self._node_launcher()
-        if policy.starts_per_hour is not None and getattr(launcher, 'isolated', None) is True:
+        built = getattr(launcher, 'isolated', None) is True and not has_endpoint(node['module'], data)
+        if policy.starts_per_hour is not None and built:
             used = self._server._custom_nodes
             await used.read_usage(self._org_id())
             # The start is counted, and the build made, for the organization the policy was read for
@@ -1086,10 +1088,8 @@ class DeployCommands(_DeployBase):
                     f'This account starts custom nodes {policy.starts_per_hour} times an hour, uploads included, and '
                     'that is used up. Nothing was added. Try again later.'
                 )
-            # An upload refused because another is being built starts nothing, and is not counted. A node with an
-            # IEndpoint has no build to wait for
-            if not has_endpoint(node['module'], data):
-                require_no_build(self._org_id())
+            # An upload refused because another is being built starts nothing, and is not counted
+            require_no_build(self._org_id())
             used.note_start(self._org_id())
 
         # The node's packages, before the version exists: one whose packages cannot be prepared adds none

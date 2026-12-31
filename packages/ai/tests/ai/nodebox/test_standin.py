@@ -225,6 +225,21 @@ def test_the_node_of_node_secrets_md_reads_its_key_in_a_container_of_its_own(key
     ):
         (keyed.folder / 'jobs.py').write_text(line + '\n')
         assert len(keyed.nodehost.unfit('keyed_node')) == 1
+    # What another class makes is not the node's: its own ``self.state`` is still the storage. What a class of the
+    # file it extends makes is
+    helper = 'class Helper:\n    def state(self): pass\n'
+    (keyed.folder / 'jobs.py').write_text(helper + "class IInstance:\n    def work(self): self.state.incr('n')\n")
+    assert 'the storage of self.state' in keyed.nodehost.unfit('keyed_node')[0]
+    (keyed.folder / 'jobs.py').write_text(helper + 'class IInstance(Helper):\n    def work(self): self.state()\n')
+    assert keyed.nodehost.unfit('keyed_node') == []
+    # What the engine's instance alone answers is named once; a file's ``open`` and the node's own hook are not
+    (keyed.folder / 'jobs.py').write_text('self.instance.open(entry)\nself.instance.close()\n')
+    assert keyed.nodehost.unfit('keyed_node') == [
+        "this node uses the engine's own self.instance.close, self.instance.open, which does not cross to a "
+        'container: it runs with the whole pipeline, not in a container of its own'
+    ]
+    (keyed.folder / 'jobs.py').write_text('def open(self, entry): file.open()\nfile.close()\n')
+    assert keyed.nodehost.unfit('keyed_node') == []
     (keyed.folder / 'jobs.py').unlink()
     made = keyed.Global()
     made.beginGlobal()

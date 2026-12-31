@@ -501,7 +501,9 @@ def test_the_link_answers_only_the_two_keys_made_for_this_container():
     assert near.call('writeText', ['a', b'\x00' * 100000]) == ['writeText', 'a', b'\x00' * 100000]
     assert near.alive()
     far.close()
-    time.sleep(0.05)
+    end = time.monotonic() + 5
+    while near.alive() and time.monotonic() < end:
+        time.sleep(0.01)
     assert not near.alive()
 
     # Another container's key on the pipeline's side: the host closes it, and no call is answered
