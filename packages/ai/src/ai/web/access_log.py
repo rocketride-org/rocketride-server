@@ -33,7 +33,7 @@ target as the second arg. The target holds the full path and raw query string.
 Engine routes take credentials in both places: an OAuth callback's ``code`` and
 ``state``, the ``?auth=`` header fallback, a signed ``/task/fetch?token=``, the
 broker's ``?tokens=``, the signed ``/task/fetch/{token}/{subpath}`` of
-directory-capability URLs, and the one-time ``/mcp/upload/{nonce}`` route.
+the directory links earlier versions made, and the one-time ``/mcp/upload/{nonce}`` route.
 
 ``RequestTargetRedactor`` is a ``logging.Filter`` installed on those two loggers.
 For a request-line record, recognised by template and argument count, it redacts
@@ -131,7 +131,7 @@ def _pct_literal(text: str) -> str:
     return ''.join(parts)
 
 
-# The token segment of a directory-capability URL (fetch.handle_fetch_dir). Not
+# The token segment of a directory link, which earlier versions made and served. Not
 # anchored: an absolute-form target has the scheme and host in front of the path.
 # Matches percent-encoded forms of ``/task/fetch/`` and ``/mcp/upload/`` (and ``%2F``
 # ending the token) because uvicorn logs raw_path while Starlette routes on the decoded path.

@@ -111,9 +111,8 @@ def fetch_signing_key() -> str:
     """
     Return the key that signs and verifies ``/task/fetch`` claims.
 
-    The one reader of ``RR_SIGNING_KEY``: the minting side (``mint_directory_url``,
-    ``FileStore.get_url``) and the verifying side (``ai.modules.task.fetch``)
-    both call it, so they cannot resolve different keys. The value is the
+    The one reader of ``RR_SIGNING_KEY``: the minting side (``FileStore.get_url``)
+    and the verifying side (``ai.modules.task.fetch``) both call it, so they cannot resolve different keys. The value is the
     operator's, or the one the engine's web server drew for this process as it
     was constructed (``ai.web.server._ensure_signing_key``). There is no
     default: a key anyone could know would let them sign a claim for any
@@ -157,71 +156,6 @@ class _Unconditional:
 #: The ``if_version`` of a JSON write that replaces whatever is at the path, as ``put_json`` always has (its default).
 #: A string there means "only while the file is at this version", None "only while no file is there".
 UNCONDITIONAL: Any = _Unconditional()
-
-
-def mint_directory_url(dir_path: str, entry_file: str, expires_in: int = 86400, sub: str = 'system') -> str:
-    """
-    Mint a signed DIRECTORY-capability fetch URL for a multi-file bundle.
-
-    Module Federation remotes are multi-file: ``remoteEntry.js`` fetches its
-    async chunks RELATIVE to its own URL, so a single-file query-token URL
-    (``/task/fetch?token=...``) cannot serve one — the chunk requests would
-    resolve tokenless against ``/task/fetch/``. This mints the path-embedded
-    form instead: ``{base}/task/fetch/{token}/{entry_file}``, whose token
-    authorizes the whole ``dir_path`` directory. Every relative chunk request
-    then inherits the token naturally
-    (``/task/fetch/{token}/static/js/async/...``).
-
-    The caller is responsible for AUTHORIZING ``dir_path`` before minting —
-    like ``FileStore.get_url``, the signed JWT is the capability and the
-    fetch handler serves it verbatim. Bundle directories are immutable, so
-    the default expiry is generous (24h); manifest deliveries re-mint on
-    every login/account push.
-
-    Args:
-        dir_path:   RESOLVED physical store path of the bundle directory
-                    (e.g. ``marketplace/apps/<id>/<ver>``, no trailing slash).
-        entry_file: File within the directory the URL should address
-                    (e.g. ``remoteEntry.js``).
-        expires_in: Token validity in seconds (default 24 hours).
-        sub:        Audit-trail subject baked into the claim.
-
-    Returns:
-        Absolute URL to ``entry_file`` inside the signed directory.
-
-    Raises:
-        ValueError:   If ``expires_in`` is not positive.
-        RuntimeError: If ``RR_BASE_URL`` is not configured, or no signing
-                      key is set (see ``fetch_signing_key``).
-    """
-    import os
-    import time
-
-    import jwt
-
-    if expires_in <= 0:
-        raise ValueError('expires_in must be positive')
-
-    # The operator's key or this process's own; with neither, nothing is minted
-    signing_key = fetch_signing_key()
-
-    # Directory claim: `dir` (not `path`) so the fetch handler knows the
-    # capability covers a subtree, gated by the same claim generation.
-    payload = {
-        'sub': sub,
-        'dir': dir_path.rstrip('/'),
-        'v': FETCH_CLAIM_VERSION,
-        'exp': int(time.time()) + expires_in,
-    }
-    token = jwt.encode(payload, signing_key, algorithm='HS256')
-
-    base_url = os.environ.get('RR_BASE_URL')
-    if not base_url:
-        raise RuntimeError(
-            'RR_BASE_URL is not set — configure it in .env or ensure'
-            ' the web server has started before generating fetch URLs'
-        )
-    return f'{base_url}/task/fetch/{token}/{entry_file}'
 
 
 # =============================================================================
