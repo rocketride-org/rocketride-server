@@ -1510,6 +1510,11 @@ def test_table_from_data_never_narrows_a_column_once_a_value_was_seen(rows, expe
         # Past 2**53 a float would round the whole number, so the column keeps it as text
         ([{'a': 2.5}, {'a': 9007199254740993}], 'VARCHAR(255)'),
         ([{'a': 9007199254740993}, {'a': 2.5}], 'VARCHAR(255)'),
+        ([{'a': 2.5}, {'a': -9007199254740993}], 'VARCHAR(255)'),
+        ([{'a': -9007199254740993}, {'a': 2.5}], 'VARCHAR(255)'),
+        # 2**53 itself is exact in a double
+        ([{'a': 2.5}, {'a': 2**53}], 'DOUBLE'),
+        ([{'a': 2**53}, {'a': 2.5}], 'DOUBLE'),
     ],
     ids=[
         'long int',
@@ -1520,6 +1525,10 @@ def test_table_from_data_never_narrows_a_column_once_a_value_was_seen(rows, expe
         'long then string',
         'float then int past 2**53',
         'int past 2**53 then float',
+        'float then int below -2**53',
+        'int below -2**53 then float',
+        'float then 2**53',
+        '2**53 then float',
     ],
 )
 def test_table_from_data_types_a_long_whole_number_bigint(rows, expected):

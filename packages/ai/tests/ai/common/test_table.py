@@ -250,6 +250,13 @@ def test_parse_names_empty_header_cell_apart_from_a_real_header_of_that_name():
     assert rows == [['north', 7]]
 
 
+def test_parse_names_empty_header_cell_apart_from_a_real_header_with_the_suffix():
+    """| |A|A_2| keeps three columns: the suffix counts on until the name is free."""
+    headers, rows = Table.parse_markdown_table('|  | A | A_2 |\n| --- | --- | --- |\n| north | 7 | 8 |')
+    assert headers == ['A_3', 'A', 'A_2']
+    assert rows == [['north', 7, 8]]
+
+
 def test_parse_long_whitespace_run_in_a_cell_is_linear():
     """A cell with a long run of spaces splits in linear time (no regex backtracking)."""
     md = '| a |\n| --- |\n| x' + ' ' * 100_000 + 'y |'
