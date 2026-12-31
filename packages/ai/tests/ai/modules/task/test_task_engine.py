@@ -3101,12 +3101,22 @@ def test_no_opt_in_forwards_the_servers_own_credentials(opt_in):
     assert ('RR_OTHER' in env) == (opt_in in ('RR_*', '*'))
 
 
-def test_param_token_secret_stays_out_of_subprocess():
-    """The child never gets the deployment's parameter-token secret: it is the server's own."""
+@pytest.mark.parametrize('opt_in', _OPT_INS + ['RR_PARAM_TOKEN_SECRET'])
+def test_param_token_secret_stays_out_of_subprocess(opt_in):
+    """Even an explicit opt-in must keep the retired parameter-token secret out of tasks."""
     env = filter_subprocess_env(
-        {'PATH': '/usr/bin', 'RR_PARAM_TOKEN_SECRET': 'param-token-secret'}, hosted_or_shared_host=False
+        {
+            'PATH': '/usr/bin',
+            'RR_PARAM_TOKEN_SECRET': 'param-token-secret',
+            'Rr_Param_Token_Secret': 'mixed-case-secret',
+            'RR_OTHER': 'x',
+            'RR_SUBPROCESS_ENV': opt_in,
+        },
+        hosted_or_shared_host=False,
     )
-    assert env == {'PATH': '/usr/bin'}
+    assert 'RR_PARAM_TOKEN_SECRET' not in {name.upper() for name in env}
+    assert env['PATH'] == '/usr/bin'
+    assert ('RR_OTHER' in env) == (opt_in in ('RR_*', '*'))
 
 
 def test_filter_subprocess_env_matches_names_case_insensitively():
