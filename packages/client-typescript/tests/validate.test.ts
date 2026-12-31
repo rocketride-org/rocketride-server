@@ -251,7 +251,7 @@ type ConnectedClient = Awaited<ReturnType<typeof common.connectClient>>;
 // The command binds connectClient at call time through the module object, so
 // a spy on the common module intercepts it — the same seam the Python twin
 // patches (commands.validate.connect_client).
-function mockClient(validateImpl: (options: { pipeline: Record<string, unknown>; source?: string }) => Promise<MockValidateResponse>) {
+function mockClient(validateImpl: (options: { pipeline: Record<string, unknown>; source?: string; structureOnly?: boolean }) => Promise<MockValidateResponse>) {
 	const fakeClient = {
 		validate: jest.fn(validateImpl),
 		disconnect: jest.fn(async () => {}),
@@ -318,6 +318,37 @@ describe('executeValidate', () => {
 		expect(exitCode).toBe(0);
 
 		expect(fakeClient.validate).toHaveBeenCalledWith({ pipeline: PIPELINE, source: 'chat_1' });
+	});
+
+	it('passes --structure-only through to the client validate call', async () => {
+		const { fakeClient } = mockClient(async () => ({ errors: [], warnings: [] }));
+		const output = captureConsole();
+
+		const exitCode = await runJson([validFile], { structureOnly: true }, output);
+		expect(exitCode).toBe(0);
+
+		expect(fakeClient.validate).toHaveBeenCalledWith({ pipeline: PIPELINE, source: undefined, structureOnly: true });
+	});
+
+	it('SDK validate() sends structureOnly only when true', async () => {
+		const { RocketRideClient } = await import('../src/client/client');
+		const calls: Array<{ command: string; args: Record<string, unknown> }> = [];
+		const client = Object.create(RocketRideClient.prototype) as InstanceType<typeof RocketRideClient>;
+		(client as unknown as { call: (cmd: string, args: Record<string, unknown>) => Promise<unknown> }).call = async (
+			command,
+			args,
+		) => {
+			calls.push({ command, args });
+			return { errors: [], warnings: [] };
+		};
+
+		await client.validate({ pipeline: PIPELINE });
+		await client.validate({ pipeline: PIPELINE, structureOnly: true });
+
+		expect(calls).toEqual([
+			{ command: 'rrext_validate', args: { pipeline: PIPELINE } },
+			{ command: 'rrext_validate', args: { pipeline: PIPELINE, structureOnly: true } },
+		]);
 	});
 
 	it('returns 1 when the server reports validation errors', async () => {

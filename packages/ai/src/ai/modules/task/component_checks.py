@@ -1425,6 +1425,54 @@ def _default_source(pipeline: Dict[str, Any]) -> Optional[str]:
         return None
 
 
+def source_endpoint_problems(pipeline: Dict[str, Any], sources: Iterable[str]) -> List[Dict[str, Any]]:
+    """
+    One ``{id, message}`` entry per entry source that names ``tool_pipe`` (an inline tool filter with no endpoint).
+
+    A top-level pipeline source is instantiated by the engine as an endpoint (``IEndpoint``). The Pipeline Tool
+    (``rocketride.tool_pipe``) registers as a ``filter`` with no ``IEndpoint`` and is invoked inline via the tool
+    control seam; naming it as the pipeline's top-level source always fails at startup with a missing
+    ``nodes.tool_pipe.IEndpoint`` import. Refusing it here keeps validate, publish, and start in agreement with a
+    clear explanation.
+
+    This rule names ``tool_pipe`` only. Every filter named as the source, ``tool_pipe`` included, is also refused
+    by ``not_a_source_sentence`` (``_loads_as_source``) in validate and publish, and a start that fails on the
+    engine's import error reports that sentence; validate names such a source once. This check also covers the
+    paths that sentence does not run on: the start's own check, a schedule or run-now, a resume and an app deploy.
+
+    Args:
+        pipeline: The whole pipeline (``components``).
+        sources: The entry source component ids to check.
+
+    Returns:
+        The entries, in the pipeline's order, one per ``tool_pipe`` entry source component.
+    """
+    wanted = set(sources)
+    if not wanted:
+        return []
+    problems: List[Dict[str, Any]] = []
+    components = pipeline.get('components')
+    for component in components if isinstance(components, list) else []:
+        if not isinstance(component, dict):
+            continue
+        component_id = component.get('id')
+        if not isinstance(component_id, str) or component_id not in wanted:
+            continue
+        provider = component.get('provider')
+        if not isinstance(provider, str) or provider.lower() != 'rocketride.tool_pipe':
+            continue
+        definition = _definition(provider)
+        if definition is None or definition.get('register') != 'filter':
+            continue
+        message = (
+            f'Component "{component_id}" ({provider}) is an inline tool filter (Pipeline Tool) and cannot be '
+            "the pipeline's top-level source; use a source node such as rocketride.webhook, rocketride.chat, "
+            'or rocketride.tools instead'
+        )
+        problems.append({'id': component_id, 'message': message})
+    return problems
+
+
 def no_source_problem(pipeline: Dict[str, Any]) -> Optional[str]:
     """
     Why no start can enter a pipeline, or None when one can.
@@ -1567,6 +1615,7 @@ def publish_problem(pipeline: Dict[str, Any]) -> Optional[str]:
             _default_source(pipeline), pipeline.get('components')
         )
         refused = [{'message': named}] if named else []
+        refused = refused or source_endpoint_problems(pipeline, sources)
         refused = refused or chain_depth_problems(pipeline, sources)
         refused = refused or lifecycle_region_problems(pipeline, sources)
         refused = refused or node_rule_problems(pipeline.get('components'), reached_ids(pipeline, sources))

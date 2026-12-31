@@ -55,6 +55,15 @@ inputs:
       exits 0 on warnings).
     required: false
     default: 'false'
+  structure-only:
+    description: >-
+      Pass --structure-only to rocketride validate so fresh CI engines with
+      empty keyrings validate pipeline structure, wiring, and config without
+      failing on missing connections. Requires a rocketride CLI release that
+      supports --structure-only (defaults to 'false' for compatibility with
+      1.x releases).
+    required: false
+    default: 'false'
 
 runs:
   using: 'composite'
@@ -68,6 +77,7 @@ runs:
       shell: bash
       env:
         CLI_VERSION: ${{ inputs.cli-version }}
+        STRUCTURE_ONLY: ${{ inputs.structure-only }}
       run: |
         set -euo pipefail
         python -m pip install --quiet --upgrade pip
@@ -76,9 +86,14 @@ runs:
         # Fail fast when the installed release predates the validate command;
         # otherwise the failure would surface later as a confusing argparse
         # "invalid choice: 'validate'" usage error (exit code 2).
-        if ! rocketride validate --help > /dev/null 2>&1; then
+        if ! validate_help="$(rocketride validate --help 2>&1)"; then
           installed="$(python -m pip show rocketride | sed -n 's/^Version: //p')"
           echo "::error::rocketride ${installed:-unknown} does not support the 'validate' subcommand. Set the cli-version input to a release that includes it."
+          exit 2
+        fi
+        if [[ "${STRUCTURE_ONLY}" == 'true' ]] && ! grep -q -- '--structure-only' <<< "${validate_help}"; then
+          installed="$(python -m pip show rocketride | sed -n 's/^Version: //p')"
+          echo "::error::rocketride ${installed:-unknown} does not support '--structure-only'. Upgrade cli-version to a release that includes it, or set structure-only to 'false'."
           exit 2
         fi
 
@@ -135,6 +150,7 @@ runs:
         FILES_GLOB: ${{ inputs.files }}
         CHANGED_ONLY: ${{ inputs.changed-only }}
         FAIL_ON_WARNINGS: ${{ inputs.fail-on-warnings }}
+        STRUCTURE_ONLY: ${{ inputs.structure-only }}
         EVENT_NAME: ${{ github.event_name }}
         BASE_SHA: ${{ github.event.pull_request.base.sha }}
         ROCKETRIDE_URI: http://127.0.0.1:${{ inputs.engine-port }}
@@ -191,10 +207,15 @@ runs:
         echo "Validating ${#files[@]} file(s) against ${ROCKETRIDE_URI}:"
         printf '  %s\n' "${files[@]}"
 
+        validate_flags=()
+        if [[ "${STRUCTURE_ONLY}" == 'true' ]]; then
+          validate_flags+=(--structure-only)
+        fi
+
         if [[ "${FAIL_ON_WARNINGS}" == 'true' ]]; then
           report="${RUNNER_TEMP}/rocketride-validate-report.json"
           rc=0
-          rocketride validate "${files[@]}" --json > "${report}" || rc=$?
+          rocketride validate ${validate_flags[@]+"${validate_flags[@]}"} "${files[@]}" --json > "${report}" || rc=$?
           cat "${report}"
           if (( rc != 0 )); then
             exit "${rc}"
@@ -212,7 +233,7 @@ runs:
         sys.exit(1 if warned else 0)
         PY
         else
-          rocketride validate "${files[@]}"
+          rocketride validate ${validate_flags[@]+"${validate_flags[@]}"} "${files[@]}"
         fi
 
     - name: Stop RocketRide engine

@@ -4,7 +4,6 @@
 	"protocol": "rocketride.tool_pipe://",
 	"permission": "read",
 	"classType": ["tool"],
-	"sourceKind": "request",
 	"capabilities": ["invoke"],
 	"register": "filter",
 	"node": "python",

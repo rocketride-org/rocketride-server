@@ -189,12 +189,16 @@ class SubmitCommands(DAPConn):
         data = args.get('data')
         if isinstance(data, str):
             data = data.encode('utf-8')
-        if data is not None and len(data) > CONST_SUBMIT_INLINE_MAX:
-            raise TaskError(
-                TaskError.PAYLOAD_TOO_LARGE,
-                f'Inline submit() data is limited to {CONST_SUBMIT_INLINE_MAX} bytes; stream it instead',
-                limit=CONST_SUBMIT_INLINE_MAX,
-            )
+        if data is not None:
+            data_len = data.nbytes if isinstance(data, memoryview) else len(data)
+            if data_len > CONST_SUBMIT_INLINE_MAX:
+                raise TaskError(
+                    TaskError.PAYLOAD_TOO_LARGE,
+                    f'Inline submit() data is limited to {CONST_SUBMIT_INLINE_MAX} bytes; stream it instead',
+                    limit=CONST_SUBMIT_INLINE_MAX,
+                )
+            if isinstance(data, (bytearray, memoryview)):
+                data = bytes(data)
 
         # Step 2b: the request is reachable for a cancel naming its number from here, its acceptance, until it
         # ends (the finally below), in the one table a process frame's is in (DataCommands._one_frame_began): the

@@ -37,6 +37,7 @@ async def pipe_Validate(request: Request, pipeline: Dict[str, Any], source: Opti
         declared_problems,
         lifecycle_region_problems,
         named_source,
+        source_endpoint_problems,
         start_sources,
         with_configs,
     )
@@ -101,10 +102,15 @@ async def pipe_Validate(request: Request, pipeline: Dict[str, Any], source: Opti
             data = {**data, 'pipeline': {**inner, 'components': written.get('components')}}
         data = _with_component_problems(data, pipeline.get('components'))
 
-        # What a start refuses in the pipeline as a whole, a chain deeper than the engine calls, and a lifecycle
-        # region another branch reaches into, as the DAP validate adds them
-        problems = declared_problems(pipeline, resolved_source, source_problem)
+        # What a start refuses in the pipeline as a whole, a Pipeline Tool as an entry source, a chain deeper than
+        # the engine calls, and a lifecycle region another branch reaches into, as the DAP validate adds them. A
+        # source already refused as no source is not named twice
         measured = [resolved_source] if resolved_source else start_sources(pipeline)
+        problems = declared_problems(pipeline, resolved_source, source_problem)
+        refused = {problem.get('id') for problem in problems}
+        problems += [
+            problem for problem in source_endpoint_problems(pipeline, measured) if problem['id'] not in refused
+        ]
         problems += chain_depth_problems(pipeline, measured)
         problems += lifecycle_region_problems(pipeline, measured)
         if problems and isinstance(data, dict):

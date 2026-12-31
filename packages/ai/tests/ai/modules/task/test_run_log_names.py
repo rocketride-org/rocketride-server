@@ -582,6 +582,8 @@ async def test_a_segment_the_store_refused_is_served_from_the_spool(ignoring, tm
     writer = await start(ignoring, tmp_path, LOWER)
     writer.say('low')
     assert not await writer.end_run('ok')
+    # Kept to retry its flush (has_pending_flush) until it gives up: given up here, only the store and spool answer
+    await writer._tear_down()
     if damaged:
         ignoring.files[writer._control_path()] = b'{not json'
     reader = reader_of(ignoring, tmp_path, LOWER)
@@ -601,6 +603,8 @@ async def test_a_segment_in_the_spool_is_served_while_the_store_cannot_be_read(d
     writer = await start(store, tmp_path, project)
     writer.say('low')
     assert not await writer.end_run('ok')
+    # Kept to retry its flush (has_pending_flush) until it gives up: given up here, only the store and spool answer
+    await writer._tear_down()
     store.broken = True
     assert 'low' in (await reader_of(store, tmp_path, project).segment_raw(0))['data']
     # Nothing of it waits in the spool: only the store could say
@@ -637,6 +641,8 @@ async def test_while_the_store_cannot_be_read_a_spool_file_is_served_only_to_its
     writer = await start(ignoring, tmp_path, LOWER)
     writer.say('low')
     assert not await writer.end_run('ok')
+    # Kept to retry its flush (has_pending_flush) until it gives up: given up here, only the store and spool answer
+    await writer._tear_down()
     ignoring.broken = True
     with pytest.raises(StorageError):
         await reader_of(ignoring, tmp_path, UPPER).segment_raw(0)

@@ -264,7 +264,8 @@ class DeployPipeCommands(_DeployBase):
         request source, a listener's schedule only with a window, and never a
         component that is no source.
         """
-        from .. import services_catalog
+        from .. import node_store, services_catalog
+        from ..component_checks import source_endpoint_problems
         from ..interfaces import schedule_refusal
 
         # Step 1: the deployment and the version it points at
@@ -290,10 +291,14 @@ class DeployPipeCommands(_DeployBase):
                     'a scheduled or run-now run has no session to resolve a name, so declare each as =team/<tid>/...'
                 )
 
-        # Step 4: what fires it must be something its kind of source takes, its node read as the rail serves
-        # it with no caller: a scheduled or run-now run has none, and the scheduler judges each firing by
-        # that same read, so the version the caller's own rungs serve them is not the one that will run
+        # Step 4: what fires it must be a runnable source endpoint and something its kind of source takes, its
+        # node read as the rail serves it with no caller (clearing a schedule passes fires=None and is always allowed)
         if fires is not None:
+            nodes = await node_store.resolve(None, pipeline, strict=False)
+            with node_store.using(nodes):
+                endpoint_problems = source_endpoint_problems(pipeline, [source_id])
+            if endpoint_problems:
+                raise ValueError(endpoint_problems[0]['message'])
             refusal = await schedule_refusal(
                 pipeline,
                 source_id,
@@ -315,7 +320,8 @@ class DeployPipeCommands(_DeployBase):
         does not contain, is left to the resume's own handling: only the kind
         of source is checked here.
         """
-        from .. import services_catalog
+        from .. import node_store, services_catalog
+        from ..component_checks import source_endpoint_problems
         from ..interfaces import schedule_refusal
 
         # Step 1: the deployment, and the window its stored schedule carries
@@ -327,6 +333,11 @@ class DeployPipeCommands(_DeployBase):
         # Step 2: the version it points at, its source judged by the one rule, its node read with no caller
         # as the firing reads it
         pipeline = await account.deployments_artifact(org_id, project_id, dep['version'])
+        nodes = await node_store.resolve(None, pipeline, strict=False)
+        with node_store.using(nodes):
+            endpoint_problems = source_endpoint_problems(pipeline, [source_id])
+        if endpoint_problems:
+            raise ValueError(endpoint_problems[0]['message'])
         refusal = await schedule_refusal(pipeline, source_id, services_catalog.lookup_for(None), window=window)
         if refusal:
             raise ValueError(refusal)

@@ -218,42 +218,61 @@ async def test_fan_out_task_event_delivers_concurrently_without_head_of_line_blo
 
 
 @pytest.mark.asyncio
-async def test_fan_out_task_event_keeps_lifecycle_events_sequential():
-    """EVENT_TYPE.TASK lifecycle events deliver strictly sequentially across connections."""
+async def test_fan_out_task_event_keeps_lifecycle_events_in_order_per_connection():
+    """EVENT_TYPE.TASK lifecycle events reach each connection in order; a stalled one holds back no other.
+
+    Each connection drains its own FIFO queue (``_enqueue_delivery``): the lifecycle order is per listener, so a
+    listener stalled on one transition still gets the next one after it, and the others are not held behind it.
+    """
     ts = TaskServer.__new__(TaskServer)
     ts.debug_message = lambda _msg: None
 
     first_entered = asyncio.Event()
     release_first = asyncio.Event()
-    second_received = asyncio.Event()
+    first_seen = []
+    second_seen = []
 
     class _FirstConn:
         async def send_task_event(self, *args, **kwargs):
+            first_seen.append(kwargs['event']['body']['action'])
             first_entered.set()
             await release_first.wait()
 
     class _SecondConn:
         async def send_task_event(self, *args, **kwargs):
-            second_received.set()
+            second_seen.append(kwargs['event']['body']['action'])
 
     ts._connections = {1: _FirstConn(), 2: _SecondConn()}
 
-    fan_out = asyncio.create_task(
-        ts._fan_out_task_event(
+    async def lifecycle(action):
+        await ts._fan_out_task_event(
             EVENT_TYPE.TASK,
             key='ctrl-1',
-            event={'event': 'apaevt_task', 'body': {'action': 'end'}},
+            event={'event': 'apaevt_task', 'body': {'action': action}},
             opener=None,
         )
-    )
+
     try:
+        await asyncio.wait_for(lifecycle('begin'), timeout=2.0)
         await asyncio.wait_for(first_entered.wait(), timeout=1.0)
-        await asyncio.sleep(0)
-        assert not second_received.is_set()
+        await asyncio.wait_for(lifecycle('end'), timeout=2.0)
+        # The second listener is not held behind the first, and sees both transitions in order
+        for _ in range(100):
+            if second_seen == ['begin', 'end']:
+                break
+            await asyncio.sleep(0.01)
+        assert second_seen == ['begin', 'end']
+        # The stalled first listener has not been handed the next transition before its current one settled
+        assert first_seen == ['begin']
     finally:
         release_first.set()
-        await asyncio.wait_for(fan_out, timeout=1.0)
-    assert second_received.is_set()
+    for _ in range(100):
+        if first_seen == ['begin', 'end']:
+            break
+        await asyncio.sleep(0.01)
+    assert first_seen == ['begin', 'end']
+    for conn_id in list(ts._delivery_queues()):
+        ts._cancel_conn_delivery(conn_id)
 
 
 @pytest.mark.asyncio

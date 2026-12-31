@@ -123,7 +123,7 @@ export interface IStartToolInput {
  *
  * Only a request source has one: a scan or listener source (or a source
  * that declares no kind, which is a scan) never does, nor does a node that
- * is not a source (the Pipeline Tool declares `request` but is a tool), nor
+ * is not a source (even one whose service declares `request`), nor
  * a source entered by tool calls (the Tools endpoint). A live node has none
  * here: its button is its `open-tool` note.
  *

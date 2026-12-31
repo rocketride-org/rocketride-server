@@ -208,10 +208,9 @@ def source_kind(entry: Optional[Mapping[str, Any]]) -> str:
     """
     How work reaches a source, as its service declares it: the ONE rule for a source's kind.
 
-    ``request`` (its work arrives as calls: webhook, chat, dropper, tools, and
-    the Pipeline Tool, which an agent calls), ``listener`` (it waits for
-    messages of its own: Telegram, Discord) or ``scan`` (it reads on its own
-    and finishes). What takes a schedule or a run-now is decided from it
+    ``request`` (its work arrives as calls: webhook, chat, dropper, tools),
+    ``listener`` (it waits for messages of its own: Telegram, Discord) or
+    ``scan`` (it reads on its own and finishes). What takes a schedule or a run-now is decided from it
     (``schedule_refusal``).
 
     Args:
@@ -243,9 +242,11 @@ def _declares_source(component: Mapping[str, Any], entry: Mapping[str, Any]) -> 
     (``config.mode``) counts in any letter case, as the engine reads it.
 
     Not whether a run can START from the component. No run can from the
-    Pipeline Tool (a filter: an agent's calls enter it), but it declares a
-    ``sourceKind``, so ``schedule_refusal`` judges it by that kind and it
-    gets the request source's sentence, not "is not a source".
+    Pipeline Tool (an inline tool filter: an agent's calls enter it, and it
+    declares no ``sourceKind``), yet its ``_source`` lane counts here. Every
+    schedule and run-now path refuses it first with
+    ``component_checks.source_endpoint_problems``, so it never reaches
+    ``schedule_refusal``'s kind rules.
 
     Args:
         component: One entry of the pipeline's ``components``.

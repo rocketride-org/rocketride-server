@@ -331,6 +331,12 @@ export type { RocketRideClient } from 'rocketride';
 // excluded — the runtime client only ever arrives via useShellConnection().
 export type * from 'rocketride';
 
+// The SDK's wire AppManifestEntry (element type of ConnectResult.apps,
+// ServerInfoResult.apps, and useSubscriptions().desktopApps), exposed under an
+// explicit alias because 'shell's AppManifestEntry has been frozen since v0 as
+// the workspace manifest entry (which extends this wire shape with `load`).
+export type { AppManifestEntry as ClientAppManifestEntry } from 'rocketride';
+
 // Connection manager standalone types
 export type { InitOptions, DebugLogEntry } from './connection/connection';
 export type { ShellApiKeyState } from './ops/hostOps';
@@ -690,7 +696,9 @@ import { HOME_APP_ID } from './constants';
 export type { RequestEntry } from './modules/requests/requestRule';
 export type { ViewportSize } from './hooks/useViewportSize';
 
-export type { CheckoutPlan, PlanAction, PromoRedemption, PromoValidation } from './modules/checkout/types';
+// PlanAction, PromoRedemption, and PromoValidation flow directly from
+// `export type * from 'rocketride'` above (no shadowed local copies).
+export type { CheckoutPlan } from './modules/checkout/types';
 
 // The FULL pipeline-schema type family — shared's project module and the
 // vscode Project webview consume all of it, so the whole set is surface.
