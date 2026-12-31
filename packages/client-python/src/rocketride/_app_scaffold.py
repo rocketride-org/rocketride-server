@@ -196,6 +196,14 @@ def _comment_text(text: str) -> str:
 # SHARED SNIPPETS
 # =============================================================================
 
+# The project MIT header for generated TS/TSX files.
+_TS_HEADER = (
+    '// =============================================================================\n'
+    '// MIT License\n'
+    '// Copyright (c) 2026 Aparavi Software AG\n'
+    '// =============================================================================\n'
+)
+
 
 def _package_json(v: TemplateVars) -> str:
     """package.json — appManifest binding + hello-ui-matched toolchain pins.
@@ -207,7 +215,7 @@ def _package_json(v: TemplateVars) -> str:
         The package.json file content (2-space JSON + trailing newline,
         byte-identical to the TypeScript emitter's ``JSON.stringify``).
     """
-    description = v.app_name + ', a RocketRide app'
+    description = v.app_name + ' — a RocketRide app'
     obj = {
         # npm forbids uppercase in package names; the app id may carry it
         'name': f'{v.app_id.lower()}-ui',
@@ -216,6 +224,7 @@ def _package_json(v: TemplateVars) -> str:
         # No "type" field: the rsbuild config is .mts (self-declaring ESM),
         # so the package stays typeless and CJS helper scripts keep working.
         'description': description,
+        'license': 'MIT',
         'appManifest': {
             # The SLUG: the organization that deploys the app attaches its
             # developer id (the registry name is <developerId>.<slug>)
@@ -291,7 +300,8 @@ def _rsbuild_config(v: TemplateVars) -> str:
         The rsbuild.config.mts file content.
     """
     # step: everything above the port-carrying server line (invariant)
-    head = r"""import fs from 'node:fs';
+    head = r"""
+import fs from 'node:fs';
 import path from 'node:path';
 import { defineConfig } from '@rsbuild/core';
 import { pluginReact } from '@rsbuild/plugin-react';
@@ -384,7 +394,7 @@ export default defineConfig(() => ({
 	output: { assetPrefix: 'auto' },
 }));
 """
-    return head + '	server: { port: ' + str(v.port) + ", cors: { origin: '*' } },\n" + tail
+    return _TS_HEADER + head + '	server: { port: ' + str(v.port) + ", cors: { origin: '*' } },\n" + tail
 
 
 def _async_boundary() -> str:
@@ -394,7 +404,8 @@ def _async_boundary() -> str:
         The src/index.ts file content.
     """
     return (
-        '// Module Federation async boundary — see .rocketride/docs/ROCKETRIDE_APPS.md.\n'
+        _TS_HEADER
+        + '\n// Module Federation async boundary — see .rocketride/docs/ROCKETRIDE_APPS.md.\n'
         + "import('./AppDescriptor');\n"
     )
 
@@ -434,7 +445,10 @@ def _global_dts() -> str:
     Returns:
         The src/global.d.ts file content.
     """
-    return """/** RocketRide pipeline files — JSON with a .pipe extension (see the .pipe
+    return (
+        _TS_HEADER
+        + """
+/** RocketRide pipeline files — JSON with a .pipe extension (see the .pipe
  * rule in rsbuild.config.mts). Import one and pass it to
  * client.use({ pipeline }) — browser bundles cannot use filepath loading. */
 declare module '*.pipe' {
@@ -442,6 +456,7 @@ declare module '*.pipe' {
 	export default value;
 }
 """
+    )
 
 
 def _app_descriptor(v: TemplateVars) -> str:
@@ -453,7 +468,8 @@ def _app_descriptor(v: TemplateVars) -> str:
     Returns:
         The src/AppDescriptor.ts file content.
     """
-    head = """/**
+    head = """
+/**
  * AppDescriptor — the one module this app exposes to the RocketRide shell.
  * The shell lazy-loads it on activation and renders `app` raw; the app
  * declares its layout inside with <AppLayout>.
@@ -472,7 +488,8 @@ import App from './App';
 const descriptor: AppDescriptor = {
 """
     return (
-        head
+        _TS_HEADER
+        + head
         + "	id: '"
         + _js_string_body(v.app_id)
         + "',\n"
@@ -627,7 +644,8 @@ def _blank_app(v: TemplateVars, o: FrameOptions) -> str:
     """
     # step: header, imports, and the styles block (frame styles splice inline)
     head = (
-        '/**\n * '
+        _TS_HEADER
+        + '\n/**\n * '
         + _comment_text(v.app_name)
         + ' — root component rendered by the RocketRide shell.\n */\n\n'
         + "import React from 'react';\n"
@@ -687,7 +705,8 @@ def _dashboard_app(v: TemplateVars, o: FrameOptions) -> str:
     """
     # step: header, imports, styles, and the demo series (frame styles splice inline)
     head = (
-        '/**\n * '
+        _TS_HEADER
+        + '\n/**\n * '
         + _comment_text(v.app_name)
         + ' — dashboard root rendered by the RocketRide shell.\n */\n\n'
         + "import React from 'react';\n"
@@ -797,9 +816,9 @@ def _readme_md(v: TemplateVars) -> str:
         + v.app_name
         + '\n\n'
         + v.app_name
-        + ', a RocketRide app.\n\n'
+        + ' — a RocketRide app.\n\n'
         + '## What it does\n\n'
-        + 'Describe your app here. This README ships with the app and appears on its store listing.\n\n'
+        + 'Describe your app here — this README ships with the app and appears on its store listing.\n\n'
         + '## Development\n\n'
         + 'Open the `.rrapp` file to launch the App Builder: live preview on the Design tab, identity and packaging on the Package tab, publishing on the Deploy tab.\n\n'
         + 'Platform guide for building apps: `.rocketride/docs/ROCKETRIDE_APPS.md` in this workspace.\n'

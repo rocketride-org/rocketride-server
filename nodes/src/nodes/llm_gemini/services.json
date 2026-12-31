@@ -79,14 +79,6 @@
 	//		The "custom" branch takes a model id the catalog does not list.
 	//
 	"propertyDefinitions": {
-		"llm_gemini.thinking_level": {
-			"param": true,
-			"tool": false,
-			"type": "string",
-			"title": "Thinking Level",
-			"description": "How long the model thinks before it replies: minimal, low, medium, high or xhigh. Every Gemini 3 model takes low and high; minimal and xhigh only some. It is not sent to Gemini 2 models, which do not take it. Leave unset to use the model's own default.",
-			"enum": ["minimal", "low", "medium", "high", "xhigh"]
-		},
 		"llm_gemini.customModel": {
 			"param": true,
 			"tool": false,
@@ -160,14 +152,14 @@
 					"title": "Gemini 4 Helium",
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 }
+						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 }
 					]
 				},
 				"models/gemini-flash-lite-latest": {
 					"title": "Gemini Flash Lite Latest",
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 }
+						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 }
 					]
 				},
 				"models/gemini-robotics-er-2-preview": {
@@ -364,8 +356,7 @@
 					"properties": ["llm_gemini.customModel", "llm_gemini.custom.modelTotalTokens", "llm_gemini.custom.modelOutputTokens"]
 				}
 			}
-		},
-		"llm_gemini.thinking_level"
+		}
 	],
 	//
 	// Optional:

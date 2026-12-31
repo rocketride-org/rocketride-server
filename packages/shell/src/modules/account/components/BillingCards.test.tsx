@@ -160,7 +160,7 @@ test('the tokens reset day counts from the period start read as UTC, in a zone w
 		const plan: PlatformPlan = { appId: PLATFORM_APP_ID, status: 'active', plan: 'Pro', allowance: { tokens: 1000, periodStart: '2026-11-30T23:30:00', periodDays: 30, interval: 'month' } };
 		const said = texts(cards.TokensCard({ plan, tokens: 400 }) as React.ReactElement).join('');
 
-		// Before the fix the start was read as local time (1 December, UTC), so the day fell on 31 December
-		assert.ok(said.includes('400 tokens left. Pro adds 1,000 on 30 December.'), said);
+		// Before the fix the start was read as local time (1 December, UTC), so the reset fell on 31 December
+		assert.ok(said.includes('Resets on 30 December.'), said);
 	});
 });

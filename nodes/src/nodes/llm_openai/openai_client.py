@@ -31,11 +31,11 @@ and hands the key to this chat, which talks to OpenAI with the OpenAI SDK.
 from typing import Any, Dict
 
 from ai.common.chat import ChatBase, UNBOUND_MODEL
-from ai.common.provider_errors import first_use_error
 from rocketlib import warning
+from ai.common.util import ExplainedError
 from ai.common.utils import close_async_client, openai_ignores_the_environment
 from langchain_openai import ChatOpenAI
-from openai import OpenAI, DefaultHttpxClient, RateLimitError, APIConnectionError
+from openai import OpenAI, APIError, AuthenticationError, DefaultHttpxClient, RateLimitError, APIConnectionError
 from openai import DefaultAsyncHttpxClient
 
 #: The OpenAI API, named here so the engine's environment (OPENAI_BASE_URL, OPENAI_API_BASE) cannot send the key elsewhere
@@ -185,17 +185,30 @@ class Chat(ChatBase):
         """
         Determine if the error is retryable.
         """
-        # A rate limit and a failed connection are API errors too, so they are told apart first
-        if isinstance(error, (RateLimitError, APIConnectionError)):
+        if isinstance(error, AuthenticationError):
+            return False
+        elif isinstance(error, APIError):
+            return False
+        elif isinstance(error, RateLimitError):
             return True
-        return False
+        elif isinstance(error, APIConnectionError):
+            return True
+        else:
+            return False
 
     def map_exception(self, error):
         """
-        Say a failed OpenAI call in one sentence that names what went wrong and where to fix it.
+        Word a failed openai call as one of this node's own sentences (``ExplainedError``), never the provider's text.
 
-        The sentence is ``ai.common.provider_errors.first_use_error``'s (an ``ExplainedError``, never the
-        provider's text): a refused key, a model OpenAI does not have, a service that could not be
-        reached, a rate limit, or any other answer by its HTTP status.
+        A rate limit and a connection error are told apart before any other API error, which both are.
         """
-        return first_use_error(error, 'OpenAI', 'OpenAI') or super().map_exception(error)
+        if isinstance(error, AuthenticationError):
+            return ExplainedError('Invalid API key.')
+        elif isinstance(error, RateLimitError):
+            return ExplainedError('Rate limit exceeded. Please try again later.')
+        elif isinstance(error, APIConnectionError):
+            return ExplainedError('Failed to connect to the OpenAI API.')
+        elif isinstance(error, APIError):
+            return ExplainedError('An error occurred with the OpenAI API.')
+        else:
+            return super().map_exception(error)

@@ -983,7 +983,7 @@ class TestSignedFetchUrls:
         from ai.modules.task.fetch import handle_fetch
 
         token = jwt.encode({**claim, 'exp': int(time.time()) + 600}, _SIGNING_KEY, algorithm='HS256')
-        request = SimpleNamespace(query_params={'token': token})  # handle_fetch reads only query_params
+        request = SimpleNamespace(query_params={'token': token}, headers={})  # handle_fetch reads only these two
 
         response = await handle_fetch(request)
         assert response.status_code == 401, label

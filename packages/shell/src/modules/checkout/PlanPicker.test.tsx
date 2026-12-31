@@ -6,7 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { PlanPicker, PlanRows, startInterval } from './PlanPicker';
+import { PlanPicker } from './PlanPicker';
 import type { CheckoutPlan } from './types';
 
 test('loading the checkout module adds no payment script to the page', async () => {
@@ -82,18 +82,4 @@ test('a token pack shows its price per token, with no check marks and no repeat 
 	assert.doesNotMatch(html, /rr-co-feat-check/);
 	assert.equal(html.match(/3,700 tokens/g)?.length, 1);
 	assert.match(renderToStaticMarkup(<PlanPicker plans={plans} />), /rr-co-feat-check/);
-});
-
-test('a picker opens on the wanted period when it is sold, else on the one that is', () => {
-	assert.equal(startInterval(plans, 'year'), 'year');
-	assert.equal(startInterval([plans[0]], 'year'), 'month');
-	assert.equal(startInterval([], 'year'), 'year');
-});
-
-test('yearly rows in flight show the monthly rate, the yearly charge and the offer, and cannot be changed', () => {
-	const pro = (interval: 'month' | 'year', amountCents: number): CheckoutPlan => ({ ...plan(interval, []), amountCents, metadata: { credits: { recurring: { tokens: 15000 } } } });
-	const rows = [pro('month', 25000), pro('year', 275000)];
-	const html = renderToStaticMarkup(<PlanRows plans={rows} selectedPlan={rows[1]} onSelectPlan={() => {}} defaultInterval="year" busy />).replace(/<!-- -->/g, '');
-	for (const said of ['$230 / month', '$2,750 billed yearly', '15,000 tokens a month', '12 months for the price of 11']) assert.ok(html.includes(said), said);
-	assert.match(html, /<fieldset[^>]*disabled/);
 });

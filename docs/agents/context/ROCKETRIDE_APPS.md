@@ -901,7 +901,7 @@ from `'shell'`). The full set:
 | `shell:appsUpdated` | `{ apps }` | App catalog changed — complete replacement set. |
 | `shell:login` | `{ user: ConnectResult }` | Authentication succeeded. |
 | `shell:logout` | `{}` | User signed out. |
-| `shell:loginRequest` | `{ appId?, register?, idp?: 'google' \| 'microsoft', createAccount?, auto?, signupProperties?: SignupProperties }` | UI requests sign-in; `idp` goes straight to that provider when its id is configured; `createAccount` opens the registration form instead of the login page (only for a page that is nothing but sign-up); `auto` is set only by the shell's auth gate. |
+| `shell:loginRequest` | `{ appId?, register?, auto?, signupProperties?: SignupProperties }` | UI requests sign-in; `auto` is set only by the shell's auth gate. |
 | `shell:logoutRequest` | `{}` | UI requests sign-out. |
 | `shell:switchApp` | `{ appId, params? }` | Switch the active app; `params` (`Record<string, string>`) are written into the URL before the app mounts (an agent tile opens its host as `{ appId: hostAppId, params: { pipe } }`). |
 | `shell:subscribe` | `{ app, plan?, promo? }` | Open subscription checkout; `plan` skips the picker. |

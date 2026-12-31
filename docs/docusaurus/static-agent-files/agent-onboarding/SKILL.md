@@ -1,6 +1,6 @@
 ---
 name: rocketride-agent-onboarding
-description: Use when a coding agent needs to start using RocketRide, the open source AI meta-harness. Connects to the hosted MCP server with browser sign-in or an rr_ API key, signs in with the rocketride CLI, or runs a local engine, and checks each path works.
+description: Use when a coding agent needs to start using RocketRide, the open source AI meta-harness. Connects to the hosted MCP server with an rr_ API key, signs in with the rocketride CLI, or runs a local engine, and checks each path works.
 ---
 
 # RocketRide agent onboarding
@@ -9,7 +9,7 @@ RocketRide is an open source AI meta-harness with an enterprise-grade runtime bu
 
 ## The key
 
-Hosted RocketRide Cloud needs an account. If your MCP client can sign in through a browser, skip this section: the person signs in there, or creates the account there, and no key is needed. If it cannot, or in CI and scripts, use an `rr_` API key. An agent cannot create one. Ask the person to sign in at https://cloud.rocketride.ai, create a key on the **API Keys** page, and export it in the shell the agent runs in:
+Hosted RocketRide Cloud needs an account and an `rr_` API key. An agent cannot create either. Ask the person to sign in at https://cloud.rocketride.ai, create a key on the **API Keys** page, and export it in the shell the agent runs in:
 
 ```bash
 export ROCKETRIDE_APIKEY=rr_...
@@ -19,20 +19,14 @@ Never print the key, commit it, or paste it into a chat log. A local engine need
 
 ## Connect to RocketRide Cloud
 
-Install nothing. In Claude Code, ask the person to run `/mcp` first: if their claude.ai account already has the RocketRide connector, it is listed there, so use it and skip the command below. Otherwise add the hosted MCP server (`https://api.rocketride.ai/mcp`), then ask the person to run `/mcp` and sign in through the browser:
-
-```bash
-claude mcp add --transport http rocketride --scope user https://api.rocketride.ai/mcp
-```
-
-If there is no browser, send the key instead:
+Install nothing. Add the hosted MCP server (`https://api.rocketride.ai/mcp`) to Claude Code:
 
 ```bash
 claude mcp add --transport http rocketride https://api.rocketride.ai/mcp \
   --header "Authorization: Bearer $ROCKETRIDE_APIKEY"
 ```
 
-Verify: call `search`, then `execute_read` with the `list_components` function. It returns the components you can use. A 401 means there is no sign-in or key, or it was refused.
+Verify: call `search`, then `execute_read` with the `list_components` function. It returns the components you can use. A 401 means the header is missing or the key is not valid.
 
 ## Or run a local engine
 
