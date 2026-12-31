@@ -84,7 +84,7 @@
 		"tts_elevenlabs.voice": {
 			"type": "string",
 			"title": "Voice",
-			"description": "ElevenLabs voice (voice_id).",
+			"description": "ElevenLabs voice (voice_id). The listed voices need a paid ElevenLabs plan for API use.",
 			"param": true,
 			"default": "OZ0L6eISlOejga3XjDFt",
 			"enum": [
@@ -97,7 +97,6 @@
 				["AaOhDHYJ1XLZk74lXhdE", "Caleb - Trusted Guide"],
 				["FrS6cKLB1wg4WYgPa9GW", "Wyatt - Seasoned Mentor"],
 				["10NkTYmU7tSz3Kkl3Lex", "Kaelen - Amateur Warrior"],
-				["5OSluWlAJntR1KG2pWaB", "Callum - Husky Trickster"],
 				["6WwXjDDEMyNmFG95zycZ", "Eldrin - Crisp British Baritone"],
 				["fnYMz3F5gMEDGMWcH1ex", "Finley - Articulate Anchor"],
 				["jSuBIjxMKhqIfb0wCK1F", "Baxter - Dry Calm Aussie"],

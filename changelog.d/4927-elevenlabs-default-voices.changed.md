@@ -1,0 +1,1 @@
+- **nodes (the ElevenLabs text to speech node defaults to Talia)**: the node lists 18 Voice Library voices, because ElevenLabs ends its Default voices on December 31, 2026. A node with no stored voice now uses Talia, and a free-plan ElevenLabs key gets an error with it, because Voice Library voices need a paid plan over the API (#4927)

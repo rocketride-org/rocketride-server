@@ -181,7 +181,7 @@ class TestSharedVoiceSchema:
             'pNInz6obpgDQGcFmaJgB',
             'yoZ06aMxZJJ28mfd3POQ',
         }
-        assert field['default'] not in deprecated
+        assert field['default'] in {row[0] for row in field['enum']} - deprecated
 
 
 # --------------------------------------------------------------------------- #

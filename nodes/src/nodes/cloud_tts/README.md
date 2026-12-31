@@ -131,7 +131,7 @@ On the `audio` lane, for each clip the provider returns:
 | Field | Type | Description | Default |
 |---|---|---|---|
 | `model` | `string (selector)` | **Model**<br/>ElevenLabs model<br/>One of: `eleven_v3`, `eleven_flash_v2_5`, `eleven_multilingual_v2`, `eleven_turbo_v2_5` | `"eleven_multilingual_v2"` |
-| `voice` | `string` | **Voice**<br/>ElevenLabs voice (voice_id). | `"OZ0L6eISlOejga3XjDFt"` |
+| `voice` | `string` | **Voice**<br/>ElevenLabs voice (voice_id). The listed voices need a paid ElevenLabs plan for API use. | `"OZ0L6eISlOejga3XjDFt"` |
 
 ### Text To Speech (OpenAI) (`services.tts_openai.json`)
 

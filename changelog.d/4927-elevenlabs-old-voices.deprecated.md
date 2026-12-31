@@ -1,0 +1,1 @@
+- **nodes (nine old ElevenLabs voices)**: Rachel, Domi, Sarah, Antoni, Elli, Josh, Arnold, Adam and Sam are no longer offered in the ElevenLabs text to speech node. Pipelines that already use one still load, but should move to a listed voice (#4927)
