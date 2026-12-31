@@ -1103,19 +1103,18 @@ def _compiled_insert_columns(instance, items):
 def test_insert_after_refresh_does_not_bind_the_generated_primary_key(instance):
     """refresh_schema must not change what an auto-created table inserts.
 
-    ``_createTableFromData`` prepends an auto-increment ``id`` and then caches
-    the DATA columns only, because the database generates the key. Refreshing
-    replaces that curated map with a plain reflection that includes ``id``;
-    without the guard in ``_insertData`` every later row would bind ``id=None``
-    -- harmless on SQLite's rowid alias, a not-null violation against the
+    ``_createTableFromData`` prepends an auto-increment ``id``, and both its map
+    and the reflection a refresh rebuilds include it; without the guard in
+    ``insert_values`` every row with no ``id`` would bind ``id=None`` --
+    harmless on SQLite's rowid alias, a not-null violation against the
     ``id SERIAL NOT NULL`` Postgres renders for the same column.
     """
     iglobal = instance.IGlobal
     iglobal.table = 'answers'
 
-    # Auto-create through the real path, then confirm the curated map.
+    # Auto-create through the real path; its map names the generated key too.
     instance._insertData([{'q': 'why', 'a': 'because'}])
-    assert set(iglobal.schema) == {'q', 'a'}
+    assert set(iglobal.schema) == {'id', 'q', 'a'}
 
     instance.refresh_schema({})
     # The rebuilt map is a full reflection, primary key included ...
@@ -1132,46 +1131,28 @@ def test_insert_after_refresh_does_not_bind_the_generated_primary_key(instance):
     assert all(row['id'] is not None for row in rows)
 
 
-def test_a_supplied_id_is_dropped_before_a_refresh_and_bound_after(instance):
-    """Pin the one INSERT that refresh_schema does change, on an auto-created table.
+def test_a_supplied_id_is_bound_before_a_refresh_and_after(instance):
+    """A row's own id is stored on an auto-created table whether or not a refresh ran in between.
 
-    ``_createTableFromData`` prepends an ``id`` primary key and then curates it
-    OUT of ``IGlobal.schema``, so a row that carries its own ``id`` has it
-    silently dropped and the database generates a different one.
-    ``refresh_schema`` replaces that curated map with a plain reflection, which
-    has ``id`` in it, so the same row now binds the caller's value. Every other
-    column behaves identically across the refresh; this is the flip, and the
-    comment in ``refresh_schema`` that concedes it had nothing holding it.
-
-    The consequence is invisible in this file and real in production. SQLite
-    picks the next rowid from the current maximum, so a row that jumps the
-    counter simply moves it. PostgreSQL renders the same column as ``id
-    SERIAL``, whose sequence is advanced only by rows that take the DEFAULT: a
-    bound ``id`` of 501 leaves the sequence at 3, and the next row that omits
-    ``id`` collides on the primary key. ``writeAnswers`` logs that failure and
-    drops the batch. Curating ``id`` into the auto-create map, so both maps
-    agree, is the fix for that and is a product decision, not this PR's; the
-    test exists so the deferral is visible rather than only commented.
+    ``_createTableFromData`` returned the data columns only, so the same row lost its ``id`` before
+    ``refresh_schema`` (or a restart) and kept it after; its map now names ``id`` as a reflection does.
     """
     iglobal = instance.IGlobal
     iglobal.table = 'answers'
 
     instance._insertData([{'q': 'why', 'a': 'because'}])
-    assert set(iglobal.schema) == {'q', 'a'}
+    assert set(iglobal.schema) == {'id', 'q', 'a'}
 
-    # Before the refresh: the curated map has no `id`, so the supplied one is
-    # dropped and the database generates its own.
     columns_before = _compiled_insert_columns(instance, [{'id': 500, 'q': 'how', 'a': 'like this'}])
-    assert set(columns_before) == {'q', 'a'}
+    assert set(columns_before) == {'id', 'q', 'a'}
 
     instance.refresh_schema({})
 
-    # After it: the reflected map has `id`, and the row's own value is bound.
     columns_after = _compiled_insert_columns(instance, [{'id': 501, 'q': 'when', 'a': 'now'}])
     assert set(columns_after) == {'id', 'q', 'a'}
 
     rows = instance.execute({'sql': 'SELECT id, q FROM answers ORDER BY id'})['rows']
-    assert [(row['id'], row['q']) for row in rows] == [(1, 'why'), (2, 'how'), (501, 'when')]
+    assert [(row['id'], row['q']) for row in rows] == [(1, 'why'), (500, 'how'), (501, 'when')]
 
 
 def test_insert_omits_a_reflected_primary_key_the_rows_do_not_supply(instance):
@@ -1431,7 +1412,7 @@ def test_insert_leaves_a_new_not_null_default_column_to_the_database(instance):
     """A column added by DDL and picked up by refresh_schema must not bind NULL.
 
     The sequence the refresh tool invites: the answers table is auto-created as
-    (id, q, a) with the curated map {q, a}; an agent runs ALTER TABLE ... ADD
+    (id, q, a) with the map {id, q, a}; an agent runs ALTER TABLE ... ADD
     COLUMN created_at ... NOT NULL DEFAULT ...; the tool description tells it
     to call refresh_schema, so the next batch rebuilds the map by reflection
     and now holds created_at as well. Binding an explicit NULL there overrides
@@ -1442,7 +1423,7 @@ def test_insert_leaves_a_new_not_null_default_column_to_the_database(instance):
     iglobal.table = 'answers'
 
     instance._insertData([{'q': 'why', 'a': 'because'}])
-    assert set(iglobal.schema) == {'q', 'a'}
+    assert set(iglobal.schema) == {'id', 'q', 'a'}
 
     instance.execute({'sql': "ALTER TABLE answers ADD COLUMN created_at TEXT NOT NULL DEFAULT 'now'"})
     instance.refresh_schema({})

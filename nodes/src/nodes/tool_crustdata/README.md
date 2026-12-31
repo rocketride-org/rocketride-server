@@ -59,7 +59,7 @@ Pass a response's `next_cursor` back as the next call's `cursor`. For company se
 
 ### Request handling
 
-Calls go out through an httpx client built from the connection's key; no Crustdata SDK is used. Each request times out after 30 seconds and is retried with exponential backoff (up to four attempts) on timeouts, connection errors, HTTP 429 and 5xx responses. Other 4xx responses fail immediately without a retry, and a redirect is not followed: a 3xx comes back as `success: false`.
+Calls go out through an httpx client built from the connection's key; no Crustdata SDK is used. Each request times out after 30 seconds and is retried with exponential backoff (up to four attempts) on connect timeouts, connection errors, HTTP 429 and 5xx responses; a read timeout, 504 or 524 fails at once, since Crustdata may still be running the request. Other 4xx responses fail immediately without a retry, and a redirect is not followed: a 3xx comes back as `success: false`.
 
 ## Upstream docs
 

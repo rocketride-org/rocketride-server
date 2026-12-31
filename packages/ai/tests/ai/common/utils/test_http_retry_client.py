@@ -88,12 +88,11 @@ def _post(upstream: _Upstream, **kwargs):
         429,
         500,
         503,
-        httpx.ReadTimeout('read timed out'),
         httpx.ConnectTimeout('connect timed out'),
         httpx.ConnectError('connection refused'),
         httpx.RemoteProtocolError('server disconnected'),
     ],
-    ids=['429', '500', '503', 'read-timeout', 'connect-timeout', 'connect-error', 'dropped'],
+    ids=['429', '500', '503', 'connect-timeout', 'connect-error', 'dropped'],
 )
 def test_a_transient_failure_is_retried_until_the_fourth_attempt_succeeds(transient):
     upstream = _Upstream(transient, transient, transient, 200)
@@ -115,7 +114,7 @@ def test_a_status_that_stays_transient_gives_up_after_four_with_the_status_error
 
 @pytest.mark.parametrize(
     'failure',
-    [httpx.ReadTimeout('read timed out'), httpx.ConnectError('connection refused')],
+    [httpx.ConnectTimeout('connect timed out'), httpx.ConnectError('connection refused')],
     ids=['timeout', 'connect'],
 )
 def test_a_transport_failure_that_persists_gives_up_after_four_with_its_own_error(failure):
@@ -124,6 +123,35 @@ def test_a_transport_failure_that_persists_gives_up_after_four_with_its_own_erro
         _post(upstream)
 
     assert len(upstream.requests) == 4
+
+
+def test_a_post_that_times_out_reading_its_answer_is_sent_once():
+    # The provider may already be acting on it (a paid generation): sent again it would run twice
+    upstream = _Upstream(httpx.ReadTimeout('read timed out'), 200)
+    with pytest.raises(httpx.ReadTimeout):
+        _post(upstream)
+
+    assert len(upstream.requests) == 1
+
+
+@pytest.mark.parametrize('status', [504, 524])
+def test_a_post_answered_with_a_gateway_timeout_is_sent_once(status):
+    # A proxy stopped waiting; the provider may still be acting on the POST, as after a read timeout
+    upstream = _Upstream(status, 200)
+    with pytest.raises(httpx.HTTPStatusError) as raised:
+        _post(upstream)
+
+    assert raised.value.response.status_code == status
+    assert len(upstream.requests) == 1
+
+
+@pytest.mark.parametrize('status', [504, 524])
+def test_a_get_answered_with_a_gateway_timeout_is_retried(status):
+    upstream = _Upstream(status, 200)
+    with _client(upstream) as client:
+        resp = get_with_retry('/search', base_delay=0, client=client)
+
+    assert resp.json() == {'attempt': 2}
 
 
 def test_max_attempts_bounds_the_attempts():
@@ -419,9 +447,74 @@ def test_a_final_answer_whose_body_stalls_is_retried_as_a_timeout():
         return answers.pop(0)
 
     with _client(upstream) as client:
-        response = post_with_retry('/search', json={'query': 'q'}, base_delay=0, client=client)
+        response = get_with_retry('/search', base_delay=0, client=client)
 
     assert response.json() == {'attempt': 2}
+
+
+def test_a_posts_answer_whose_body_stalls_is_raised_and_the_post_is_not_sent_again():
+    answers = [httpx.Response(200, stream=_Stalled()), httpx.Response(200, json={'attempt': 2})]
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        return answers.pop(0)
+
+    with _client(upstream) as client:
+        with pytest.raises(httpx.ReadTimeout):
+            post_with_retry('/search', json={'query': 'q'}, base_delay=0, client=client)
+
+    assert len(answers) == 1
+
+
+class _Truncated(httpx.SyncByteStream):
+    """A body the server cut off: the connection drops before it ends."""
+
+    def __iter__(self):
+        raise httpx.RemoteProtocolError('peer closed connection without sending complete message body')
+
+
+@pytest.mark.parametrize('status', [504, 524])
+def test_a_posts_gateway_timeout_whose_body_is_cut_off_is_raised_and_the_post_is_not_sent_again(status):
+    answers = [httpx.Response(status, stream=_Truncated()), httpx.Response(200, json={'attempt': 2})]
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        return answers.pop(0)
+
+    with _client(upstream) as client:
+        with pytest.raises(httpx.RemoteProtocolError):
+            post_with_retry('/search', json={'query': 'q'}, base_delay=0, client=client)
+
+    assert len(answers) == 1
+
+
+def test_a_gets_gateway_timeout_whose_body_is_cut_off_is_retried():
+    answers = [httpx.Response(504, stream=_Truncated()), httpx.Response(200, json={'attempt': 2})]
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        return answers.pop(0)
+
+    with _client(upstream) as client:
+        response = get_with_retry('/search', base_delay=0, client=client)
+
+    assert response.json() == {'attempt': 2}
+
+
+def test_a_read_timeout_on_the_get_a_303_made_retries_that_get_never_the_post():
+    answers = {'get': [httpx.ReadTimeout('read timed out'), 200]}
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        seen.append((request.method, request.url.path))
+        if request.method == 'POST':
+            return httpx.Response(303, headers={'location': f'{_BASE}/result'})
+        answer = answers['get'].pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return httpx.Response(answer, json={'at': request.url.path})
+
+    seen = []
+    response = _send(upstream, 'post')
+
+    assert response.status_code == 200
+    assert seen == [('POST', '/h/tavily/search'), ('GET', '/h/tavily/result'), ('GET', '/h/tavily/result')]
 
 
 class _OneShot(io.RawIOBase):

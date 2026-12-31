@@ -1492,6 +1492,24 @@ def test_table_from_data_never_narrows_a_column_once_a_value_was_seen(rows, expe
     assert columns['a'][0] == expected
 
 
+def test_create_table_from_data_keeps_the_rows_own_id(base):
+    """Rows with an id create a table that stores it (was: a second 'id' column, so no table was created)."""
+    with base.engine.begin() as conn:
+        created = base._createTableFromData(conn, 'with_id', [{'id': 7, 'name': 'a'}])
+        assert created == {'id': ('INTEGER', ''), 'name': ('VARCHAR(255)', '')}
+        conn.exec_driver_sql("INSERT INTO with_id (id, name) VALUES (7, 'a')")
+        assert conn.exec_driver_sql('SELECT id, name FROM with_id').fetchall() == [(7, 'a')]
+
+
+def test_create_table_from_data_null_ids_get_the_generated_key(base):
+    """Rows whose id is null create the auto-increment key (was: a VARCHAR id column with no key, every id NULL)."""
+    with base.engine.begin() as conn:
+        created = base._createTableFromData(conn, 'null_id', [{'id': None, 'name': 'a'}])
+        assert created == {'id': ('INTEGER', ''), 'name': ('VARCHAR(255)', '')}
+        conn.exec_driver_sql("INSERT INTO null_id (name) VALUES ('a'), ('b')")
+        assert conn.exec_driver_sql('SELECT id, name FROM null_id ORDER BY id').fetchall() == [(1, 'a'), (2, 'b')]
+
+
 def test_create_table_from_data_empty_input_returns_none(base):
     """An empty sample list yields None (no table created)."""
     with base.engine.begin() as conn:
@@ -1532,10 +1550,10 @@ def test_create_table_from_data_returns_the_column_map_and_publishes_nothing(bas
         created = base._createTableFromData(conn, 'cache_check', sample)
     assert base.schema == {}
 
-    # Keys: data columns are present, the auto-PK 'id' is not.
+    # Keys: the data columns and the auto-PK 'id', which insert_values leaves to the database when a row has none.
     assert 'col_a' in created
     assert 'col_b' in created
-    assert 'id' not in created
+    assert created['id'] == ('INTEGER', '')
 
     # Values: each entry is (type_str, comment). Verify both the shape and
     # that the inferred SQL type matches the Python type of the sample.

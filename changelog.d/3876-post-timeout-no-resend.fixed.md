@@ -1,0 +1,1 @@
+- **ai (#3876)**: a POST that timed out waiting for its answer (a v0 UI generation, an upload) being sent up to 4 times no longer happens: `post_with_retry` raises a read timeout, and a gateway timeout (504, Cloudflare's 524), at once and still retries connect failures, 429 and other 5xx; a GET still retries them.

@@ -54,7 +54,7 @@ from typing import Any, Dict, Iterable, Iterator, List, Optional, Set, Tuple
 
 from rocketlib import debug, error
 from rocketlib.credentials import CredentialRefused
-from sqlalchemy import MetaData, Table as SQLTable, insert
+from sqlalchemy import Integer, MetaData, Table as SQLTable, insert, text
 from sqlalchemy.exc import NoSuchTableError, SQLAlchemyError
 
 from .db_connection import (
@@ -568,6 +568,40 @@ def contiguous_runs(rows: List[Dict[str, Any]]) -> List[List[Dict[str, Any]]]:
     return runs
 
 
+#: Moves a key's sequence up to a batch's highest own id; pg_sequence_last_value is NULL until the first nextval,
+#: so nextval reads the real next id, and an id at or above the sequence's maximum leaves it alone
+_SEQUENCE_CATCH_UP = text(
+    'WITH own AS (SELECT CAST(pg_get_serial_sequence(quote_ident(:tab), :col) AS regclass) AS seq),'
+    ' moved AS (SELECT seq, nextval(seq) AS next FROM own JOIN pg_sequence ON seqrelid = seq'
+    " WHERE has_sequence_privilege(seq, 'UPDATE') AND has_sequence_privilege(seq, 'SELECT, USAGE')"
+    ' AND :top < seqmax AND :top > COALESCE(pg_sequence_last_value(seq), 0))'
+    ' SELECT setval(seq, :top) FROM moved WHERE next < :top'
+)
+
+
+def catch_up_sequences(conn: Any, table: SQLTable, rows: List[Dict[str, Any]], generated: Set[str]) -> None:
+    """On PostgreSQL, move each generated key's sequence past the ids the batch bound itself.
+
+    PostgreSQL does not advance a sequence for an explicit value, so a later row left to it would get an id a row
+    already has. A sequence the role may not update, or whose maximum the batch's id reaches, is left as it was.
+
+    Args:
+        conn: The batch's connection, inside its unit of work.
+        table: The reflected table.
+        rows: The mappings ``insert_values`` built.
+        generated: The lowercased primary-key columns the database fills in itself.
+    """
+    if conn.dialect.name != 'postgresql':
+        return
+    for column in table.primary_key.columns:
+        if column.name.lower() not in generated or not isinstance(column.type, Integer):
+            continue
+        # PostgreSQL casts an id sent as text ("7") to the key's integer, so it counts too
+        bound = [int(value) for value in (row.get(column.name) for row in rows) if str(value).strip().isdecimal()]
+        if bound:
+            conn.execute(_SEQUENCE_CATCH_UP, {'top': max(bound), 'tab': table.name, 'col': column.name})
+
+
 # ============================================================================
 # The interface
 # ============================================================================
@@ -1022,10 +1056,8 @@ class EngineSqlSession(SqlSession):
             # it builds the batch from, so a concurrent insert reads either the
             # old map or this one, never a half-built one.
             #
-            # The rebuilt map is a plain reflection, so it carries columns the
-            # map `_createTableFromData` curates for an auto-created table
-            # deliberately does not: the primary key, and anything DDL has
-            # added since. Changing what the INSERT carries is the POINT of the
+            # The rebuilt map is a plain reflection, so it carries what DDL has
+            # added since the map `_createTableFromData` returned. Changing what the INSERT carries is the POINT of the
             # invalidation -- a column added by the DDL that prompted this call
             # is exactly what the next insert should start populating. The
             # database still fills in what it owns either way: the batch
@@ -1310,12 +1342,11 @@ class EngineSqlSession(SqlSession):
         # autoincrement=True)` as `id SERIAL NOT NULL`; a `created_at
         # timestamptz NOT NULL DEFAULT now()` behaves the same way.
         #
-        # `_createTableFromData` curates `IGlobal.schema` down to the data
-        # columns for exactly this reason, but any map built by reflection --
-        # `beginGlobal` for a table that already existed, a refresh's own
-        # rebuild, or the lazy rebuild above -- carries every column the
-        # table has. That difference is meant to reach the INSERT: a column
-        # added by DDL is one the next insert should populate. What must NOT
+        # The map `_createTableFromData` returns and any map built by
+        # reflection -- `beginGlobal` for a table that already existed, a
+        # refresh's own rebuild, or the lazy rebuild above -- carry every
+        # column the table has, the generated key included. A column added
+        # by DDL is one the next insert should populate. What must NOT
         # reach it is a NULL bound into a column the database owns, so both
         # kinds are read off the reflected table and skipped: generated
         # primary keys, and anything carrying a server default or an identity.
@@ -1354,6 +1385,7 @@ class EngineSqlSession(SqlSession):
                     # NULL into a column the database was about to fill.
                     for _ in run:
                         conn.execute(insert(table))
+                catch_up_sequences(conn, table, rows, _generated_primary_keys(table))
             debug(f"Inserted {len(rows)} records into '{table_name}' in {len(runs)} run(s).")
         except Exception as e:
             # The work has already rolled back every run of the batch, as far

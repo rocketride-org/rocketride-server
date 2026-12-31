@@ -226,7 +226,7 @@ class TokenChunker(ChunkingStrategy):
     def _fit_chunk_end(self, encoder, text: str, start: int, estimated_end: int) -> int:
         """Find a non-empty source prefix that respects the independent token cap."""
         estimated_end = max(start + 1, estimated_end)
-        if len(encoder.encode(text[start:estimated_end])) <= self.chunk_size:
+        if len(encoder.encode(text[start:estimated_end], disallowed_special=())) <= self.chunk_size:
             return estimated_end
 
         first_end = start + 1
@@ -245,7 +245,7 @@ class TokenChunker(ChunkingStrategy):
         high = estimated_end - 1
         while low <= high:
             candidate = (low + high) // 2
-            if len(encoder.encode(text[start:candidate])) <= self.chunk_size:
+            if len(encoder.encode(text[start:candidate], disallowed_special=())) <= self.chunk_size:
                 best = candidate
                 low = candidate + 1
             else:
@@ -262,7 +262,7 @@ class TokenChunker(ChunkingStrategy):
         high = end
         while low <= high:
             candidate = (low + high) // 2
-            if len(encoder.encode(text[candidate:end])) <= self.chunk_overlap:
+            if len(encoder.encode(text[candidate:end], disallowed_special=())) <= self.chunk_overlap:
                 best = candidate
                 high = candidate - 1
             else:
@@ -275,7 +275,8 @@ class TokenChunker(ChunkingStrategy):
             return []
 
         encoder = self._get_encoder()
-        tokens = encoder.encode(text)
+        # disallowed_special=() encodes text like '<|endoftext|>' as plain text instead of raising
+        tokens = encoder.encode(text, disallowed_special=())
 
         if not tokens:
             return []

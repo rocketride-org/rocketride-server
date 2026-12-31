@@ -20,6 +20,7 @@ from typing import Any, Callable, Dict, Optional, Tuple, Union
 import httpx
 import requests
 from tenacity import Retrying, retry_if_exception, stop_after_attempt, wait_exponential
+from urllib3.exceptions import ReadTimeoutError
 
 from .no_env_http import no_cookie_session
 
@@ -71,6 +72,32 @@ def is_transient_http_error(exc: BaseException) -> bool:
     anything else is the server's answer.
     """
     return _is_retryable(exc) or _is_retryable_httpx(exc)
+
+
+#: A gateway that stopped waiting for the provider (504, Cloudflare's 524): as after a read timeout,
+#: the provider may still be acting on the request.
+_GATEWAY_TIMEOUTS = frozenset({504, 524})
+
+
+def _post_may_be_running(exc: BaseException) -> bool:
+    """A POST failure after which the server may still act on the request: a read timeout or a 504 / 524."""
+    if isinstance(exc, httpx.ReadTimeout):
+        return True
+    if isinstance(exc, httpx.HTTPStatusError):
+        return exc.response.status_code in _GATEWAY_TIMEOUTS
+    if isinstance(exc, requests.exceptions.Timeout) and not isinstance(exc, requests.exceptions.ConnectTimeout):
+        return True
+    # requests raises a read timeout on the answer's body as a ConnectionError around urllib3's ReadTimeoutError
+    if isinstance(exc, requests.exceptions.ConnectionError) and any(isinstance(a, ReadTimeoutError) for a in exc.args):
+        return True
+    if isinstance(exc, requests.exceptions.HTTPError):
+        return exc.response is not None and exc.response.status_code in _GATEWAY_TIMEOUTS
+    return False
+
+
+def _is_retryable_post(exc: BaseException) -> bool:
+    """:func:`_is_retryable` for a POST: a read timeout or a gateway timeout is final (:func:`_post_may_be_running`)."""
+    return not _post_may_be_running(exc) and _is_retryable(exc)
 
 
 def _retrying(
@@ -276,6 +303,7 @@ def _send_httpx(
     # never retried directly. The GET is built again on each retry, so it carries the cookies the
     # last answer set. The hops taken before it count toward the cap on every attempt
     resume: Dict[str, Any] = {}
+    gateway_failed = [False]
 
     def _attempt() -> httpx.Response:
         if resume:
@@ -313,11 +341,19 @@ def _send_httpx(
             resp.read()
         except BaseException:
             resp.close()
+            # A gateway timeout whose body then fails is still a gateway timeout: a POST is not sent again
+            gateway_failed[0] = resp.status_code in _GATEWAY_TIMEOUTS
             raise
         resp.raise_for_status()
         return resp
 
-    return _retrying(max_attempts, base_delay, max_delay, _is_retryable_httpx)(_attempt)
+    def _retryable(exc: BaseException) -> bool:
+        # A POST's read or gateway timeout is final; once a redirect made it a GET (resume), the retry is that GET
+        if method == 'POST' and not resume and (gateway_failed[0] or _post_may_be_running(exc)):
+            return False
+        return _is_retryable_httpx(exc)
+
+    return _retrying(max_attempts, base_delay, max_delay, _retryable)(_attempt)
 
 
 def post_with_retry(
@@ -340,8 +376,9 @@ def post_with_retry(
     to ``Session.post`` on a session built by ``no_cookie_session`` -- one for the
     whole retry sequence, closed when it ends -- which reads no proxy, no
     ``.netrc`` and no CA bundle from the environment and keeps no cookie, through
-    a redirect as well as between calls. Retries on timeouts, connection errors, and
-    429 / 5xx responses. Returns the successful ``requests.Response``. When all
+    a redirect as well as between calls. Retries on connect timeouts, connection
+    errors, and 429 / 5xx responses; a read timeout or a gateway timeout (504,
+    524) is raised at once, as the server may already be acting on the request. Returns the successful ``requests.Response``. When all
     attempts are exhausted the last exception is re-raised (``HTTPError`` for a
     final 429/5xx, ``Timeout`` / ``ConnectionError`` for transport failures).
     4xx responses other than 429 are raised immediately without retry.
@@ -353,11 +390,11 @@ def post_with_retry(
     - the result is an ``httpx.Response`` (``status_code``, ``json()``,
       ``text``, ``content``, ``headers``, ``raise_for_status()`` as before;
       ``is_success`` in place of ``ok``);
-    - a final 429/5xx, or any other 4xx at once, raises
+    - a final 429/5xx, a 504 or 524 at once, or any other 4xx at once, raises
       ``httpx.HTTPStatusError`` (its ``response`` set);
-    - a transport failure retries and finally raises its
-      ``httpx.TimeoutException``, ``httpx.NetworkError`` (``ConnectError``
-      among them), ``httpx.RemoteProtocolError`` or ``httpx.ProxyError``;
+    - a transport failure other than a read timeout retries and finally
+      raises its ``httpx.TimeoutException``, ``httpx.NetworkError``
+      (``ConnectError`` among them), ``httpx.RemoteProtocolError`` or ``httpx.ProxyError``;
     - a redirect is followed, as requests followed it, only while it stays
       on the client's own connection (its base URL's origin, under its path), up to
       :data:`MAX_REDIRECTS`, with requests' methods (a 303 or a 302 becomes a
@@ -393,7 +430,7 @@ def post_with_retry(
             resp.raise_for_status()
             return resp
 
-        return _retrying(max_attempts, base_delay, max_delay)(_attempt)
+        return _retrying(max_attempts, base_delay, max_delay, _is_retryable_post)(_attempt)
 
 
 def get_with_retry(
@@ -409,8 +446,9 @@ def get_with_retry(
 ) -> Union[requests.Response, httpx.Response]:
     """GET with exponential-backoff retry (via ``tenacity``).
 
-    Same policy as :func:`post_with_retry` (shared ``_retrying`` / ``_is_retryable``):
-    retries timeouts, connection errors, and 429 / 5xx responses; other 4xx are raised
+    Same policy as :func:`post_with_retry` (shared ``_retrying`` / ``_is_retryable``),
+    read and gateway timeouts included, a GET being safe to send again: retries timeouts,
+    connection errors, and 429 / 5xx responses; other 4xx are raised
     immediately. Returns the successful ``requests.Response``; the last exception is
     re-raised when all attempts are exhausted. With no ``client`` it sends on a session
     of its own on the same terms -- one for the whole sequence, closed when it ends,

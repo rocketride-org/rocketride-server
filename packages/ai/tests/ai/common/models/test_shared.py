@@ -121,6 +121,113 @@ def test_the_loader_is_called_as_the_facade_calls_it():
     assert Loader.loads == [('m', 'cpu', {'revision': '1'}), ('n', None, {'task': 'ner'})]
 
 
+def test_a_load_reports_its_status_until_it_ends(monkeypatch):
+    """A long first load (the weights download) keeps reporting, so the run shows it and the start wait goes on."""
+    import rocketlib
+
+    from ai.common.models import base
+
+    statuses = []
+    reported = threading.Event()
+
+    def _status(text):
+        statuses.append(text)
+        if len([s for s in statuses if s.startswith('Loading model org/big-model (')]) >= 2:
+            reported.set()
+
+    monkeypatch.setattr(rocketlib, 'monitorStatus', _status, raising=False)
+    monkeypatch.setattr(base, 'CONST_LOAD_STATUS_SECONDS', 0.02)
+    # The load ends only once it has reported twice while it lasts
+    shared.acquire(_loader(gate=reported), 'org/big-model')
+
+    assert reported.is_set()
+    assert statuses[0] == 'Loading model org/big-model' and statuses[-1] == ''
+    assert len([s for s in statuses[1:-1] if s.startswith('Loading model org/big-model (')]) >= 2
+
+
+def test_a_load_stops_reporting_after_the_ceiling(monkeypatch):
+    """A load that never ends stops reporting, so the engine's start wait still ends the start."""
+    import rocketlib
+
+    from ai.common.models import base
+
+    statuses = []
+    monkeypatch.setattr(rocketlib, 'monitorStatus', statuses.append, raising=False)
+    monkeypatch.setattr(base, 'CONST_LOAD_STATUS_SECONDS', 0.01)
+    monkeypatch.setattr(base, 'CONST_LOAD_STATUS_MAX_SECONDS', 0.05)
+    with base.load_status('org/stuck-model'):
+        time.sleep(0.4)
+
+    assert len([s for s in statuses if s.startswith('Loading model org/stuck-model (')]) <= 5
+
+
+def test_a_load_waiting_for_another_does_not_report_until_it_starts(monkeypatch):
+    """A load queued behind another model's load leaves that load's status alone until its own turn."""
+    import rocketlib
+
+    statuses = []
+    monkeypatch.setattr(rocketlib, 'monitorStatus', statuses.append, raising=False)
+    Loader = _loader()
+
+    # The test holds the process's load lock, as another model's load would
+    with shared._load_lock:
+        waiting = threading.Thread(target=shared.acquire, args=(Loader, 'org/queued-model'))
+        waiting.start()
+        deadline = time.monotonic() + 5
+        while not any(slot.lock.locked() for slot in shared._slots.values()) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        time.sleep(0.05)
+        assert statuses == []
+    waiting.join(10)
+
+    assert statuses[0] == 'Loading model org/queued-model' and statuses[-1] == ''
+
+
+def test_a_load_that_ends_keeps_the_status_of_one_still_under_way(monkeypatch):
+    """Two overlapping loads: the first to end shows the other again; the last to end clears the status."""
+    import rocketlib
+
+    from ai.common.models import base
+
+    statuses = []
+    monkeypatch.setattr(rocketlib, 'monitorStatus', statuses.append, raising=False)
+    first = base.load_status('org/first-model')
+    first.__enter__()
+    with base.load_status('org/second-model'):
+        first.__exit__(None, None, None)
+        assert statuses[-1] == 'Loading model org/second-model'
+    assert statuses[-1] == '' and base._active_loads == []
+
+
+def test_the_last_load_to_end_clears_the_status_when_the_ends_overlap(monkeypatch):
+    """The first load's end shows the second; the second ends meanwhile; the status is still cleared last."""
+    import rocketlib
+
+    from ai.common.models import base
+
+    statuses = []
+    locked = []
+
+    def status(text):
+        # Each report goes out under the lock, so the two ends cannot publish out of order
+        locked.append(base._active_loads_lock.locked())
+        statuses.append(text)
+
+    monkeypatch.setattr(rocketlib, 'monitorStatus', status, raising=False)
+    first = base.load_status('org/first-model')
+    first.__enter__()
+    second = base.load_status('org/second-model')
+    second.__enter__()
+    ender = threading.Thread(target=first.__exit__, args=(None, None, None), name='first-end')
+    ender.start()
+    while 'org/first-model' in base._active_loads:
+        time.sleep(0.001)
+    second.__exit__(None, None, None)
+    ender.join()
+    assert locked == [True] * len(statuses)
+    assert statuses[-1] == '' and base._active_loads == []
+
+
 @pytest.mark.full
 def test_the_last_release_drops_the_copy_after_the_idle_hold(monkeypatch):
     monkeypatch.setattr(shared, 'CONST_MODEL_IDLE_SECONDS', 0.05)

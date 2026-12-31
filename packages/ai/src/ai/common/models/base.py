@@ -34,7 +34,9 @@ returns the raw string — no parsing or URL construction.
 import hashlib
 import json
 import asyncio
+import contextvars
 import os
+import threading
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -45,6 +47,7 @@ from rocketride import RocketRideClient
 from rocketride.core import DAPClient as _DAPClient, TransportWebSocket as _TransportWebSocket
 from rocketride.core.transport import transport_is_draining as _transport_is_draining
 from ai import node as ai_node
+from ai.constants import CONST_MAX_READY_TIME
 
 
 # =============================================================================
@@ -288,6 +291,66 @@ class BaseLoader:
 
 
 # =============================================================================
+# LOAD STATUS
+# =============================================================================
+
+#: Seconds between status reports while a model loads; well under the engine's start wait (``CONST_MAX_READY_TIME``)
+CONST_LOAD_STATUS_SECONDS = 30.0
+
+#: Seconds a load is reported for; past it the engine's start wait runs again, so a load that never answers ends the start
+CONST_LOAD_STATUS_MAX_SECONDS = float(CONST_MAX_READY_TIME)
+
+#: The loads under way in this process, in the order they started; the status names the latest while one lasts
+_active_loads: List[str] = []
+_active_loads_lock = threading.Lock()
+
+
+@contextmanager
+def load_status(model_name: str) -> Iterator[None]:
+    """
+    Show a model load on the run's status, again every ``CONST_LOAD_STATUS_SECONDS`` until it ends.
+
+    A first load downloads the weights and can take minutes. Each report is a subprocess event, so the engine's
+    start wait, which ends a run after ``CONST_MAX_READY_TIME`` without one, keeps waiting. The reports stop after
+    ``CONST_LOAD_STATUS_MAX_SECONDS``, so a load that never ends still ends the start, ``CONST_MAX_READY_TIME`` later.
+    When loads overlap, one that ends shows the latest still under way; the last to end clears the status.
+
+    Args:
+        model_name: The model as the status names it.
+    """
+    import rocketlib
+
+    started = time.monotonic()
+    stop = threading.Event()
+
+    def report() -> None:
+        while not stop.wait(CONST_LOAD_STATUS_SECONDS):
+            elapsed = time.monotonic() - started
+            if elapsed > CONST_LOAD_STATUS_MAX_SECONDS:
+                return
+            rocketlib.monitorStatus(f'Loading model {model_name} ({int(elapsed)}s)')
+
+    # Sent under the lock, so overlapping loads publish in the order they change the list
+    with _active_loads_lock:
+        _active_loads.append(model_name)
+        rocketlib.monitorStatus(f'Loading model {model_name}')
+    reporter = threading.Thread(
+        target=contextvars.copy_context().run, args=(report,), name='rr-model-load-status', daemon=True
+    )
+    reporter.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        reporter.join()
+        # Another load still under way keeps the status; it is cleared when the last one ends
+        with _active_loads_lock:
+            _active_loads.remove(model_name)
+            still = _active_loads[-1] if _active_loads else None
+            rocketlib.monitorStatus(f'Loading model {still}' if still else '')
+
+
+# =============================================================================
 # MODEL SERVER ADDRESS
 # =============================================================================
 
@@ -462,7 +525,8 @@ class ModelClient(RocketRideClient):
         # Run async operation on global event loop (ai.node.server_loop)
         # This allows synchronous worker threads to safely call async WebSocket operations
         future = asyncio.run_coroutine_threadsafe(self._connect_and_load(), ai_node.server_loop)
-        future.result()  # Block until complete
+        with load_status(model_name):
+            future.result()  # Block until complete
 
     async def _connect_and_load(self) -> None:
         """

@@ -39,8 +39,9 @@ credential, so the key is the one held by an **Agent Connections** connection of
 Tavily type: add one in Settings → Agent Connections with your Tavily API key, then name it in the node's settings (yours, your team's or the workspace's; a node added on the canvas after your connections have loaded takes the type's standard name when a connection by that name is available to you, else the only connection of the type available to you; opening the settings of a node that names none selects that connection, and the node keeps it when you save the settings). The node fetches its
 key when the pipeline starts; `ROCKETRIDE_TAVILY_KEY` is not read. A pipeline started while the node names no connection is refused with `TASK_AUTH_REQUIRED` naming the node ("has no connection yet: pick one in its settings, or add one").
 
-Each search attempt has a 30-second timeout; timeouts, connection errors, 429 and 5xx
-responses are retried (four attempts in all, with exponential waits). A redirect is not
+Each search attempt has a 30-second timeout; connect timeouts, connection errors, 429 and
+5xx responses are retried (four attempts in all, with exponential waits). A read timeout, 504
+or 524 fails at once, since Tavily may still be running the search. A redirect is not
 followed: a 3xx from Tavily comes back as a failed search.
 
 ## Upstream docs

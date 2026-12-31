@@ -555,7 +555,7 @@ class TestSearchRequests:
 
         assert out['success'] is False
         assert 'Timeout' in out['error']
-        assert mock_post.call_count == 4
+        assert mock_post.call_count == 1  # a POST that timed out reading its answer is never sent again
 
     @patch('tenacity.nap.time.sleep', return_value=None)
     @patch.object(_CLIENT, 'request')

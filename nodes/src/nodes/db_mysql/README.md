@@ -318,9 +318,12 @@ behind it is inserted as `NULL` as given. A primary key MySQL is not known to
 generate (a composite key, a text key with no default) that a row omits is left
 out of the statement as well, and MySQL decides what to do with it. Lists and
 dictionaries are serialized as JSON strings and booleans as `0` or `1`. For a
-new table, the node adds an auto-increment `id` primary key and infers integer,
-float, datetime, or text columns; short text becomes `VARCHAR(255)` and longer
-text becomes `TEXT`.
+new table, the node adds an auto-increment `id` primary key, unless the first
+row of the first batch has an `id` key and a row of that batch gives it a
+non-null value: `id` is then a plain column, and a row of that batch whose `id`
+is null stores `NULL`. A row of a later batch that gives its own `id` keeps it.
+It infers integer, float, datetime, or text columns; short text becomes
+`VARCHAR(255)` and longer text becomes `TEXT`.
 
 Why the node does not refuse such a row: whether the database generates a key
 is read from reflected metadata, which does not describe triggers. A `CHAR(36)`
