@@ -37,8 +37,8 @@ from __future__ import annotations
 
 import asyncio
 import copy
-import math
 import time
+import tracemalloc
 from types import MethodType, SimpleNamespace
 from typing import Any, Dict, List
 from unittest.mock import AsyncMock, MagicMock
@@ -57,6 +57,7 @@ from ai.modules.task.task_engine import TaskEngine
 from ai.modules.task.task_server import Resolution, TaskServer
 from ai.modules.task.types import EngineState, TaskError
 
+from ....instruction_count import instructions_run
 from .. import test_task_engine_sharing as sharing
 from ..test_task_conn import _make_conn
 from ..test_task_engine_sharing import _caller, _data_conn, _pipeline, _publish, _server, _start, frame_written
@@ -1209,57 +1210,56 @@ async def test_the_account_is_asked_once_per_org_and_again_only_when_the_org_is_
 # =============================================================================
 
 
-#: A fixed piece of pure-Python work, timed beside the stamp in the same process. A frame's stamp is judged by how
-#: many of these it costs, so a slower machine moves both and only a change in the stamp's own work moves the ratio
+#: A fixed piece of pure-Python work: a frame's stamp is judged by how many of these it costs
 _REFERENCE = {f'key{i}': {'value': [i, str(i), {'nested': i}]} for i in range(12)}
 
-#: How many reference units one frame's stamp (strip, stamp, record) may cost: it reads about 0.4 on a developer
-#: machine, so 2.0 leaves five times that for a loaded runner; a frame doing two units more fails it
-STAMP_BUDGET = 2.0
+#: How many reference units one frame's stamp (strip, stamp, record) may cost. It costs about 0.14, so a frame doing
+#: one more unit fails it
+STAMP_BUDGET = 0.5
 
 
-def _per_call(call, rounds: int = 500, repeats: int = 3) -> float:
-    """The fastest of ``repeats`` timings of ``rounds`` calls, per call: the least disturbed reading."""
-    best = None
-    for _ in range(repeats):
-        started = time.perf_counter()
-        for _ in range(rounds):
-            call()
-        elapsed = (time.perf_counter() - started) / rounds
-        best = elapsed if best is None else min(best, elapsed)
-    return best
-
-
-def _stamp_units(prepare) -> float:
-    """What one frame's stamp costs through ``prepare``, in reference units timed in this process just before it."""
+def _stamp(prepare):
+    """Stamp one 1 MB write frame through ``prepare``: its cost in reference units, and the most memory it held."""
     control = MagicMock(address='acme.docBrain.webhook_1', rung='me', orgId='org-1', env={}, trace_level=None)
     control.control_id = '=control/' + 'a' * 32
     control.env_team = 'team-1'
     conn = MagicMock(_account_info=_caller(), request_context=None)
-    arguments = {'subcommand': 'write', 'pipeId': 1, 'data': b'x' * 65536, '_caller': {'userId': 'x'}}
-    reference = _per_call(lambda: copy.deepcopy(_REFERENCE))
-    stamp = _per_call(lambda: prepare(conn, control, arguments, correlation_id='req', admitted_params=None))
-    return stamp / reference
+    arguments = {'subcommand': 'write', 'pipeId': 1, 'data': b'x' * 2**20, '_caller': {'userId': 'x'}}
+
+    def frame():
+        return prepare(conn, control, arguments, correlation_id='req', admitted_params=None)
+
+    # The first call pays for what later ones reuse (a mock's attributes, a cache)
+    frame()
+    units = instructions_run(frame) / instructions_run(lambda: copy.deepcopy(_REFERENCE))
+    tracemalloc.start()
+    try:
+        held = tracemalloc.get_traced_memory()[0]
+        tracemalloc.reset_peak()
+        frame()
+        return units, tracemalloc.get_traced_memory()[1] - held
+    finally:
+        tracemalloc.stop()
 
 
-@pytest.mark.full
 def test_the_stamp_and_record_cost_stays_within_its_budget():
     """The per-frame additions (strip, stamp, record) cost at most STAMP_BUDGET units of reference work."""
     assert _server() is not None
-    units = _stamp_units(caller_stamp.prepare)
-    assert units < STAMP_BUDGET, f'a frame costs {units:.1f} reference units (budget {STAMP_BUDGET})'
+    units, memory = _stamp(caller_stamp.prepare)
+    assert units < STAMP_BUDGET, f'a frame costs {units:.2f} reference units (budget {STAMP_BUDGET})'
+    # A copy of the frame's 1 MB is C code, which the units do not count: the stamp holds about 1 KB
+    assert memory < 2**19, f'the stamp held {memory} bytes: it copied the frame'
 
 
-@pytest.mark.full
 def test_the_stamp_budget_fails_when_a_frame_does_that_much_more_work():
-    """The check is not vacuous: a stamp doing one budget's worth of reference work more per frame fails it."""
+    """The check is not vacuous: a stamp doing one unit of reference work more per frame fails it."""
 
     def heavier(*args, **kwargs):
-        for _ in range(math.ceil(STAMP_BUDGET)):
-            copy.deepcopy(_REFERENCE)
+        copy.deepcopy(_REFERENCE)
         return caller_stamp.prepare(*args, **kwargs)
 
-    assert _stamp_units(heavier) >= STAMP_BUDGET
+    units, _ = _stamp(heavier)
+    assert units >= STAMP_BUDGET
 
 
 # =============================================================================

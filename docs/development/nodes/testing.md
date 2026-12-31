@@ -628,6 +628,19 @@ The hosted CI runs `test`, so it runs none of the long-running or real-time-depe
 tests. Run the `test-full` task of a module before merging a change to what its marked
 tests cover.
 
+So before you mark a test `full`, try to write it without real time. A unit test must
+not assert an absolute duration.
+
+- To bound a cost, `instructions_run` (`packages/ai/tests/ai/instruction_count.py`)
+  counts the Python instructions a call runs. Compare it with the count of a reference
+  call. Work done in C (a regex search, a copy) is not counted.
+- To check that a cost grows linearly, `assert_linear_time` (`nodes/test/linear_time.py`
+  in a node test) compares the CPU time of two input sizes.
+- To wait, `VirtualClock` (`packages/client-python/tests/virtual_clock.py`) runs a
+  coroutine on an event loop whose sleeps cost no real time. It cannot wait for a thread
+  or a socket. `patch_module_sleep` (`packages/ai/tests/loop_sleep.py`) replaces
+  `asyncio.sleep` in one module.
+
 ### Full tests (`fulltest`)
 
 `nodes:test-full` runs every profile listed under the `fulltest` key
