@@ -132,11 +132,13 @@ async function getBuildBaseEnv(task) {
 	const env = { ...process.env, ...(overlay || {}) };
 	if (hasTools) env.PATH = [toolsBin, env.PATH].filter(Boolean).join(path.delimiter);
 	// System-clang case (no tarball overlay): point vcpkg's compiler detection at
-	// clang, not the distro default cc (gcc).
+	// the clang on PATH, which builds the engine, whatever CC and CXX the shell has.
 	if (isLinux() && !overlay) {
-		env.CC = env.CC || 'clang';
-		env.CXX = env.CXX || 'clang++';
+		env.CC = 'clang';
+		env.CXX = 'clang++';
 	}
+	// Unnamed, CMake takes cc for the assembler files of a port, and that may be gcc
+	if (isLinux()) env.ASM = env.CC;
 	if (!llvmOverlayLogged && (overlay || hasTools)) {
 		const bits = [];
 		if (overlay) bits.push(`LLVM ${overlay.LLVM18}`);

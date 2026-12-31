@@ -528,12 +528,13 @@ async function isConfigured(cmakeConfig) {
 	// Check whether CMAKE_BUILD_TYPE has been changed
 	if (cmakeConfig && (await getState('server.buildType')) !== cmakeConfig) return false;
 
-	// Check CMakeCache.txt exists
-	const cmakeCache = path.join(BUILD_ROOT, 'CMakeCache.txt');
-	if (!(await exists(cmakeCache))) return false;
+	// The state is of the last configure that succeeded; a later one may have failed
+	for (const file of ['CMakeCache.txt', cmake.CONFIGURED_FILE]) {
+		if (!(await exists(path.join(BUILD_ROOT, file)))) return false;
+	}
 
 	// Check vcpkg packages are installed (manifest or classic path)
-	const vcpkgInstalled = await vcpkg.getVcpkgInstalledDir();
+	const vcpkgInstalled = await vcpkg.getVcpkgInstalledDir({ cmakeConfig });
 	if (!(await exists(vcpkgInstalled))) return false;
 
 	return true;
@@ -1065,13 +1066,8 @@ function makeConfigureServerAction(options = {}) {
 
 			await mkdir(BUILD_ROOT);
 
-			const cached = await cmake.getCachedGeneratorArgs(BUILD_ROOT);
-			taskDebug('configure generator source:', cached ? 'cached (CMakeCache.txt)' : 'state (compiler-windows)');
-			if (!cached) {
-				await removeFiles(BUILD_ROOT, ['CMakeCache.txt', 'cmake_install.cmake']);
-				await removeDirs([path.join(BUILD_ROOT, 'CMakeFiles')]);
-				taskDebug('cleared CMake state for fresh configure');
-			}
+			const cleared = await cmake.clearConfigure(BUILD_ROOT);
+			taskDebug('configure generator source:', cleared ? 'state (compiler-windows)' : 'cached (CMakeCache.txt)');
 
 			const cmakeArgs = [
 				'cmake',
@@ -1101,7 +1097,7 @@ function makeConfigureServerAction(options = {}) {
 			}
 
 			const env = vcpkg.getVcpkgEnv(await getBuildBaseEnv(task));
-			await execCommand(cmakeArgs[0], cmakeArgs.slice(1), { task, env, verbose: options.verbose });
+			await cmake.configure(BUILD_ROOT, cmakeArgs.slice(1), { task, env, verbose: options.verbose });
 
 			await updateServerState({
 				configured: true,

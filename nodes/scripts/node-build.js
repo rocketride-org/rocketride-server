@@ -172,6 +172,7 @@ function makeCompileNodeAction(node, options = {}) {
 
 			if (options.force || !configured) {
 				task.output = `Configuring ${name}...`;
+				await cmake.clearConfigure(nodeBuildDir);
 				const configureArgs = [
 					...(await cmake.getConfigureArgs(nodeDir, nodeBuildDir, cmakeConfig)),
 					// Pass the server-defined manifest and overlays dirs
@@ -182,7 +183,7 @@ function makeCompileNodeAction(node, options = {}) {
 				if (OVERLAY_ROOT) {
 					configureArgs.push(`-DROCKETRIDE_OVERLAY_ROOT=${OVERLAY_ROOT}`);
 				}
-				await execCommand('cmake', configureArgs, { task, env, verbose: options.verbose });
+				await cmake.configure(nodeBuildDir, configureArgs, { task, env, verbose: options.verbose });
 			}
 
 			task.output = `Building ${name}...`;
@@ -307,11 +308,12 @@ async function nodeSourceHash(name, nodeDir, triplet) {
 
 /**
  * A node's build tree is configured for one build type and one target, and
- * CMake records both - a reconfigure is only needed when either changes.
+ * CMake records both - a reconfigure is only needed when either changes, or
+ * when the last one failed.
  */
 async function isNodeConfigured(nodeBuildDir, cmakeConfig, triplet) {
 	const cachePath = path.join(nodeBuildDir, 'CMakeCache.txt');
-	if (!(await exists(cachePath))) return false;
+	if (!(await exists(cachePath)) || !(await exists(path.join(nodeBuildDir, cmake.CONFIGURED_FILE)))) return false;
 
 	const cache = await readFile(cachePath, 'utf8');
 	const cached = (entry, value) => new RegExp(`^${entry}:\\w+=${value}$`, 'm').test(cache);

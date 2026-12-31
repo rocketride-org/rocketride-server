@@ -1,0 +1,4 @@
+- **builder**: on Linux with a system clang, vcpkg, the engine and the C++ nodes are built by the `clang` in `PATH`, whatever `CC` and `CXX` the shell has (#4680)
+- **builder**: on Linux the assembler files of the vcpkg packages are built by the same clang. They went to `cc`, which is gcc on many systems (#4680)
+- **builder**: a C++ node is configured from an empty CMake cache, as the engine is. After a switch to another vcpkg triplet it kept the paths of the old one, and could link its libraries. A node whose configure failed is configured again (#4680)
+- **builder**: after an engine configure for another build type failed, a build of the previous type configures again. It took the tree for configured, and failed in ninja until `--force` (#4680)

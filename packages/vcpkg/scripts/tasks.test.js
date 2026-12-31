@@ -22,7 +22,8 @@
 // =============================================================================
 
 /**
- * Tests for the check that holds the engine's python3 port to the vcpkg checkout's version.
+ * Tests for the check that holds the engine's python3 port to the vcpkg checkout's version,
+ * and for the triplet of each build type.
  *
  * Run:
  *     node --test packages/vcpkg/scripts/tasks.test.js
@@ -30,7 +31,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert');
 
-const { pythonPortDrift } = require('./tasks');
+const { pythonPortDrift, getVcpkgTriplet, getVcpkgCmakeArgs } = require('./tasks');
 
 test('the same version and port-version is no drift', () => {
 	const same = { version: '3.12.13', 'port-version': 1 };
@@ -58,4 +59,20 @@ test('a vcpkg checkout without the port is drift', () => {
 
 test('an engine with no port of its own has nothing to hold', () => {
 	assert.strictEqual(pythonPortDrift(null, { version: '3.12.14' }), null);
+});
+
+/** The target and the host triplet that CMake gets for a build type. */
+function triplets(cmakeConfig) {
+	const args = getVcpkgCmakeArgs({ cmakeConfig, manifest: '.' });
+	const value = (name) => args.find((arg) => arg.startsWith(`-D${name}=`)).split('=')[1];
+	return { target: value('VCPKG_TARGET_TRIPLET'), host: value('VCPKG_HOST_TRIPLET') };
+}
+
+test('only SanitizeFull has libraries of its own, for the target and the host', () => {
+	const platform = getVcpkgTriplet();
+	for (const cmakeConfig of [undefined, 'Release', 'RelWithDebInfo', 'Sanitize']) {
+		assert.deepStrictEqual(triplets(cmakeConfig), { target: platform, host: platform });
+	}
+	const asan = 'x64-linux-clang-rocketride-asan';
+	assert.deepStrictEqual(triplets('SanitizeFull'), { target: asan, host: asan });
 });

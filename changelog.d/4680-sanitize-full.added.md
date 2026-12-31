@@ -1,0 +1,2 @@
+- **builder**: `--cmake-config=SanitizeFull` (Linux only) is the `Sanitize` build with the vcpkg libraries built with ASan too, from a triplet of their own, so ASan also checks the code inside the libraries, and `container-overflow` (#4680)
+- **ci**: a weekly sanitizer run with `--cmake-config=SanitizeFull`, in a workflow of its own; adding the `ci:sanitize-full` label runs it on a pull request. It blocks no merge (#4680)

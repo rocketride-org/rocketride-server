@@ -546,6 +546,8 @@ jobs:
         run: node --test nodes/scripts/tasks.test.js
       # Not in the hook: the unit tests of the builder's container checks
       - run: node --test nodes/scripts/container-checks.test.js
+      # When a C++ node and the engine are configured again
+      - run: node --test scripts/lib/configure.test.js
       # Actions that run on some OSes only, and the global commands over them
       - run: node --test scripts/lib/registry.test.js
       # Flags a task module declares, accepted for its own commands only
@@ -558,8 +560,10 @@ jobs:
       - run: node --test packages/shell/scripts/tasks.test.js
       # Each pytest target's arguments, and ai:run-pytest's slow phase
       - run: node --test scripts/lib/pytest-targets.test.js
-      # The engine's python3 port is held to the vcpkg checkout's version
+      # The engine's python3 port is held to the vcpkg checkout's version, and only SanitizeFull has a triplet of its own
       - run: node --test packages/vcpkg/scripts/tasks.test.js
+      # vcpkg and the engine are built by one compiler
+      - run: node --test scripts/lib/toolchain.test.js
       # Reading nm and readelf for the Linux engine's post-build checks
       - run: node --test packages/server/scripts/runtime-libs.test.js
       # The engine's copy of JsonCpp matches the checksums in the README beside it

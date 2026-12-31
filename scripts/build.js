@@ -39,9 +39,10 @@ async function handleTermination(signal) {
 	process.exit(130); // Standard exit code for SIGINT
 }
 
-// Release is the default, Debug is not supported. Sanitize (ASan + UBSan) is
-// Linux-only: only the Linux clang flags file defines it
-const CMAKE_CONFIGS = ['Release', 'RelWithDebInfo', 'Sanitize'];
+// Release is the default, Debug is not supported. Sanitize (ASan + UBSan) and
+// SanitizeFull (the same, with the vcpkg libraries built with ASan too) are
+// Linux-only: only the Linux clang flags files define them
+const CMAKE_CONFIGS = ['Release', 'RelWithDebInfo', 'Sanitize', 'SanitizeFull'];
 
 // The command line as the actions it asks for, the global commands among them, and the options
 function parseArgs(args) {
@@ -136,8 +137,8 @@ function parseArgs(args) {
 			}
 			// Elsewhere CMake would accept the unknown build type and build
 			// with no sanitizers at all
-			if (value === 'Sanitize' && process.platform !== 'linux') {
-				console.error(`--cmake-config=Sanitize is Linux-only (this platform: ${process.platform})`);
+			if (value.startsWith('Sanitize') && process.platform !== 'linux') {
+				console.error(`--cmake-config=${value} is Linux-only (this platform: ${process.platform})`);
 				process.exit(1);
 			}
 			options.cmakeConfig = value;
@@ -294,7 +295,8 @@ Options:
   --catch="args"      Pass arguments to Catch2 tests (aptest/engtest/nodetest); engtest
                       splits them on whitespace, so name a test with spaces by wildcard or tag
   --cmake-config=TYPE C++ build type (default: Release); repeat it on every call
-                      (TYPE: Release|RelWithDebInfo|Sanitize; Sanitize = ASan + UBSan, Linux only)
+                      (TYPE: Release|RelWithDebInfo|Sanitize|SanitizeFull; Sanitize = ASan + UBSan,
+                      SanitizeFull = Sanitize with ASan in the vcpkg libraries too; Linux only)
   --checkout=DIR      container:build-on-wsl: the WSL checkout to build in (or RR_WSL_CHECKOUT)
   --distro=NAME       container:build-on-wsl, container:sync-from-wsl: the WSL distribution
                       (default Ubuntu-22.04, or RR_WSL_DISTRO)

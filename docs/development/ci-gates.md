@@ -30,6 +30,12 @@ Two jobs are deliberately **outside** `ci-ok` and cannot block a merge:
   but it does not block a merge until the known errors are fixed. Local
   commands: [Sanitizer build](builder/reference.md#sanitizer-build-sanitize).
 
+The same job with the vcpkg libraries built with ASan too is a workflow of its
+own, `.github/workflows/sanitize-full.yml`. It runs once a week, on manual runs,
+and on a PR when the `ci:sanitize-full` label is added, and blocks no merge.
+GitHub mails a failed weekly run only to the person who last changed its `cron`
+line. See [Full sanitizer build](builder/reference.md#full-sanitizer-build-sanitizefull).
+
 The doc-schema and docs-site-build checks are not in `ci.yml` at all: they live
 in `.github/workflows/docs-schemas.yml`, which triggers on PRs into `develop`
 (and pushes to it) that touch doc-related paths — `docs/**`, `docs/docusaurus/**`,

@@ -263,6 +263,7 @@ engine, its test programs (`aptest`, `engtest`, `nodetest`) and the C++ nodes.
 | `Release` | Default. Optimized, with symbols |
 | `RelWithDebInfo` | For C++ debugging on Windows: unoptimized, full PDBs |
 | `Sanitize` | **Linux only.** ASan and UBSan in one build; builder rejects it on other platforms |
+| `SanitizeFull` | **Linux only.** `Sanitize` with ASan in the vcpkg libraries too |
 
 - builder does not remember the type between calls. Every call that builds or
   tests C++ code repeats it — the build call **and** the test call. A call
@@ -278,7 +279,7 @@ engine, its test programs (`aptest`, `engtest`, `nodetest`) and the C++ nodes.
   are all `Release`, so any other type compiles. CI passes `--nodownload` as
   well, so the job makes no network lookup even without this rule.
 - `server:package` packs only a `Release` engine and stops on any other type,
-  so a `Sanitize` engine is never packaged.
+  so a `Sanitize` or `SanitizeFull` engine is never packaged.
 
 #### Sanitizer build (`Sanitize`)
 
@@ -288,7 +289,7 @@ pipelines on it.
 A `Sanitize` build does not check `container-overflow` (a read of the unused
 capacity of a `vector` or `deque`): the vcpkg libraries are built
 without ASan, so the C++ code here turns off the libc++ container annotations
-(`-D_LIBCPP_HAS_NO_ASAN`) to agree with them.
+(`-D_LIBCPP_HAS_NO_ASAN`) to agree with them. `SanitizeFull` (below) checks it.
 
 A `Sanitize` build needs these variables in **every** call, the build call too
 (the build already runs the new engine, for example to set up pip). The report
@@ -340,6 +341,60 @@ CI runs this build and these tests in a separate job, on pull requests that
 change C++ files and carry the `ci:sanitize` label (add the label, then push),
 and on manual runs. The job is not part of `CI OK` yet.
 
+#### Full sanitizer build (`SanitizeFull`)
+
+`SanitizeFull` is `Sanitize` with the vcpkg libraries built with ASan too, from
+their own triplet `x64-linux-clang-rocketride-asan`
+(`packages/server/cmake/triplets`). ASan then checks the code inside the
+libraries, and the libc++ container annotations stay on, so `container-overflow`
+is checked as well. A `SanitizeFull` engine is for tests only, like a `Sanitize`
+one.
+
+- The triplet includes the regular one and adds the ASan flags. The regular
+  triplet does not change, so its packages keep their binary-cache keys.
+- The programs vcpkg builds to run during the build (the host triplet) take the
+  same triplet: python3 checks the modules it has built with the host's Python,
+  and a Python without ASan cannot load them.
+- The libraries get ASan only, not UBSan. CPython, OpenSSL and aws-c-common call
+  functions through pointers of another type on purpose, so UBSan's `function`
+  check reports them by the hundreds, and the python3 port hung in its install
+  step with it.
+- The first build compiles every vcpkg package (about 13 minutes on 32 cores);
+  later builds take them from the binary cache.
+- vcpkg keeps the packages of one build only: a switch to `SanitizeFull` or back
+  removes those of the other triplet from `build/vcpkg_installed`, and the next
+  switch takes them from the binary cache again.
+- A C++ node is configured from an empty CMake cache, so after a switch from
+  `Release` it finds the libraries of the new triplet, not the ones the old cache
+  recorded.
+
+It needs the variables of `Sanitize`, with two more ASan options:
+
+```bash
+export ASAN_OPTIONS="halt_on_error=0:detect_leaks=0:detect_odr_violation=1:detect_invalid_join=0:log_path=$PWD/sanitizer-reports/report"
+
+./builder server:build --cmake-config=SanitizeFull --nodownload
+./builder server:test --cmake-config=SanitizeFull --nodownload
+./builder nodes:test --cmake-config=SanitizeFull --nodownload
+```
+
+- `detect_odr_violation=1`: OpenSSL and zlib are linked into the engine and
+  into Python modules, so each of their globals exists twice. By default ASan
+  reports every such pair, tens of thousands of reports; `1` reports only the
+  pairs of different size.
+- `detect_invalid_join=0`: `crashpad_handler` starts its threads through its own
+  `pthread_create`, and ASan reports a false `Joining already joined thread`.
+
+Neither build checks LibBacktrace (built outside vcpkg), assembly code
+(libcrypto, libffi, boost_context), prebuilt programs and packages (`gn`, the
+JVM, Python wheels) or libc++ itself, so a read of the unused capacity of a
+`std::string` is not caught.
+
+CI runs this build and these tests once a week, in the night from Saturday to
+Sunday (`.github/workflows/sanitize-full.yml`), and on manual runs. To run it on
+a pull request with no merge conflict, add the `ci:sanitize-full` label; for
+another run after a push, remove the label and add it again. It blocks no merge.
+
 ---
 
 ## Compiler toolchain (C++ engine)
@@ -361,6 +416,10 @@ Ubuntu, and macOS**:
      bundles its own libc++) is unpacked into
      **`~/toolchains/llvm-18`** — **user-local, no root, system compiler untouched**.
      The builder points the build at it via `PATH`/`CC`/`CXX`/`LD_LIBRARY_PATH`.
+- **One compiler on Linux** — with a system clang the builder sets `CC=clang` and
+  `CXX=clang++`, whatever the shell has, so the `clang` in `PATH` builds vcpkg,
+  the engine and the C++ nodes. In every case it also sets `ASM` to that clang:
+  CMake would take `cc`, which may be gcc, for the assembler files of a package.
 - **`dump_syms`** (crash-symbol generator) is fetched into `~/toolchains/bin`
   (root-free, checked against a pinned sha256) and added to the build `PATH`.
 - To move to another LLVM or `dump_syms` release, change the version and its
@@ -405,7 +464,7 @@ run on 22.04. So release/CI builds run on the **oldest supported LTS** (currentl
 ### Building manually with clang
 
 To compile outside the builder (e.g. a raw `cmake`/`ninja` invocation), source the
-env helper to point `CC`/`CXX`/`PATH`/`LD_LIBRARY_PATH` at the same toolchain:
+env helper to point `CC`/`CXX`/`ASM`/`PATH`/`LD_LIBRARY_PATH` at the same toolchain:
 
 ```bash
 . scripts/setenvs.sh
