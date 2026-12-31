@@ -54,7 +54,7 @@ by all models and stored once, so switching models leaves `language`,
 Pick a model with the **Model** selector; the model is the only thing that
 differs between profiles, and everything else comes from the field defaults,
 which reproduce the behavior this node had before the decoding and VAD fields
-were exposed. Most users only need the model and `language`. Models are
+were exposed, except `language`: it defaults to `auto` instead of `en`. Most users only need the model and `language`. Models are
 downloaded from HuggingFace on first use, and the GPU
 is used automatically when available. Before the first GPU load in a process,
 and on later loads until a check has given a clear answer, the node checks, in
@@ -82,8 +82,10 @@ language and the decoding and VAD values travel with each request instead.
 
 ### Language
 
-ISO 639-1 code of the spoken language (default `en`). It must match the
-audio; a mismatch produces garbled, half-translated text.
+ISO 639-1 code of the spoken language, or `auto` (the default) to let
+Whisper detect it from the audio. A code that does not match the audio
+produces garbled, half-translated text. Detection runs again for each chunk,
+so set the code when you know the language.
 
 ### Compute Type
 
@@ -179,7 +181,7 @@ no longer exists: the selector now lists the five models themselves.
 | Field | Type | Description | Default |
 |---|---|---|---|
 | `model` | `string (selector)` | **Model**<br/>The Whisper model to use for transcription<br/>One of: `tiny`, `base`, `small`, `medium`, `large-v3` | `"base"` |
-| `language` | `string` | **Language**<br/>ISO 639-1 code of the spoken language (e.g. en, ru, de). Must match the audio; a mismatch produces garbled half-translated text | `"en"` |
+| `language` | `string` | **Language**<br/>ISO 639-1 code of the spoken language (e.g. en, ru, de), or auto to detect it from the audio. A code that does not match the audio produces garbled half-translated text | `"auto"` |
 | `compute_type` | `string` | **Compute Type**<br/>CTranslate2 weight precision. float16 needs a GPU and falls back to int8 on CPU; float32 is the most precise and the slowest | `"float16"` |
 | `chunk_duration` | `integer` | **Chunk Duration (s)**<br/>Seconds of audio to buffer before sending a chunk to Whisper | `60` |
 | `beam_size` | `integer` | **Beam Size**<br/>Beam size for decoding. 1 is greedy (fastest); higher is slower and usually more accurate | `5` |

@@ -1,0 +1,1 @@
+- **audio_transcribe (#4311)**: the Language field now accepts `auto` and defaults to it, so Whisper detects the spoken language from the audio. Before, the default was `en` and there was no way to let Whisper detect it, so non-English audio left at the default was decoded as English.

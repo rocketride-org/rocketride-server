@@ -159,6 +159,23 @@ def test_inference_prefers_the_per_request_language():
     assert captured['language'] == 'fr'
 
 
+def test_inference_auto_language_lets_whisper_detect_it():
+    """'auto' reaches faster-whisper as None, which makes it detect the language (#4311)."""
+    assert _run_inference(bundle_language='en', language='auto').captured['language'] is None
+
+
+@pytest.mark.parametrize('language', ['', '   '])
+def test_inference_empty_language_lets_whisper_detect_it(language):
+    """Empty text reaches the loader as written, and it detects the language like 'auto' does."""
+    assert _run_inference(bundle_language='en', language=language).captured['language'] is None
+
+
+def test_inference_language_ignores_case_and_spaces():
+    """The field is free text: faster-whisper refuses 'Auto' and 'EN' as language codes."""
+    assert _run_inference(language='Auto').captured['language'] is None
+    assert _run_inference(language=' EN ').captured['language'] == 'en'
+
+
 def test_postprocess_does_not_clobber_the_request_language():
     """Regression: decoding in `fr` must not be reported as the loaded `de`."""
     bundle = {'model': _FakeWhisperModel(), 'language': 'de'}

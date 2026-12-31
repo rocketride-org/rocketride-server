@@ -189,6 +189,8 @@ warm() {
 for req in $({ find . -maxdepth 1 -name 'requirement*.txt' -type f | sed 's|^\./||'; find ai nodes -name 'requirement*.txt' -type f; } | sort); do
     case "$req" in
         ai/common/torch/*) continue ;;
+        # Japanese and Mandarin voices: installed only where Kokoro runs locally
+        ai/common/models/audio/requirements_kokoro_*.txt) continue ;;
     esac
     warm "$req"
 done

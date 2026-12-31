@@ -119,7 +119,8 @@
 	//		Local property definitions. The Whisper model is the selector (one
 	//		value per model size, no per-model settings); every other field is
 	//		shared by all models and stored flat. Defaults are what the node
-	//		ran with before the fields were declared (#1809, #2067).
+	//		ran with before the fields were declared (#1809, #2067), except
+	//		language, which detects it (auto) instead of assuming en.
 	//
 	"propertyDefinitions": {
 		"transcribe.model": {
@@ -139,8 +140,8 @@
 			"param": true,
 			"type": "string",
 			"title": "Language",
-			"description": "ISO 639-1 code of the spoken language (e.g. en, ru, de). Must match the audio; a mismatch produces garbled half-translated text",
-			"default": "en"
+			"description": "ISO 639-1 code of the spoken language (e.g. en, ru, de), or auto to detect it from the audio. A code that does not match the audio produces garbled half-translated text",
+			"default": "auto"
 		},
 		// Honoured by ai.common.models.Whisper: it is part of the model identity,
 		// local and on the model server.
