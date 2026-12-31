@@ -3415,7 +3415,7 @@ class RunLogWriter:
 
             # Store object (only exists once uploaded).
             if evicted.get('state') == 'uploaded':
-                asyncio.get_event_loop().create_task(self._delete_store_segment(seg_id))
+                asyncio.get_running_loop().create_task(self._delete_store_segment(seg_id))
 
             # Spool copy — routed through the lease table (deferred delete).
             LEASES.delete(self._spool_path(seg_id))
