@@ -1757,3 +1757,23 @@ def test_begin_global_opens_one_engine_and_end_global_disposes_it():
     assert iglobal.engine is None
     iglobal.endGlobal()
     assert opened[0][1] == [True]
+
+
+@pytest.mark.parametrize(
+    'values',
+    [('3.3333333333333333', '2.5000000000000000'), ('0.50000000', '0.00000000'), ('0.50', '0.0000001')],
+    ids=['average', 'zero with eight decimals', 'small value'],
+)
+def test_a_numeric_result_makes_a_number_column_in_the_next_database_node(values):
+    """A NUMERIC column read by one node is DOUBLE in the table the next node creates from its markdown."""
+    from decimal import Decimal
+
+    from ai.common.database.db_global_base import table_from_data
+    from ai.common.table import Table
+
+    instance = _TestableInstance.__new__(_TestableInstance)
+    column = [Decimal(value) for value in values]
+    for result in ([{'v': v} for v in column], [[v] for v in column], (['v'], [[v] for v in column])):
+        headers, rows = Table.parse_markdown_table(instance._formatResultAsMarkdown(result))
+        _, columns = table_from_data('t', [dict(zip(headers, row)) for row in rows])
+        assert [kind for kind, _ in columns.values()] == ['DOUBLE']

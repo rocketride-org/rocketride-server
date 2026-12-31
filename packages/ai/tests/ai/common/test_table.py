@@ -169,6 +169,24 @@ def test_parse_keeps_a_decimal_the_float_would_round_as_text():
     assert rows == [['9007199254740993.0']]
 
 
+@pytest.mark.parametrize(
+    'cell, expected',
+    [
+        ('3.3333333333333333', 3.3333333333333335),  # PostgreSQL's avg() of 3, 3 and 4
+        ('10.6666666666666667', 10.666666666666666),
+        ('0.50', 0.5),
+        ('-2.50', -2.5),
+        ('1e-07', 1e-07),  # how Python prints this float
+        ('9007199254740992.00', 9007199254740992.0),
+        ('-9007199254740993.0', '-9007199254740993.0'),
+    ],
+)
+def test_parse_reads_the_decimals_a_numeric_column_prints(cell, expected):
+    """A plain decimal up to 2**53 is a number, whatever its sign and its count of digits."""
+    _, rows = Table.parse_markdown_table(f'| v |\n| --- |\n| {cell} |')
+    assert rows == [[expected]]
+
+
 # ---------------------------------------------------------------------------
 # parse_markdown_table — column-count normalisation
 # ---------------------------------------------------------------------------

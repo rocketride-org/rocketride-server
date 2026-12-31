@@ -28,12 +28,12 @@ class Table:
                     return val
                 if not math.isfinite(num):
                     return val
-            # A NUMERIC value prints as 2.50; leading zeros (007), exponents (1e3), nan and a decimal the float
-            # would round (9007199254740993.0) still stay text.
+            # A NUMERIC value prints as 2.50 or 3.3333333333333333 (an average); leading zeros (007), exponents (1e3),
+            # nan and a decimal past 2**53 (9007199254740993.0 would become another whole number) stay text.
             if str(num) == val:
                 return num
             plain_decimal = re.fullmatch(r'-?(?:0|[1-9][0-9]*)\.[0-9]+', val)
-            return num if plain_decimal and Decimal(val) == Decimal(str(num)) else val
+            return num if plain_decimal and abs(Decimal(val)) <= 2**53 else val
 
         lines = [line.strip() for line in md.strip().splitlines() if '|' in line]
 
