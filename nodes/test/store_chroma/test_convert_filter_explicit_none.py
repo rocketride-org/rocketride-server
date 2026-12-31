@@ -161,6 +161,14 @@ def test_convert_filter_is_table_false_excludes_table_chunks() -> None:
     assert converted == {'$and': [{'isTable': {'$ne': True}}, {'isDeleted': {'$ne': True}}]}
 
 
+def test_convert_filter_is_table_true_keeps_only_table_chunks() -> None:
+    """isTable=True keeps table chunks only; full-table reads ask for it."""
+    Store = _load_store_class()
+    store = Store.__new__(Store)
+    converted = store._convertFilter(_doc_filter(isTable=True))
+    assert converted == {'$and': [{'isTable': {'$eq': True}}, {'isDeleted': {'$ne': True}}]}
+
+
 def test_convert_filter_parents_keeps_only_the_listed_paths() -> None:
     """A parents list is an $in on parent, next to parent when both are set."""
     Store = _load_store_class()
