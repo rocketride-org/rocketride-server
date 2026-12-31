@@ -1,6 +1,6 @@
 ---
 title: Tasks in Containers
-description: "Run each pipeline task in its own container instead of a child process on a self-hosted RocketRide engine, with --runtime=docker."
+description: 'Run each pipeline task in its own container instead of a child process on a self-hosted RocketRide engine, with --runtime=docker.'
 ---
 
 # Run Each Task in Its Own Container
@@ -319,7 +319,7 @@ folder it can write to; `/tmp` and `/var/tmp` are links to it. Docker keeps that
 | `RR_NODE_BOX_START_TIMEOUT`      | `180`                          | Seconds a box may take to run before its start fails.                                                                                                                                                 |
 | `RR_NODE_BOX_MAX_LIFETIME`       | `14400`                        | Seconds a box may live, besides the time it waited for a caller.                                                                                                                                      |
 | `RR_NODE_BOX_IDLE`               | `60`                           | Seconds a box is kept after its last open request. The next request starts a new one.                                                                                                                 |
-| `RR_NODE_BOX_READY`              | `0`                            | Empty boxes kept waiting, so that a first request does not wait for a start. Each one is used once and replaced.                                                                                      |
+| `RR_NODE_BOX_READY`              | `0`                            | Empty boxes kept waiting, so that a first request does not wait for a start. Each one is used once and replaced. Never more than `RR_NODE_BOX_MAX`.                                                   |
 | `RR_NODE_BOX_READY_SECONDS`      | `600`                          | Seconds an empty box waits before it is replaced.                                                                                                                                                     |
 | `RR_NODE_BOX_MAX_OUTPUT`         | `33554432`                     | Bytes of one message a box may send the engine. A larger one fails its request.                                                                                                                       |
 | `RR_NODE_BOX_MAX_REQUEST_OUTPUT` | `33554432`                     | Bytes one request may take out of a box in all, counted again from each object it opens. More fails that request: the engine holds what a node sends it.                                              |
@@ -330,7 +330,7 @@ folder it can write to; `/tmp` and `/var/tmp` are links to it. Docker keeps that
 A setting the runtime cannot use, such as a memory size, stops the custom nodes and nothing else. A count or a number
 of seconds or bytes that cannot be read counts as unset, except `RR_NODE_BOX_START_TIMEOUT`, `RR_NODE_BOX_PIDS`,
 `RR_NODE_BOX_MAX_LIFETIME` and `RR_NODE_BOX_READY_SECONDS`: a value there that cannot be read, or a `0` in any but the
-last, stops the custom nodes.
+last, stops the custom nodes. A `0` in `RR_NODE_BOX_MAX_OUTPUT` or `RR_NODE_BOX_MAX_REQUEST_OUTPUT` counts as unset.
 
 A box runs 32 calls at once (`RR_NODE_BOX_CALLS`), and further calls wait for a turn. 16 calls of one caller's node
 wait as long as it takes. Calls beyond those 48 wait while the box goes on: once it has neither begun nor ended a call
@@ -526,14 +526,14 @@ enforces the `restricted` Pod Security Standard.
   start with a message saying so.
 - These permissions in that namespace, for the account `kubectl` uses:
 
-| Resource                  | Verbs                            | For                                                                                                                    |
-| ------------------------- | -------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `jobs` (`batch`)          | `create`, `list`, `delete`       | A Job per task.                                                                                                        |
-| `pods`                    | `get`, `list`, `watch`, `delete` | Following a task's pod, stopping it, and removing abandoned ones.                                                      |
-| `pods/attach`             | `create`, `get`                  | The task's input and output.                                                                                           |
+| Resource                  | Verbs                            | For                                                                                                                                                                                     |
+| ------------------------- | -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `jobs` (`batch`)          | `create`, `list`, `delete`       | A Job per task.                                                                                                                                                                         |
+| `pods`                    | `get`, `list`, `watch`, `delete` | Following a task's pod, stopping it, and removing abandoned ones.                                                                                                                       |
+| `pods/attach`             | `create`, `get`                  | The task's input and output.                                                                                                                                                            |
 | `pods/exec`               | `create`, `get`                  | Optional, and a strong right (see the readings below): the task's own CPU total, for billing its last seconds, and a custom node's container's, so that a short run is counted exactly. |
-| `pods/portforward`        | `create`, `get`                  | Tasks dialled through a forwarded port: `RR_K8S_REACH=forward`, or `auto` with the engine outside the cluster (below). |
-| `pods` (`metrics.k8s.io`) | `list`                           | CPU and memory readings: required on a hosted engine (`--saas`), optional elsewhere.                                   |
+| `pods/portforward`        | `create`, `get`                  | Tasks dialled through a forwarded port: `RR_K8S_REACH=forward`, or `auto` with the engine outside the cluster (below).                                                                  |
+| `pods` (`metrics.k8s.io`) | `list`                           | CPU and memory readings: required on a hosted engine (`--saas`), optional elsewhere.                                                                                                    |
 
 ### Start the engine with it
 

@@ -18,8 +18,6 @@ from ai.nodebox import bundle
 
 HOST = os.path.join(os.path.dirname(os.path.realpath(bundle.__file__)), 'host')
 
-bundle.PYTHON_VERSION = '%d.%d' % sys.version_info[:2]  # the wheels here are pure, and the host below is this Python
-
 
 def _wheel(folder, name, body, version='1.0'):
     info = f'{name}-{version}.dist-info'
@@ -51,6 +49,9 @@ class Bundle(unittest.TestCase):
             bundle._uv()
         except RuntimeError as absent:
             raise unittest.SkipTest(str(absent)) from None
+        # The wheels here are pure, and the host below is this Python
+        kept, bundle.PYTHON_VERSION = bundle.PYTHON_VERSION, '%d.%d' % sys.version_info[:2]
+        self.addCleanup(setattr, bundle, 'PYTHON_VERSION', kept)
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.wheels = os.path.join(self.tmp.name, 'wheels')

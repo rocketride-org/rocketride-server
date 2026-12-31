@@ -329,7 +329,7 @@ class _KeyCommand(asyncio.SubprocessTransport):
                     code = int(said['exit'])
                     break
                 self._took()
-        except (ConnectionClosed, ValueError, KeyError, TypeError):
+        except (ConnectionClosed, ValueError, KeyError, TypeError, IndexError):
             pass
         finally:
             if code is None and not self._exited.done():
@@ -520,6 +520,16 @@ class KeyService:
                 return
             connection.protocol.max_message_size = CONNECTION['max_size']
             command = json.loads(request)
+            # A command is its arguments and the streams to carry: anything else is refused as an unknown command is
+            if not (
+                isinstance(command, dict)
+                and isinstance(command.get('args'), list)
+                and all(isinstance(arg, str) for arg in command['args'])
+                and isinstance(command.get('fds'), list)
+                and all(type(fd) is int for fd in command['fds'])
+            ):
+                await self._refuse(connection, 'not a command of the launcher')
+                return
             args, fds = command['args'], command['fds']
             refusal = await self._refusal(args)
             if refusal:
@@ -594,7 +604,7 @@ class KeyService:
         Raises:
             ValueError: If it is another one.
         """
-        received = bytearray()
+        received, settings = bytearray(), 'RR_K8S_*'
         async for message in connection:
             if isinstance(message, str):
                 break
@@ -607,6 +617,7 @@ class KeyService:
             name = given['metadata']['name']
             box = given['metadata']['labels'].get(LABEL_BOX)
             if box is not None:
+                settings = 'RR_K8S_* and RR_NODE_BOX_*'
                 jobs = [self._launcher.box_manifest(name, box)] if box in ('node', 'build') else []
             else:
                 task_id = given['metadata']['annotations'][ANNOTATION_TASK]
@@ -625,7 +636,7 @@ class KeyService:
         except (ValueError, KeyError, IndexError, TypeError, AttributeError, RecursionError):
             same = []
         if not same:
-            raise ValueError('not a Job as this service makes them; both containers need the same RR_K8S_* settings')
+            raise ValueError(f'not a Job as this service makes them; both containers need the same {settings} settings')
         return same[0].encode()
 
     async def _relay(

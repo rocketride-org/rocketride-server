@@ -1246,7 +1246,7 @@ def _custom_node_reserved() -> int:
 def _custom_node_limit() -> int:
     """How many engines with published custom nodes run at once: ``RR_CUSTOM_NODE_MAX``, where that is a number."""
     try:
-        return int(os.environ.get('RR_CUSTOM_NODE_MAX', ''))
+        return max(0, int(os.environ.get('RR_CUSTOM_NODE_MAX', '')))
     except ValueError:
         return CONST_CUSTOM_NODE_MAX
 
@@ -1254,7 +1254,7 @@ def _custom_node_limit() -> int:
 def _node_box_limit() -> int:
     """How many boxes (one custom node, one caller) run at once: ``RR_NODE_BOX_MAX``, where that is a number."""
     try:
-        return int(os.environ.get('RR_NODE_BOX_MAX', ''))
+        return max(0, int(os.environ.get('RR_NODE_BOX_MAX', '')))
     except ValueError:
         return CONST_NODE_BOX_MAX
 
@@ -1262,7 +1262,7 @@ def _node_box_limit() -> int:
 def _node_box_free_limit() -> int:
     """How many of those the orgs without priority share: ``RR_NODE_BOX_FREE_MAX``, where that is a number."""
     try:
-        return int(os.environ.get('RR_NODE_BOX_FREE_MAX', ''))
+        return max(0, int(os.environ.get('RR_NODE_BOX_FREE_MAX', '')))
     except ValueError:
         return CONST_NODE_BOX_FREE_MAX
 
@@ -6103,8 +6103,9 @@ class TaskServer(DAPBase):
             # if the listener was stopped/removed/moved mid-restart, do not consume a slot or emit notices
             if not self._dormant_listener_holders(engine) or engine.ages:
                 return
-            # No place, or no container right now: no failure of the pipeline, so it keeps its tries and waits
-            if getattr(e, 'reason', None) in CONST_CUSTOM_NODE_RETRY_REASONS:
+            # No place, or no container right now: no failure of the pipeline, so it keeps its tries and waits. A
+            # start that may have run in part is a try like any other, and counts against the hour's
+            if getattr(e, 'reason', None) in CONST_CUSTOM_NODE_RETRY_REASONS and not getattr(e, 'mayHaveRun', False):
                 retry = CONST_CUSTOM_NODE_RETRY_SECONDS
                 self._start_restart(engine, retry, claimed)
                 if delay != retry:

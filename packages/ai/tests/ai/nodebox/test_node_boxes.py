@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from ai.modules.task import custom_node_control, task_engine
+from ai.modules.task import custom_node_control, node_boxes, task_engine
 from ai.modules.task.launcher.base import Launch
 from ai.modules.task.node_boxes import NodeBoxes
 from ai.modules.task.task_channel import ChannelRefused
@@ -329,3 +329,28 @@ async def test_a_stop_ends_every_box_and_a_hosted_server_keeps_three_ready(keepe
     assert sorted(why for _, _, why in keeper.server.ended) == ['server_stop'] * 4
     keeper.refill()
     assert len(keeper._running) == 0
+
+
+async def test_a_box_that_cannot_be_made_gives_its_place_back_whatever_was_raised(keeper, monkeypatch):
+    def identity():
+        raise OSError('no entropy')
+
+    monkeypatch.setattr(wire, 'identity', identity)
+    with pytest.raises(OSError, match='no entropy'):
+        await keeper.take(Engine(), {'correlationId': 'ann', 'node': 'mine_1', 'settings': 's'})
+    assert [why for _, _, why in keeper.server.ended] == ['start_failed'] and keeper.runtime.boxes == {}
+
+
+async def test_no_more_boxes_wait_than_may_run(keeper, monkeypatch):
+    monkeypatch.setenv('RR_NODE_BOX_READY', '1000')
+    monkeypatch.setenv('RR_NODE_BOX_MAX', '2')
+    assert keeper._wanted() == 2
+    monkeypatch.setenv('RR_NODE_BOX_READY', '1')
+    assert keeper._wanted() == 1
+
+
+@pytest.mark.parametrize('name', ['start_timeout', 'max_output', 'max_request_output'])
+def test_a_zero_that_cannot_work_counts_as_unset(monkeypatch, name):
+    monkeypatch.setenv(f'RR_NODE_BOX_{name.upper()}', '0')
+    monkeypatch.setenv('RR_NODE_BOX_IDLE', '0')
+    assert (node_boxes._setting(name, 7), node_boxes._setting('idle', 60)) == (7, 0)

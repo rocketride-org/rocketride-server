@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from ai.account import account
+from ai.account import account, node_bundle
 from ai.modules.task.custom_node_control import CustomNodeControl
 from ai.modules.task.types import SessionChanged
 
@@ -45,4 +45,28 @@ async def test_a_session_replaced_while_the_starts_were_read_counts_and_builds_n
         await _add(conn, _package())
 
     assert (used.starts_in_hour('org-1'), used.starts_in_hour('org-2')) == (0, 0)
+    assert await _versions() == []
+
+
+@pytest.mark.asyncio
+async def test_an_upload_refused_while_another_is_built_is_not_one_of_the_hours_starts(rail, monkeypatch):  # noqa: F811
+    async def policy(org_id, user_id, nodes):
+        return {'startsPerHour': 5}
+
+    monkeypatch.setattr(account, 'custom_node_policy', policy)
+    monkeypatch.setattr(node_bundle, '_building', {'org-1'})
+    conn = _conn()
+    conn._server.custom_node_launcher.return_value = SimpleNamespace(isolated=True)
+
+    class _Unread(CustomNodeControl):
+        """It has no store to read."""
+
+        async def read_usage(self, org_id):
+            return None
+
+    used = conn._server._custom_nodes = _Unread()
+    with pytest.raises(node_bundle.BundleUnavailable, match='is being uploaded'):
+        await _add(conn, _package())
+
+    assert used.starts_in_hour('org-1') == 0
     assert await _versions() == []

@@ -626,7 +626,7 @@ class Channel:
     """
 
     def __init__(self, sock, serve, timeout=None):
-        if sock.family == socket.AF_INET:
+        if sock.family in (socket.AF_INET, socket.AF_INET6):
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
             idle = socket.TCP_KEEPIDLE if hasattr(socket, 'TCP_KEEPIDLE') else socket.TCP_KEEPALIVE  # Linux, macOS
             sock.setsockopt(socket.IPPROTO_TCP, idle, 15)
@@ -845,6 +845,8 @@ class Channel:
             answer, blobs = self._reply(frame, param, value=value)
         except BaseException as e:
             if self.closed:
+                with self._lock:
+                    self._serving -= 1
                 if isinstance(e, Stuck):  # a call made from inside this one closed it: say that, not "lost"
                     raise
                 raise Lost() from e

@@ -90,6 +90,9 @@ CONST_HOSTED_READY = 3
 #: The stand-in's limits (``standin.LIMITS``) an operator may set, each by RR_NODE_BOX_<NAME>
 CONST_STANDIN_LIMITS = ('calls', 'quiet', 'longest', 'drain')
 
+#: The settings where a zero cannot work: every start, or every message, would fail. One there counts as unset
+CONST_NEVER_ZERO = ('start_timeout', 'max_output', 'max_request_output')
+
 #: Seconds ``nodebox.wait`` holds its answer back, so that a start is not asked about again and again, and how many of
 #: one engine's questions are held at once, about starts and about what ended a box each: the others are answered at
 #: once, and its channel stays free
@@ -117,12 +120,13 @@ _DELETED = 'This version of the custom node was deleted. Start the pipeline agai
 
 
 def _setting(name: str, default: float) -> float:
-    """``RR_NODE_BOX_<NAME>``, where that is a number above zero, or zero; else ``default``."""
+    """``RR_NODE_BOX_<NAME>``, where that is a number above zero, or a zero that can work; else ``default``."""
     try:
         value = float(os.environ.get(f'RR_NODE_BOX_{name.upper()}', ''))
     except ValueError:
         return default
-    return value if 0 <= value < float('inf') else default
+    least = 1 if name in CONST_NEVER_ZERO else 0
+    return value if least <= value < float('inf') else default
 
 
 class NotLoaded(RuntimeError):
@@ -235,7 +239,7 @@ class NodeBoxes:
             else:
                 try:
                     box = self._new(box_id)
-                except TaskError:  # no runtime for custom nodes on this server
+                except BaseException:  # no runtime for custom nodes on this server, or no box could be made
                     self._server.node_box_ended(control, box_id, 0.0, 'start_failed')
                     raise
         except TaskError as e:
@@ -297,7 +301,7 @@ class NodeBoxes:
         box = self._of(engine, arguments)
         if box is not None:
             why, sent = arguments.get('why'), arguments.get('bytes')
-            box.link_bytes += sent if isinstance(sent, int) else 0
+            box.link_bytes += sent if type(sent) is int and sent >= 0 else 0
             if why == 'start_failed':
                 self._note_failure(box)
             elif why in ('idle', 'ended'):
@@ -547,10 +551,13 @@ class NodeBoxes:
 
     def _wanted(self) -> int:
         from .task_engine import _is_saas_engine
+        from .task_server import _node_box_limit
 
         if not self._server._starts_boxes():  # its custom nodes run in their task's own container: nobody takes one
             return 0
-        return int(_setting('ready', CONST_HOSTED_READY if _is_saas_engine() else CONST_NODE_BOX_READY))
+        wanted = int(_setting('ready', CONST_HOSTED_READY if _is_saas_engine() else CONST_NODE_BOX_READY))
+        # Never more than may run for callers at once: each waiting one is a container too
+        return min(wanted, _node_box_limit())
 
     def _usable(self, box: NodeBox, share: float = 0.95) -> bool:
         """Whether a waiting box has some of its time left: it ends by itself after ``ready_seconds``."""

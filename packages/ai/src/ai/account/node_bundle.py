@@ -146,6 +146,17 @@ def split(published: Dict[str, Dict[str, Any]], boxes: bool) -> Tuple[Dict[str, 
     return dict(published), {}
 
 
+def require_no_build(org_id: str) -> None:
+    """
+    Refuse while another upload of ``org_id`` is being built.
+
+    Raises:
+        BundleUnavailable: One is.
+    """
+    if org_id in _building:
+        raise BundleUnavailable(f'Another node of your organization is being uploaded. {_AGAIN}')
+
+
 async def build_bundle(
     launcher: Any, org_id: str, module: str, data: bytes
 ) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
@@ -173,8 +184,7 @@ async def build_bundle(
         if {f'{module}/IEndpoint.py', f'{module}/IEndpoint/__init__.py'} & set(package.namelist()):
             _refuse_moved(module, data)
             return _whole(['the node has an IEndpoint: it runs with the whole pipeline']), None
-    if org_id in _building:
-        raise BundleUnavailable(f'Another node of your organization is being uploaded. {_AGAIN}')
+    require_no_build(org_id)
     _slots = _slots or asyncio.Semaphore(MAX_BUILDS)
     _building.add(org_id)
     path, kept = None, False
@@ -292,7 +302,7 @@ async def _in_a_box(launcher: Any, module: str, data: bytes, path: str) -> Dict[
         tail = bytes(said[-2000:]).decode('utf-8', 'replace').strip()
         # The text is the uploader's code's own: cut, and on one line
         warning(f'[custom-node] build box {box_id} failed: {type(e).__name__}: {str(e)[:300]!r}; out of memory: {oom}')
-        debug(f'[custom-node] build box {box_id} said: {tail}')
+        debug(f'[custom-node] build box {box_id} said: {" | ".join(tail.splitlines())}')
         if oom:
             return {
                 'error': None,

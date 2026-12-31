@@ -249,6 +249,8 @@ def test_what_a_node_cannot_do_in_a_container_of_its_own_is_read_from_its_whole_
         (keyed.folder / name).write_text(text)
         assert 'GPU work' in keyed.nodehost.unfit('keyed_node')[0]
         (keyed.folder / name).unlink()
+    # A file that is no Python, such as a template: read as one that names nothing
+    (keyed.folder / 'sample.py').write_text('def {{ name }}(:\n')
     assert keyed.nodehost.unfit('keyed_node') == []
 
 

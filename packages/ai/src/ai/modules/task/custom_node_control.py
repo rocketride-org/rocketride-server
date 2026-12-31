@@ -270,13 +270,17 @@ class CustomNodeControl:
                 amount = count.saving
                 try:
                     total = await state_store().incr(scope, key, amount, 2 * window, CONST_USAGE_MAX_KEYS)
-                except StateError as e:
+                except BaseException as e:
+                    # Whatever ended the write, an error of the store's client or a cancel too: it stays counted here
                     count.kept += amount
+                    count.saving -= amount
+                    if not isinstance(e, Exception):
+                        raise
                     self.log('usage_not_saved', error=type(e).__name__)
                 else:
                     # A read may have set a higher total meanwhile: a count only grows
                     count.saved = max(count.saved, total)
-                count.saving -= amount
+                    count.saving -= amount
         finally:
             count.writing = False
 

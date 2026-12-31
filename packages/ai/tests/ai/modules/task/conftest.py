@@ -34,6 +34,7 @@ when the import is unavailable.
 
 import sys
 import types
+from pathlib import Path
 
 import pytest
 
@@ -103,8 +104,13 @@ def no_stored_node_versions_from_other_suites(request, monkeypatch):
     test run: suites that seed platform nodes into it would change the key a test here computes, by the
     order the files ran in. A test of node versions supplies its own ``resolve_kinds``; the node store's
     own tests read the real one.
+
+    For the tests of this folder alone: pytest offers a conftest's fixtures to every test collected when
+    its rootdir is not above the conftest, and the tests of node versions elsewhere read the real one too.
     """
     if request.module.__name__.rsplit('.', 1)[-1] == 'test_node_store':
+        return
+    if Path(__file__).parent not in request.path.parents:
         return
     from ai.modules.task import node_store
 

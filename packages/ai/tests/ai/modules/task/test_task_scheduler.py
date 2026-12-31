@@ -455,6 +455,21 @@ class TestStartRun:
         assert [e for e in scheduler._schedule if not e.cancelled] == [again]
 
     @pytest.mark.asyncio
+    async def test_a_run_that_may_have_run_in_part_is_not_fired_again_before_its_next_occurrence(
+        self, scheduler, account_stub, dispatch
+    ):
+        scheduler.sync('org-1', _dep(schedules={'src-1': {'cron': '0 0 1 1 *', 'paused': False}}))
+        entry = scheduler._entries[('=team/team-1', 'proj-1', 'src-1')]
+        account_stub.deployments_get.return_value = _dep(schedules={'src-1': {'cron': '0 0 1 1 *', 'paused': False}})
+        dispatch.side_effect = TaskError(
+            TaskError.ENGINE_UNAVAILABLE, 'in part', reason='custom_node_start_failed', mayHaveRun=True
+        )
+        await scheduler._start_run(entry)
+        following = scheduler._entries[entry.key]
+        assert not following.retry and following.next_run - datetime.now().timestamp() > 60
+        assert [e for e in scheduler._schedule if not e.cancelled] == [following]
+
+    @pytest.mark.asyncio
     async def test_a_schedule_queued_anew_during_a_refused_dispatch_keeps_its_next_occurrence(
         self, scheduler, account_stub, dispatch
     ):

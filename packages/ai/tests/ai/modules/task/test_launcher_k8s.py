@@ -1841,14 +1841,29 @@ async def test_a_forward_that_ends_while_the_pod_runs_is_started_again_on_its_po
     """One that is dialled before the pod listens ends, as a box's is, and the port would refuse for good."""
     cli = FakeKubectl()
     launch = await _launcher(cli).start(_spec())
+    k8._helpers.add(cli.forwards[0])  # as the CLI keeps each helper it starts, to end it with the engine
     cli.forwards[0].exit(1)
     while len(cli.forwards) < 2:
         await asyncio.sleep(0)
     assert cli.spawned[-1] == ['port-forward', f'pod/{cli.pod}', '20009:5570', '--address', '127.0.0.1']
+    assert cli.forwards[0] not in k8._helpers
     await launch.cleanup()
     cli.forwards[1].exit(1)
     await _settle()
     assert len(cli.forwards) == 2 and cli.forwards[1].killed
+
+
+async def test_a_forward_that_ends_as_soon_as_it_was_started_again_waits_before_the_next():
+    """A box is dialled every few milliseconds before it listens: each dial does not start a kubectl."""
+    cli = FakeKubectl()
+    launch = await _launcher(cli).start(_spec())
+    cli.forwards[0].exit(1)
+    while len(cli.forwards) < 2:
+        await asyncio.sleep(0)
+    cli.forwards[1].exit(1)
+    await _settle()
+    assert len(cli.forwards) == 2 and not launch._forwarding.done()
+    await launch.cleanup()
 
 
 async def test_a_forward_whose_kubectl_cannot_be_started_is_tried_again(monkeypatch):
@@ -4406,6 +4421,21 @@ async def test_the_key_service_refuses_what_the_launcher_does_not_send(key_servi
         await ks.KeyCli(environ).run(args)
 
 
+@pytest.mark.parametrize(
+    'command', [{'args': ['get', 'pods']}, {'args': 'get', 'fds': [1]}, {'args': [1], 'fds': []}, []]
+)
+async def test_the_key_service_refuses_a_command_of_another_shape(key_service, command):
+    """With the proof of the password too: it is answered as an unknown command is, and nothing is run."""
+    service, environ, log = key_service
+    request = json.dumps(command)
+    async with ks.connect(environ['RR_K8S_KEY_URL'], proxy=None) as connection:
+        nonce = await connection.recv()
+        proof = ks._proof(service._token, 'engine', nonce, request)
+        await connection.send(json.dumps({'request': request, 'proof': proof}))
+        assert json.loads(await connection.recv()) == {'refused': 'not a command of the launcher'}
+    assert not log.exists()
+
+
 async def test_the_key_service_takes_a_job_only_as_the_launcher_writes_it(key_service):
     service, environ, log = key_service
     for change in (
@@ -4420,12 +4450,18 @@ async def test_the_key_service_takes_a_job_only_as_the_launcher_writes_it(key_se
         lambda pod: pod['containers'][0]['args'].__setitem__(2, 'sh'),
         lambda pod: pod['containers'][0]['resources']['limits'].update(memory='64Gi'),
     ):
-        for job in (
-            service._launcher.manifest(_spec(custom_nodes=True), 'rr-a-1', 10, ['./engine']),
-            service._launcher.box_manifest(BOX_ID, 'node'),
+        # The settings a Job is written from are named: a box's has its own as well
+        for job, settings in (
+            (
+                service._launcher.manifest(_spec(custom_nodes=True), 'rr-a-1', 10, ['./engine']),
+                r'same RR_K8S_\* settings',
+            ),
+            (service._launcher.box_manifest(BOX_ID, 'node'), r'same RR_K8S_\* and RR_NODE_BOX_\* settings'),
         ):
             change(job['spec']['template']['spec'])
-            with pytest.raises(K8sError, match='not a Job as this service makes them'):
+            with pytest.raises(
+                K8sError, match=f'not a Job as this service makes them; both containers need the {settings}'
+            ):
                 await ks.KeyCli(environ).run(['create', '-f', '-'], stdin=json.dumps(job).encode())
     assert not os.path.exists(f'{log}.job')
     # A box of either kind, from its id and its kind alone

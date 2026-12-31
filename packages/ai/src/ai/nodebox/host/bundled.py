@@ -122,8 +122,9 @@ class Builder:
     Its calls, in order: ``build`` names the node and the size of its package, ``piece`` takes the package and answers
     the last piece with the result, ``fetch`` hands out the archive from an offset, until it answers with nothing.
 
-    The archive is made, and its digest taken, before any of the node's code runs. That code runs once, in a process
-    of its own, to list the hooks of its class.
+    The archive is made, and its digest taken, before the node's classes are imported. Until then only its package's
+    ``__init__.py`` runs, in the process that reads its files for what cannot run in a container of its own. The
+    classes are imported once, in a process of its own, to list the hooks of its class.
     """
 
     METHODS = ('build', 'piece', 'fetch')

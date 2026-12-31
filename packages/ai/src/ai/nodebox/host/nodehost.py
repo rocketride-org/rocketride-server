@@ -203,7 +203,11 @@ def unfit(module):
                 if re.search(r"""["']?capabilities["']?\s*:\s*\[[^\]]*["']gpu["']""", text):
                     found['gpu'] = 'GPU work, which does not reach a container of its own'
                 continue
-            nodes = list(ast.walk(ast.parse(text)))
+            try:
+                nodes = list(ast.walk(ast.parse(text)))
+            except (SyntaxError, ValueError):
+                # No Python the node could import (a template, a sample): it uses none of those names
+                continue
             held = {  # the names the object is kept under: ``obj = self.instance.currentObject``
                 target.id
                 for n in nodes

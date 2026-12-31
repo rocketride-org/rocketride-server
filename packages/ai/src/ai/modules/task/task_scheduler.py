@@ -530,7 +530,10 @@ class TaskScheduler:
                 await self._mark_errored(org_id, team_id, project_id, dep.get('version'))
                 return
             except TaskError as e:
-                if getattr(e, 'reason', None) in CONST_CUSTOM_NODE_RETRY_REASONS:
+                # One that may have run in part is not fired again: its next occurrence is the next run
+                if getattr(e, 'reason', None) in CONST_CUSTOM_NODE_RETRY_REASONS and not getattr(
+                    e, 'mayHaveRun', False
+                ):
                     warning(f'[SCHEDULER] {entry.key}: no room to run it yet: {e}')
                     if not entry.retry:
                         await self._record_refusal(entry.key, org_id, dep, str(e))

@@ -1751,7 +1751,8 @@ class K8sLaunch(Launch):
         Start the port-forward again whenever it ends while the pod runs.
 
         ``kubectl port-forward`` ends when it is dialled before the pod listens, as a box is, and its port then
-        refuses for as long as the pod lives.
+        refuses for as long as the pod lives. It is started at once, and then no sooner than
+        ``CONST_FORWARD_RETRY`` later, whether that start failed or the new one ended as soon as it was dialled.
 
         Args:
             listens: The pod's port.
@@ -1760,12 +1761,15 @@ class K8sLaunch(Launch):
             await self._forward.wait()
             if self._removed or self._pod.exit_code is not None or self._pod.vanished:
                 return
+            # The one that ended is let go of before another takes its place
+            await _stop(self._forward)
             try:
                 self._forward = await self._launcher._forward(self._pod.name, self._port, listens)
             except (K8sError, OSError):
-                await asyncio.sleep(CONST_FORWARD_RETRY)
-                continue
-            self._forward_output = asyncio.ensure_future(_discard(self._forward.stdout))
+                pass
+            else:
+                self._forward_output = asyncio.ensure_future(_discard(self._forward.stdout))
+            await asyncio.sleep(CONST_FORWARD_RETRY)
 
     def deliver(self, line: bytes) -> None:
         """

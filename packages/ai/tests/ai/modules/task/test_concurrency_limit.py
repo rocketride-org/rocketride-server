@@ -429,6 +429,30 @@ async def test_a_listener_with_no_slot_to_restart_in_waits_for_one_and_keeps_its
 
 
 @pytest.mark.asyncio
+async def test_a_listener_whose_restart_may_have_run_in_part_uses_up_its_tries(
+    catalog, engines, custom_nodes, monkeypatch
+):
+    """Each such start is a try of the hour's few: it does not come back every minute without end."""
+    ts = _server()
+    listener = await _custom(ts, 'docA')
+    crashed = listener.task
+    crashed._holds[listener.key] = False
+    crashed._emit_listener_restart_notice = AsyncMock()
+    crashed.state, crashed.dormant_reason = EngineState.STOPPED, 'crash'
+    ts._engines.unregister(crashed)
+    in_part = TaskError(TaskError.ENGINE_UNAVAILABLE, 'in part', reason='custom_node_start_failed', mayHaveRun=True)
+    monkeypatch.setattr(ts, 'ensure_engine', AsyncMock(side_effect=in_part))
+    monkeypatch.setattr(task_server, 'CONST_ENGINE_RESTART_BACKOFF', 0.001)
+    monkeypatch.setattr(task_server, 'CONST_CUSTOM_NODE_RETRY_SECONDS', 0.01)
+
+    ts._schedule_listener_restart(crashed)
+    await asyncio.sleep(0.3)
+
+    assert len(ts._engine_restarts[listener.key]) > 1 and not ts._restart_tasks
+    assert crashed._emit_listener_restart_notice.await_args.args[0]['capped']
+
+
+@pytest.mark.asyncio
 async def test_an_idle_engine_with_custom_nodes_stops_sooner_and_whatever_its_callers_ttl(
     catalog, engines, clock, custom_nodes, monkeypatch
 ):
@@ -640,6 +664,18 @@ async def test_what_an_org_used_outlives_the_server_and_a_store_that_does_not_an
     await second.flush()
     await second.read_usage('org-1')
     assert second.starts_in_hour('org-1') == 4
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('error', [ConnectionError('reset'), asyncio.CancelledError()])
+async def test_a_write_that_ends_in_any_error_leaves_its_count_settled(custom_nodes, monkeypatch, error):
+    """An error of the store's client, or a cancel: the start stays counted here, and none is left waiting."""
+    monkeypatch.setattr(state_store(), 'incr', AsyncMock(side_effect=error))
+    used = CustomNodeControl()
+    used.note_start('org-1')
+    await used.flush()
+    count = used._count('org-1', 'starts')
+    assert (count.total, count.saving, count.writing) == (1, 0, False)
 
 
 @pytest.mark.asyncio

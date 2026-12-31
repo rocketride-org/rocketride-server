@@ -34,8 +34,8 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import runpy
 import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -607,17 +607,26 @@ def test_run_refuses_when_the_task_could_not_be_made_private(monkeypatch):
     assert started == []
 
 
-def test_a_run_that_fails_before_the_engine_takes_over_exits_non_zero(monkeypatch):
-    """In a container for custom nodes, an import that fails at the start is a failed run, not a completed one."""
-    monkeypatch.setattr(sys, 'argv', ['node.py'])
-    monkeypatch.setitem(sys.modules, 'ai.web.metrics', None)
-    monkeypatch.delenv('RR_CUSTOM_NODES', raising=False)
-    runpy.run_path(node.__file__, run_name='__main__')  # any other run ends as before
+def test_a_run_that_fails_before_the_engine_takes_over_exits_non_zero():
+    """
+    In a container for custom nodes, an import that fails at the start is a failed run, not a completed one.
 
-    monkeypatch.setenv('RR_CUSTOM_NODES', '1')
-    with pytest.raises(SystemExit) as ended:
-        runpy.run_path(node.__file__, run_name='__main__')
-    assert ended.value.code == 1
+    Each run is a process of its own, as the engine starts it: a run changes its process for good (its import
+    path, its event loop, the trust store it checks certificates against).
+    """
+    script = (
+        'import runpy, sys\n'
+        "sys.argv = ['node.py']\n"
+        "sys.modules['ai.web.metrics'] = None\n"
+        f"runpy.run_path({node.__file__!r}, run_name='__main__')\n"
+    )
+
+    def code(environ):
+        return subprocess.run([sys.executable, '-c', script], env=environ, capture_output=True, timeout=300).returncode
+
+    environ = {name: value for name, value in os.environ.items() if name != 'RR_CUSTOM_NODES'}
+    assert code(environ) == 0  # any other run ends as before
+    assert code({**environ, 'RR_CUSTOM_NODES': '1'}) == 1
 
 
 # ---------------------------------------------------------------------------

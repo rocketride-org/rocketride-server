@@ -268,7 +268,7 @@ class DeployFailure(TypedDict, total=False):
 class NodeBox(TypedDict):
     """How a published node runs: ``light`` in a container of its own, ``whole`` in one that runs its whole pipeline."""
 
-    route: str
+    route: Literal['light', 'whole']
     # Why it is ``whole``, in words for the node's author
     reasons: list[str]
 

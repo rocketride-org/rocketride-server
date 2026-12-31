@@ -436,6 +436,24 @@ def test_a_frame_over_the_limit_is_not_sent_and_one_that_comes_fails_the_call(pa
         near.call('writeText', [900])
 
 
+def test_a_connection_over_ipv6_is_kept_alive_as_one_over_ipv4_is():
+    try:
+        listening = socket.create_server(('::1', 0), family=socket.AF_INET6)
+    except OSError:
+        pytest.skip('no IPv6 loopback on this machine')
+    near = socket.create_connection(listening.getsockname()[:2])
+    far, _ = listening.accept()
+    listening.close()
+    ends = [wire.Channel(near, None), wire.Channel(far, None)]
+    try:
+        for sock in (near, far):
+            assert sock.getsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE)
+            assert sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY)
+    finally:
+        for end in ends:
+            end.close()
+
+
 def _meet(host_link, pipeline, send=None):
     """
     One local connection with the host's end under ``host_link``.
@@ -526,7 +544,7 @@ def hosted(monkeypatch, tmp_path):
         time.sleep(wait)
         return wire.Channel(wire.secure(near, pipeline or wire.link(*ours, theirs[0], False), False), None, 10)
 
-    hosts = []
+    hosts, known = [], set(sys.modules)
 
     def host(*args):
         hosts.append(nodehost.Host(*args))
@@ -535,6 +553,10 @@ def hosted(monkeypatch, tmp_path):
     yield SimpleNamespace(nodehost=nodehost, dial=dial, exits=exits, line=line, theirs=theirs, Host=host)
     for one in hosts:
         one.within(None)
+    # What a host imported out of a bundle is the test's own: no later test finds its ``nodes`` package
+    for name in set(sys.modules) - known:
+        if name.partition('.')[0] == 'nodes':
+            del sys.modules[name]
 
 
 def test_the_host_serves_no_connection_outside_its_link(hosted):
