@@ -8,12 +8,12 @@
 ``predict`` splits text into overlapping chunks and runs them through a
 ThreadPoolExecutor. GLiNER wraps a single torch module, which cannot take
 concurrent forward passes, so a lock is held around ``predict_entities`` only:
-chunking, offset arithmetic and the overlap filter stay concurrent.
+chunking and offset arithmetic stay concurrent.
 
 These tests pin three things:
 
 * the entities and offsets ``predict`` returns for a multi-chunk input, which is
-  what the overlap filter and the final dedup decide,
+  what the final dedup decides,
 * that concurrent chunks never enter ``predict_entities`` at the same time,
   while still genuinely running in parallel, and
 * the failure contract: a failed prediction fails the whole call with its cause
@@ -161,19 +161,16 @@ def build_text(marker_positions, marker='ACME', total_length=4000):
     return ''.join(body)
 
 
-def _expected_after_overlap_filter(marker_positions, text_length, marker='ACME'):
+def _expected_spans(marker_positions, text_length, marker='ACME'):
     """Recompute predict()'s contract independently of its implementation.
 
-    A chunk starting at ``offset`` drops anything before ``offset + OVERLAP``
-    unless it is the first chunk, because the previous chunk already covered it.
+    Every chunk keeps what it holds whole, the shared part included; the dedup reports each span once.
     """
     kept = set()
-    for chunk_idx, offset in enumerate(range(0, text_length, STRIDE)):
+    for offset in range(0, text_length, STRIDE):
         chunk_end = min(offset + CHUNK_SIZE, text_length)
         for position in marker_positions:
             if position < offset or position + len(marker) > chunk_end:
-                continue
-            if chunk_idx > 0 and position < offset + OVERLAP:
                 continue
             kept.add((position, position + len(marker)))
     return sorted(kept)
@@ -195,7 +192,7 @@ def test_multi_chunk_input_returns_absolute_offsets():
     assert model.calls > 1, 'the input must actually span several chunks'
     spans = [(r['start'], r['end']) for r in results]
     assert spans == sorted(spans), 'results must be ordered by offset'
-    assert spans == _expected_after_overlap_filter(positions, len(text))
+    assert spans == _expected_spans(positions, len(text))
     for start, end in spans:
         assert text[start:end] == 'ACME', 'offsets must point at the entity'
 
@@ -210,6 +207,56 @@ def test_entity_in_an_overlap_region_is_not_duplicated():
     results = make_recognizer(model).predict(text, ['organization'])
 
     assert [(r['start'], r['end']) for r in results] == [(position, position + 4)]
+
+
+def test_entity_crossing_the_previous_chunk_end_is_kept():
+    """A marker cut by chunk 0's end is found whole by chunk 1, which must keep it (#4308)."""
+    # Chunk 0 ends at CHUNK_SIZE; this marker spans it, so only chunk 1 sees it whole.
+    position = CHUNK_SIZE - 2
+    text = build_text([position])
+
+    results = make_recognizer(_MarkerModel()).predict(text, ['organization'])
+
+    assert [(r['start'], r['end']) for r in results] == [(position, position + 4)]
+
+
+def _two_chunk_process(monkeypatch, first, second, later_chunk_done_first=False, **redaction):
+    """process() a text of two chunks, each answering with its own absolute (start, end, label) spans."""
+    text = ''.join(chr(ord('a') + i % 26) for i in range(STRIDE + 400))
+
+    def predict_entities(chunk, labels):
+        offset, spans = (0, first) if chunk == text[:CHUNK_SIZE] else (STRIDE, second)
+        return [{'start': start - offset, 'end': end - offset, 'label': label} for start, end, label in spans]
+
+    order = reversed if later_chunk_done_first else iter
+    monkeypatch.setattr(recognizer_module, 'as_completed', lambda futures: order(futures))
+    model = _MarkerModel()
+    model.predict_entities = predict_entities
+    return text, make_recognizer(model).process(text, ['person'], **redaction)
+
+
+def test_entity_in_the_shared_part_found_only_by_the_next_chunk_is_masked(monkeypatch):
+    """Both chunks hold the entity whole, but the model finds it only in the second one (#4308)."""
+    text, redacted = _two_chunk_process(monkeypatch, [], [(1000, 1017, 'person')], anonymize_char='#')
+
+    assert redacted == text[:1000] + '#' * 17 + text[1017:]
+
+
+@pytest.mark.parametrize('later_chunk_done_first', [False, True])
+@pytest.mark.parametrize(
+    ('first', 'second', 'token'),
+    [
+        # Chunk 0 sees only the start of the entity: the whole span names it
+        ([(1012, 1024, 'location')], [(1012, 1029, 'company')], '[COMPANY]'),
+        # The same span under two labels: the token does not depend on which chunk finishes first
+        ([(1000, 1017, 'person')], [(1000, 1017, 'name')], '[NAME]'),
+    ],
+)
+def test_the_token_of_an_entity_two_chunks_found(monkeypatch, first, second, token, later_chunk_done_first):
+    """One entity gives one token, named by the longest span and then by the label's order."""
+    text, redacted = _two_chunk_process(monkeypatch, first, second, later_chunk_done_first, redaction_style='token')
+
+    assert redacted == text[: first[0][0]] + token + text[second[0][1] :]
 
 
 def test_results_are_stable_across_runs():

@@ -71,8 +71,7 @@ class GliNERRecognizer:
         # below to one request in flight: the facade's lock is the shared copy's own lock
         # in-process (one copy serves every control naming the model: ai.common.models.shared)
         # and a no-op in proxy mode. predict() holds it around the predict_entities
-        # call only, so chunking, offset arithmetic and the overlap filter still run
-        # concurrently.
+        # call only, so chunking and offset arithmetic still run concurrently.
         self._predict_lock = self.model.lock
 
     def extract_keywords_from_xml(self, data):
@@ -149,7 +148,7 @@ class GliNERRecognizer:
         total_chunks = len(chunks)
 
         def process_chunk(chunk_idx):
-            """Predict one chunk, offset-corrected and overlap-filtered."""
+            """Predict one chunk, with offsets made absolute."""
             chunk = chunks[chunk_idx]
             offset = chunk_offsets[chunk_idx]
             chunk_results = []
@@ -165,10 +164,7 @@ class GliNERRecognizer:
                         res['start'] += offset
                         res['end'] += offset
 
-                        # Skip entities in the overlap region that might be duplicates
-                        if chunk_idx > 0 and res['start'] < offset + OVERLAP:
-                            continue
-
+                        # Kept in the shared part too: the previous chunk may have missed it. Duplicates go below.
                         chunk_results.append(res)
 
                 except Exception as e:
@@ -204,7 +200,8 @@ class GliNERRecognizer:
         # Remove duplicates from overlapping regions
         seen = set()
         unique_results = []
-        for res in sorted(all_results, key=lambda x: (x['start'], x['end'])):
+        # Longest span first, then label: the redaction keeps the first token, whichever chunk ends first.
+        for res in sorted(all_results, key=lambda x: (x['start'], -x['end'], x['label'])):
             key = (res['start'], res['end'], res['label'])
             if key not in seen:
                 seen.add(key)

@@ -155,7 +155,7 @@ def test_local_predictions_do_not_overlap(make_recognizer, monkeypatch) -> None:
 
     assert state['calls'] == 4
     assert state['peak'] == 1
-    assert len(results) == 1  # the overlap filter keeps the first chunk's entity only
+    assert len(results) == 4  # one per chunk: each finds its own span at its start
 
 
 def test_model_server_predictions_run_concurrently(make_recognizer, monkeypatch) -> None:
@@ -179,7 +179,7 @@ def test_model_server_predictions_run_concurrently(make_recognizer, monkeypatch)
     results = rec.predict(_TEXT, ['person'])
 
     assert state['completed'] == 4
-    assert [(e['label'], e['text']) for e in results] == [('person', 'xxxx')]
+    assert [(e['label'], e['text']) for e in results] == [('person', 'xxxx')] * 4
 
 
 def test_model_server_recognizers_run_concurrently_across_documents(make_recognizer, monkeypatch) -> None:
