@@ -88,8 +88,9 @@ _RESUME_RETRY_SECS = 120
 _RESUME_RETRY_PAUSE_SECS = 5
 _WARM_UP_TIMEOUT_SECS = 10
 _WARM_UP_WAIT_SECS = 40
-LEGACY_HOME = '/home/tenki'
-SANDBOX_HOME = '/home/sandbox'
+# The home directory depends on the session's base image. The file API accepts only paths under the session's own home.
+LEGACY_HOME = '/home/tenki'  # base image v1
+SANDBOX_HOME = '/home/sandbox'  # base image v2, the default for newer workspaces
 # USER_SHUTDOWN is not in Luxor's documented lifecycle, but it is in the protocol.
 _GONE_STATES = frozenset({'TERMINATING', 'TERMINATED', 'USER_SHUTDOWN'})
 TOOL_GROUPS = frozenset({'execution', 'filesystem', 'git'})

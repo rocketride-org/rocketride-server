@@ -208,6 +208,11 @@ def _truncate(text: str, cap: int) -> tuple[str, bool]:
     return text[:cap], True
 
 
+def _is_under(path: str, home: str) -> bool:
+    """Whether ``path`` is ``home`` or inside it."""
+    return path == home or path.startswith(home + '/')
+
+
 def _normalize_path(path) -> str:
     """Check the path before starting a session. Keep the old home as the anchor for relative and saved paths."""
     if not isinstance(path, str) or not path.strip():
@@ -216,9 +221,9 @@ def _normalize_path(path) -> str:
     given = re.sub(r'/+', '/', path.strip())
     if given == '~' or given.startswith('~/'):
         given = LEGACY_HOME + given[1:]
-    root = SANDBOX_HOME if given == SANDBOX_HOME or given.startswith(SANDBOX_HOME + '/') else LEGACY_HOME
+    root = SANDBOX_HOME if _is_under(given, SANDBOX_HOME) else LEGACY_HOME
     resolved = posixpath.normpath(posixpath.join(root, given))
-    if resolved != root and not resolved.startswith(root + '/'):
+    if not _is_under(resolved, root):
         raise ValueError(
             f'paths must be under your home ({LEGACY_HOME} or {SANDBOX_HOME}), but {given!r} is outside it'
         )
@@ -229,9 +234,9 @@ def _in_home(path: str | None, home: str) -> str | None:
     """Resolve a checked path on this attempt's session. Only the file API translates the old home for us."""
     if path is None:
         return None
-    if path == LEGACY_HOME or path.startswith(LEGACY_HOME + '/'):
+    if _is_under(path, LEGACY_HOME):
         return home + path[len(LEGACY_HOME) :]
-    if path == home or path.startswith(home + '/'):
+    if _is_under(path, home):
         return path
     raise ValueError(f'paths must be under {home}, but {path!r} is outside it')
 
@@ -241,7 +246,7 @@ def _fs_error(error: Exception, path: str) -> str:
     if isinstance(error, TenkiFileNotFoundError) and not about_the_vm_link(error):
         return f'no such file or directory: {path}'
     if isinstance(error, PermissionDeniedError):
-        home = SANDBOX_HOME if path.startswith(SANDBOX_HOME) else LEGACY_HOME
+        home = SANDBOX_HOME if _is_under(path, SANDBOX_HOME) else LEGACY_HOME
         return f'{error} (file operations are limited to paths under {home})'
     return str(error)
 
@@ -1139,11 +1144,11 @@ class IInstance(IInstanceBase):
         cap = glb.max_output_chars
         # Only clones under the private prefix carry the placeholder: Luxor refuses a request carrying one that no
         # attached policy allows (measured: 403 secret_injection_denied on a public repository).
-        private = glb.git_auth_secret and _under_prefix(repo, glb.git_auth_url)
+        is_private = bool(glb.git_auth_secret and _under_prefix(repo, glb.git_auth_url))
         once = _change_once('clone')
 
         def clone(session, directory):
-            if not private:
+            if not is_private:
                 once.done = True
                 return session.git.clone(repo, branch=branch, depth=depth, directory=directory)
             argv = _private_clone_argv(repo, directory, branch, depth, glb.git_auth_url, glb.git_auth_secret)
@@ -1155,7 +1160,7 @@ class IInstance(IInstanceBase):
             return {'directory': directory, 'output': '', 'truncated': cut, 'error': _explained(text)}
 
         def shape(output, directory) -> dict:
-            if private:
+            if is_private:
                 result, cut, killed = output
                 output = '\n'.join(part for part in (result.stderr_text.strip(), result.stdout_text.strip()) if part)
                 # Each note goes first, so that truncating git's output cannot cut it off.
