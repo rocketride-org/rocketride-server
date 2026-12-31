@@ -380,10 +380,11 @@ enforces the `restricted` Pod Security Standard.
   kubeconfig context (`RR_K8S_CONTEXT`, else the current one), or the cluster
   the engine itself runs in.
 - A namespace for the tasks, `rocketride-tasks` unless you name another. The
-  engine does not create it. Give it to one engine: the engine knows its pods
-  by their labels, so whoever can create pods there can pose as a task's pod,
-  and get what a task gets: its task file, its environment, the egress token
-  written to its input as it starts, and its requests, with the files and state they reach through the engine.
+  engine does not create it. Give it to one engine, and let nobody else create
+  pods there. Whoever can create pods there and see its Jobs or pods can pose as
+  a task's pod. That can make a task fail to start, or get what a task gets: its
+  task file, its environment, the egress token written to its input as it starts,
+  and its requests, with the files and state they reach through the engine.
 - No cloud identity on that namespace's `default` ServiceAccount, the one
   every task's pod runs as. The cluster adds it to each pod, whatever the
   engine passes: on EKS, a role on that account (an

@@ -146,6 +146,9 @@ ANNOTATION_EAS = 'rocketride.eas-instance'
 # On the pod: the seconds its engine waits for it to run (start_timeout), for the sweep of any engine
 ANNOTATION_START_TIMEOUT = 'rocketride.start-timeout'
 
+# On the Job alone, random per start and known before its create: the delete of that start's Job selects by it
+LABEL_LAUNCH = 'rocketride.launch'
+
 # Seconds a pod may stay Pending past its own start_timeout before the sweep deletes it
 CONST_ABANDONED_GRACE = 300.0
 # The most pods one kubectl delete names: they go on one command line
@@ -157,8 +160,8 @@ DEFAULT_POD_ANNOTATIONS: Dict[str, str] = {
     'cluster-autoscaler.kubernetes.io/safe-to-evict': 'false',
 }
 
-# One line per watch event: its type, then the pod's name, Job, phase, IPs, exit code, waiting reason and why the
-# container ended
+# One line per watch event: its type, then the pod's name, Job, Job's uid, phase, IPs, exit code, waiting reason and
+# why the container ended
 # The task container's status, by name: a sidecar a mesh injects can be listed before it
 TASK_STATUS_PATH = f'.status.containerStatuses[?(@.name=="{CONST_CONTAINER_NAME}")]'
 # Where a pod shows its task's exit code: the watch reads it, and so does the look before a kill
@@ -171,8 +174,9 @@ END_REASON_PATH = f'{TASK_STATUS_PATH}.state.terminated.reason'
 # Seconds the look before a kill may take; the engine waits five for the task's end after it
 CONST_LOOK_TIMEOUT = 3.0
 
+# The uid is the label's: the API takes any text for an ownerReference's, a newline and a made-up event line too
 WATCH_FORMAT = (
-    '{.type}|{.object.metadata.name}|{.object.metadata.labels.job-name}'
+    '{.type}|{.object.metadata.name}|{.object.metadata.labels.job-name}|{.object.metadata.labels.controller-uid}'
     '|{.object.status.phase}|{.object.status.podIPs[*].ip}'
     f'|{{.object{EXIT_CODE_PATH}}}'
     f'|{{.object{TASK_STATUS_PATH}.state.waiting.reason}}'
@@ -370,6 +374,32 @@ def job_name(task_id: str) -> str:
     """
     stem = re.sub(r'[^a-z0-9]+', '-', task_id.lower()).strip('-')[:40].strip('-') or 'task'
     return f'rr-{stem}-{uuid.uuid4().hex[:12]}'
+
+
+def delete_args(job: str, selector: str) -> List[str]:
+    """
+    The command that deletes the Job of a name that also matches a label selector, its pod with it.
+
+    Args:
+        job: The Job's name.
+        selector: The label selector.
+
+    Returns:
+        The command and its arguments.
+    """
+    # kubectl takes no name beside a label selector, but a field selector for it. It lists by both, then deletes by name:
+    # a Job put in the place of the listed one in between goes too
+    return [
+        'delete',
+        'job',
+        '-l',
+        selector,
+        f'--field-selector=metadata.name={job}',
+        '--ignore-not-found',
+        '--wait=false',
+        '-o',
+        'name',
+    ]
 
 
 def double_dollars(command: Sequence[str]) -> List[str]:
@@ -842,7 +872,13 @@ class WatchedPod:
             job: The Job's name.
         """
         self.job = job
+        # The Job's uid, once the create has answered; the events that come before it wait here
+        self._uid = ''
+        self._early: List[Tuple[Any, ...]] = []
+        # The first pod with that uid; it stays
         self.name = ''
+        # Another pod that showed that uid
+        self.rival = ''
         self.phase = ''
         self.ip = ''
         # Why the container is not running yet: ContainerCreating, ErrImageNeverPull, ...
@@ -859,8 +895,21 @@ class WatchedPod:
         """Whether the pod is over: it has an exit code, or a phase nothing follows."""
         return self.exit_code is not None or self.phase in ('Succeeded', 'Failed')
 
+    def job_created(self, uid: str) -> None:
+        """
+        Take the uid of the Job, and the events that came before it.
+
+        Args:
+            uid: The uid the API server gave the Job.
+        """
+        self._uid = uid
+        early, self._early = self._early, []
+        for event in early:
+            self.seen(*event)
+
     def seen(
         self,
+        uid: str,
         name: str,
         phase: str,
         ip: str,
@@ -870,9 +919,13 @@ class WatchedPod:
         gone: bool,
     ) -> None:
         """
-        Take one watch event.
+        Take one watch event of a pod that names this Job.
+
+        Who may create pods can write any Job's name on one: only a pod with the Job's uid is the task's. A Job has
+        one pod, so a second one with that uid is not taken for the first.
 
         Args:
+            uid: The uid of the Job the pod is labelled with, or ''.
             name: The pod's name.
             phase: Its phase.
             ip: Its IP, or ''.
@@ -881,6 +934,15 @@ class WatchedPod:
             end_reason: Why its container ended, or ''; it comes with the exit code.
             gone: The event is the pod's deletion.
         """
+        if not self._uid:
+            self._early.append((uid, name, phase, ip, waiting, exit_code, end_reason, gone))
+            return
+        if uid != self._uid:
+            return
+        if self.name and name != self.name:
+            self.rival = name
+            self._changed.set()
+            return
         self.name, self.phase, self.waiting = name, phase, waiting
         self.ip = ip or self.ip
         if exit_code is not None:
@@ -1096,16 +1158,16 @@ class PodWatcher:
             Whether it was an event.
         """
         fields = line.split('|')
-        if len(fields) != 8 or fields[0] not in WATCH_EVENTS:
+        if len(fields) != 9 or fields[0] not in WATCH_EVENTS:
             return False
-        event, name, job, phase, ips, exit_code, waiting, end_reason = fields
+        event, name, job, uid, phase, ips, exit_code, waiting, end_reason = fields
         pod = self._pods.get(job)
         if pod is not None:
             code = int(exit_code) if exit_code.lstrip('-').isdigit() else None
             # The task listens on IPv4 only: a dual-stack pod's IPv4 address, else its first, which pod mode refuses
             addresses = ips.split()
             ip = next((a for a in addresses if ':' not in a), addresses[0] if addresses else '')
-            pod.seen(name, phase, ip, waiting, code, end_reason, gone=event == 'DELETED')
+            pod.seen(uid, name, phase, ip, waiting, code, end_reason, gone=event == 'DELETED')
         return True
 
     async def _resync(self) -> None:
@@ -1570,6 +1632,7 @@ class K8sLaunch(Launch):
         address: str,
         cli: KubectlCli,
         job: str,
+        selector: str,
         pod: WatchedPod,
         port: Optional[int],
         forward: Optional[asyncio.subprocess.Process],
@@ -1585,6 +1648,7 @@ class K8sLaunch(Launch):
             address: ``host:port`` of the task's ``/task/data``.
             cli: The kubectl CLI.
             job: The task's Job.
+            selector: The label selector of that Job alone.
             pod: Its pod, as the watch shows it.
             port: The forwarded port taken from the pool, or None.
             forward: The ``kubectl port-forward`` behind that port, or None.
@@ -1594,6 +1658,7 @@ class K8sLaunch(Launch):
         """
         super().__init__(process, address)
         self.job = job
+        self._selector = selector
         self._cli = cli
         self._pod = pod
         self._port = port
@@ -1753,7 +1818,7 @@ class K8sLaunch(Launch):
                 if self._port:
                     self._server.release_port(self._port)
                     self._port = None
-                await self._launcher.remove(self.job)
+                await self._launcher.remove(self.job, self._selector)
 
 
 class K8sLauncher(Launcher):
@@ -1934,7 +1999,8 @@ class K8sLauncher(Launcher):
         kept = {}
         for i, name in enumerate(names):
             try:
-                deleted = await self._cli.run(['delete', name, '--ignore-not-found', '--wait=false'], check=False)
+                # kubectl names each as job.batch/<name>
+                deleted = await self._cli.run(delete_args(name.rpartition('/')[2], self._selector), check=False)
             except (K8sError, OSError) as e:
                 # No answer in time: each next delete would wait as long, and every start waits for the sweep
                 kept.update({name: str(e)}, **{rest: 'not tried' for rest in names[i + 1 :]})
@@ -1947,8 +2013,7 @@ class K8sLauncher(Launcher):
                 f'{self.config["instance"]}: {"; ".join(f"{name}: {why}" for name, why in kept.items())}'
             )
             for name, why in kept.items():
-                # kubectl names each as job.batch/<name>
-                self._hold(name.rpartition('/')[2], K8sError(f'left by an earlier run: {why}'))
+                self._hold(name.rpartition('/')[2], self._selector, K8sError(f'left by an earlier run: {why}'))
         elif names:
             debug(f'[k8s] removed {len(names)} job(s) left by an earlier run of {self.config["instance"]}')
 
@@ -2003,17 +2068,23 @@ class K8sLauncher(Launcher):
             raise K8sError('; '.join(refused)[:1000])
 
     async def _roll_back(
-        self, job: str, port: Optional[int], process: Optional[asyncio.subprocess.Process], create: str
+        self,
+        job: str,
+        selector: str,
+        port: Optional[int],
+        process: Optional[asyncio.subprocess.Process],
+        create: str,
     ) -> None:
         """
         Undo a start that failed or was stopped: give the port back, end the attach, delete the Job it made.
 
         Args:
             job: The Job's name.
+            selector: The label selector of this start's Job alone.
             port: The forwarded port, or None.
             process: The ``kubectl attach``, or None before it ran.
             create: 'answered'; 'unanswered' when kubectl's timeout cut it short, and the API server may make the
-                Job later; 'not sent', or 'taken' when the name is another run's Job: none of this run to delete.
+                Job later; 'not sent': none to delete.
         """
         # A forward that did not come to listen has ended itself
         if port:
@@ -2022,37 +2093,15 @@ class K8sLauncher(Launcher):
             await _stop(process)
         finally:
             if create == 'answered':
-                await self.remove(job)
+                await self.remove(job, selector)
             else:
                 self._watcher.forget(job)
                 if create == 'unanswered':
                     await remove_made_late(
-                        f'[k8s] job {job}', lambda timeout, _: self._delete_if_made(job, timeout), self._leftovers
+                        f'[k8s] job {job}', lambda timeout, _: self._delete(job, selector, timeout), self._leftovers
                     )
 
-    async def _delete_if_made(self, job: str, timeout: float) -> bool:
-        """
-        Delete by name a Job a create cut short may have made, its pod with it.
-
-        Args:
-            job: The Job's name.
-            timeout: Seconds kubectl may take.
-
-        Returns:
-            True when there was one, False when there was none.
-
-        Raises:
-            K8sError: If the API server refused, or kubectl did not end within ``timeout``.
-        """
-        result = await self._cli.run(
-            ['delete', 'job', job, '--ignore-not-found', '--wait=false', '-o', 'name'], check=False, timeout=timeout
-        )
-        if result.returncode != 0:
-            raise K8sError(f'kubectl delete failed (exit {result.returncode}): {result.stderr.strip()}')
-        # -o name: the Job deleted, nothing when there was none
-        return bool(result.stdout.strip())
-
-    async def remove(self, job: str) -> None:
+    async def remove(self, job: str, selector: str) -> None:
         """
         Delete a Job, its pod with it, and stop watching for that pod.
 
@@ -2062,28 +2111,45 @@ class K8sLauncher(Launcher):
 
         Args:
             job: The Job's name.
+            selector: The label selector of the task's Job alone.
         """
         self._watcher.forget(job)
         try:
-            await self._delete(job)
+            await self._delete(job, selector)
         except BaseException as e:
-            self._hold(job, e)
+            self._hold(job, selector, e)
             if not isinstance(e, (OSError, K8sError)):
                 raise
 
-    async def _delete(self, job: str) -> None:
-        """Ask the cluster to delete a Job; one that is not there counts as deleted."""
-        await self._cli.run(['delete', 'job', job, '--ignore-not-found', '--wait=false'])
+    async def _delete(self, job: str, selector: str, timeout: float = CONST_CLI_TIMEOUT) -> bool:
+        """
+        Delete the Job of a name that also matches a label selector, its pod with it (``delete_args``).
 
-    def _hold(self, job: str, why: BaseException) -> None:
+        Args:
+            job: The Job's name.
+            selector: The label selector.
+            timeout: Seconds kubectl may take.
+
+        Returns:
+            True when there was one, False when there was none.
+
+        Raises:
+            K8sError: If the API server refused, or kubectl did not end within ``timeout``.
+        """
+        deleted = await self._cli.run(delete_args(job, selector), timeout=timeout)
+        # When there was none, kubectl says so on stdout ("No resources found")
+        return any(line.startswith('job.batch/') for line in deleted.stdout.splitlines())
+
+    def _hold(self, job: str, selector: str, why: BaseException) -> None:
         """
         Leave a Job that was not deleted to the leftovers.
 
         Args:
             job: The Job's name.
+            selector: The label selector its delete adds to the name.
             why: What its delete failed with.
         """
-        self._leftovers.hold(f'[k8s] job {job}', lambda: self._delete(job), why)
+        self._leftovers.hold(f'[k8s] job {job}', lambda: self._delete(job, selector), why)
 
     def host_address(self, address: str, setting: str) -> str:
         """
@@ -2171,7 +2237,9 @@ class K8sLauncher(Launcher):
             overrides[name] = f'{CONST_CONTAINER_DATA_PATH}/{CONST_MOUNT_DIR}/{name}'
         return directories, overrides
 
-    def manifest(self, spec: LaunchSpec, job: str, payload_size: int, task_args: Sequence[str]) -> Dict[str, Any]:
+    def manifest(
+        self, spec: LaunchSpec, job: str, launch_id: str, payload_size: int, task_args: Sequence[str]
+    ) -> Dict[str, Any]:
         """
         The Job for one task.
 
@@ -2186,6 +2254,7 @@ class K8sLauncher(Launcher):
         Args:
             spec: What to launch.
             job: The Job's name.
+            launch_id: The Job's ``LABEL_LAUNCH``.
             payload_size: The length of the start stream the bootstrap must read.
             task_args: The engine's argv.
 
@@ -2243,7 +2312,7 @@ class K8sLauncher(Launcher):
             'kind': 'Job',
             'metadata': {
                 'name': job,
-                'labels': labels,
+                'labels': {**labels, LABEL_LAUNCH: launch_id},
                 'annotations': {ANNOTATION_TASK: spec.task_id, ANNOTATION_EAS: cfg['instance']},
             },
             'spec': {
@@ -2274,11 +2343,12 @@ class K8sLauncher(Launcher):
             pod: The pod of the Job just created.
 
         Raises:
-            K8sError: If the pod cannot start, ended first, did not start in time or has no IPv4 address to dial.
+            K8sError: If the pod cannot start, ended first, did not start in time, has no IPv4 address to dial or is
+                one of two.
         """
 
         def settled() -> bool:
-            if pod.ended or pod.waiting in START_FAILURES:
+            if pod.rival or pod.ended or pod.waiting in START_FAILURES:
                 return True
             return pod.phase == 'Running' and bool(self.forwarded or pod.ip)
 
@@ -2288,12 +2358,29 @@ class K8sLauncher(Launcher):
         except asyncio.TimeoutError:
             state = ', '.join(filter(None, (pod.phase, pod.waiting))) or 'no pod yet'
             raise K8sError(f'Job {pod.job} did not start within {timeout:g} s ({state})') from None
+        self._refuse_two(pod)
         if pod.waiting in START_FAILURES:
             raise K8sError(START_FAILURES[pod.waiting].format(image=self.config['image'], pod=pod.name))
         if pod.ended:
             raise K8sError(f'Pod {pod.name} ended before the task was given to it (exit code {pod.exit_code})')
         if not self.forwarded and ':' in pod.ip:
             raise K8sError(f'Pod {pod.name} has no IPv4 address (task pods need IPv4)')
+
+    @staticmethod
+    def _refuse_two(pod: WatchedPod) -> None:
+        """
+        Refuse to hand the task over when two pods show the Job's uid.
+
+        Who sees the Job or its pod can copy the uid, and nothing tells which of the two is the Job's own.
+
+        Args:
+            pod: The pod of the Job.
+
+        Raises:
+            K8sError: If there is a second one.
+        """
+        if pod.rival:
+            raise K8sError(f'Job {pod.job} shows two pods, {pod.name} and {pod.rival}: neither is given the task')
 
     async def _send(self, process: asyncio.subprocess.Process, payload: bytes, scrub: Callable[[str], str]) -> None:
         """
@@ -2397,29 +2484,30 @@ class K8sLauncher(Launcher):
         )
 
         job = job_name(spec.task_id)
+        launch_id = uuid.uuid4().hex
+        selector = f'{LABEL_LAUNCH}={launch_id}'
         # Followed before it exists, so no event of its pod is missed
         pod = self._watcher.track(job)
         port: Optional[int] = None
         process: Optional[asyncio.subprocess.Process] = None
         forward: Optional[asyncio.subprocess.Process] = None
-        # What the rollback deletes: no Job before the create, or when kubectl did not start; the Job by its name
-        # once the API server answered; none when it answered that a Job of that name exists, another run's; and
-        # one it may still make, when kubectl's timeout cut the create short
+        # How far the create came, for the rollback (_roll_back)
         create = 'not sent'
         try:
-            manifest = json.dumps(self.manifest(spec, job, len(payload), task_args)).encode('utf-8')
+            manifest = json.dumps(self.manifest(spec, job, launch_id, len(payload), task_args)).encode('utf-8')
             create = 'unanswered'
 
             async def create_job() -> CliResult:
                 """The create to its answer, which says what the rollback deletes, a stop come meanwhile or not."""
                 nonlocal create
                 try:
-                    answer = await self._cli.run(['create', '-f', '-'], stdin=manifest, check=False)
+                    answer = await self._cli.run(
+                        ['create', '-f', '-', '-o', 'jsonpath={.metadata.uid}'], stdin=manifest, check=False
+                    )
                 except OSError:
                     create = 'not sent'
                     raise
-                taken = answer.returncode != 0 and '(AlreadyExists)' in answer.stderr
-                create = 'taken' if taken else 'answered'
+                create = 'answered'
                 return answer
 
             # A stop waits for the API server's answer, then the rollback deletes the Job it made
@@ -2427,8 +2515,13 @@ class K8sLauncher(Launcher):
             if created.returncode != 0:
                 detail = created.stderr.strip() or created.stdout.strip()
                 raise K8sError(f'kubectl create failed (exit {created.returncode}): {detail}')
+            uid = created.stdout.strip()
+            if not uid:
+                raise K8sError(f'kubectl create did not print the uid of job {job}')
+            pod.job_created(uid)
             await self._wait_running(pod)
             process = await self._cli.attach(['attach', '-i', '-q', '-c', CONST_CONTAINER_NAME, pod.name])
+            self._refuse_two(pod)
             # Until its start stream comes the pod only waits for it
             spec.hand_over()
             await self._send(process, payload, spec.scrub)
@@ -2453,9 +2546,11 @@ class K8sLauncher(Launcher):
         except BaseException:
             # A stop that comes while a failed start rolls back cancels it: the rollback runs to its end all the same,
             # or the Job stays, watched by no one
-            await finish_through_cancels(self._roll_back(job, port, process, create))
+            await finish_through_cancels(self._roll_back(job, selector, port, process, create))
             raise
-        launch = K8sLaunch(process, address, self._cli, job, pod, port, forward, self._server, self, spec.task_id)
+        launch = K8sLaunch(
+            process, address, self._cli, job, selector, pod, port, forward, self._server, self, spec.task_id
+        )
         if spec.launch_line is not None:
             launch.deliver(spec.launch_line)
         return launch

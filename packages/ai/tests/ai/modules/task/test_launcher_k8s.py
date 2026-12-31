@@ -239,7 +239,12 @@ class FakeKubectl:
         """The cluster takes the Job and its pod appears on the watch."""
         for phase, ip, exit_code, waiting in self.pod_events:
             self.emit(phase, ip, exit_code, waiting, job=json.loads(stdin)['metadata']['name'])
-        return CliResult(0, 'job.batch/created\n', '')
+        return CliResult(0, self.uid(json.loads(stdin)['metadata']['name']), '')
+
+    @staticmethod
+    def uid(job):
+        """The uid the API server gave a Job."""
+        return f'uid-of-{job}'
 
     @property
     def job(self):
@@ -251,10 +256,33 @@ class FakeKubectl:
         """The name of that Job's pod."""
         return f'{self.job}-x7k2p'
 
-    def emit(self, phase='Running', ip='10.1.0.7', exit_code='', waiting='', event='MODIFIED', job=None, reason=''):
-        """One line of the watch about a Job's pod; ``reason`` is why its container ended."""
+    @property
+    def own(self):
+        """The label selector of that Job alone."""
+        created = json.loads([call for call in self.calls if call.args[0] == 'create'][-1].stdin)
+        return f'rocketride.launch={created["metadata"]["labels"]["rocketride.launch"]}'
+
+    def emit(
+        self,
+        phase='Running',
+        ip='10.1.0.7',
+        exit_code='',
+        waiting='',
+        event='MODIFIED',
+        job=None,
+        reason='',
+        pod=None,
+        uid=None,
+    ):
+        """One line of the watch about a Job's pod; ``reason`` is why its container ended.
+
+        ``pod`` and ``uid`` make it another pod labelled with that Job's name, and with that uid.
+        """
         job = job or self.job
-        self.watches[-1].stdout.feed(f'{event}|{job}-x7k2p|{job}|{phase}|{ip}|{exit_code}|{waiting}|{reason}\n')
+        uid = self.uid(job) if uid is None else uid
+        self.watches[-1].stdout.feed(
+            f'{event}|{pod or f"{job}-x7k2p"}|{job}|{uid}|{phase}|{ip}|{exit_code}|{waiting}|{reason}\n'
+        )
 
     async def run(self, args, *, stdin=None, check=True, timeout=None, output_limit=None):
         self.calls.append(SimpleNamespace(args=list(args), stdin=stdin, timeout=timeout, output_limit=output_limit))
@@ -319,6 +347,17 @@ class FakeKubectl:
         """The environment the bootstrap would source, parsed the way a shell reads it."""
         text = self.payload().extractfile('.rr-env').read().decode()
         return dict(word.split('=', 1) for word in shlex.split(text) if word != 'export')
+
+
+def _delete_job(job, selector):
+    """The delete of one Job: by its name and a label."""
+    name = f'--field-selector=metadata.name={job}'
+    return ['delete', 'job', '-l', selector, name, '--ignore-not-found', '--wait=false', '-o', 'name']
+
+
+def _deleted_job(args):
+    """The Job a command deletes, as a list; [] when it is no such delete."""
+    return [arg.partition('metadata.name=')[2] for arg in args if '=metadata.name=' in arg]
 
 
 _launchers = []
@@ -651,13 +690,14 @@ async def test_prepare_sweeps_this_instances_leftovers_then_watches():
     ]
 
 
-def test_the_watch_prints_one_line_of_eight_fields_per_event():
+def test_the_watch_prints_one_line_of_nine_fields_per_event():
     """Its type first (--output-watch-events wraps the pod in .object), then what a launch needs of its pod."""
     fields = k8.WATCH_FORMAT.removesuffix('{"\\n"}').split('|')
     assert fields == [
         '{.type}',
         '{.object.metadata.name}',
         '{.object.metadata.labels.job-name}',
+        '{.object.metadata.labels.controller-uid}',
         '{.object.status.phase}',
         '{.object.status.podIPs[*].ip}',
         '{.object.status.containerStatuses[?(@.name=="task")].state.terminated.exitCode}',
@@ -771,9 +811,10 @@ def _delete_timed_out(args, stdin):
 
 def _keeps_older(args, stdin):
     """One Job at a time: the cluster still refuses rr-older-4d5e6f."""
-    if args[1] == 'job.batch/rr-older-4d5e6f':
+    (job,) = _deleted_job(args)
+    if job == 'rr-older-4d5e6f':
         return CliResult(1, '', 'Error from server (Forbidden): denied by policy')
-    return CliResult(0, f'{args[1]} deleted\n', '')
+    return CliResult(0, f'job.batch/{job}\n', '')
 
 
 @pytest.mark.parametrize('delete_all', [_refused, _delete_timed_out], ids=['refused', 'timed-out'])
@@ -792,8 +833,9 @@ async def test_a_sweep_that_fails_deletes_job_by_job_and_the_start_goes_on(monke
     assert [call.args for call in cli.calls[:4]] == [
         ['delete', 'jobs', '-l', SELECTOR, '--ignore-not-found', '--wait=false'],
         ['get', 'jobs', '-l', SELECTOR, '-o', 'name'],
-        ['delete', 'job.batch/rr-old-1a2b3c', '--ignore-not-found', '--wait=false'],
-        ['delete', 'job.batch/rr-older-4d5e6f', '--ignore-not-found', '--wait=false'],
+        # Each by the instance's label too: a Job another engine made since under one of the names stays (#4357)
+        _delete_job('rr-old-1a2b3c', SELECTOR),
+        _delete_job('rr-older-4d5e6f', SELECTOR),
     ]
     assert 'create' in cli.commands()
     (line,) = [line for line in said if 'job(s) left by an earlier run' in line]
@@ -802,10 +844,12 @@ async def test_a_sweep_that_fails_deletes_job_by_job_and_the_start_goes_on(monke
     (line,) = warned
     assert 'job rr-older-4d5e6f was not removed (left by an earlier run: Error from server (Forbidden)' in line
 
+    swept = len(cli.deletes('job'))
     cli.responses['delete'] = CliResult(0, '', '')
     await _cleanup_pass(launcher)
     await _cleanup_pass(launcher)
-    assert cli.deletes('job') == [['delete', 'job', 'rr-older-4d5e6f', '--ignore-not-found', '--wait=false']]
+    # Its launch label went with the engine that made it: it is told from another's Job by the instance's
+    assert cli.deletes('job')[swept:] == [_delete_job('rr-older-4d5e6f', SELECTOR)]
 
 
 async def test_a_sweep_that_fails_then_deletes_every_job_says_how_many(monkeypatch):
@@ -828,7 +872,8 @@ async def test_a_job_delete_with_no_answer_ends_the_sweep(monkeypatch):
     cli.responses['get jobs'] = CliResult(0, 'job.batch/rr-a\njob.batch/rr-b\njob.batch/rr-c\n', '')
     launcher = _launcher(cli)
     await launcher.start(_spec())
-    assert [call.args[1] for call in cli.calls if call.args[0] == 'delete'] == ['jobs', 'job.batch/rr-a']
+    assert cli.commands().count('delete') == 2
+    assert cli.deletes('job') == [_delete_job('rr-a', SELECTOR)]
     assert 'create' in cli.commands()
     (line,) = [line for line in said if 'job(s) left by an earlier run' in line]
     assert 'could not delete 3 of 3 job(s) left by an earlier run of host-a:5565' in line
@@ -836,7 +881,7 @@ async def test_a_job_delete_with_no_answer_ends_the_sweep(monkeypatch):
     assert 'job.batch/rr-b: not tried; job.batch/rr-c: not tried' in line
     cli.responses['delete'] = CliResult(0, '', '')
     await _cleanup_pass(launcher)
-    assert [args[2] for args in cli.deletes('job')] == ['rr-a', 'rr-b', 'rr-c']
+    assert cli.deletes('job')[1:] == [_delete_job(name, SELECTOR) for name in ('rr-a', 'rr-b', 'rr-c')]
 
 
 async def test_a_missing_kubectl_is_named():
@@ -1023,7 +1068,7 @@ async def test_manifest_is_a_job_that_never_retries():
     cli = FakeKubectl()
     await _launcher(cli, ttl='300').start(_spec())
     create = cli.call('create')
-    assert create.args == ['create', '-f', '-']
+    assert create.args == ['create', '-f', '-', '-o', 'jsonpath={.metadata.uid}']
     manifest = cli.manifest()
     assert (manifest['apiVersion'], manifest['kind']) == ('batch/v1', 'Job')
     assert manifest['spec']['backoffLimit'] == 0
@@ -1037,10 +1082,14 @@ async def test_manifest_labels_are_cut_and_the_values_kept_in_annotations():
     metadata = cli.manifest()['metadata']
     labels = {'rocketride.task': 'u1.proj_src-ef9c7796', 'rocketride.eas': 'host-a_5565-7fbe1a96'}
     assert re.fullmatch(r'rr-u1-proj-src-[0-9a-f]{12}', metadata['name'])
+    launch = metadata['labels'].pop('rocketride.launch')
+    assert re.fullmatch(r'[0-9a-f]{32}', launch)
     assert metadata['labels'] == labels
     assert metadata['annotations'] == {'rocketride.task-id': 'u1.proj src', 'rocketride.eas-instance': 'host-a:5565'}
-    # The pod carries them too: the watch and the sweep select by them
+    # The pod carries them too: the watch and the sweep select by them. The launch's own label is on the Job alone
     assert cli.manifest()['spec']['template']['metadata']['labels'] == labels
+    await _launcher(again := FakeKubectl()).start(_spec(task_id='u1.proj src'))
+    assert again.manifest()['metadata']['labels']['rocketride.launch'] != launch
 
 
 async def test_manifest_carries_the_isolation():
@@ -1716,6 +1765,119 @@ async def test_events_of_other_jobs_are_not_this_launchs():
     await starting
 
 
+@pytest.mark.parametrize('uid', ['', 'uid-of-another-job'], ids=['no uid', "another Job's uid"])
+async def test_a_pod_that_only_names_the_job_is_not_the_tasks(uid):
+    """Who may create pods can label one with any Job's name: it takes neither the task nor its end (#4357)."""
+    cli = FakeKubectl()
+    cli.pod_events = [('Pending', '', '', '')]
+    forged = dict(pod='forged', uid=uid, ip='10.6.6.6')
+    starting = asyncio.ensure_future(_launcher(cli, reach='pod').start(_spec()))
+    while 'create' not in cli.log and not starting.done():
+        await asyncio.sleep(0)
+    cli.emit('Running', **forged)
+    await _settle()
+    assert cli.attached == [] and not starting.done()
+    cli.emit('Running')
+    cli.emit('Running', **forged)
+    launch = await starting
+    assert cli.attached == [['attach', '-i', '-q', '-c', 'task', cli.pod]]
+    assert launch.address == '10.1.0.7:5570'
+    cli.emit('Failed', exit_code='7', **forged)
+    cli.emit('Failed', event='DELETED', **forged)
+    await _settle()
+    assert launch.returncode is None and launch.lost is None
+    launch.terminate()
+    await asyncio.gather(*launch._signals)
+    assert cli.calls[-1].args[:3] == ['delete', 'pod', cli.pod]
+    cli.emit('Succeeded', exit_code='0')
+    assert await launch.wait() == 0
+
+
+async def test_a_pod_the_watch_shows_before_the_create_answers_is_taken_once_it_does():
+    """The uid comes with the create's answer, and the watch can be faster: the start needs no event after it."""
+    cli = FakeKubectl()
+    answer = asyncio.Event()
+    original = cli.run
+
+    async def run(args, **kwargs):
+        """The fake kubectl, whose create answers once the test lets it."""
+        result = await original(args, **kwargs)
+        if args[0] == 'create':
+            await answer.wait()
+        return result
+
+    cli.run = run
+    starting = asyncio.ensure_future(_launcher(cli, reach='pod').start(_spec()))
+    while 'create' not in cli.log and not starting.done():
+        await asyncio.sleep(0)
+    cli.emit('Running', pod='forged', uid='', ip='10.6.6.6')
+    await _settle()
+    assert not starting.done()
+    answer.set()
+    launch = await asyncio.wait_for(starting, 5)
+    assert launch.address == '10.1.0.7:5570'
+    assert cli.attached == [['attach', '-i', '-q', '-c', 'task', cli.pod]]
+
+
+async def test_a_second_pod_with_the_jobs_uid_ends_the_wait_for_the_first():
+    """A pod with a copied uid that never runs would hold the start for its whole timeout, and hide why."""
+    cli = FakeKubectl()
+    cli.pod_events = []
+    starting = asyncio.ensure_future(_launcher(cli).start(_spec()))
+    while 'create' not in cli.log and not starting.done():
+        await asyncio.sleep(0)
+    cli.emit('Pending', pod='forged')
+    await _settle()
+    assert not starting.done()
+    cli.emit('Pending')
+    with pytest.raises(K8sError, match='shows two pods, forged and rr-.*-x7k2p: neither is given the task'):
+        await asyncio.wait_for(starting, 5)
+    assert cli.attached == []
+    assert cli.calls[-1].args == _delete_job(cli.job, cli.own)
+
+
+async def test_a_second_pod_with_the_jobs_uid_keeps_the_task_from_both():
+    """Who sees the Job can copy its uid onto a pod: until the task is handed over, two such pods end the start."""
+    cli = FakeKubectl()
+    original = cli.attach
+
+    async def attach(args):
+        """The second pod shows up while the attach to the first is made."""
+        cli.emit('Running', pod='forged', ip='10.6.6.6')
+        await _settle()
+        return await original(args)
+
+    cli.attach = attach
+    handed_over = MagicMock()
+    with pytest.raises(K8sError, match='shows two pods, rr-.*-x7k2p and forged: neither is given the task'):
+        await _launcher(cli).start(_spec(on_hand_over=handed_over))
+    assert cli.attach_process.stdin.written == b'' and cli.attach_process.killed
+    # So the start's error does not say that the task may have run
+    handed_over.assert_not_called()
+    assert cli.calls[-1].args == _delete_job(cli.job, cli.own)
+
+
+async def test_a_second_pod_with_the_jobs_uid_changes_nothing_for_a_running_task():
+    """Once the task is handed over, its pod is the one that has it."""
+    cli = FakeKubectl()
+    launch = await _launcher(cli).start(_spec())
+    cli.emit('Failed', exit_code='7', pod='forged', ip='10.6.6.6')
+    cli.emit('Failed', event='DELETED', pod='forged')
+    await _settle()
+    assert launch.returncode is None and launch._pod.name == cli.pod
+    cli.emit('Succeeded', exit_code='0')
+    assert await launch.wait() == 0
+
+
+async def test_a_create_that_prints_no_uid_deletes_the_job():
+    """Without the uid no pod is known to be the task's."""
+    cli = FakeKubectl(create=CliResult(0, '\n', 'Warning: would violate PodSecurity'))
+    with pytest.raises(K8sError, match='did not print the uid of job rr-'):
+        await _launcher(cli).start(_spec())
+    assert cli.attached == []
+    assert cli.calls[-1].args == _delete_job(cli.job, cli.own)
+
+
 @pytest.mark.parametrize(
     'reason, message',
     [
@@ -1732,7 +1894,7 @@ async def test_a_pod_that_cannot_start_is_a_clear_error_and_its_job_goes(reason,
     with pytest.raises(K8sError, match=message):
         await _launcher(cli, server=server).start(_spec())
     assert cli.attached == []
-    assert cli.calls[-1].args == ['delete', 'job', cli.job, '--ignore-not-found', '--wait=false']
+    assert cli.calls[-1].args == _delete_job(cli.job, cli.own)
     server.assign_port.assert_not_called()
 
 
@@ -1741,7 +1903,7 @@ async def test_a_pod_that_never_runs_times_out_saying_where_it_stood():
     cli.pod_events = [('Pending', '', '', 'ContainerCreating')]
     with pytest.raises(K8sError, match=r'did not start within 0.05 s \(Pending, ContainerCreating\)'):
         await _launcher(cli, start_timeout='0.05').start(_spec())
-    assert cli.calls[-1].args[:3] == ['delete', 'job', cli.job]
+    assert cli.calls[-1].args == _delete_job(cli.job, cli.own)
 
 
 async def test_a_job_whose_pod_never_appears_times_out():
@@ -1777,7 +1939,7 @@ async def test_a_pod_removed_while_the_task_is_sent_is_not_launched():
     with pytest.raises(K8sError, match='was removed before it took the task'):
         await _launcher(cli).start(_spec())
     assert cli.attach_process.killed
-    assert cli.calls[-1].args == ['delete', 'job', cli.job, '--ignore-not-found', '--wait=false']
+    assert cli.calls[-1].args == _delete_job(cli.job, cli.own)
 
 
 # ---------------------------------------------------------------------------
@@ -1864,7 +2026,7 @@ async def test_pod_mode_refuses_a_pod_without_an_ipv4_address_and_its_job_goes(i
     with pytest.raises(K8sError, match=r'has no IPv4 address \(task pods need IPv4\)'):
         await _launcher(cli, reach='pod').start(_spec())
     assert cli.attached == []
-    assert cli.calls[-1].args == ['delete', 'job', cli.job, '--ignore-not-found', '--wait=false']
+    assert cli.calls[-1].args == _delete_job(cli.job, cli.own)
 
 
 async def test_a_forward_that_does_not_come_up_fails_the_start_and_gives_the_port_back():
@@ -1874,7 +2036,7 @@ async def test_a_forward_that_does_not_come_up_fails_the_start_and_gives_the_por
     with pytest.raises(K8sError, match='port-forward to pod .* failed: error: unable to forward port'):
         await _launcher(cli, server=server).start(_spec())
     assert cli.forwards[0].killed and cli.attach_process.killed
-    assert cli.calls[-1].args[:3] == ['delete', 'job', cli.job]
+    assert cli.calls[-1].args == _delete_job(cli.job, cli.own)
     server.release_port.assert_called_once_with(20009)
 
 
@@ -2152,7 +2314,7 @@ async def test_kill_leaves_a_pod_whose_end_the_watch_showed_during_the_look():
 
     def look(args, stdin):
         """The pod still runs for the look; the watch shows its end before the answer is back."""
-        launch._pod.seen(cli.pod, 'Failed', '', '', 7, '', False)
+        launch._pod.seen(cli.uid(cli.job), cli.pod, 'Failed', '', '', 7, '', False)
         return CliResult(0, '', '')
 
     cli.responses['get'] = look
@@ -2195,7 +2357,7 @@ async def test_kill_keeps_the_reason_a_pod_that_has_ended_shows(reason, oom_kill
     launch = await _launcher(cli).start(_spec())
     launch.kill()
     assert await launch.wait() == 137
-    launch._pod.seen(cli.pod, 'Failed', '', '', 137, 'Error', False)
+    launch._pod.seen(cli.uid(cli.job), cli.pod, 'Failed', '', '', 137, 'Error', False)
     assert await launch.oom_killed() is oom_killed
     assert launch.lost == lost
     assert cli.deletes('pod') == []
@@ -2399,7 +2561,7 @@ async def test_cleanup_deletes_the_job_once():
     launch = await _launcher(cli, server=server).start(_spec())
     await launch.cleanup()
     await launch.cleanup()
-    assert cli.deletes('job') == [['delete', 'job', cli.job, '--ignore-not-found', '--wait=false']]
+    assert cli.deletes('job') == [_delete_job(cli.job, cli.own)]
     assert launch.job == cli.job
     server.release_port.assert_called_once_with(20009)
     # Nothing is signalled once the Job is gone
@@ -2422,7 +2584,7 @@ async def test_a_cleanup_without_kubectl_still_gives_the_port_back():
     cli = FakeKubectl()
     launch = await _launcher(cli, server=server).start(_spec())
 
-    async def no_cli(args, *, stdin=None, check=True):
+    async def no_cli(args, *, stdin=None, check=True, timeout=None):
         raise OSError('no kubectl binary')
 
     cli.run = no_cli
@@ -2436,7 +2598,7 @@ async def test_a_cleanup_cancelled_while_the_job_goes_still_gives_the_port_back(
     cli = FakeKubectl()
     launch = await _launcher(cli, server=server).start(_spec())
 
-    async def cancelled(args, *, stdin=None, check=True):
+    async def cancelled(args, *, stdin=None, check=True, timeout=None):
         raise asyncio.CancelledError
 
     cli.run = cancelled
@@ -2488,7 +2650,7 @@ async def test_a_job_that_was_not_deleted_is_deleted_by_a_later_pass(ending, del
         cli.responses['delete job'] = delete
         with pytest.raises(raised or OSError):
             await launcher.start(_spec())
-    asked = ['delete', 'job', cli.job, '--ignore-not-found', '--wait=false']
+    asked = _delete_job(cli.job, cli.own)
     assert cli.deletes('job') == [asked]
     assert len(said) == 1 and cli.job in said[0] and why in said[0]
 
@@ -2553,7 +2715,7 @@ async def test_a_failure_after_create_deletes_the_job(failing):
         server.assign_port.side_effect = RuntimeError('no free port')
     with pytest.raises((OSError, RuntimeError)):
         await _launcher(cli, server=server).start(_spec())
-    assert cli.calls[-1].args == ['delete', 'job', cli.job, '--ignore-not-found', '--wait=false']
+    assert cli.calls[-1].args == _delete_job(cli.job, cli.own)
     if failing != 'attach':
         assert cli.attach_process.killed
     server.release_port.assert_not_called()
@@ -2575,7 +2737,7 @@ async def test_a_stop_while_a_failed_start_rolls_back_lets_the_rollback_finish(f
     removal = _HeldCommand(cli, lambda args: args[:2] == ['delete', 'job'])
     start = _launcher(cli, server=server).start(_spec())
     await _stop_while_rolling_back(start, removal, OSError if failing == 'attach' else RuntimeError)
-    assert cli.calls[-1].args == ['delete', 'job', cli.job, '--ignore-not-found', '--wait=false']
+    assert cli.calls[-1].args == _delete_job(cli.job, cli.own)
 
 
 @pytest.mark.parametrize('when', ['before the timeout', 'after the first removal', 'never'])
@@ -2593,19 +2755,16 @@ async def test_a_create_timed_out_deletes_the_job_the_api_server_made(when, monk
     api_server = _MadeLate(
         cli,
         created=lambda args, stdin: json.loads(stdin)['metadata']['name'] if args[0] == 'create' else None,
-        removed=lambda args: args[2:3] if args[:2] == ['delete', 'job'] else [],
+        removed=_deleted_job,
         timeout=K8sError('kubectl create timed out after 60 s'),
         when=when,
-        answer=lambda names, found: CliResult(0, f'job.batch/{found[0]}\n' if found else '', ''),
+        answer=lambda names, found: CliResult(0, f'job.batch/{found[0]}\n' if found else 'No resources found\n', ''),
     )
     with pytest.raises(K8sError, match='timed out'):
         await _launcher(cli).start(_spec())
     assert not await api_server.left(), 'the Job the API server made is left'
     deletes = [call for call in cli.calls if call.args[:2] == ['delete', 'job']]
-    assert all(
-        delete.args == ['delete', 'job', cli.job, '--ignore-not-found', '--wait=false', '-o', 'name']
-        for delete in deletes
-    )
+    assert all(delete.args == _delete_job(cli.job, cli.own) for delete in deletes)
     assert (len(deletes) == 1) if when == 'before the timeout' else (len(deletes) > 1)
     if when == 'never':
         # About 11 looks 0.01 s apart in 0.1 s, with no pause thousands; each given what is left of the window
@@ -2613,32 +2772,23 @@ async def test_a_create_timed_out_deletes_the_job_the_api_server_made(when, monk
         assert all(delete.timeout <= 0.1 for delete in deletes)
 
 
-@pytest.mark.parametrize(
-    'create, error, match',
-    [
-        # A Job of that name exists, another run's
-        pytest.param(
-            CliResult(
-                1,
-                '',
-                'Error from server (AlreadyExists): error when creating "STDIN": jobs.batch "rr-x" already exists',
-            ),
-            K8sError,
-            'AlreadyExists',
-            id='name taken',
-        ),
-        # No create reached the API server
-        pytest.param(_kubectl_missing, FileNotFoundError, 'No such file', id='kubectl did not start'),
-    ],
-)
-async def test_a_create_that_made_no_job_of_this_run_deletes_nothing(create, error, match, monkeypatch):
-    """The create made no Job of this run, so the rollback deletes none, nor looks for one."""
+async def test_a_create_whose_name_is_taken_deletes_only_its_own_job():
+    """A Job of that name exists. The delete asks for this start's label too, which another run's Job does not have."""
+    said = 'Error from server (AlreadyExists): error when creating "STDIN": jobs.batch "rr-x" already exists'
+    cli = FakeKubectl(create=CliResult(1, '', said))
+    with pytest.raises(K8sError, match='AlreadyExists'):
+        await _launcher(cli).start(_spec())
+    assert cli.deletes('job') == [_delete_job(cli.job, cli.own)]
+
+
+async def test_a_create_that_did_not_start_deletes_nothing(monkeypatch):
+    """No create reached the API server, so the rollback deletes no Job, nor looks for one."""
     monkeypatch.setattr(docker_runtime, 'CONST_LATE_CREATE_POLL', 0.01)
     monkeypatch.setattr(docker_runtime, 'CONST_LATE_CREATE_WINDOW', 0.1)
-    cli = FakeKubectl(create=create)
-    with pytest.raises(error, match=match):
+    cli = FakeKubectl(create=_kubectl_missing)
+    with pytest.raises(FileNotFoundError, match='No such file'):
         await _launcher(cli).start(_spec())
-    assert [call.args for call in cli.calls if call.args[:2] == ['delete', 'job']] == []
+    assert cli.deletes('job') == []
 
 
 async def test_a_late_job_no_look_could_delete_is_deleted_by_a_later_pass(monkeypatch):
@@ -2661,11 +2811,11 @@ async def test_a_late_job_no_look_could_delete_is_deleted_by_a_later_pass(monkey
         await launcher.start(_spec())
     assert len(said) == 1 and cli.job in said[0] and 'kubectl delete timed out' in said[0]
     cli.calls[:] = [call for call in cli.calls if call.args[0] == 'create']
-    cli.responses['delete job'] = CliResult(0, '', '')
+    cli.responses['delete job'] = CliResult(0, 'No resources found\n', '')
     cli.responses['get pods'] = CliResult(0, '[]', '')
     await _cleanup_pass(launcher)
     await _cleanup_pass(launcher)
-    assert [args[2] for args in cli.deletes('job')] == [cli.job]
+    assert cli.deletes('job') == [_delete_job(cli.job, cli.own)]
 
 
 def _pending_pod(name, uid=None, annotations=None, **more):
@@ -2819,7 +2969,7 @@ async def test_an_attach_that_does_not_take_the_start_stream_is_given_up():
     with pytest.raises(K8sError, match='kubectl attach did not take the task within 0.05 s'):
         await _launcher(cli, start_timeout='0.05').start(_spec())
     assert cli.attach_process.killed
-    assert cli.calls[-1].args[:3] == ['delete', 'job', cli.job]
+    assert cli.calls[-1].args == _delete_job(cli.job, cli.own)
 
 
 ATTACH_REFUSAL = 'error: unable to upgrade connection: pods "rr-x" is forbidden: cannot create resource "pods/attach"'
@@ -2872,7 +3022,7 @@ async def test_an_attach_that_ends_while_it_takes_the_start_stream_says_why(chun
     with pytest.raises(K8sError) as raised:
         await _launcher(cli).start(_spec())
     assert str(raised.value) == f'kubectl attach ended before it took the task: {expected}'
-    assert cli.calls[-1].args[:3] == ['delete', 'job', cli.job]
+    assert cli.calls[-1].args == _delete_job(cli.job, cli.own)
 
 
 @pytest.mark.parametrize('end', ['held', 'error'])
@@ -2889,7 +3039,7 @@ async def test_an_attach_whose_stderr_does_not_end_still_ends_the_start_with_wha
     with pytest.raises(K8sError) as raised:
         await asyncio.wait_for(_launcher(cli).start(_spec()), 5)
     assert str(raised.value) == f'kubectl attach ended before it took the task: {expected}'
-    assert cli.calls[-1].args[:3] == ['delete', 'job', cli.job]
+    assert cli.calls[-1].args == _delete_job(cli.job, cli.own)
 
 
 @pytest.mark.parametrize('cut', [False, True], ids=['whole', 'cut'])
@@ -2928,7 +3078,7 @@ async def test_a_start_that_is_cancelled_deletes_the_job():
     starting.cancel()
     with pytest.raises(asyncio.CancelledError):
         await starting
-    assert cli.calls[-1].args[:3] == ['delete', 'job', cli.job]
+    assert cli.calls[-1].args == _delete_job(cli.job, cli.own)
 
 
 async def test_a_stop_while_the_pod_is_pending_cancels_the_start_and_deletes_the_job(monkeypatch):
@@ -2939,7 +3089,7 @@ async def test_a_stop_while_the_pod_is_pending_cancels_the_start_and_deletes_the
     create = cli.responses['create']
     cli.responses['create'] = lambda args, stdin: reached.set() or create(args, stdin)
     await _stop_while_starting(_launcher(cli), reached, monkeypatch)
-    assert cli.calls[-1].args == ['delete', 'job', cli.job, '--ignore-not-found', '--wait=false']
+    assert cli.calls[-1].args == _delete_job(cli.job, cli.own)
 
 
 @pytest.mark.parametrize(
@@ -2984,11 +3134,11 @@ async def test_a_stop_during_create_deletes_the_job_the_api_server_makes_after_i
     api_server = _MadeLate(
         cli,
         created=lambda args, stdin: json.loads(stdin)['metadata']['name'] if args[0] == 'create' else None,
-        removed=lambda args: args[2:3] if args[:2] == ['delete', 'job'] else [],
+        removed=_deleted_job,
     )
     await _stop_while_starting(_launcher(cli), api_server.reached, monkeypatch)
     assert not await api_server.left(), 'the Job the API server made after the stop is left'
-    assert cli.calls[-1].args == ['delete', 'job', cli.job, '--ignore-not-found', '--wait=false']
+    assert cli.calls[-1].args == _delete_job(cli.job, cli.own)
 
 
 # ---------------------------------------------------------------------------
@@ -3826,11 +3976,11 @@ async def test_removing_a_job_never_raises_when_kubectl_times_out():
     """remove() runs while a failure is on its way up: a cluster that does not answer is only logged."""
     launcher = _launcher(FakeKubectl())
 
-    async def hung(args, *, stdin=None, check=True):
+    async def hung(args, *, stdin=None, check=True, timeout=None):
         raise K8sError('kubectl delete timed out after 60 s')
 
     launcher._cli.run = hung
-    await launcher.remove('rr-x-abc')
+    await launcher.remove('rr-x-abc', 'rocketride.launch=1a2b')
 
 
 async def test_metrics_sampler_returns_none_without_kubectl():
