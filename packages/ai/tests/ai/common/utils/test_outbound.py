@@ -135,6 +135,14 @@ def test_only_the_certificate_blocks_are_carried_and_a_private_key_is_refused(ca
     commented.write_text('# the gateway CA\nIssuer: corp\n' + pem + 'trailing words\n', encoding='ascii')
     assert read_settings({CA_FILE_VARIABLE: str(commented)}).ca_pem == pem
 
+    utf8_commented = tmp_path / 'utf8_commented.pem'
+    utf8_commented.write_text('# Issuer: CN=NetLock Arany (Class Gold) Főtanúsítvány\n' + pem, encoding='utf-8')
+    assert read_settings({CA_FILE_VARIABLE: str(utf8_commented)}).ca_pem == pem
+
+    bom_prefixed = tmp_path / 'bom.pem'
+    bom_prefixed.write_bytes(b'\xef\xbb\xbf' + pem.encode('ascii'))
+    assert read_settings({CA_FILE_VARIABLE: str(bom_prefixed)}).ca_pem == pem
+
     with_key = tmp_path / 'with_key.pem'
     with_key.write_text(pem + Path(key).read_text(encoding='ascii'), encoding='ascii')
     with pytest.raises(OutboundSettingError, match='holds a private key') as refused:
@@ -163,6 +171,10 @@ def test_a_ca_file_that_cannot_be_used_stops_the_start(tmp_path):
     broken.write_text('-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n', encoding='ascii')
     with pytest.raises(OutboundSettingError, match='whose certificates do not load'):
         read_settings({CA_FILE_VARIABLE: str(broken)})
+    non_ascii_body = tmp_path / 'non_ascii_body.pem'
+    non_ascii_body.write_text('-----BEGIN CERTIFICATE-----\né\n-----END CERTIFICATE-----\n', encoding='utf-8')
+    with pytest.raises(OutboundSettingError, match='whose certificates do not load'):
+        read_settings({CA_FILE_VARIABLE: str(non_ascii_body)})
 
 
 # ==== Carried to the engine: the password under a secret member's name ============

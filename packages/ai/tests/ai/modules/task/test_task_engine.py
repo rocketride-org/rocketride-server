@@ -123,6 +123,7 @@ def _task(*, source='src-id', task_name=None, pipeline=None, status=None):
     t.self_driven = False
     # One hold, which lets the engine age: the control that started it
     t._holds = {'dev.user-1.acme.proj-test.src-id': True}
+    t._rolled_back_released = []
     # No first holder recorded, as __init__ leaves it: the first acquire on an engine holding nothing records it
     t._first_holder = ''
     # No binding open yet, as __init__ leaves it (a release ends the released control's bindings)
@@ -164,6 +165,7 @@ def _task(*, source='src-id', task_name=None, pipeline=None, status=None):
     t._run_logs = {}
     t._run_log_streams = {}
     t._run_logs_left = {}
+    t._ending_run_logs = set()
     t._run_logs_borrowed = {}
     t._run_logs_left_borrowed = {}
     t._run_log_open_lock = asyncio.Lock()
@@ -4229,6 +4231,8 @@ def _event_task(trigger='', shared=False):
     t._status_trace = []
     # No node line cut yet, as __init__ leaves it: the output branch masks with this carry
     t._output_cuts = {}
+    # No wake rollbacks pending, as __init__ leaves it: _confirm_running clears them
+    t._wake_rollbacks = {}
     # The trace branch walks the per-pipe execution stack before anything else.
     t._status.pipeflow = SimpleNamespace(byPipe={})
     t._update_status = MagicMock()
@@ -4680,6 +4684,7 @@ async def test_an_sse_event_leaves_with_the_wire_trace_id():
     t._run_logs = {}
     t._run_log_streams = {}
     t._run_logs_left = {}
+    t._ending_run_logs = set()
     t._run_logs_borrowed = {}
     t._run_logs_left_borrowed = {}
     t._run_log_open_lock = asyncio.Lock()
@@ -5815,16 +5820,20 @@ async def test_release_hold_drains_before_releasing_last_hold_when_graceful():
         order.append(('stop', graceful))
         assert ('ctrl-1' in eng.holds) is graceful
 
-    ts = SimpleNamespace(_stop_engine_now=_stop)
+    def _retire(eng, ctrl, *, release_engine):
+        order.append(('retire', release_engine))
+
+    ts = SimpleNamespace(_stop_engine_now=_stop, _retire_control_pipes=_retire)
     control = SimpleNamespace(key='ctrl-1', draining=[])
     await TaskServer.release_hold(ts, engine, control, 'user', graceful=True)
-    assert order == [('stop', True), ('release', 'ctrl-1')]
+    # The drain runs with the bindings in place; what is still open retires after it, before the hold goes
+    assert order == [('stop', True), ('retire', False), ('release', 'ctrl-1')]
 
     order.clear()
     engine.holds = {'ctrl-1'}
     await TaskServer.release_hold(ts, engine, control, 'ops', graceful=False)
-    assert order[0] == ('release', 'ctrl-1')
-    assert order[1][0] == 'stop'
+    assert order[:2] == [('retire', False), ('release', 'ctrl-1')]
+    assert order[2][0] == 'stop'
 
 
 @pytest.mark.asyncio
@@ -6030,6 +6039,7 @@ async def test_a_shared_engines_failure_is_recorded_for_the_team_that_publishes_
     t._run_logs = {}
     t._run_log_streams = {}
     t._run_logs_left = {}
+    t._ending_run_logs = set()
     t._run_logs_borrowed = {}
     t._run_logs_left_borrowed = {}
 
@@ -6073,6 +6083,7 @@ async def test_a_shared_engines_failure_without_its_starter_is_recorded_with_no_
     t._run_logs = {}
     t._run_log_streams = {}
     t._run_logs_left = {}
+    t._ending_run_logs = set()
     t._run_logs_borrowed = {}
     t._run_logs_left_borrowed = {}
 
@@ -6100,6 +6111,7 @@ async def test_a_stop_asked_for_after_a_crash_does_not_turn_the_holders_sentence
     t._run_logs = {}
     t._run_log_streams = {}
     t._run_logs_left = {}
+    t._ending_run_logs = set()
     t._run_logs_borrowed = {}
     t._run_logs_left_borrowed = {}
 
@@ -6122,6 +6134,7 @@ async def test_a_private_engines_end_records_nothing(monkeypatch):
     t._run_logs = {}
     t._run_log_streams = {}
     t._run_logs_left = {}
+    t._ending_run_logs = set()
     t._run_logs_borrowed = {}
     t._run_logs_left_borrowed = {}
 
@@ -6162,6 +6175,7 @@ async def test_a_failure_record_the_history_never_answers_is_given_up_and_the_te
     t._run_logs = {}
     t._run_log_streams = {}
     t._run_logs_left = {}
+    t._ending_run_logs = set()
     t._run_logs_borrowed = {}
     t._run_logs_left_borrowed = {}
 

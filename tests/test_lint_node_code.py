@@ -6570,6 +6570,88 @@ class Client:
     assert _lines(outbound_found(named_node(tmp_path, 'fixture_node', {'client.py': source}))) == found
 
 
+@pytest.mark.parametrize(
+    'body',
+    [
+        'from cachetools import TTLCache\n_C = TTLCache(64, 300)\nclass IGlobal:\n    def beginGlobal(self):\n        _C[self.config.url] = object()\n',
+        'import cachetools\n_C = cachetools.LRUCache(64)\nclass IGlobal:\n    def beginGlobal(self):\n        _C[self.config.url] = object()\n',
+        'import threading\n_L = threading.local()\nclass IGlobal:\n    def beginGlobal(self):\n        _L.url = self.config.url\n',
+        'from types import SimpleNamespace\n_S = SimpleNamespace(url=None)\nclass IGlobal:\n    def beginGlobal(self):\n        _S.url = self.config.url\n',
+        'class Registry:\n    by_url = {}\nclass IGlobal:\n    def beginGlobal(self):\n        Registry.by_url[self.config.url] = object()\n',
+    ],
+    ids=['ttlcache', 'lrucache', 'threading-local', 'simplenamespace', 'helper-class-container'],
+)
+def test_non_builtin_module_caches_and_helper_class_containers_are_refused(tmp_path, body):
+    node = write_node(tmp_path, {'IGlobal.py': body})
+    assert rules(node) == ['module-cache']
+
+
+@pytest.mark.parametrize(
+    'body',
+    [
+        # a per-call deadline parked on the thread and restored afterwards (tool_mcp_client)
+        'import threading\n_D = threading.local()\ndef call(deadline):\n'
+        '    prev = getattr(_D, "active", None)\n    _D.active = deadline\n    try:\n        pass\n'
+        '    finally:\n        _D.active = prev\n',
+        'from threading import local\n_D = local()\ndef call(n):\n    setattr(_D, "depth", n)\n    del _D.depth\n',
+        'import contextvars\n_V = contextvars.ContextVar("v", default=None)\nclass IGlobal:\n'
+        '    def beginGlobal(self):\n        _V.set(self.config.url)\n',
+    ],
+    ids=['threading-local-transient', 'threading-local-setattr-del', 'contextvar'],
+)
+def test_module_level_thread_local_and_contextvar_transients_are_not_module_caches(tmp_path, body):
+    node = write_node(tmp_path, {'IGlobal.py': body})
+    assert rules(node) == []
+
+
+@pytest.mark.parametrize(
+    'body',
+    [
+        'from threading import local\n_L = local()\nclass IGlobal:\n    def beginGlobal(self):\n'
+        '        url = self.config.url\n        setattr(_L, "url", url)\n',
+        # a plain module-level object is shared by every thread, not just every control
+        'class _Holder:\n    pass\n_H = _Holder()\ndef call(deadline):\n    _H.active = deadline\n',
+        '_SEEN = {}\ndef call(key):\n    _SEEN[key] = True\n',
+    ],
+    ids=['threading-local-config-setattr', 'shared-holder', 'shared-dict'],
+)
+def test_thread_local_config_and_shared_containers_are_still_module_caches(tmp_path, body):
+    node = write_node(tmp_path, {'IGlobal.py': body})
+    assert rules(node) == ['module-cache']
+
+
+def test_class_mutable_catches_cachetools_and_aliased_containers(tmp_path):
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': (
+                'from cachetools import TTLCache\n'
+                'from collections import OrderedDict as OD\n'
+                'class IGlobal:\n'
+                '    clients = TTLCache(64, 300)\n'
+                '    ordered = OD()\n'
+            )
+        },
+    )
+    assert rules(node) == ['class-mutable', 'class-mutable']
+
+
+def test_module_level_event_clear_is_not_flagged_as_module_cache(tmp_path):
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': (
+                'import threading\n'
+                '_STOP = threading.Event()\n'
+                'class IGlobal:\n'
+                '    def beginGlobal(self):\n'
+                '        _STOP.clear()\n'
+            )
+        },
+    )
+    assert rules(node) == []
+
+
 def test_nonlocal_assignment_and_loop_in_iglobal_propagate_taint_without_crashing(tmp_path):
     # Regression for #4993835867 / #4993835872: assigned_names() returns a generator, so nonlocal taint
     # propagation raised TypeError on assignment and skipped for-loop targets

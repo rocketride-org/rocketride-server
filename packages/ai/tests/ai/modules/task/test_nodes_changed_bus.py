@@ -107,7 +107,7 @@ def _seed_of(monkeypatch, outcomes: List[bool]) -> None:
     """A nodes.json of one entry per outcome: True writes the node's rows, False finds it already current."""
     monkeypatch.setattr(seed_nodes, 'load_manifest_entries', lambda: [{'id': f'n{at}'} for at in range(len(outcomes))])
 
-    async def seed_manifest_node(account, org_id, entry, actor):
+    async def seed_manifest_node(account, org_id, entry, actor, *, files_cache=None):
         return outcomes[int(entry['id'][1:])]
 
     monkeypatch.setattr(seed_nodes, 'seed_manifest_node', seed_manifest_node)

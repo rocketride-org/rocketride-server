@@ -114,6 +114,15 @@ class TestRedactRequestTarget:
             ('//task/fetch/eyJ.abc.def/x', '//task/fetch/[redacted]/x'),
             ('/task/fetch/eyJ.abc.def', '/task/fetch/[redacted]'),
             ('/task/fetch/eyJ.abc.def/x?token=t&a=1', '/task/fetch/[redacted]/x?token=[redacted]&a=1'),
+            # Percent-encoded /task/fetch/ path variants (uvicorn logs raw_path, Starlette routes decoded)
+            ('/task/%66etch/eyJ.abc.def/remoteEntry.js', '/task/%66etch/[redacted]/remoteEntry.js'),
+            ('/task/fetch%2FeyJ.abc.def/remoteEntry.js', '/task/fetch%2F[redacted]/remoteEntry.js'),
+            ('/%74ask/fetch/eyJ.abc.def/remoteEntry.js', '/%74ask/fetch/[redacted]/remoteEntry.js'),
+            ('/task/fetch/eyJ.abc.def%2FremoteEntry.js', '/task/fetch/[redacted]%2FremoteEntry.js'),
+            (
+                '/%74%61%73%6b/%66%65%74%63%68%2feyJ%2Eabc%2fremoteEntry.js',
+                '/%74%61%73%6b/%66%65%74%63%68%2f[redacted]%2fremoteEntry.js',
+            ),
             # MCP upload nonce, origin and absolute form
             ('/mcp/upload/rAZ4j7j8j-BOhuv2P1pa', '/mcp/upload/[redacted]'),
             ('/mcp/upload/rAZ4j7j8j/', '/mcp/upload/[redacted]/'),
@@ -123,6 +132,10 @@ class TestRedactRequestTarget:
             ),
             ('//mcp/upload/rAZ4j7j8j', '//mcp/upload/[redacted]'),
             ('/mcp/upload/rAZ4j7j8j?auth=x&a=1', '/mcp/upload/[redacted]?auth=[redacted]&a=1'),
+            # Percent-encoded /mcp/upload/ path variants
+            ('/mcp/%75pload/rAZ4j7j8j', '/mcp/%75pload/[redacted]'),
+            ('/mcp/upload%2FrAZ4j7j8j', '/mcp/upload%2F[redacted]'),
+            ('/mcp/upload/rAZ4j7j8j%2Fx', '/mcp/upload/[redacted]%2Fx'),
             # Userinfo in an absolute-form target, plain and as h11 logs it
             ('http%3A//user%3Apass%40localhost/x?a=1', 'http%3A//[redacted]%40localhost/x?a=1'),
             ('http%3A//user:pass@host/x', 'http%3A//[redacted]@host/x'),

@@ -1559,8 +1559,8 @@ fixed closing time because pipeline data requests extend it. The pieces:
   default dies on any other server. Resolve through the identity payload:
 
 ```typescript
-import filePipe from '../../../pipelines/file-to-text.pipe'; // identity only
-const PROJECT_ID = String(filePipe.project_id);
+// Matches `project_id` in pipelines/file-to-text.pipe (deployed separately)
+const PROJECT_ID = 'file-to-text';
 
 const teamName = String(settings['acme.droptext.teamName'] ?? 'Prod');
 const team = identity?.organization?.teams.find(

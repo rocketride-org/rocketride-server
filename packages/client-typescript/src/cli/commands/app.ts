@@ -330,7 +330,8 @@ export async function executeAppWhere(ref: string | undefined, options: AppVerbO
 	const pins = await client.whereApp(appId);
 	if (pins.length === 0) out.line(`${appId} is not published anywhere`);
 	for (const pin of pins) {
-		out.line(`${pin.rung}${pin.handle ? ` (${pin.handle})` : ''}  v${pin.version}  ${pin.appVersion || '-'}  ${pin.state || '-'}`);
+		const status = pin.enabled === false ? 'disabled' : pin.serving === false ? (pin.reason ? `not serving (${pin.reason})` : 'not serving') : '';
+		out.line(`${pin.rung}${pin.handle ? ` (${pin.handle})` : ''}  v${pin.version}  ${pin.appVersion || '-'}  ${pin.state || '-'}${status ? `  ${status}` : ''}`);
 	}
 	out.result({ appId, pins });
 	return 0;

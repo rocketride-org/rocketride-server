@@ -475,6 +475,51 @@ async def test_a_disable_of_another_callers_own_connection_releases_the_control_
 
 
 @pytest.mark.asyncio
+async def test_use_after_the_name_finds_another_row_restarts_the_control_on_it_instead_of_reusing_the_old_row(
+    catalog, engines, file_keyring, released, monkeypatch
+):
+    """When a node's connection name now finds another row (one added at a nearer level), use() puts it in place."""
+    import ai.modules.task.task_server as ts_mod
+
+    ts = _server()
+    conn = _conn()
+    conn._server = ts
+    first_row = await _call(conn, 'create', **_create_args(name='old-key'))
+    second_row = await _call(conn, 'create', **_create_args(name='new-key'))
+
+    chosen = {'row_id': first_row['id']}
+
+    async def fake_resolve(ctrl, told=None, *, record=True):
+        account = file_keyring.get(chosen['row_id'])
+        ctrl.credentials = {
+            'prompt_1': NodeCredential(
+                account,
+                NodeScopes(),
+                {
+                    'node': 'prompt_1',
+                    'control': ctrl.control_id,
+                    'type': account.provider,
+                    'scopes': [],
+                    'connection': CONNECTION,
+                },
+            )
+        }
+
+    monkeypatch.setattr(ts_mod, 'resolve_credentials', fake_resolve)
+    c1 = await _start(ts, _pipeline())
+    # Same row (e.g. rotated or disabled+re-enabled) still reuses the control
+    c1_again = await _start(ts, _pipeline())
+    assert c1_again.control_id == c1.control_id
+
+    # The same name now finds second_row: the caller's control is restarted in place on it, never reused as it was
+    chosen['row_id'] = second_row['id']
+
+    c2 = await _start(ts, _pipeline())
+    assert c2.control_id == c1.control_id
+    assert c2.credentials['prompt_1'].account.row_id == second_row['id']
+
+
+@pytest.mark.asyncio
 async def test_connection_revoked_control_returns_coded_unavailable_to_owner_and_denied_to_foreign(
     catalog, engines, file_keyring, released
 ):

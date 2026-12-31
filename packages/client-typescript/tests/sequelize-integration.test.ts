@@ -107,4 +107,22 @@ describe('client.database.sequelize()', () => {
 		expect(tools).not.toContain('commit');
 		expect(pipes[0].closes).toBe(1);
 	});
+
+	it('does not send Sequelize multi-statement connection-setup SET batch and keeps standardConformingStrings', async () => {
+		const { client, tool } = fakeClient();
+		const db = new DatabaseApi(client);
+		const sq = db.sequelize({
+			Sequelize,
+			token: 'tok',
+			nodeId: 'n1',
+			sequelizeOptions: { dialectOptions: { application_name: 'qa', clientMinMessages: undefined } },
+		});
+		const [rows] = await sq.query("SELECT 'C:\\', :x AS x", { replacements: { x: 1 } });
+		expect(rows).toEqual([{ id: 1, v: 'a' }]);
+		const sqls = tool.mock.calls.map((c: any[]) => String(c[0]?.input?.sql ?? ''));
+		expect(sqls.some((s) => /^\s*SET\b/i.test(s))).toBe(false);
+		expect(sqls.every((s) => s.replace(/;\s*$/, '').split(';').length === 1)).toBe(true);
+		expect(sqls).toContain("SELECT 'C:\\', 1 AS x");
+		await sq.close();
+	});
 });

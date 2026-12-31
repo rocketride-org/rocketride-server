@@ -317,6 +317,23 @@ def index_map_of(
 CONST_SHAPE_SPEC_KEYS = ('version', 'source', 'avoidMocks')
 
 
+def avoid_mocks_flag(pipeline: Mapping[str, Any]) -> bool:
+    """
+    Read ``avoidMocks`` as ``stack.cpp`` does: a bool, or a non-zero int, else False.
+
+    ``stack.cpp`` reads only JSON bools and int/uint values. A float, even
+    ``1.0``, is a real value there and reads False; so is an int outside
+    int64/uint64, which the Python bridge (``pyIntToJson``) and the JSON
+    reader both turn into a real.
+    """
+    value = pipeline.get('avoidMocks')
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        return value != 0 and -(1 << 63) <= value <= (1 << 64) - 1
+    return False
+
+
 def shape_spec(pipeline: Mapping[str, Any]) -> Dict[str, Any]:
     """
     A spec reduced to its SHAPE: what a shared engine is built with (plan 7.2).
@@ -334,6 +351,8 @@ def shape_spec(pipeline: Mapping[str, Any]) -> Dict[str, Any]:
         A new spec with the shape alone; every component's config is empty.
     """
     shape: Dict[str, Any] = {key: pipeline[key] for key in CONST_SHAPE_SPEC_KEYS if key in pipeline}
+    if 'avoidMocks' in shape:
+        shape['avoidMocks'] = avoid_mocks_flag(pipeline)
     shape['project_id'] = ''
     components: List[Dict[str, Any]] = []
     for component in pipeline.get('components') or []:
@@ -853,6 +872,6 @@ def engine_content(pipeline: Mapping[str, Any], source: str, facts: ComponentFac
         wiring,
         source,
         kinds.get(str(source), ''),
-        avoid_mocks=bool(pipeline.get('avoidMocks')),
+        avoid_mocks=avoid_mocks_flag(pipeline),
         index_map=index_map,
     )

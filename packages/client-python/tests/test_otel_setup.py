@@ -122,6 +122,25 @@ def test_resolve_endpoint_supports_vendor_base_paths():
     )
 
 
+def test_resolve_endpoint_preserves_query_and_fragment():
+    """Per-signal paths are appended to the URL path before any query string or fragment."""
+    assert (
+        _resolve_endpoint('http://127.0.0.1:14390/otel?sig=abc', 'v1/traces')
+        == 'http://127.0.0.1:14390/otel/v1/traces?sig=abc'
+    )
+    assert (
+        _resolve_endpoint('http://127.0.0.1:14390/otel/?sig=abc#frag', 'v1/metrics')
+        == 'http://127.0.0.1:14390/otel/v1/metrics?sig=abc#frag'
+    )
+    assert (
+        _resolve_endpoint('http://127.0.0.1:14390/otel/v1/traces?sig=abc', 'v1/traces')
+        == 'http://127.0.0.1:14390/otel/v1/traces?sig=abc'
+    )
+    assert (
+        _resolve_endpoint('http://127.0.0.1:14390?sig=abc', 'v1/traces') == 'http://127.0.0.1:14390/v1/traces?sig=abc'
+    )
+
+
 def test_partial_install_missing_http_exporter_raises_friendly_hint(monkeypatch):
     """api/sdk present but exporter absent must raise OtelNotInstalledError, not ModuleNotFoundError."""
     # A None entry in sys.modules makes 'import x' raise ImportError — the

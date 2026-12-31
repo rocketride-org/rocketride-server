@@ -113,6 +113,7 @@ def test_the_error_packet_carries_the_fields(monkeypatch):
     """Through the connection's packet builder, as a client receives it."""
     monkeypatch.setenv('RR_APP_URL', APP_URL)
     conn = TaskConn.__new__(TaskConn)
+    conn._continuum_monitors = set()
 
     packet = conn.build_exception({'seq': 7, 'command': 'execute'}, _refusal())
 
@@ -124,6 +125,7 @@ def test_the_error_packet_carries_the_fields(monkeypatch):
 def test_an_invalid_argument_names_its_field_on_the_wire_never_a_value():
     # R307: a form shows the refusal at the argument it names (a taken name, the scopes given)
     conn = TaskConn.__new__(TaskConn)
+    conn._continuum_monitors = set()
     refused = TaskError(TaskError.INVALID_ARGUMENT, 'The keyring does not keep the name given', field='name')
 
     packet = conn.build_exception({'seq': 3, 'command': 'rrext_credentials'}, refused)

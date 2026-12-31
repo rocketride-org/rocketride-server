@@ -33,7 +33,7 @@ task lifecycle.
 """
 
 from typing import TYPE_CHECKING, Dict, Any
-from ai.account.file_store import SYSTEM_TREES, UNCONDITIONAL, normalize_path, parse_scope
+from ai.account.file_store import MAX_URL_EXPIRES_IN, SYSTEM_TREES, UNCONDITIONAL, normalize_path, parse_scope
 from ai.account.roots import KIND_ME, KIND_ORG, KIND_TEAM, RootError, format_root
 from ai.account.store import VersionMismatchError
 from ai.common.dap import DAPConn, TransportBase
@@ -783,7 +783,20 @@ class StoreCommands(DAPConn):
         if not isinstance(path, str) or not path:
             return self.build_error(request, 'geturl requires a non-empty "path" string')
 
-        expires_in = int(args.get('expires_in', 3600))
+        raw_expires = args.get('expires_in', MAX_URL_EXPIRES_IN)
+        if raw_expires is None:
+            expires_in = MAX_URL_EXPIRES_IN
+        elif (
+            isinstance(raw_expires, bool)
+            or not isinstance(raw_expires, int)
+            or raw_expires <= 0
+            or raw_expires > MAX_URL_EXPIRES_IN
+        ):
+            return self.build_error(
+                request, f'expires_in must be an integer between 1 and {MAX_URL_EXPIRES_IN} seconds'
+            )
+        else:
+            expires_in = raw_expires
         # Optional download filename — when present the fetch URL forces a
         # browser download via Content-Disposition: attachment.
         download_name = args.get('download_name') or None

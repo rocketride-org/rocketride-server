@@ -304,6 +304,51 @@ class TestAppendAndMarkers:
         assert events.count('output') == 1
 
     @pytest.mark.asyncio
+    async def test_status_sampling_is_independent_per_control_id(self, istore, spool_root):
+        """Two controls sharing one stream each get their own 5 s status sample window."""
+        stamp, raise_floor, _ = make_stamp()
+        writer = await open_writer(istore, spool_root, stamp, raise_floor)
+        now = time.time()
+        writer.append(
+            stamp({'type': 'event', 'event': 'apaevt_status_update', 'body': {'controlId': 'ctl-a', 'eventTime': now}})
+        )
+        writer.append(
+            stamp(
+                {
+                    'type': 'event',
+                    'event': 'apaevt_status_update',
+                    'body': {'controlId': 'ctl-b', 'eventTime': now + 0.1},
+                }
+            )
+        )
+        # Second snapshot inside the same window for each control is sampled away
+        writer.append(
+            stamp(
+                {
+                    'type': 'event',
+                    'event': 'apaevt_status_update',
+                    'body': {'controlId': 'ctl-a', 'eventTime': now + 0.5},
+                }
+            )
+        )
+        writer.append(
+            stamp(
+                {
+                    'type': 'event',
+                    'event': 'apaevt_status_update',
+                    'body': {'controlId': 'ctl-b', 'eventTime': now + 0.6},
+                }
+            )
+        )
+        await writer.end_run('ok')
+
+        statuses = [
+            ln['body'].get('controlId')
+            for ln in await read_stream_lines(istore, spool_root)
+            if ln.get('event') == 'apaevt_status_update'
+        ]
+        assert statuses == ['ctl-a', 'ctl-b']
+
     async def test_append_never_samples_away_state_transition(self, istore, spool_root):
         stamp, raise_floor, _ = make_stamp()
         writer = await open_writer(istore, spool_root, stamp, raise_floor)

@@ -70,6 +70,14 @@ export interface CreateSequelizeOptions {
  */
 export function createSequelize(opts: CreateSequelizeOptions): Sequelize {
 	const shim = makePgShim({ db: opts.db, token: opts.token, nodeId: opts.nodeId });
+	const { dialectOptions, ...restSequelizeOptions } = opts.sequelizeOptions ?? {};
+	const callerDialectOptions = (dialectOptions ?? {}) as Record<string, unknown>;
+	const mergedDialectOptions = {
+		...callerDialectOptions,
+		...(restSequelizeOptions.clientMinMessages === undefined && callerDialectOptions.clientMinMessages === undefined
+			? { clientMinMessages: 'ignore' }
+			: {}),
+	};
 	return new opts.Sequelize({
 		dialect: 'postgres',
 		dialectModule: shim as unknown as object,
@@ -78,6 +86,8 @@ export function createSequelize(opts: CreateSequelizeOptions): Sequelize {
 		password: '',
 		host: 'rocketride',
 		logging: false,
-		...opts.sequelizeOptions,
+		keepDefaultTimezone: true,
+		...restSequelizeOptions,
+		dialectOptions: mergedDialectOptions,
 	} as Options);
 }

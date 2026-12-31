@@ -37,6 +37,7 @@ table ``_store_subcommand_handlers`` directly.
 
 from __future__ import annotations
 
+import copy
 from types import MethodType, SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -45,6 +46,8 @@ import pytest
 from ai.modules.task.commands.cmd_task import TaskCommands
 from ai.modules.task.task_control import RESOLVE_ATTACH
 from ai.modules.task.types import TaskError
+
+from .. import test_task_engine_sharing as sharing
 
 #: The control id the requests name in their token slot.
 CONTROL_ID = '=control/0123456789abcdef0123456789abcdef'
@@ -585,6 +588,159 @@ async def test_on_terminate_whose_engine_did_not_finish_stopping_is_not_a_succes
         await TaskCommands.on_terminate(conn, {'arguments': {'token': CONTROL_ID}})
 
     server.stop_task.assert_awaited_once_with(CONTROL_ID)
+
+
+# ---------------------------------------------------------------------------
+# on_rrext_release_task (through the handler, on a real TaskServer)
+# ---------------------------------------------------------------------------
+
+catalog = sharing.catalog
+engines = sharing.engines
+
+
+async def _execute_on(ts, conn_id, pipeline):
+    """Attach connection ``conn_id`` to the sent-pipeline control of ``pipeline`` the way on_execute does."""
+    caller_conn = MagicMock()
+    caller_conn.get_connection_id.return_value = conn_id
+    result = await ts.start_task(
+        {'command': 'execute', 'arguments': {'pipeline': copy.deepcopy(pipeline)}},
+        conn=caller_conn,
+        client_id='user-a',
+        user_id='user-a',
+        team_id='team-1',
+        org_id='org-1',
+        developer_id='acme',
+    )
+    return result, ts.control_by_key(result['token'])
+
+
+def _release_conn(ts, conn_id, account_info):
+    """A TaskCommands on ``ts`` whose control lookup and connection id are the real TaskConn ones."""
+    from ai.modules.task.task_conn import TaskConn
+
+    conn = TaskCommands.__new__(TaskCommands)
+    conn._server = ts
+    conn._connection_id = conn_id
+    conn._account_info = account_info
+    conn.get_token_slot = MethodType(TaskConn.get_token_slot, conn)
+    conn.get_control = MethodType(TaskConn.get_control, conn)
+    conn.get_connection_id = MethodType(TaskConn.get_connection_id, conn)
+    conn.build_response = lambda request, body=None: {'type': 'response', 'body': body}
+    conn.debug_message = MagicMock()
+    return conn
+
+
+def _release_request(control, created):
+    return {'command': 'rrext_release_task', 'arguments': {'token': control.control_id, 'created': created}}
+
+
+@pytest.mark.asyncio
+async def test_on_rrext_release_task_without_task_control_is_refused_and_keeps_the_control(catalog, engines):
+    """A caller who can reach the run but lacks task.control on it is refused; the control stays as it was."""
+    ts = sharing._server()
+    _, control = await _execute_on(ts, 101, sharing._pipeline(project_id='release-refused'))
+    stranger = _release_conn(ts, 101, sharing._caller('user-b'))
+
+    # Another user's sent-pipeline run: not theirs to release
+    with pytest.raises(PermissionError):
+        await TaskCommands.on_rrext_release_task(stranger, _release_request(control, True))
+    assert ts._task_control.get(control.key) is control
+    assert control.attached_conns == {101: 1}
+    assert control.release_on_empty is False
+
+
+@pytest.mark.asyncio
+async def test_on_rrext_release_task_asks_for_task_control_not_mere_reachability(catalog, engines):
+    """On a team-owned run a member who holds only task.data/task.monitor is refused; one with task.control is not."""
+    ts = sharing._server()
+    deployment = sharing.DeploymentRef(org_id='org-1', team_id='=team/team-1', project_id='docBrain')
+    control = await sharing._start(
+        ts, sharing._pipeline(), user='', run_kind='deploy', owner_kind='team', deployment=deployment
+    )
+    reader = sharing._caller('user-b')
+    for team in reader.organization['teams']:
+        team['permissions'] = ['task.data', 'task.monitor']
+
+    with pytest.raises(PermissionError, match='not your control'):
+        await TaskCommands.on_rrext_release_task(_release_conn(ts, 7, reader), _release_request(control, True))
+    assert ts._task_control.get(control.key) is control
+
+    # The same member with task.control reaches the handler's release (a no-op on a publication's run)
+    response = await TaskCommands.on_rrext_release_task(
+        _release_conn(ts, 7, sharing._caller('user-b')), _release_request(control, True)
+    )
+    assert response['body'] == {'terminated': False}
+    assert ts._task_control.get(control.key) is control
+
+
+@pytest.mark.asyncio
+async def test_on_rrext_release_task_by_the_creator_of_an_unshared_idle_control_stops_it(catalog, engines):
+    """The connection that created the control releases with created: true; nothing else holds it, so it stops."""
+    ts = sharing._server()
+    result, control = await _execute_on(ts, 101, sharing._pipeline(project_id='release-unshared'))
+    conn = _release_conn(ts, 101, sharing._caller('user-a'))
+
+    response = await TaskCommands.on_rrext_release_task(conn, _release_request(control, True))
+
+    assert response['body'] == {'terminated': True}
+    assert result['token'] not in ts._task_control
+
+
+@pytest.mark.asyncio
+async def test_on_rrext_release_task_keeps_a_control_another_connection_is_attached_to(catalog, engines):
+    """While a second connection is still attached, the creator's release answers terminated: false and the run goes on."""
+    ts = sharing._server()
+    pipeline = sharing._pipeline(project_id='release-shared')
+    result, control = await _execute_on(ts, 101, pipeline)
+    second, _ = await _execute_on(ts, 102, pipeline)
+    assert second['converged'] == 'none' and second['token'] == result['token']
+    conn = _release_conn(ts, 101, sharing._caller('user-a'))
+
+    response = await TaskCommands.on_rrext_release_task(conn, _release_request(control, True))
+
+    assert response['body'] == {'terminated': False}
+    assert ts._task_control.get(result['token']) is control and control.task.is_live
+    assert control.attached_conns == {102: 1}
+    assert control.release_on_empty is True
+
+
+@pytest.mark.asyncio
+async def test_a_failed_reuse_gives_its_attachment_back_and_the_creator_still_stops_the_control(catalog, engines):
+    """A second execute whose engine never comes up is not left attached: the creator's release still stops the run."""
+    ts = sharing._server()
+    pipeline = sharing._pipeline(project_id='release-failed-reuse')
+    result, control = await _execute_on(ts, 101, pipeline)
+
+    # Connection 102 reuses the control, and its engine fails to come up
+    ts._bring_up = AsyncMock(side_effect=RuntimeError('engine failed'))
+    with pytest.raises(RuntimeError, match='engine failed'):
+        await _execute_on(ts, 102, pipeline)
+    ts._bring_up.assert_awaited()
+    assert control.attached_conns == {101: 1}
+
+    response = await TaskCommands.on_rrext_release_task(
+        _release_conn(ts, 101, sharing._caller('user-a')), _release_request(control, True)
+    )
+
+    assert response['body'] == {'terminated': True}
+    assert result['token'] not in ts._task_control
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('created', ['false', 1, None])
+async def test_on_rrext_release_task_takes_only_a_json_true_as_created(catalog, engines, created):
+    """A non-boolean ``created`` (the string "false" included) never marks a control for release this caller did not create."""
+    ts = sharing._server()
+    pipeline = sharing._pipeline(project_id='release-created-type')
+    result, control = await _execute_on(ts, 101, pipeline)
+    await _execute_on(ts, 102, pipeline)
+    conn = _release_conn(ts, 102, sharing._caller('user-a'))
+
+    response = await TaskCommands.on_rrext_release_task(conn, _release_request(control, created))
+
+    assert response['body'] == {'terminated': False}
+    assert control.release_on_empty is False
+    assert ts._task_control.get(result['token']) is control
 
 
 # ---------------------------------------------------------------------------

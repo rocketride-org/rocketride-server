@@ -40,7 +40,7 @@ import * as path from 'path';
 import { RocketRideClient } from '../src/client/client';
 import { findApp } from '../src/app-pack/index';
 import * as common from '../src/cli/common';
-import { executeAppDeploy, executeAppPublish, executeAppReply, executeAppReview, executeAppUnbind, normalizePublishTarget, splitAppVersion } from '../src/cli/commands/app';
+import { executeAppDeploy, executeAppPublish, executeAppReply, executeAppReview, executeAppUnbind, executeAppWhere, normalizePublishTarget, splitAppVersion } from '../src/cli/commands/app';
 import { executeDeploySourceConfig } from '../src/cli/commands/deploy';
 import { Output } from '../src/cli/output';
 
@@ -392,5 +392,26 @@ describe('executeAppReply', () => {
 		await executeAppReply('acme.clock', undefined, { ...target, workspace: ws, message: 'hi' }, new Output(undefined));
 
 		expect(client.replyApp).toHaveBeenCalledWith('acme.clock', 'hi', undefined);
+	});
+});
+
+describe('executeAppWhere', () => {
+	it('marks disabled and non-serving audiences instead of printing them like serving ones', async () => {
+		stubClient({
+			whereApp: stub([
+				{ rung: 'org', handle: '@org', audience: '@org', version: 1, appVersion: '0.1.0', state: 'ready', enabled: false, serving: false, reason: 'disabled' },
+				{ rung: 'public', handle: '@public', audience: '@public', version: 1, appVersion: '0.1.0', state: 'submit', enabled: true, serving: false, reason: 'in_review' },
+				{ rung: 'personal', handle: '@me', audience: '@me', version: 2, appVersion: '0.2.0', state: 'private', enabled: true, serving: true, reason: '' },
+			]),
+		});
+
+		const code = await executeAppWhere('acme.clock', { ...target, workspace: ws }, new Output(undefined));
+
+		expect(code).toBe(0);
+		expect(logs).toEqual([
+			'org (@org)  v1  0.1.0  ready  disabled',
+			'public (@public)  v1  0.1.0  submit  not serving (in_review)',
+			'personal (@me)  v2  0.2.0  private',
+		]);
 	});
 });

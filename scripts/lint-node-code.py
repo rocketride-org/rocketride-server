@@ -167,6 +167,14 @@ MUTABLE_FACTORIES = {
     'WeakValueDictionary',
     'WeakKeyDictionary',
     'WeakSet',
+    'Cache',
+    'FIFOCache',
+    'LFUCache',
+    'LRUCache',
+    'RRCache',
+    'TTLCache',
+    'TLRUCache',
+    'SimpleNamespace',
 }
 
 #: Methods that mutate a container in place.
@@ -1231,11 +1239,29 @@ def root_name(node: ast.AST) -> Optional[str]:
             return None
 
 
-def is_mutable(expr: Optional[ast.AST]) -> bool:
-    """True when ``expr`` builds a mutable container."""
+def is_mutable(expr: Optional[ast.AST], imports: Optional[Dict[str, str]] = None) -> bool:
+    """True when ``expr`` builds a mutable container or attribute holder."""
     if isinstance(expr, (ast.Dict, ast.List, ast.Set, ast.DictComp, ast.ListComp, ast.SetComp)):
         return True
-    return call_name(expr) in MUTABLE_FACTORIES
+    if not isinstance(expr, ast.Call):
+        return False
+    if call_name(expr) in MUTABLE_FACTORIES:
+        return True
+    spelled = dotted_name(expr.func)
+    if not spelled:
+        return False
+    resolved = resolve_imported(spelled, imports) if imports else spelled
+    return resolved == 'threading.local' or resolved.rsplit('.', 1)[-1] in MUTABLE_FACTORIES
+
+
+def is_thread_local(expr: Optional[ast.AST], imports: Optional[Dict[str, str]] = None) -> bool:
+    """True when ``expr`` builds a ``threading.local()``."""
+    if not isinstance(expr, ast.Call):
+        return False
+    spelled = dotted_name(expr.func)
+    if not spelled:
+        return False
+    return (resolve_imported(spelled, imports) if imports else spelled) == 'threading.local'
 
 
 def mentions_names(expr: ast.AST, names: Set[str], tainted: Set[str]) -> bool:
@@ -2941,15 +2967,48 @@ class _ContainerWrites:
             tree: The parsed file.
         """
         self.tree = tree
+        imports = file_imports(tree)
         self.containers: Dict[str, ast.AST] = {}
+        # Every name a module-level assignment binds: a subscript or attribute write onto one
+        # (``_H.active = x`` on a plain object) keeps state at module scope too
+        self.module_names: Set[str] = set()
+        # A module-level threading.local() holds one value per thread, so a call that parks a
+        # transient value on it (a deadline, a re-entrancy guard) shares nothing. Only a write of
+        # config is a per-control object kept at module scope: the next control on that thread sees it.
+        self.thread_locals: Set[str] = set()
         for stmt in tree.body:
-            if isinstance(stmt, ast.Assign) and is_mutable(stmt.value):
+            if isinstance(stmt, ast.Assign):
+                mutable = is_mutable(stmt.value, imports)
                 for t in stmt.targets:
                     for name in assigned_names(t):
-                        self.containers[name] = stmt
-            elif isinstance(stmt, ast.AnnAssign) and is_mutable(stmt.value):
+                        self.module_names.add(name)
+                        if mutable:
+                            self.containers[name] = stmt
+                        if isinstance(t, ast.Name) and is_thread_local(stmt.value, imports):
+                            self.thread_locals.add(name)
+            elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
+                mutable = is_mutable(stmt.value, imports)
                 for name in assigned_names(stmt.target):
-                    self.containers[name] = stmt
+                    self.module_names.add(name)
+                    if mutable:
+                        self.containers[name] = stmt
+                    if is_thread_local(stmt.value, imports):
+                        self.thread_locals.add(name)
+
+        # A top-level class's own mutable attribute (``class Registry: by_url = {}``), by
+        # ``Class.attr``: a write through the class name reaches the one object every control shares
+        self.class_containers: Dict[str, ast.AST] = {}
+        for stmt in tree.body:
+            if isinstance(stmt, ast.ClassDef):
+                for cstmt in stmt.body:
+                    value = assigned_value(cstmt)
+                    if value is None:
+                        continue
+                    roots = cstmt.targets if isinstance(cstmt, ast.Assign) else [cstmt.target]
+                    for root in roots:
+                        for attr, item in paired_values(root, value):
+                            if is_mutable(item, imports):
+                                self.class_containers[f'{stmt.name}.{attr}'] = cstmt
 
         self.module_bound: Set[str] = set()
         for stmt in tree.body:
@@ -3140,8 +3199,10 @@ class _ContainerWrites:
             inner = comprehension_bound(func)
             cls_name = self.enclosing_class.get(id(func))
             aliases = self._function_aliases(func, bound, inner, cls_name)
+            taint: Optional[Set[str]] = None
             for sub in own_nodes(func):
                 local = inner.get(id(sub), ())
+                holders, classes, written_value = self._holder_writes(sub)
                 for expr, direct_only in self._written(sub):
                     hit = self._resolve_container(expr, bound, local, aliases, cls_name)
                     alias_base, _ = _unwrap_subscripts(expr)
@@ -3152,9 +3213,61 @@ class _ContainerWrites:
                         and self._alias_rebound_before(alias_base.id, sub, func, bound, aliases, cls_name)
                     ):
                         continue
+                    # A thread-local's own item written directly is checked below, as a holder write
+                    if hit and hit[0] in self.thread_locals and hit[0] in holders:
+                        continue
                     if hit and (not direct_only or hit[1]) and hit[0] not in reported:
                         reported.add(hit[0])
                         yield sub, hit[0]
+                for name in holders:
+                    if name not in self.module_names or name in bound or name in local or name in reported:
+                        continue
+                    if name in self.thread_locals:
+                        if taint is None:
+                            taint = function_taint(func)
+                        if written_value is None or not mentions_config(written_value, taint):
+                            continue
+                    reported.add(name)
+                    yield sub, name
+                for cls_attr, owner in classes:
+                    if (
+                        cls_attr in self.class_containers
+                        and owner not in bound
+                        and owner not in local
+                        and cls_attr not in reported
+                    ):
+                        reported.add(cls_attr)
+                        yield sub, cls_attr
+
+    @staticmethod
+    def _holder_writes(sub: ast.AST) -> Tuple[List[str], List[Tuple[str, str]], Optional[ast.AST]]:
+        """The module names and class attributes ``sub`` writes an item or attribute of, and the value written.
+
+        ``X[k] = v``, ``X.a = v`` and ``setattr(X, 'a', v)`` write onto the module name ``X``;
+        ``C.attr[k] = v``, ``C.attr.a = v``, ``C.attr.append(v)`` and ``setattr(C.attr, ...)`` onto
+        ``C.attr`` (returned as ``('C.attr', 'C')``).
+        """
+        written_value = sub.value if isinstance(sub, ast.AugAssign) else assigned_value(sub)
+        holders: List[str] = []
+        classes: List[Tuple[str, str]] = []
+
+        def onto(expr: ast.AST) -> None:
+            if isinstance(expr, ast.Name):
+                holders.append(expr.id)
+            elif isinstance(expr, ast.Attribute) and isinstance(expr.value, ast.Name):
+                classes.append((f'{expr.value.id}.{expr.attr}', expr.value.id))
+
+        for t in write_targets(sub):
+            if isinstance(t, (ast.Subscript, ast.Attribute)):
+                onto(t.value)
+        if isinstance(sub, ast.Call):
+            if isinstance(sub.func, ast.Attribute) and sub.func.attr in MUTATORS:
+                if isinstance(sub.func.value, ast.Attribute):
+                    onto(sub.func.value)
+            elif isinstance(sub.func, ast.Name) and sub.func.id == 'setattr' and sub.args:
+                written_value = sub.args[2] if len(sub.args) > 2 else None
+                onto(sub.args[0])
+        return holders, classes, written_value
 
 
 def _scope_imports(node: ast.AST) -> Dict[str, str]:
@@ -3998,6 +4111,14 @@ class FileLint:
         Each check is its own: ``_ContainerWrites``, ``_global_rebinds`` and ``_MemoCalls``.
         """
         for node, name in _ContainerWrites(self.tree).findings():
+            if '.' in name:
+                self.add(
+                    'module-cache',
+                    node,
+                    f'class-level container "{name}" is written from function code: class scope is '
+                    'shared by every control; keep per-control objects on the IGlobal',
+                )
+                continue
             self.add(
                 'module-cache',
                 node,
@@ -4046,6 +4167,7 @@ class FileLint:
 
     def class_mutable(self) -> None:
         """Mutable containers in the class body of an IGlobal / IInstance."""
+        imports = file_imports(self.tree)
         for cls in ast.walk(self.tree):
             if not isinstance(cls, ast.ClassDef) or not cls.name.endswith(NODE_CLASSES):
                 continue
@@ -4056,7 +4178,7 @@ class FileLint:
                 roots = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
                 for root in roots:
                     for name, item in paired_values(root, value):
-                        if is_mutable(item):
+                        if is_mutable(item, imports):
                             self.add(
                                 'class-mutable',
                                 stmt,

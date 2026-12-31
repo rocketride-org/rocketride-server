@@ -426,6 +426,11 @@ class CProfileCommands(DAPConn):
                 if not refused and not _refused_on_session(stop_body and {'body': stop_body}):
                     task.profiling = None
 
+            # The request may have been the last one open on a control its
+            # creator released (or one a restart moved off an engine): it
+            # settles now, in the background, so a failed wait or send is the one raised
+            self._server.settle_drains_soon(control)
+
         # A session the engine opened is its user's until a stop, from any connection
         body = subprocess_response.get('body')
         if action == 'start' and isinstance(body, dict) and body.get('status') == 'started':
