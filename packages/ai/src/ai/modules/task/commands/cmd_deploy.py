@@ -1076,6 +1076,7 @@ class DeployCommands(_DeployBase):
         # for it, so it is no start
         launcher = self._node_launcher()
         built = getattr(launcher, 'isolated', None) is True and not has_endpoint(node['module'], data)
+        settle_start = None
         if policy.starts_per_hour is not None and built:
             used = self._server._custom_nodes
             await used.read_usage(self._org_id())
@@ -1090,10 +1091,18 @@ class DeployCommands(_DeployBase):
                 )
             # An upload refused because another is being built starts nothing, and is not counted
             require_no_build(self._org_id())
-            used.note_start(self._org_id())
+            # Kept from here, so that nothing else takes its place, and counted as the build's container is asked
+            # for: a build that fails before that (no room for its files, no free place to build) started nothing
+            settle_start = used.hold_start(self._org_id())
 
         # The node's packages, before the version exists: one whose packages cannot be prepared adds none
-        box, bundle = await build_bundle(launcher, self._org_id(), node['module'], data)
+        try:
+            box, bundle = await build_bundle(
+                launcher, self._org_id(), node['module'], data, settle_start and (lambda: settle_start(True))
+            )
+        finally:
+            if settle_start is not None:
+                settle_start(False)
         if box is not None:
             stored_node['box'] = box
 

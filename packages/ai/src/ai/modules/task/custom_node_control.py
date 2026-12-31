@@ -186,6 +186,7 @@ class _Count:
         saved: The highest total the store answered.
         saving: What this process added and the store has not answered for yet.
         kept: What this process added and could not write: counted here only.
+        held: Starts kept for something that may still start nothing (``hold_start``): counted here only.
         writing: A write of ``saving`` is under way; what is added meanwhile goes with the next one.
     """
 
@@ -193,12 +194,13 @@ class _Count:
     saved: int = 0
     saving: int = 0
     kept: int = 0
+    held: int = 0
     writing: bool = False
 
     @property
     def total(self) -> int:
         """The count."""
-        return self.saved + self.saving + self.kept
+        return self.saved + self.saving + self.kept + self.held
 
 
 class CustomNodeControl:
@@ -312,6 +314,34 @@ class CustomNodeControl:
     def note_start(self, org_id: str) -> None:
         """Count one box or engine with custom nodes started for ``org_id``."""
         self._add(org_id, 'starts', 1)
+
+    def hold_start(self, org_id: str) -> Callable[[bool], None]:
+        """
+        Keep one of ``org_id``'s starts of this hour for something that may yet start nothing.
+
+        It counts in this process at once, so nothing else takes its place meanwhile.
+
+        Args:
+            org_id: The organization the start would be counted for.
+
+        Returns:
+            What settles it, once: called with True the start is counted as ``note_start`` counts it, with
+            False it is given back. A second call does nothing.
+        """
+        count = self._count(org_id, 'starts')
+        count.held += 1
+        settled = False
+
+        def settle(started: bool) -> None:
+            nonlocal settled
+            if settled:
+                return
+            settled = True
+            count.held -= 1
+            if started:
+                self.note_start(org_id)
+
+        return settle
 
     def starts_in_hour(self, org_id: str) -> int:
         """How many of those were started for ``org_id`` this hour."""

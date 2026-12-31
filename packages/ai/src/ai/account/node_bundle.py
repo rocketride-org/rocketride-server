@@ -49,7 +49,7 @@ import tempfile
 import threading
 import uuid
 import zipfile
-from typing import Any, AsyncIterator, Dict, List, Optional, Set, Tuple
+from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Set, Tuple
 
 from rocketlib import debug, warning
 
@@ -164,7 +164,7 @@ def require_no_build(org_id: str) -> None:
 
 
 async def build_bundle(
-    launcher: Any, org_id: str, module: str, data: bytes
+    launcher: Any, org_id: str, module: str, data: bytes, starting: Optional[Callable[[], None]] = None
 ) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
     """
     Build the bundle of an uploaded package, before anything of the version is stored.
@@ -174,6 +174,8 @@ async def build_bundle(
         org_id: The uploading org; it has one build at a time.
         module: The node's folder name (``inspect_package``).
         data: The package, already checked by ``inspect_package``.
+        starting: Called once, as the build's container is about to be asked for. A build that fails before
+            it started nothing.
 
     Returns:
         ``(box, path)``: the version's ``box`` field, None on a server that starts no boxes; and for a 'light' node
@@ -198,7 +200,7 @@ async def build_bundle(
         os.close(handle)
         async with asyncio.timeout(BUILD_SECONDS):
             async with _slots:
-                answer = await _in_a_box(launcher, module, data, path)
+                answer = await _in_a_box(launcher, module, data, path, starting)
         if answer['error']:
             raise NodePackageInvalid(answer['error'])
         if answer['unfit']:
@@ -271,7 +273,9 @@ def _refuse_moved(module: str, data: bytes) -> None:
                 )
 
 
-async def _in_a_box(launcher: Any, module: str, data: bytes, path: str) -> Dict[str, Any]:
+async def _in_a_box(
+    launcher: Any, module: str, data: bytes, path: str, starting: Optional[Callable[[], None]] = None
+) -> Dict[str, Any]:
     """Start a build box, have it build, and end it, however that goes. The box's answer (``_checked``)."""
     from ai.modules.task.launcher.base import BoxSpec, finish_through_cancels
     from ai.nodebox import wire
@@ -281,6 +285,8 @@ async def _in_a_box(launcher: Any, module: str, data: bytes, path: str) -> Dict[
     secured = await asyncio.to_thread(wire.link, *ours, theirs[0], False)
     line = json.dumps({'certificate': theirs[0], 'key': theirs[1], 'pipeline': ours[0]}).encode() + b'\n'
     box_id = f'rr-box-{uuid.uuid4().hex[:12]}'
+    if starting is not None:
+        starting()
     try:
         launch = await launcher.start_box(BoxSpec(box_id=box_id, link=line, kind='build'))
     except Exception as e:
