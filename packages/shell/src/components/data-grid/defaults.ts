@@ -512,15 +512,50 @@ function exportCellText(value: unknown): string {
 }
 
 /**
- * RFC-4180 escape one CSV field: a value containing a comma, quote, or line
- * break is wrapped in quotes with embedded quotes doubled; anything else
+ * RFC-4180 escape one CSV field: a value containing a comma, semicolon, quote,
+ * or line break is wrapped in quotes with embedded quotes doubled; anything else
  * passes through untouched.
  *
  * @param text - The serialized field text.
  * @returns The escaped CSV field.
  */
 function csvEscape(text: string): string {
-	return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+	return /[",;\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+}
+
+/**
+ * Text a spreadsheet would read as a plain number: optional sign, digits with
+ * an optional decimal point (or a bare leading point), optional exponent.
+ * '-5', '-5.00', '+3', '-.5' and '1e5' match; '-1+1', '-' and '-Infinity' do not.
+ * The digits before the point have one parse, so a long digit run is checked
+ * in linear time.
+ */
+const PLAIN_NUMBER = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
+
+/**
+ * Neutralize spreadsheet formula injection (CSV injection): text starting
+ * with = + - @, their full-width forms (U+FF1D, U+FF0B, U+FF0D, U+FF20), a
+ * tab, a carriage return or a line feed is prefixed with ' so Excel / Sheets /
+ * Calc show it as text instead of evaluating it. Text that is a
+ * plain number keeps its sign untouched.
+ *
+ * @param text - The serialized field text (before CSV quoting).
+ * @returns The text, prefixed with ' when a spreadsheet would evaluate it.
+ */
+function guardFormula(text: string): string {
+	return /^[=+\-@\uFF1D\uFF0B\uFF0D\uFF20\t\r\n]/.test(text) && !PLAIN_NUMBER.test(text) ? `'${text}` : text;
+}
+
+/**
+ * Serialize one value to its CSV field: export text, formula-guarded unless
+ * the value is an actual number, then RFC-4180 escaped.
+ *
+ * @param value - The raw row value (or a column title).
+ * @returns The CSV field.
+ */
+function csvField(value: unknown): string {
+	const text = exportCellText(value);
+	return csvEscape(typeof value === 'number' ? text : guardFormula(text));
 }
 
 /**
@@ -547,24 +582,35 @@ function downloadTextFile(content: string, mime: string, filename: string): void
 }
 
 /**
- * Download rows as an RFC-4180 CSV file: a header row of the column titles,
- * then one line per row with each column's raw value serialized by
- * {@link exportCellText} and escaped by {@link csvEscape}. Lines join with
- * CRLF per the RFC.
+ * Build RFC-4180 CSV text: a header row of the column titles, then one line
+ * per row with each column's raw value serialized by {@link exportCellText},
+ * formula-guarded by {@link guardFormula} (titles and non-number cells) and
+ * escaped by {@link csvEscape}. Lines join with CRLF per the RFC.
+ *
+ * @param rows - The rows to export.
+ * @param columns - Visible columns in display order (field + title).
+ * @returns The CSV text.
+ */
+export function rowsToCsv(rows: Record<string, unknown>[], columns: IExportColumn[]): string {
+	const lines: string[] = [];
+	// Header row: the column titles.
+	lines.push(columns.map((col) => csvField(col.title)).join(','));
+	// Data rows: serialized + guarded + escaped values in column order.
+	for (const row of rows) {
+		lines.push(columns.map((col) => csvField(row[col.field])).join(','));
+	}
+	return lines.join('\r\n');
+}
+
+/**
+ * Download rows as an RFC-4180 CSV file built by {@link rowsToCsv}.
  *
  * @param rows - The rows to export.
  * @param columns - Visible columns in display order (field + title).
  * @param filename - Download file name (with extension).
  */
 export function exportRowsAsCsv(rows: Record<string, unknown>[], columns: IExportColumn[], filename: string): void {
-	const lines: string[] = [];
-	// Header row: the column titles.
-	lines.push(columns.map((col) => csvEscape(col.title)).join(','));
-	// Data rows: serialized + escaped values in column order.
-	for (const row of rows) {
-		lines.push(columns.map((col) => csvEscape(exportCellText(row[col.field]))).join(','));
-	}
-	downloadTextFile(lines.join('\r\n'), 'text/csv;charset=utf-8', filename);
+	downloadTextFile(rowsToCsv(rows, columns), 'text/csv;charset=utf-8', filename);
 }
 
 /**
