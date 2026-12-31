@@ -1,0 +1,1 @@
+- **agent_deepagent (#3855)**: a tool call followed by a guessed `FINAL>>>` line, plain answers costing three LLM calls, and an empty reply delivered as a blank answer no longer happen: a tool call before the sentinel runs, prose without the sentinel is the answer on the first call, and an empty reply or bare sentinel fails the run.

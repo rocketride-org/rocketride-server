@@ -104,11 +104,22 @@
 			"title": "Require tool call",
 			"default": false,
 			"description": "Require the agent to invoke at least one tool before answering. When on, a run that answers without calling any tool fails with a guard error. Use for determinism-critical pipelines where an ungrounded or narrated answer must never be delivered. Off by default."
+		},
+		"max_observation_chars": {
+			"advanced": true,
+			"param": true,
+			"tool": false,
+			"type": "integer",
+			"title": "Tool result limit (characters)",
+			"default": 6000,
+			"minimum": 500,
+			"maximum": 200000,
+			"description": "Longest tool result the model reads at each step. A longer result is cut, and the model is told that it cannot read the rest, so it can ask the tool for a smaller result. The whole result stays in the run's steps. Every later step sends each result again, so a higher limit costs more tokens."
 		}
 	},
 	//
 	// Required:
 	//		Defines the properties shown in the pipeline builder side panel, in order
 	//
-	"properties": ["type", "agent_description", "instructions", "require_tool_call"]
+	"properties": ["type", "agent_description", "instructions", "require_tool_call", "max_observation_chars"]
 }

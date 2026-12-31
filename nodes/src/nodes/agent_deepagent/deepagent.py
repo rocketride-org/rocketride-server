@@ -119,6 +119,9 @@ def _build_deepagent_llm(agent_base: AgentBase, context: AgentContext) -> Any:
                 msg = _parse_tool_call_envelope(raw)
                 if msg is not None:
                     return ChatResult(generations=[ChatGeneration(message=msg)])
+                # Prose that skipped the sentinel is already the answer; asking again only repeats it.
+                if _is_unmarked_prose(raw):
+                    return ChatResult(generations=[ChatGeneration(message=AIMessage(content=raw))])
                 if attempt < 2:
                     # Say WHAT was wrong. The model cannot see the character that
                     # broke its output, so a bare "invalid" buys three identical
@@ -127,19 +130,18 @@ def _build_deepagent_llm(agent_base: AgentBase, context: AgentContext) -> Any:
 
             # Out of attempts. Anything readable beats handing over the protocol.
             salvaged = _salvage_final_content(raw)
-            if salvaged:
+            if salvaged and salvaged.strip():
                 return ChatResult(generations=[ChatGeneration(message=AIMessage(content=salvaged))])
             # A broken TOOL CALL is not readable — it is work that never ran, and
             # delivering it as the answer would end the turn claiming otherwise.
-            # Fail the run instead. Prose that merely skipped the sentinel is
-            # still an answer, and still goes through. The caller reads this
-            # sentence, so it quotes nothing of the reply (the hint above does)
-            if _looks_like_envelope(raw):
-                raise ExplainedError(
-                    'No valid tool call or final answer after 3 attempts. '
-                    'The last reply was a JSON envelope that is not a valid tool call or answer.'
-                )
-            return ChatResult(generations=[ChatGeneration(message=AIMessage(content=raw))])
+            # Fail the run instead. Prose that merely skipped the sentinel was
+            # returned above, so what is left is a call that never parsed (after a
+            # preamble or not), an empty reply or a bare sentinel. The caller reads
+            # this sentence, so it quotes nothing of the reply (the hint above does)
+            raise ExplainedError(
+                'No valid tool call or final answer after 3 attempts. '
+                'The last reply was empty, or a tool call or answer that did not parse.'
+            )
 
         async def _agenerate(self, messages: Any, stop: Any = None, run_manager: Any = None, **kwargs: Any) -> Any:
             # Async hook for LangGraph's async path.  Bridges the blocking engine
@@ -714,7 +716,11 @@ _ENVELOPE_OPEN = re.compile(r'^\s*(?:```[A-Za-z]*\s*)?\{')
 
 #: A `"type"` the model was reaching for, in an envelope too broken to parse.
 #: Matched textually on purpose — if it parsed, nothing here would run.
-_ATTEMPTED_TYPE = re.compile(r'"type"\s*:\s*"(tool_calls?|final)"')
+#: The `"args"` object counts too: a call can lose its `"type"`.
+_ATTEMPTED_TYPE = re.compile(r"""["']type["']\s*:\s*["'](tool_calls?|final)["']|["']args["']\s*:\s*\{""")
+
+#: A brace that opens a JSON object, and not one in prose such as `{customer}`.
+_JSON_OPEN = re.compile(r"""\{\s*["']""")
 
 
 def _after_sentinel(rest: str) -> str:
@@ -752,6 +758,17 @@ def _looks_like_envelope(raw: str) -> bool:
         True when the output opens like a JSON object.
     """
     return isinstance(raw, str) and bool(_ENVELOPE_OPEN.match(raw))
+
+
+def _is_unmarked_prose(raw: str) -> bool:
+    """Whether an unparsed output is a plain answer: text with no envelope, no protocol type and no sentinel."""
+    text = raw.strip() if isinstance(raw, str) else ''
+    return (
+        bool(text)
+        and not _looks_like_envelope(text)
+        and not _ATTEMPTED_TYPE.search(text)
+        and not re.search(rf'(?m)^[ \t]*{re.escape(FINAL_SENTINEL)}', text)
+    )
 
 
 def _parse_failure_hint(raw: str) -> str:
@@ -891,6 +908,31 @@ def _parse_tool_call_envelope(raw: str) -> Any:
     if isinstance(raw, str):
         marker = re.search(rf'(?m)^[ 	]*{re.escape(FINAL_SENTINEL)}', raw)
         if marker:
+            # A tool call written before the sentinel wins, preamble or not: the answer after it is a guess the tool never backed.
+            # Each object is read whole, so preamble braces ("{customer}", "{}") are passed over and a call's args never become a call.
+            prefix = raw[: marker.start()]
+            decoder = json.JSONDecoder()
+            end = 0
+            names_a_call = any(m.group(1) != 'final' for m in _ATTEMPTED_TYPE.finditer(prefix))
+            for brace in re.finditer(r'\{', prefix):
+                if brace.start() < end:
+                    continue
+                try:
+                    obj, end = decoder.raw_decode(prefix, brace.start())
+                except RecursionError:
+                    # Nested too deep to read: a call in it is asked for again, else the answer stands
+                    if names_a_call:
+                        return None
+                    break
+                except ValueError:
+                    if names_a_call and _JSON_OPEN.match(prefix, brace.start()):
+                        return None  # a broken call, in any key order: asked for again, and nothing inside it runs
+                    continue
+                if isinstance(obj, dict) and obj.get('type') in ('tool_call', 'tool_calls'):
+                    before = prefix[: brace.start()].rpartition('\n')[2]
+                    if re.search(r'[^\W\d_]', before) and re.match(r'[\s`,;]*\w', prefix[end:].partition('\n')[0]):
+                        continue  # quoted inside a sentence: the reply tells about a call, it does not make one
+                    return _parse_tool_call_envelope(prefix[brace.start() : end])
             # DELIVERED AS WRITTEN, which the prompt promises and the README
             # repeats — so only the SEPARATOR comes off, never the answer's own
             # whitespace. One newline, or one space on the same line, is what
@@ -914,6 +956,9 @@ def _parse_tool_call_envelope(raw: str) -> Any:
     msg_type = obj.get('type')
     if msg_type == 'final':
         content = obj.get('content', '')
+        # A blank answer is not an answer: None sends it back through the retry loop, like a bare sentinel
+        if content is None or (isinstance(content, str) and not content.strip()):
+            return None
         # Content written as JSON (the list of items the base asks for) goes back as JSON
         # text, not as a Python repr, so the base reads it as the model wrote it
         if isinstance(content, (dict, list)):
