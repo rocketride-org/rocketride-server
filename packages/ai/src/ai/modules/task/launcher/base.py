@@ -516,6 +516,8 @@ class Leftovers:
         """Hold nothing yet."""
         # By name: what removes it, and what follows once it is gone
         self._held: Dict[str, Tuple[Callable[[], Awaitable[Any]], Optional[Callable[[], None]]]] = {}
+        # By name: who else is told once it is gone (follow)
+        self._followers: Dict[str, List[Callable[[], None]]] = {}
         # The pass that runs, or the last one (a reference keeps it alive)
         self._pass: Optional[asyncio.Task] = None
         # When the next sweep of abandoned starts is due, by the loop's clock; None before the first
@@ -559,6 +561,22 @@ class Leftovers:
     def names(self) -> List[str]:
         """What is held now, by name."""
         return list(self._held)
+
+    def follow(self, name: str, then: Callable[[], None]) -> bool:
+        """
+        Have ``then`` called once a thing that is held is gone.
+
+        Args:
+            name: What it is held as.
+            then: Called once, by the pass that removes it.
+
+        Returns:
+            False when nothing is held under ``name``: it is gone, or was never taken over, and ``then`` is not kept.
+        """
+        if name not in self._held:
+            return False
+        self._followers.setdefault(name, []).append(then)
+        return True
 
     def look(self, sweep: Optional[Callable[[], Awaitable[None]]] = None) -> None:
         """
@@ -614,6 +632,11 @@ class Leftovers:
             debug(f'{name} is gone')
             if gone is not None:
                 gone()
+            for then in self._followers.pop(name, ()):
+                try:
+                    then()
+                except Exception as e:  # the pass goes on to what else is held
+                    debug(f'{name} is gone, and what followed it failed: {e}')
 
 
 class Launch(abc.ABC):
@@ -689,6 +712,18 @@ class Launch(abc.ABC):
     @abc.abstractmethod
     async def cleanup(self) -> None:
         """Release what the launch holds; safe to call more than once."""
+
+    def when_removed(self, then: Callable[[], None]) -> None:
+        """
+        Have ``then`` called once nothing the launch made can still run. Asked after ``cleanup``.
+
+        A runtime whose ``cleanup`` leaves nothing behind calls it at once. One that hands what it could not
+        remove to its leftovers calls it when their removal has succeeded, which may be never.
+
+        Args:
+            then: Called once.
+        """
+        then()
 
 
 class Launcher(abc.ABC):

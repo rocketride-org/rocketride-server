@@ -114,7 +114,7 @@ async def keeper(monkeypatch):
     async def read_bundle(node):
         yield BUNDLE
 
-    runtime, server = Runtime(), SimpleNamespace(ended=[], room=None)
+    runtime, server = Runtime(), SimpleNamespace(ended=[], room=None, kept=[], removed=[])
 
     def room(control, box_id, stop):
         if server.room:
@@ -125,9 +125,14 @@ async def keeper(monkeypatch):
     server._starts_boxes = lambda: True
     server.node_box_ending = lambda box_id: None
     server._require_node_box_room = room
-    server.node_box_ended = lambda control, box_id, seconds, why, link_bytes=None: server.ended.append(
-        (control and control.key, box_id, why)
-    )
+
+    def ended(control, box_id, seconds, why, link_bytes=None, kept=False):
+        server.ended.append((control and control.key, box_id, why))
+        if kept:
+            server.kept.append(box_id)
+
+    server.node_box_ended = ended
+    server.node_box_removed = server.removed.append
 
     async def relay_box_log(stream, scrub, say, limit):
         while line := await stream.readline():
@@ -220,6 +225,29 @@ async def test_a_last_reading_is_asked_with_what_the_box_may_use_unless_its_engi
     engine.over = True
     await keeper.drop(engine, {'box': name, 'why': 'ended'})
     assert asked == [0.5, None]
+
+
+async def test_a_box_keeps_its_place_until_its_container_is_removed(keeper):
+    """A removal the runtime refuses leaves a container that may run on: the place comes back when it is gone."""
+    engine = Engine()
+    first, _ = await taken(keeper, engine)
+    await keeper.drop(engine, {'box': first, 'why': 'idle'})
+    await until(lambda: keeper.server.removed == [first])
+    assert keeper.server.kept == [first]  # counted until then, which is at once for a container that was removed
+
+    second, _ = await taken(keeper, engine)
+    launch, follows = keeper._taken[second].launch, []
+
+    async def refused():
+        raise RuntimeError('the daemon could not remove it')
+
+    launch.cleanup, launch.when_removed = refused, follows.append
+    await keeper.drop(engine, {'box': second, 'why': 'idle'})
+    await until(lambda: keeper.server.ended[1:] == [('control', second, 'idle')])
+    assert keeper.server.kept == [first, second] and keeper.server.removed == [first]
+    (gone,) = follows
+    gone()  # the runtime's later pass removed it
+    assert keeper.server.removed == [first, second]
 
 
 async def test_a_ready_box_is_lent_once_and_replaced(keeper, monkeypatch):

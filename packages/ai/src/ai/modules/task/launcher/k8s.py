@@ -1916,6 +1916,16 @@ class K8sLaunch(Launch):
                     self._port = None
                 await self._launcher.remove(self.job)
 
+    def when_removed(self, then: Callable[[], None]) -> None:
+        """
+        Have ``then`` called once the cluster took the delete of the Job: now, or when the leftovers' delete is taken.
+
+        Args:
+            then: Called once.
+        """
+        if not self._launcher.follow_removal(self.job, then):
+            then()
+
 
 class K8sLauncher(Launcher):
     """Starts each task as a Job of one pod, through ``kubectl``."""
@@ -2295,6 +2305,19 @@ class K8sLauncher(Launcher):
             why: What its delete failed with.
         """
         self._leftovers.hold(f'[k8s] job {job}', lambda: self._delete(job), why)
+
+    def follow_removal(self, job: str, then: Callable[[], None]) -> bool:
+        """
+        Have ``then`` called once a Job that ``remove`` left to the leftovers is deleted.
+
+        Args:
+            job: The Job's name.
+            then: Called once.
+
+        Returns:
+            False when the Job is not among the leftovers, and ``then`` is not kept.
+        """
+        return self._leftovers.follow(f'[k8s] job {job}', then)
 
     async def remove_all(self) -> None:
         """Delete every Job of this engine instance; one that stays is held, as at the start."""

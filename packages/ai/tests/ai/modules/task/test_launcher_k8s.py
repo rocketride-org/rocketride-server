@@ -2585,6 +2585,30 @@ async def test_a_job_that_was_not_deleted_is_deleted_by_a_later_pass(ending, del
     assert len(said) == 1
 
 
+async def test_a_launch_says_when_its_job_is_deleted_at_once_or_once_a_later_pass_deleted_it(monkeypatch):
+    """A cleanup raises nothing for a Job the cluster kept: who counts it (a box's place) is told when it is gone."""
+    monkeypatch.setattr(launcher_base, 'warning', lambda text: None, raising=False)
+    cli = FakeKubectl()
+    launcher = _launcher(cli)
+    deleted = await launcher.start(_spec())
+    await deleted.cleanup()
+    gone = []
+    deleted.when_removed(lambda: gone.append('deleted'))
+    assert gone == ['deleted']
+
+    refused = await launcher.start(_spec())
+    cli.responses['delete job'] = CliResult(1, '', 'Error from server (Forbidden): jobs.batch is forbidden')
+    await refused.cleanup()
+    refused.when_removed(lambda: gone.append('refused'))
+    cli.responses['get pods'] = CliResult(0, '[]', '')
+    await _cleanup_pass(launcher)
+    assert gone == ['deleted'] and len(launcher.leftovers) == 1
+    cli.responses['delete job'] = CliResult(0, '', '')
+    await _cleanup_pass(launcher)
+    await _cleanup_pass(launcher)
+    assert gone == ['deleted', 'refused'] and launcher.leftovers == []
+
+
 async def test_a_pod_the_cluster_refuses_to_delete_is_named_in_the_log(monkeypatch):
     """A stop's delete runs in the background, and nobody waits for its answer: the log must say it was refused."""
     said = []

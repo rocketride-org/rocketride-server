@@ -1533,13 +1533,28 @@ class DockerLaunch(Launch):
                 # A cancel too: the CLI was killed, and what the daemon does with the request is not known
                 self._kept = True
                 self._leftovers.hold(
-                    f'[docker] container {self.container_id[:12]}',
+                    self._held_as,
                     lambda: remove_container(self._cli, self.container_id, again=True),
                     e,
                     self._container_gone if self._port else None,
                 )
                 raise
         self._container_gone()
+
+    @property
+    def _held_as(self) -> str:
+        """What the leftovers call the container."""
+        return f'[docker] container {self.container_id[:12]}'
+
+    def when_removed(self, then: Callable[[], None]) -> None:
+        """
+        Have ``then`` called once the container is gone: now, or when the leftovers have removed it.
+
+        Args:
+            then: Called once.
+        """
+        if self._removed or not self._leftovers.follow(self._held_as, then):
+            then()
 
     def _container_gone(self) -> None:
         """The container is gone: nothing is left to signal or remove, and its port goes back, once."""

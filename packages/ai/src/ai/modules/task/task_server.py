@@ -1692,6 +1692,16 @@ class TaskServer(DAPBase):
             held = self.__dict__['_custom_node_control'] = CustomNodeControl()
         return held
 
+    @property
+    def _node_boxes_kept(self) -> Dict[str, bool]:
+        """
+        The boxes that ended and whose container the runtime could not remove yet: box id -> whether it had priority.
+
+        Each keeps its place on the server (``_require_node_box_room``), as its container may still run, until
+        ``node_box_removed``. Made at first use.
+        """
+        return self.__dict__.setdefault('_node_boxes_kept_by_id', {})
+
     def _starts_boxes(self) -> bool:
         """
         Whether published nodes run in boxes of their own here: a container runtime is named for them alone.
@@ -9613,7 +9623,9 @@ class TaskServer(DAPBase):
         A box counts from here, before its container starts, and nothing is
         awaited, so two callers cannot both take the last place. It is asked
         for a box handed over from the ready list and for one started new; a
-        ready one that nobody has claimed takes no place.
+        ready one that nobody has claimed takes no place. A box that ended
+        counts on while its runtime has not removed its container
+        (``_node_boxes_kept``), as an engine's does in ``_require_custom_node_slot``.
 
         Args:
             control: The control the box works for.
@@ -9626,14 +9638,20 @@ class TaskServer(DAPBase):
         """
         # The paying org's own limits first: they say what the caller can do about it
         policy = self._require_custom_node_room(control, bool(getattr(control.task, 'self_driven', False)))
-        boxes = self._custom_nodes.boxes
-        taken, limit = len(boxes), _node_box_limit()
+        boxes, kept = self._custom_nodes.boxes, self._node_boxes_kept
+        taken, limit = len(boxes) + len(kept), _node_box_limit()
         if taken < limit and not policy.priority:
-            taken, limit = sum(1 for box in boxes.values() if not box.priority), _node_box_free_limit()
+            taken = sum(1 for box in boxes.values() if not box.priority) + sum(1 for had in kept.values() if not had)
+            limit = _node_box_free_limit()
         if taken >= limit:
             self._custom_nodes.log(
                 'refused', reason='box_slots', org=control.billing.org_id, box=box_id, slots=f'{taken}/{limit}'
             )
+            # Now, not at the next cleanup pass: a place that only a container not yet removed takes is free for
+            # the next try
+            launcher = self._custom_node_launcher or self._launcher
+            if kept and launcher is not None:
+                launcher.cleanup_leftovers()
             raise TaskError(
                 TaskError.ENGINE_UNAVAILABLE,
                 'All custom node slots are busy. Try again in a few minutes.',
@@ -9651,7 +9669,7 @@ class TaskServer(DAPBase):
             user=control.billing.user_id,
             box=box_id,
             nodes=','.join(sorted(_published_nodes(control))),
-            slots=f'{len(boxes)}/{_node_box_limit()}',
+            slots=f'{len(boxes) + len(kept)}/{_node_box_limit()}',
         )
 
     def node_box_ending(self, box_id: str) -> None:
@@ -9671,9 +9689,13 @@ class TaskServer(DAPBase):
         seconds: float,
         why: str,
         link_bytes: Optional[int] = None,
+        kept: bool = False,
     ) -> None:
         """
         Give back a box's place, and count and log its end. A second call for the same box does nothing.
+
+        With ``kept`` the place on the server stays taken until ``node_box_removed``: the box has ended for its
+        org and its caller, and its container may still be there.
 
         Args:
             control: The control it worked for; None for a ready box that nobody had claimed, which is only logged.
@@ -9682,12 +9704,15 @@ class TaskServer(DAPBase):
             why: ``idle``, ``ended``, ``stuck``, ``oom``, ``exit:<n>``, ``lifetime``, ``start_failed``,
                 ``engine_gone``, ``policy``, ``hours``, ``server_stop`` or ``lost``.
             link_bytes: What crossed its link, both ways, where that was counted.
+            kept: Whether its container is not known to be removed yet; ``node_box_removed`` follows.
         """
         box = self._custom_nodes.boxes.pop(box_id, None)
         if box is None and control is not None:
             return
         if box is not None:
             self._custom_nodes.note_end(box.org_id, seconds)
+            if kept:
+                self._node_boxes_kept[box_id] = box.priority
         self._custom_nodes.log(
             'box_ended',
             reason=why,
@@ -9696,6 +9721,15 @@ class TaskServer(DAPBase):
             seconds=int(seconds),
             link_bytes=link_bytes,
         )
+
+    def node_box_removed(self, box_id: str) -> None:
+        """
+        Give back the place of a box that ended once its container is gone. Safe to call twice, and for any box.
+
+        Args:
+            box_id: The box's id.
+        """
+        self._node_boxes_kept.pop(box_id, None)
 
     def _custom_node_engines(self) -> List[TaskEngine]:
         """The engines with published nodes that have not ended, a stopping one too: its container still exists."""

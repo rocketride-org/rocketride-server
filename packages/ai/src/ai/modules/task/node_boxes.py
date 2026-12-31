@@ -521,7 +521,7 @@ class NodeBoxes:
                 box.launch.kill()
 
     def _over(self, box: NodeBox) -> None:
-        """A box has ended: count it and give its place back."""
+        """A box has ended: count it, and give its place back once its container is gone."""
         box.over = time.monotonic()
         box.ended.set()
         self._running.discard(box)
@@ -529,7 +529,12 @@ class NodeBoxes:
         if metrics is not None:
             metrics.end_box(box.box_id)
         seconds = box.over - box.taken if box.taken else 0.0
-        self._server.node_box_ended(box.control, box.box_id, seconds, box.why, link_bytes=box.link_bytes or None)
+        launch, link_bytes = box.launch, box.link_bytes or None
+        self._server.node_box_ended(box.control, box.box_id, seconds, box.why, link_bytes, launch is not None)
+        if launch is not None:
+            # Its place on the server stays taken until its container is gone: now, unless the runtime could not
+            # remove it and goes on trying
+            launch.when_removed(lambda: self._server.node_box_removed(box.box_id))
 
     def _start_failed(self, box: NodeBox, said: str) -> None:
         if box.why in (None, 'start_failed'):

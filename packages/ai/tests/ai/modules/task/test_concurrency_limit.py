@@ -669,6 +669,44 @@ async def test_a_box_takes_a_place_until_it_ends_and_counts_with_the_orgs_engine
 
 
 @pytest.mark.asyncio
+async def test_a_box_whose_container_was_not_removed_keeps_its_place_on_the_server_until_it_is(
+    catalog, engines, custom_nodes, monkeypatch
+):
+    """It has ended for its org, which may start another; the server counts it until its runtime says it is gone."""
+    ts = _server()
+    monkeypatch.setenv('RR_NODE_BOX_MAX', '2')
+    monkeypatch.setenv('RR_NODE_BOX_FREE_MAX', '1')
+    _policies(monkeypatch, {'org-1': {'maxRunning': 1}, 'org-2': {'priority': False}})
+    mine, free = await _boxed(ts, 'A'), await _boxed(ts, 'B', org='org-2')
+    launcher = ts.custom_node_launcher()
+    launcher.cleanup_leftovers = MagicMock()
+
+    ts._require_node_box_room(mine, 'rr-box-1')
+    ts.node_box_ended(mine, 'rr-box-1', 30, 'idle', kept=True)
+    ts.node_box_ended(mine, 'rr-box-1', 30, 'idle', kept=True)
+    assert ts._custom_nodes.hours_in_day('org-1') == pytest.approx(30 / 3600)
+    # Its org's one place is free again; of the server's two, one is still its container's
+    ts._require_node_box_room(mine, 'rr-box-2')
+    with pytest.raises(TaskError, match='slots are busy') as err:
+        ts._require_node_box_room(free, 'rr-box-3')
+    assert (err.value.reason, err.value.limit) == ('custom_node_slots', 2)
+    # The refusal has the runtime try the removal again now, not a minute later
+    launcher.cleanup_leftovers.assert_called_once_with()
+
+    ts.node_box_removed('rr-box-1')
+    ts.node_box_removed('rr-box-1')
+    ts._require_node_box_room(free, 'rr-box-3')
+
+    # One of an org without priority goes on counting among theirs
+    ts.node_box_ended(free, 'rr-box-3', 1, 'idle', kept=True)
+    ts.node_box_ended(mine, 'rr-box-2', 1, 'idle')
+    with pytest.raises(TaskError, match='slots are busy') as err:
+        ts._require_node_box_room(free, 'rr-box-4')
+    assert err.value.limit == 1
+    ts._require_node_box_room(mine, 'rr-box-5')
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('answer', [{'refusal': 'Switched off.'}, {'hoursPerDay': 0.5}], ids=['off', 'hours-used'])
 async def test_a_box_the_account_no_longer_allows_is_stopped_at_the_next_cleanup_pass(
     catalog, engines, custom_nodes, monkeypatch, answer

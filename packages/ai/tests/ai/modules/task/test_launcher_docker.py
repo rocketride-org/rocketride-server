@@ -1807,6 +1807,30 @@ async def test_a_container_that_was_not_removed_is_removed_by_a_later_pass(rm, r
     assert len(said) == 1
 
 
+async def test_a_launch_says_when_its_container_is_gone_at_once_or_once_a_later_pass_removed_it(monkeypatch):
+    """Who counts the container (a box's place) is told when it can no longer run, not when its removal was tried."""
+    monkeypatch.setattr(base, 'warning', lambda text: None, raising=False)
+    cli = FakeCli()
+    launcher = _launcher(cli)
+    removed = await launcher.start(_spec())
+    await removed.cleanup()
+    gone = []
+    removed.when_removed(lambda: gone.append('removed'))
+    assert gone == ['removed']
+
+    cli.responses['rm'] = CliResult(1, '', 'Error response from daemon: could not kill')
+    refused = await launcher.start(_spec())
+    with pytest.raises(DockerError):
+        await refused.cleanup()
+    refused.when_removed(lambda: gone.append('refused'))
+    await _cleanup_pass(launcher)
+    assert gone == ['removed'] and len(launcher.leftovers) == 1
+    cli.responses['rm'] = CliResult(0, 'c0ffee\n', '')
+    await _cleanup_pass(launcher)
+    await _cleanup_pass(launcher)
+    assert gone == ['removed', 'refused'] and launcher.leftovers == []
+
+
 @pytest.mark.parametrize('ending', ['cleanup', 'rollback'])
 @pytest.mark.parametrize('publish, held', [('true', True), ('false', False)], ids=['with a port', 'without'])
 async def test_past_the_cap_only_a_container_that_keeps_a_port_is_held(publish, held, ending, monkeypatch):
