@@ -102,9 +102,9 @@ JSON object: `{"type":"tool_call","name":"server.tool","args":{...}}` or
 argument schemas from their declared input schemas, with a generic `input`
 field as the fallback.
 
-The node reads a reply with its own code. Two things follow `agent_deepagent`,
-the `FINAL>>>` form and the recovery of a broken `final` envelope, and the rest
-is this node's own. The parallel `tool_calls` form is not taken:
+The code that reads a reply is in `ai.common.agent._internal.protocol`, next to
+that of `agent_deepagent`, which reads some replies differently. The parallel
+`tool_calls` form is not taken:
 
 - A `final` envelope whose content was not escaped correctly (an inner `"`, a
   literal line break) is recovered when the envelope opens the reply and the

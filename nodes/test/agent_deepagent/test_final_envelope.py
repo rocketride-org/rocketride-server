@@ -14,9 +14,8 @@ Bug: a chat answer was delivered to the user as the raw protocol envelope —
 — instead of the table it contained. The manager had chosen the correct shape;
 its content simply said ``no org named "EARTH" found`` and those inner quotes
 were never escaped as ``\\"``. That makes the envelope invalid JSON (it breaks
-at the first stray quote), so `_extract_first_json_object` returned None on both
-its paths, `_parse_tool_call_envelope` returned None three times, and the retry
-loop's last line handed the unparsed string over as the answer.
+at the first stray quote), so no JSON object was found in it, the reply was refused
+three times, and the retry loop's last line handed the unparsed string over as the answer.
 
 The turn cost 73 LLM calls — the most of any that day — because the retry nudge
 said only "Your last output was invalid", which the model could not act on: it
@@ -29,7 +28,8 @@ Three fixes, tested here:
 
 The harness follows extract_facts/test_extract_facts.py: rocketlib, ai.common.*
 and langchain_core are stubbed, and deepagent.py is loaded from source via
-spec_from_file_location. No engine and no network.
+spec_from_file_location, as is the shared module that reads the replies. No engine
+and no network.
 """
 
 from __future__ import annotations
@@ -45,6 +45,7 @@ import pytest
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _NODE_DIR = os.path.join(_HERE, '..', '..', 'src', 'nodes', 'agent_deepagent')
+_AGENT_DIR = os.path.join(_HERE, '..', '..', '..', 'packages', 'ai', 'src', 'ai', 'common', 'agent')
 
 
 # ---------------------------------------------------------------------------
@@ -68,14 +69,24 @@ class FakeExplainedError(ValueError):
         self.code = code
 
 
+_PROTOCOL = 'ai.common.agent._internal.protocol'
+
+
+def _load(name, path):
+    """Load a source file as the module `name`, bound to whatever `sys.modules` holds."""
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def _install_stubs():
     """
     Install the stubs and return (module, restore).
 
     The stubs stay in `sys.modules` for the whole test module rather than being
-    torn down after the import: `_parse_tool_call_envelope` imports AIMessage
-    LAZILY, inside the call, and swallows the failure by returning None — so a
-    stub that is only present at load time makes every parse look like a refusal.
+    torn down after the import: the driver imports langchain_core inside its calls.
     """
     saved = {}
     stubs = {
@@ -83,6 +94,8 @@ def _install_stubs():
         'ai': types.ModuleType('ai'),
         'ai.common': types.ModuleType('ai.common'),
         'ai.common.agent': types.ModuleType('ai.common.agent'),
+        'ai.common.agent._internal': types.ModuleType('ai.common.agent._internal'),
+        _PROTOCOL: types.ModuleType(_PROTOCOL),
         'ai.common.agent.types': types.ModuleType('ai.common.agent.types'),
         'ai.common.schema': types.ModuleType('ai.common.schema'),
         'ai.common.utils': types.ModuleType('ai.common.utils'),
@@ -116,10 +129,9 @@ def _install_stubs():
         sys.modules.pop('deepagent_under_test', None)
 
     try:
-        spec = importlib.util.spec_from_file_location('deepagent_under_test', os.path.join(_NODE_DIR, 'deepagent.py'))
-        mod = importlib.util.module_from_spec(spec)
-        sys.modules['deepagent_under_test'] = mod
-        spec.loader.exec_module(mod)
+        protocol = _load(_PROTOCOL, os.path.join(_AGENT_DIR, '_internal', 'protocol.py'))
+        mod = _load('deepagent_under_test', os.path.join(_NODE_DIR, 'deepagent.py'))
+        mod.protocol = protocol
     except Exception:
         restore()
         raise
@@ -164,7 +176,7 @@ def test_a_sentinel_answer_needs_no_escaping(dp):
     all, because after the marker there is no JSON left to invalidate.
     """
     answer = 'Here is a table with "EARTH" in it, and a \\ backslash, and {braces}.'
-    msg = dp._parse_tool_call_envelope(dp.FINAL_SENTINEL + answer)
+    msg = dp.protocol._tolerant_parse(dp.FINAL_SENTINEL + answer)
 
     assert msg is not None
     assert msg.content == answer
@@ -177,7 +189,7 @@ def test_the_sentinel_wins_over_a_json_object_after_it(dp):
     any JSON is looked for, so the braces inside it stay part of the answer.
     """
     answer = 'The bad output was {"type":"final","content":"..."} — that is the bug.'
-    msg = dp._parse_tool_call_envelope(dp.FINAL_SENTINEL + answer)
+    msg = dp.protocol._tolerant_parse(dp.FINAL_SENTINEL + answer)
 
     assert msg.content == answer
 
@@ -198,7 +210,7 @@ def test_a_tool_call_that_quotes_the_sentinel_is_still_a_tool_call(dp):
         '"args":{"content":"Reply with FINAL>>> when the booking is confirmed"}}'
     )
 
-    msg = dp._parse_tool_call_envelope(raw)
+    msg = dp.protocol._tolerant_parse(raw)
 
     assert msg.tool_calls, 'the tool call was swallowed by the sentinel'
     assert msg.tool_calls[0]['name'] == 'crm.note_create'
@@ -207,7 +219,7 @@ def test_a_tool_call_that_quotes_the_sentinel_is_still_a_tool_call(dp):
 
 def test_a_sentinel_after_leading_prose_still_opens_its_own_line(dp):
     """Anchoring is to a line, not to the start of the output."""
-    msg = dp._parse_tool_call_envelope('Thinking out loud first.\n\nFINAL>>> Here it is.')
+    msg = dp.protocol._tolerant_parse('Thinking out loud first.\n\nFINAL>>> Here it is.')
 
     assert msg.content == 'Here it is.'
 
@@ -219,18 +231,18 @@ def test_an_answer_keeps_the_whitespace_that_means_something(dp):
     turned an answer about code into a paragraph. Only the one separator between
     the marker and the answer comes off.
     """
-    msg = dp._parse_tool_call_envelope(dp.FINAL_SENTINEL + '\n    indented = "code"')
+    msg = dp.protocol._tolerant_parse(dp.FINAL_SENTINEL + '\n    indented = "code"')
 
     assert msg.content == '    indented = "code"'
 
 
 def test_the_separator_after_the_sentinel_is_removed(dp):
     """One newline, or one same-line space — never more."""
-    assert dp._parse_tool_call_envelope(dp.FINAL_SENTINEL + ' Here it is.').content == 'Here it is.'
-    assert dp._parse_tool_call_envelope(dp.FINAL_SENTINEL + '\nHere it is.').content == 'Here it is.'
-    assert dp._parse_tool_call_envelope(dp.FINAL_SENTINEL + '\r\nHere it is.').content == 'Here it is.'
+    assert dp.protocol._tolerant_parse(dp.FINAL_SENTINEL + ' Here it is.').content == 'Here it is.'
+    assert dp.protocol._tolerant_parse(dp.FINAL_SENTINEL + '\nHere it is.').content == 'Here it is.'
+    assert dp.protocol._tolerant_parse(dp.FINAL_SENTINEL + '\r\nHere it is.').content == 'Here it is.'
     # A blank first line is the answer's own, so it stays.
-    assert dp._parse_tool_call_envelope(dp.FINAL_SENTINEL + '\n\nHere it is.').content == '\nHere it is.'
+    assert dp.protocol._tolerant_parse(dp.FINAL_SENTINEL + '\n\nHere it is.').content == '\nHere it is.'
 
 
 def test_an_empty_sentinel_answer_is_not_an_answer(dp):
@@ -239,8 +251,8 @@ def test_an_empty_sentinel_answer_is_not_an_answer(dp):
     would hand `_generate` an empty success and end the turn silently; None
     sends it back through the retry loop instead.
     """
-    assert dp._parse_tool_call_envelope(dp.FINAL_SENTINEL) is None
-    assert dp._parse_tool_call_envelope(dp.FINAL_SENTINEL + '   \n  ') is None
+    assert dp.protocol._tolerant_parse(dp.FINAL_SENTINEL) is None
+    assert dp.protocol._tolerant_parse(dp.FINAL_SENTINEL + '   \n  ') is None
 
 
 def test_the_protocol_prompt_asks_for_the_sentinel_not_json(dp):
@@ -260,7 +272,7 @@ def test_the_protocol_prompt_asks_for_the_sentinel_not_json(dp):
 
 def test_an_unparseable_final_envelope_is_salvaged(dp):
     """The reported bug: the answer comes back, not the envelope."""
-    msg = dp._parse_tool_call_envelope(BROKEN)
+    msg = dp.protocol._tolerant_parse(BROKEN)
 
     assert msg is not None
     assert not msg.content.startswith('{"type"'), 'the protocol was handed to the user'
@@ -281,20 +293,20 @@ def test_salvage_refuses_a_malformed_tool_call(dp):
     """
     broken_call = '{"type":"tool_call","name":"pipedrive.create","args":{"name":"a "quoted" org"}}'
 
-    assert dp._salvage_final_content(broken_call) is None
-    assert dp._parse_tool_call_envelope(broken_call) is None
+    assert dp.protocol._tolerant_salvage(broken_call) is None
+    assert dp.protocol._tolerant_parse(broken_call) is None
 
 
 def test_salvage_leaves_ordinary_prose_alone(dp):
     """Not every unparseable output is an envelope."""
-    assert dp._salvage_final_content('I could not do that.') is None
+    assert dp.protocol._tolerant_salvage('I could not do that.') is None
 
 
 def test_unescaping_handles_the_escapes_that_were_right(dp):
     """Newlines, tabs, quotes, backslashes and \\u — the ones json.loads would have."""
     body = 'a\\nb\\tc\\"d\\\\e\\u00e9'
 
-    assert dp._unescape_json_string_body(body) == 'a\nb\tc"d\\eé'
+    assert dp.protocol._tolerant_unescape(body) == 'a\nb\tc"d\\eé'
 
 
 def test_unescaping_joins_a_surrogate_pair_into_one_character(dp):
@@ -304,16 +316,16 @@ def test_unescaping_joins_a_surrogate_pair_into_one_character(dp):
     and `str.encode` refuses them, so the salvaged answer would raise on its way
     out rather than read as what somebody typed.
     """
-    assert dp._unescape_json_string_body('\\uD83D\\uDE00') == '😀'
+    assert dp.protocol._tolerant_unescape('\\uD83D\\uDE00') == '😀'
     # Still one character, with prose either side, and it survives an encode.
-    recovered = dp._unescape_json_string_body('all done \\uD83D\\uDE00 — shipping')
-    assert recovered == 'all done 😀 — shipping'
+    recovered = dp.protocol._tolerant_unescape('all done \\uD83D\\uDE00, shipping')
+    assert recovered == 'all done 😀, shipping'
     assert recovered.encode('utf-8').decode('utf-8') == recovered
 
 
 def test_unescaping_leaves_a_lone_high_surrogate_alone(dp):
     """Only a real pair is joined; a half-written escape keeps the old behaviour."""
-    assert dp._unescape_json_string_body('\\uD83Dx') == chr(0xD83D) + 'x'
+    assert dp.protocol._tolerant_unescape('\\uD83Dx') == chr(0xD83D) + 'x'
 
 
 def test_unescaping_passes_through_what_it_does_not_recognise(dp):
@@ -321,7 +333,7 @@ def test_unescaping_passes_through_what_it_does_not_recognise(dp):
     A lone backslash is far likelier to be part of the prose — a Windows path,
     a LaTeX fragment — than a mistake worth deleting.
     """
-    assert dp._unescape_json_string_body('C:\\Users\\x') == 'C:\\Users\\x'
+    assert dp.protocol._tolerant_unescape('C:\\Users\\x') == 'C:\\Users\\x'
 
 
 # ---------------------------------------------------------------------------
@@ -335,7 +347,7 @@ def test_the_retry_hint_names_the_break(dp):
     which character broke it, so it retypes the same answer three times. The hint
     has to carry the position and the text around it.
     """
-    hint = dp._parse_failure_hint(BROKEN)
+    hint = dp.protocol._tolerant_hint(BROKEN)
 
     assert 'not valid JSON' in hint
     assert 'character' in hint
@@ -346,12 +358,12 @@ def test_the_retry_hint_names_the_break(dp):
 
 
 def test_the_retry_hint_handles_an_empty_output(dp):
-    assert 'empty' in dp._parse_failure_hint('').lower()
+    assert 'empty' in dp.protocol._tolerant_hint('').lower()
 
 
 def test_the_retry_hint_reports_valid_json_of_the_wrong_shape(dp):
     """Parsed fine, but `type` was not one of the three."""
-    hint = dp._parse_failure_hint('{"type":"task","description":"..."}')
+    hint = dp.protocol._tolerant_hint('{"type":"task","description":"..."}')
 
     assert 'not one of the allowed shapes' in hint
 
@@ -458,7 +470,7 @@ def test_a_broken_tool_call_is_told_to_repair_the_tool_call(dp):
     for a broken CALL asks for the call again, and only a broken ANSWER is
     pointed at the sentinel.
     """
-    hint = dp._parse_failure_hint('{"type":"tool_call","name":"crm.create","args":{"name":"a "quoted" org"}}')
+    hint = dp.protocol._tolerant_hint('{"type":"tool_call","name":"crm.create","args":{"name":"a "quoted" org"}}')
 
     assert 'tool call' in hint
     assert 'do not answer in prose' in hint.lower()
@@ -466,13 +478,13 @@ def test_a_broken_tool_call_is_told_to_repair_the_tool_call(dp):
 
 
 def test_a_broken_final_envelope_is_still_pointed_at_the_sentinel(dp):
-    hint = dp._parse_failure_hint(BROKEN)
+    hint = dp.protocol._tolerant_hint(BROKEN)
 
     assert dp.FINAL_SENTINEL in hint
 
 
 def test_prose_that_never_reached_json_is_pointed_at_the_sentinel(dp):
-    hint = dp._parse_failure_hint('I think the answer is "42", probably.')
+    hint = dp.protocol._tolerant_hint('I think the answer is "42", probably.')
 
     assert dp.FINAL_SENTINEL in hint
 
@@ -503,10 +515,10 @@ def test_the_second_attempt_can_follow_the_first_hint(dp, llm_answering):
 
 
 def test_an_envelope_is_recognised_inside_a_markdown_fence(dp):
-    assert dp._looks_like_envelope('```json\n{"type":"tool_call"')
-    assert dp._looks_like_envelope('  {"type":"tool_calls"')
-    assert not dp._looks_like_envelope('I could not do that.')
-    assert not dp._looks_like_envelope('')
+    assert dp.protocol._tolerant_looks_like_envelope('```json\n{"type":"tool_call"')
+    assert dp.protocol._tolerant_looks_like_envelope('  {"type":"tool_calls"')
+    assert not dp.protocol._tolerant_looks_like_envelope('I could not do that.')
+    assert not dp.protocol._tolerant_looks_like_envelope('')
 
 
 # ---------------------------------------------------------------------------
@@ -516,21 +528,33 @@ def test_an_envelope_is_recognised_inside_a_markdown_fence(dp):
 
 def test_a_well_formed_json_final_is_still_accepted(dp):
     """Models trained on the old prompt still emit it, and archives contain it."""
-    msg = dp._parse_tool_call_envelope('{"type":"final","content":"All done."}')
+    msg = dp.protocol._tolerant_parse('{"type":"final","content":"All done."}')
 
     assert msg.content == 'All done.'
 
 
 def test_a_tool_call_still_parses(dp):
-    msg = dp._parse_tool_call_envelope('{"type":"tool_call","name":"srv.tool","args":{"a":1}}')
+    msg = dp.protocol._tolerant_parse('{"type":"tool_call","name":"srv.tool","args":{"a":1}}')
 
     assert msg.tool_calls[0]['name'] == 'srv.tool'
     assert msg.tool_calls[0]['args'] == {'a': 1}
 
 
 def test_parallel_tool_calls_still_parse(dp):
-    msg = dp._parse_tool_call_envelope(
+    msg = dp.protocol._tolerant_parse(
         '{"type":"tool_calls","calls":[{"name":"a.one","args":{}},{"name":"b.two","args":{}}]}'
     )
 
     assert [c['name'] for c in msg.tool_calls] == ['a.one', 'b.two']
+
+
+def test_parallel_tool_calls_reach_the_agent_through_its_chat_model(llm_answering):
+    """The driver has to ask the shared module for this node's reading of a reply."""
+    model, prompts = llm_answering(
+        '{"type":"tool_calls","calls":[{"name":"a.one","args":{}},{"name":"b.two","args":{}}]}'
+    )
+
+    message = model._generate([]).generations[0].message
+
+    assert [c['name'] for c in message.tool_calls] == ['a.one', 'b.two']
+    assert len(prompts) == 1

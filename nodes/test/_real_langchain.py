@@ -7,10 +7,10 @@
 
 """Loader for the adapter tool-builder tests: real LangChain and Pydantic, engine stubs only where needed.
 
-Other test modules keep hand-built ``langchain_core`` stubs in ``sys.modules``: the
-parser test from collection on, the DeepAgent envelope test while it runs. A tool
-built on a stub ``BaseTool`` proves nothing about whether the framework accepts
-``_rr_input_schema``, so these tests swap the stubs out and put them back afterwards.
+The DeepAgent envelope test keeps hand-built ``langchain_core`` stubs in ``sys.modules``
+while it runs. A tool built on a stub ``BaseTool`` proves nothing about whether the
+framework accepts ``_rr_input_schema``, so these tests swap the stubs out and put them
+back afterwards.
 """
 
 from __future__ import annotations
