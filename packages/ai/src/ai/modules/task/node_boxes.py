@@ -393,11 +393,7 @@ class NodeBoxes:
         if metrics is not None and box.control is not None and not lost and box.engine.is_live:
             # It ended by itself, whatever code it chose, so nothing read it last: the time since its last reading
             # is billed in full. The boxes of an engine that stops were read as it was told to
-            try:
-                cpus = float(os.environ.get('RR_NODE_BOX_CPUS', '').strip() or CONST_NODE_BOX_CPUS)
-            except ValueError:
-                cpus = 1.0
-            metrics.bill_box_unread(box.box_id, cpus)
+            metrics.bill_box_unread(box.box_id, _cpus())
         if code in (137, -9) and await box.launch.oom_killed():
             memory = os.environ.get('RR_NODE_BOX_MEMORY', '').strip() or CONST_NODE_BOX_MEMORY
             self.end(box, 'oom', f'the custom node ran out of memory (its limit is {memory})')
@@ -625,7 +621,9 @@ class NodeBoxes:
         """Have the box's CPU charged to the control it works for."""
         metrics = getattr(box.engine, '_task_metrics', None)
         if metrics is not None:
-            metrics.add_box(box.box_id, box.launch.metrics().get('sampler'), box.control.key)
+            # With the cores a box may use and its age: what is read of it is held to what those could do
+            sampler, age = box.launch.metrics().get('sampler'), time.monotonic() - box.born
+            metrics.add_box(box.box_id, sampler, box.control.key, _cpus(), age)
 
     def _scrubbed(self, box: NodeBox, text: str) -> str:
         """``text`` without the values of the control the box works for; the box was started before it had one."""
@@ -657,6 +655,14 @@ _SAID = {
     'server_stop': 'the server is stopping',
     'start_failed': _NOT_STARTED,
 }
+
+
+def _cpus() -> float:
+    """The CPUs a box may use: ``RR_NODE_BOX_CPUS``, as its runtime limits it."""
+    try:
+        return float(os.environ.get('RR_NODE_BOX_CPUS', '').strip() or CONST_NODE_BOX_CPUS)
+    except ValueError:
+        return 1.0
 
 
 def _new_id() -> str:

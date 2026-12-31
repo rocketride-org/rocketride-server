@@ -1146,6 +1146,9 @@ class BoxMeter:
         by_counter: Whether the box is read by that counter, settled by its first reading; never both ways.
         unread_billed: The time up to the box's own end is billed (``bill_box_unread``); a reading asked
             for before that and answered after it adds nothing.
+        cpus: The cores its container may use at most; None when nothing says, and nothing is held to it.
+        started: When its container began at the earliest (``time.time``): its counter read zero then.
+        read_at: When the last reading that counted began; ``started`` before the first.
     """
 
     sampler: MetricsSampler
@@ -1157,6 +1160,9 @@ class BoxMeter:
     counted: float = 0.0
     by_counter: Optional[bool] = None
     unread_billed: bool = False
+    cpus: Optional[float] = None
+    started: float = field(default_factory=time.time)
+    read_at: float = field(default_factory=time.time)
 
 
 class TaskMetrics:
@@ -2755,7 +2761,14 @@ class TaskMetrics:
         if fields or custom:
             self._dirty_controls.add(control.attribution.control_key)
 
-    def add_box(self, box_id: str, sampler: Optional[MetricsSampler], control_key: str) -> None:
+    def add_box(
+        self,
+        box_id: str,
+        sampler: Optional[MetricsSampler],
+        control_key: str,
+        cpus: Optional[float] = None,
+        age: float = 0.0,
+    ) -> None:
         """
         Bill a box's CPU to the control it works for, from now until ``end_box``.
 
@@ -2765,10 +2778,15 @@ class TaskMetrics:
         joins the engine's own CPU: on a shared engine in the control's
         usage, on a private one in the owner's line.
 
+        What is read is held to the cores the box may use (``_read_box_once``):
+        the sampler's own ``cpu_limit`` where it has one, else ``cpus``.
+
         Args:
             box_id: The box's id. One that is metered already stays as it is.
             sampler: The box's sampler (``Launch.metrics()``); None when its runtime has none.
             control_key: The registry key of the control the box works for.
+            cpus: The cores a box may use at most, where the sampler does not say; None or 0 when nothing does.
+            age: Seconds since the box's container was asked for: its counter began no earlier.
         """
         if box_id in self._boxes:
             return
@@ -2780,6 +2798,8 @@ class TaskMetrics:
         if usage is None and not self.debit_remainder:
             warning(f'[TaskMetrics] box {box_id} works for the unknown control {control_key}: its CPU is not billed')
         meter = self._boxes[box_id] = BoxMeter(sampler, usage)
+        meter.cpus = getattr(sampler, 'cpu_limit', None) or cpus or None
+        meter.started = meter.read_at = meter.began - max(0.0, age)
         meter.reading = asyncio.create_task(self._read_box(meter))
 
     def end_box(self, box_id: str) -> None:
@@ -2859,17 +2879,32 @@ class TaskMetrics:
         one, a missing one leaves its time to the next, and one averaged over
         a window that ended before the box was the control's bills nothing.
 
+        Neither adds more than the box's cores could do (``BoxMeter.cpus``), as
+        an engine's total does not (``_add_total``): a count at most what they
+        could do from the start of the last reading to the end of this one,
+        and all the counts together at most what they could do since the
+        container began. What a count has over that stays in it for the next
+        reading; no honest count is over it. A percentage is at most all of
+        the cores.
+
         Args:
             meter: The box's meter.
         """
         count = getattr(meter.sampler, 'cpu_seconds', None)
         try:
             if count is not None and meter.by_counter is not False:
+                asked = time.time()
                 counted = await count()
                 if counted is not None and not meter.unread_billed:
+                    now = time.time()
+                    if meter.cpus:
+                        most = min(
+                            meter.counted + (now - meter.read_at) * meter.cpus, (now - meter.started) * meter.cpus
+                        )
+                        counted = min(counted, max(meter.counted, most))
                     meter.by_counter = True
                     meter.cpu_ms += max(0.0, counted - meter.counted) * 1000.0
-                    meter.counted, meter.since = max(meter.counted, counted), time.time()
+                    meter.counted, meter.since, meter.read_at = max(meter.counted, counted), now, asked
                 if meter.by_counter:
                     return
             reading = await meter.sampler.sample()
@@ -2883,7 +2918,10 @@ class TaskMetrics:
         now = time.time()
         # Percent of one core over these seconds, in milliseconds of CPU
         meter.by_counter = False
-        meter.cpu_ms += max(0.0, reading[0]) * max(0.0, now - meter.since) * 10.0
+        percent = max(0.0, reading[0])
+        if meter.cpus:
+            percent = min(percent, meter.cpus * 100.0)
+        meter.cpu_ms += percent * max(0.0, now - meter.since) * 10.0
         meter.since = now
 
     def _bill_boxes(self) -> None:

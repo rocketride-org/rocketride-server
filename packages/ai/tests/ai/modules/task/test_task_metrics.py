@@ -6110,6 +6110,54 @@ async def test_a_box_that_counts_its_own_cpu_is_read_sooner_than_an_average_is_m
     tm.end_box('rr-box-1')
 
 
+async def test_a_boxs_count_adds_no_more_than_its_cores_could_do_in_the_time(fake_psutil):
+    """Since its container began and since the last reading; what a count has over that waits in it for the next."""
+    tm, _status, _posts = _engine_metrics(fake_psutil, {}, shared=False)
+    tm.sample_interval = 3600
+    tm._attribute_control = _owned_by
+    sampler, counts = _Sampler([]), [0.5, 1000.0, 1000.0]
+
+    async def cpu_seconds():
+        return counts.pop(0)
+
+    sampler.cpu_seconds = cpu_seconds
+    # Half a core, in a container asked for 4 s ago
+    tm.add_box('rr-box-1', sampler, 'ctl-a', 0.5, 4.0)
+    meter = tm._boxes['rr-box-1']
+    await tm.read_box('rr-box-1')
+    assert meter.cpu_ms == pytest.approx(500, abs=1)  # an honest count is billed as it is
+
+    # 2 s later the count has jumped: half a core did one second's work at most in them
+    meter.read_at -= 2
+    meter.started -= 2
+    await tm.read_box('rr-box-1')
+    assert meter.cpu_ms == pytest.approx(1500, abs=50)
+    # The rest is still in the count, and adds only as time passes
+    await tm.read_box('rr-box-1')
+    assert meter.cpu_ms == pytest.approx(1500, abs=50)
+
+    # The first count of a box is held to its container's age, and the sampler's own limit comes first
+    first = _Sampler([])
+    first.cpu_seconds, first.cpu_limit = AsyncMock(return_value=1000.0), 0.25
+    tm.add_box('rr-box-2', first, 'ctl-a', 8.0, 4.0)
+    await tm.read_box('rr-box-2')
+    assert tm._boxes['rr-box-2'].cpu_ms == pytest.approx(1000, abs=50)
+    tm.end_box('rr-box-1')
+    tm.end_box('rr-box-2')
+
+
+async def test_a_boxs_percentage_is_at_most_all_of_its_cores(fake_psutil):
+    tm, _status, _posts = _engine_metrics(fake_psutil, {}, shared=False)
+    tm.sample_interval = 3600
+    tm._attribute_control = _owned_by
+    tm.add_box('rr-box-1', _Sampler([(400.0, 1)]), 'ctl-a', 1.0)
+    meter = tm._boxes['rr-box-1']
+    meter.since -= 2
+    await tm.read_box('rr-box-1')
+    assert meter.cpu_ms == pytest.approx(2000, abs=50)
+    tm.end_box('rr-box-1')
+
+
 def _make_sampled(fake_psutil, sampler, sample_interval=1.0):
     """Build a TaskMetrics fed by a sampler instead of a pid."""
     status = make_status()
