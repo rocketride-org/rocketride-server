@@ -140,13 +140,28 @@ public:
 
     //-----------------------------------------------------------------
     /// @details
-    ///		Set the stream name
+    ///		The most bytes the stream name can take, including its
+    ///		terminating NUL. Tags are built in MAX_TAGSIZE buffers
+    //-----------------------------------------------------------------
+    _const uint32_t MAX_STREAMNAME_SIZE = MAX_IOSIZE;
+    static_assert(sizeof(TAG) + offsetof(DATA, streamName) +
+                          MAX_STREAMNAME_SIZE <=
+                      MAX_TAGSIZE,
+                  "The stream name must fit in the tag buffer");
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		Set the stream name. A name longer than
+    ///		MAX_STREAMNAME_SIZE - 1 bytes is cut to fit. The name is
+    ///		always NUL terminated and the payload size counts only
+    ///		the bytes copied
     //-----------------------------------------------------------------
     auto setStreamName(Text *pValue) {
-        const auto pString = pValue->c_str();
-        Txtcpy(data.streamName, MAX_IOSIZE, pString);
+        const auto nameSize =
+            (Dword)std::min<size_t>(pValue->size(), MAX_STREAMNAME_SIZE - 1);
+        memcpy(data.streamName, pValue->data(), nameSize);
+        data.streamName[nameSize] = 0;
 
-        const auto nameSize = (Dword)pValue->size();
         setPayloadSize(offsetof(DATA, streamName) + nameSize + 1);
         return this;
     }
