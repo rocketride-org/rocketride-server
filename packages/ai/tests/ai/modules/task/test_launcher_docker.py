@@ -54,6 +54,7 @@ from ai.modules.task.launcher import base
 from ai.modules.task.launcher import docker as dk
 from ai.modules.task.launcher import subprocess as spawn
 from ai.modules.task.launcher.base import CONST_LAUNCH_LINE_FLAG, LaunchLine
+from ai.modules.task.launcher.base import TOLD_NOT_CREATED, TOLD_NOT_REACHED, TOLD_NOT_RUNNING, TOLD_TOO_SLOW
 from ai.modules.task.launcher.docker import (
     CliResult,
     DockerError,
@@ -1138,6 +1139,7 @@ async def test_a_container_that_never_starts_is_removed(monkeypatch, states, end
     with pytest.raises(DockerError) as raised:
         await _launcher(cli).start(_spec())
     assert str(raised.value) == f'Container c0ffee did not start: {said[-4000:]}'
+    assert raised.value.told == TOLD_NOT_RUNNING
     assert cli.calls[-1].args == ['rm', '-f', 'c0ffee']
     assert 'wait' not in cli.commands()
 
@@ -1274,8 +1276,9 @@ async def test_a_start_whose_every_look_is_slow_ends_in_time(monkeypatch):
         return await original(args, stdin=stdin, env=env, check=check, timeout=timeout)
 
     cli.run = run
-    with pytest.raises(DockerError, match=r'did not start within 0\.2 s'):
+    with pytest.raises(DockerError, match=r'did not start within 0\.2 s') as refused:
         await _launcher(cli).start(_spec())
+    assert refused.value.told == TOLD_TOO_SLOW
     assert len([c for c in cli.calls if '{{.State.Status}}' in c.args]) < 200
     assert cli.calls[-1].args == ['rm', '-f', 'c0ffee']
 
@@ -1436,8 +1439,9 @@ async def test_an_inspect_refused_once_then_answered_is_reported_by_the_answer(m
         return answer(args)
 
     cli.responses['inspect'] = refused_once
-    with pytest.raises(DockerError, match='no IPv4 address'):
+    with pytest.raises(DockerError, match='no IPv4 address') as raised:
         await _launcher(cli).start(_spec())
+    assert raised.value.told == TOLD_NOT_REACHED
 
 
 @pytest.mark.parametrize('stderr, named', [('refusal {n}\n', 'refusal 40'), ('', 'exit 1')], ids=['said', 'silent'])
@@ -1458,14 +1462,18 @@ async def test_an_address_error_names_the_last_refusal(monkeypatch, stderr, name
     with pytest.raises(DockerError) as raised:
         await _launcher(cli).start(_spec())
     assert str(raised.value) == f'Container c0ffee address could not be read: docker inspect failed: {named}'
+    assert raised.value.told == TOLD_NOT_REACHED
 
 
 @pytest.mark.parametrize(
-    'refused, why',
-    [(200, ': docker inspect failed: Error response from daemon: permission denied'), (1, '')],
+    'refused, why, told',
+    [
+        (200, ': docker inspect failed: Error response from daemon: permission denied', TOLD_NOT_REACHED),
+        (1, '', TOLD_TOO_SLOW),
+    ],
     ids=['every-look', 'first-look'],
 )
-async def test_a_state_inspect_that_fails_says_why_the_start_failed(monkeypatch, refused, why):
+async def test_a_state_inspect_that_fails_says_why_the_start_failed(monkeypatch, refused, why, told):
     """A daemon that refuses every state inspect is named in the error; one refusal a later answer follows is not (#4537)."""
     patch_module_sleep(monkeypatch, dk, instantly())
     cli = FakeCli()
@@ -1483,6 +1491,7 @@ async def test_a_state_inspect_that_fails_says_why_the_start_failed(monkeypatch,
     with pytest.raises(DockerError) as raised:
         await _launcher(cli).start(_spec())
     assert str(raised.value) == f'Container c0ffee did not start{why}'
+    assert raised.value.told == told
 
 
 @pytest.mark.parametrize('said, detail', [(START_REFUSAL, START_REFUSAL), ('', 'no message')], ids=['said', 'silent'])
@@ -1504,17 +1513,27 @@ async def test_a_start_the_cli_gave_up_on_names_the_refused_state_inspect_too(mo
         await _launcher(cli).start(_spec())
     why = 'docker inspect failed: Error response from daemon: permission denied'
     assert str(raised.value) == f'Container c0ffee did not start: {detail}: {why}'
+    assert raised.value.told == TOLD_NOT_RUNNING
 
 
-@pytest.mark.parametrize('looked', ['state', 'address'])
-async def test_a_start_that_times_out_still_says_why_the_inspect_failed(monkeypatch, looked):
+@pytest.mark.parametrize(
+    'looked, why, told',
+    [
+        ('state', ': docker inspect failed: Error response from daemon: permission denied', TOLD_NOT_REACHED),
+        ('address', ': docker inspect failed: Error response from daemon: permission denied', TOLD_NOT_REACHED),
+        ('state', '', TOLD_TOO_SLOW),
+    ],
+    ids=['state', 'address', 'answered'],
+)
+async def test_a_start_that_times_out_still_says_why_the_inspect_failed(monkeypatch, looked, why, told):
     """A start that runs out of time still names why its last inspect failed, of the state or of the address (#4537)."""
     cli = FakeCli()
+    cli.states = ['running'] if why else ['created']
     answer = cli.responses['inspect']
 
     def refused(args):
-        """The inspect the case names is refused; the other one answers."""
-        if ('{{.State.Status}}' in args) == (looked == 'state'):
+        """The inspect the case names is refused, if the case says why; the other one answers."""
+        if why and ('{{.State.Status}}' in args) == (looked == 'state'):
             return CliResult(1, '', 'Error response from daemon: permission denied\n')
         return answer(args)
 
@@ -1525,7 +1544,7 @@ async def test_a_start_that_times_out_still_says_why_the_inspect_failed(monkeypa
     deadlines = []
 
     async def run(args, *, stdin=None, env=None, check=True, timeout=dk.CONST_CLI_TIMEOUT):
-        """The fake CLI: the first inspect the case names is refused, and the start's time is up at the second one."""
+        """The fake CLI: the first inspect the case names gets its answer, and the start's time is up at the second one."""
         if args[0] == 'inspect' and ('{{.State.Status}}' in args) == (looked == 'state'):
             looks.append(args)
             if len(looks) > 1:
@@ -1550,14 +1569,13 @@ async def test_a_start_that_times_out_still_says_why_the_inspect_failed(monkeypa
     # The module's own view of asyncio, then its wait_for: patched in this order, the real asyncio is never touched
     patch_module_sleep(monkeypatch, dk, instantly())
     monkeypatch.setattr(dk.asyncio, 'wait_for', wait_for)
-    with pytest.raises(
-        DockerError,
-        match=f'did not start within {dk.CONST_CLI_TIMEOUT:g} s: docker inspect failed: .*permission denied',
-    ):
+    with pytest.raises(DockerError) as raised:
         await _launcher(cli).start(_spec())
+    assert str(raised.value) == f'Container c0ffee did not start within {dk.CONST_CLI_TIMEOUT:g} s{why}'
     # Each wait the start reached went through the fake, so no clock decided the outcome
     assert deadlines == [dk.CONST_CLI_TIMEOUT] * (1 if looked == 'state' else 2)
     assert cli.calls[-1].args == ['rm', '-f', 'c0ffee']
+    assert raised.value.told == told
 
 
 # ---------------------------------------------------------------------------
@@ -1899,6 +1917,7 @@ async def test_missing_image_says_how_to_get_it_and_never_pulls(monkeypatch, ima
     with pytest.raises(DockerError) as raised:
         await _launcher(cli, server=server, publish='true', image=image).start(_spec())
     assert str(raised.value) == f'Image {image} not found; {fix} (the runtime never pulls while a task starts)'
+    assert raised.value.told == TOLD_NOT_CREATED
     assert 'rm' not in cli.commands()[2:]
     server.release_port.assert_called_once_with(20009)
 
@@ -1984,8 +2003,9 @@ async def test_a_task_that_exits_before_its_address_says_so(monkeypatch):
     cli = FakeCli()
     cli.networks = json.dumps({'bridge': {'IPAddress': ''}})
     cli.attach = gone
-    with pytest.raises(DockerError, match=r'exited \(code 3\) before its address was read'):
+    with pytest.raises(DockerError, match=r'exited \(code 3\) before its address was read') as raised:
         await _launcher(cli).start(_spec())
+    assert raised.value.told == TOLD_NOT_RUNNING
     assert any('Traceback: boom' in line for line in logged)
 
 
@@ -2167,8 +2187,9 @@ async def test_a_stop_during_create_removes_the_container_the_daemon_makes_after
 async def test_a_create_the_daemon_refuses_leaves_nothing_to_remove():
     """The daemon answered no: there is no container, and no rm -f follows."""
     cli = FakeCli(create=CliResult(1, '', 'Error response from daemon: network tasks not found'))
-    with pytest.raises(DockerError, match=r'docker create failed \(exit 1\): .*network tasks not found'):
+    with pytest.raises(DockerError, match=r'docker create failed \(exit 1\): .*network tasks not found') as refused:
         await _launcher(cli).start(_spec())
+    assert refused.value.told == TOLD_NOT_CREATED
     assert cli.commands()[-1] == 'create'
 
 

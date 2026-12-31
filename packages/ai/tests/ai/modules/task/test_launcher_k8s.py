@@ -62,6 +62,8 @@ from ai.modules.task.launcher import docker as docker_runtime
 from ai.modules.task.launcher import k8s as k8
 from ai.modules.task.launcher import subprocess as spawn
 from ai.modules.task.launcher.base import CONST_LAUNCH_LINE_FLAG, LaunchLine
+from ai.modules.task.launcher.base import TOLD_NOT_CREATED, TOLD_NOT_REACHED, TOLD_NOT_RUNNING, TOLD_NOT_STARTED
+from ai.modules.task.launcher.base import TOLD_NOT_TAKEN, TOLD_TOO_SLOW
 from ai.modules.task.launcher.docker import UV_OFFLINE_INDEX_NAMES, CliResult
 from ai.modules.task.launcher.k8s import (
     BOOTSTRAP,
@@ -79,14 +81,14 @@ from ai.modules.task.launcher.k8s import (
     payload_tar,
 )
 from ai.modules.task.task_engine import TaskEngine
-from ai.modules.task.types import EngineState
+from ai.modules.task.types import EngineState, TaskError
 from tests.loop_sleep import instantly, patch_module_sleep
 
 from .test_launch_line import EGRESS, _secrets_in
 from .test_launcher_docker import _LAUNCH_HOME_NAMES, TASK_SECRET, _cleanup_pass, _cut_through_the_secret, _masked
 from .test_launcher_docker import _running_engine
 from .test_task_engine import _console, _ending_task, _HeldCommand, _MadeLate, _stop_while_rolling_back
-from .test_task_engine import _fields_of_a_start_the_server_cut, _stop_while_starting
+from .test_task_engine import _fields_of_a_start_the_server_cut, _startable_task, _stop_while_starting
 
 TOKEN_SHA = 'a' * 64
 SELECTOR = 'rocketride.eas=host-a_5565-7fbe1a96'
@@ -1729,8 +1731,9 @@ async def test_a_pod_that_cannot_start_is_a_clear_error_and_its_job_goes(reason,
     cli = FakeKubectl()
     cli.pod_events = [('Pending', '', '', ''), ('Pending', '10.1.0.7', '', reason)]
     server = _server()
-    with pytest.raises(K8sError, match=message):
+    with pytest.raises(K8sError, match=message) as refused:
         await _launcher(cli, server=server).start(_spec())
+    assert refused.value.told == TOLD_NOT_RUNNING
     assert cli.attached == []
     assert cli.calls[-1].args == ['delete', 'job', cli.job, '--ignore-not-found', '--wait=false']
     server.assign_port.assert_not_called()
@@ -1739,23 +1742,26 @@ async def test_a_pod_that_cannot_start_is_a_clear_error_and_its_job_goes(reason,
 async def test_a_pod_that_never_runs_times_out_saying_where_it_stood():
     cli = FakeKubectl()
     cli.pod_events = [('Pending', '', '', 'ContainerCreating')]
-    with pytest.raises(K8sError, match=r'did not start within 0.05 s \(Pending, ContainerCreating\)'):
+    with pytest.raises(K8sError, match=r'did not start within 0.05 s \(Pending, ContainerCreating\)') as refused:
         await _launcher(cli, start_timeout='0.05').start(_spec())
+    assert refused.value.told == TOLD_TOO_SLOW
     assert cli.calls[-1].args[:3] == ['delete', 'job', cli.job]
 
 
 async def test_a_job_whose_pod_never_appears_times_out():
     cli = FakeKubectl()
     cli.pod_events = []
-    with pytest.raises(K8sError, match='no pod yet'):
+    with pytest.raises(K8sError, match='no pod yet') as refused:
         await _launcher(cli, start_timeout='0.05').start(_spec())
+    assert refused.value.told == TOLD_TOO_SLOW
 
 
 async def test_a_pod_that_ended_before_it_ran_is_not_attached_to():
     cli = FakeKubectl()
     cli.pod_events = [('Pending', '', '', ''), ('Failed', '10.1.0.7', '128', '')]
-    with pytest.raises(K8sError, match='ended before the task was given to it .exit code 128.'):
+    with pytest.raises(K8sError, match='ended before the task was given to it .exit code 128.') as refused:
         await _launcher(cli).start(_spec())
+    assert refused.value.told == TOLD_NOT_RUNNING
     assert cli.attached == []
 
 
@@ -1774,8 +1780,9 @@ async def test_a_pod_removed_while_the_task_is_sent_is_not_launched():
         return process
 
     cli.attach = attach_then_lose_the_pod
-    with pytest.raises(K8sError, match='was removed before it took the task'):
+    with pytest.raises(K8sError, match='was removed before it took the task') as refused:
         await _launcher(cli).start(_spec())
+    assert refused.value.told == TOLD_NOT_TAKEN
     assert cli.attach_process.killed
     assert cli.calls[-1].args == ['delete', 'job', cli.job, '--ignore-not-found', '--wait=false']
 
@@ -1861,8 +1868,9 @@ async def test_pod_mode_refuses_a_pod_without_an_ipv4_address_and_its_job_goes(i
     """The task listens on IPv4 only: dialling such a pod would be refused for as long as the task lives."""
     cli = FakeKubectl()
     cli.pod_events = [('Running', ips, '', '')]
-    with pytest.raises(K8sError, match=r'has no IPv4 address \(task pods need IPv4\)'):
+    with pytest.raises(K8sError, match=r'has no IPv4 address \(task pods need IPv4\)') as refused:
         await _launcher(cli, reach='pod').start(_spec())
+    assert refused.value.told == TOLD_NOT_REACHED
     assert cli.attached == []
     assert cli.calls[-1].args == ['delete', 'job', cli.job, '--ignore-not-found', '--wait=false']
 
@@ -1871,8 +1879,9 @@ async def test_a_forward_that_does_not_come_up_fails_the_start_and_gives_the_por
     server = _server()
     cli = FakeKubectl()
     cli.forward_says = ['error: unable to forward port because pod is not running\n', '']
-    with pytest.raises(K8sError, match='port-forward to pod .* failed: error: unable to forward port'):
+    with pytest.raises(K8sError, match='port-forward to pod .* failed: error: unable to forward port') as refused:
         await _launcher(cli, server=server).start(_spec())
+    assert refused.value.told == TOLD_NOT_REACHED
     assert cli.forwards[0].killed and cli.attach_process.killed
     assert cli.calls[-1].args[:3] == ['delete', 'job', cli.job]
     server.release_port.assert_called_once_with(20009)
@@ -1891,6 +1900,7 @@ async def test_a_forward_that_does_not_listen_in_time_is_given_up_with_what_it_s
     with pytest.raises(K8sError) as raised:
         await _launcher(cli, server=server).start(_spec())
     assert str(raised.value) == f'kubectl port-forward to pod {cli.pod} did not listen within 0.05 s: {expected}'
+    assert raised.value.told == TOLD_NOT_REACHED
     assert cli.forwards[0].killed
     server.release_port.assert_called_once_with(20009)
 
@@ -2523,11 +2533,37 @@ async def test_a_pod_the_cluster_refuses_to_delete_is_named_in_the_log(monkeypat
 async def test_a_refused_job_is_an_error_and_takes_no_port():
     cli = FakeKubectl(create=CliResult(1, '', 'Error from server (Forbidden): jobs.batch is forbidden'))
     server = _server()
-    with pytest.raises(K8sError, match='kubectl create failed .exit 1.: Error from server .Forbidden.'):
+    with pytest.raises(K8sError, match='kubectl create failed .exit 1.: Error from server .Forbidden.') as refused:
         await _launcher(cli, server=server).start(_spec())
+    assert refused.value.told == TOLD_NOT_CREATED
     assert cli.attached == []
     server.assign_port.assert_not_called()
     server.release_port.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ('answers', 'words', 'reason'),
+    [
+        (
+            {'create': CliResult(1, '', 'Error from server (Forbidden): "acme-ops" cannot')},
+            'acme-ops',
+            TOLD_NOT_CREATED,
+        ),
+        ({'metrics': NO_METRICS_API}, 'metrics-server', TOLD_NOT_STARTED),
+    ],
+    ids=['create', 'metrics'],
+)
+async def test_a_hosted_client_reads_none_of_the_clusters_words(monkeypatch, answers, words, reason):
+    """The whole way, from kubectl's answer to the error the client gets: a fixed reason, and the words in the log."""
+    engine, _ = _startable_task(monkeypatch)
+    engine._launcher = _launcher(FakeKubectl(**answers))
+    monkeypatch.setattr(task_engine, '_is_saas_engine', lambda: True)
+    logged = []
+    monkeypatch.setattr(task_engine, 'warning', logged.append)
+    with pytest.raises(TaskError) as refused:
+        await TaskEngine.start_task(engine)
+    assert str(refused.value) == f'The engine {engine.engine_key!r} could not be launched ({reason})'
+    assert len(logged) == 1 and words in logged[0]
 
 
 @pytest.mark.parametrize('failing', ['attach', 'send', 'port'])
@@ -2816,8 +2852,9 @@ async def test_an_attach_that_does_not_take_the_start_stream_is_given_up():
         return process
 
     cli.attach = stuck_attach
-    with pytest.raises(K8sError, match='kubectl attach did not take the task within 0.05 s'):
+    with pytest.raises(K8sError, match='kubectl attach did not take the task within 0.05 s') as refused:
         await _launcher(cli, start_timeout='0.05').start(_spec())
+    assert refused.value.told == TOLD_NOT_TAKEN
     assert cli.attach_process.killed
     assert cli.calls[-1].args[:3] == ['delete', 'job', cli.job]
 
@@ -2872,6 +2909,7 @@ async def test_an_attach_that_ends_while_it_takes_the_start_stream_says_why(chun
     with pytest.raises(K8sError) as raised:
         await _launcher(cli).start(_spec())
     assert str(raised.value) == f'kubectl attach ended before it took the task: {expected}'
+    assert raised.value.told == TOLD_NOT_TAKEN
     assert cli.calls[-1].args[:3] == ['delete', 'job', cli.job]
 
 
@@ -3674,6 +3712,8 @@ async def test_a_later_step_that_fails_carries_what_an_ended_attach_said(said, e
     assert ('kubectl attach had ended' in str(raised.value)) is carried
     ended_said = str(raised.value).endswith('; kubectl attach had ended: Error from server (Forbidden): pods/attach')
     assert ended_said is carried
+    # The kind stays the failed step's: the attach may have ended after it handed the task over
+    assert raised.value.told == TOLD_NOT_REACHED
 
 
 @pytest.mark.parametrize('ended', [True, False], ids=['attach-ended', 'attach-running'])
@@ -3714,6 +3754,7 @@ async def test_a_later_step_that_fails_with_another_error_carries_what_an_ended_
     if ended:
         assert type(raised.value) is K8sError
         assert str(raised.value) == f'{failure}; kubectl attach had ended: Error from server (Forbidden): pods/attach'
+        assert raised.value.told == TOLD_NOT_STARTED
     else:
         assert raised.value is failure
 

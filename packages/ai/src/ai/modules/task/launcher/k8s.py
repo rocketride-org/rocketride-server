@@ -69,8 +69,15 @@ from ai.constants import CONST_SUBPROCESS_BUFFER_LIMIT
 
 from .base import (
     CONST_ENV_DIR_ENV,
+    TOLD_NOT_CREATED,
+    TOLD_NOT_REACHED,
+    TOLD_NOT_RUNNING,
+    TOLD_NOT_STARTED,
+    TOLD_NOT_TAKEN,
+    TOLD_TOO_SLOW,
     Launch,
     Launcher,
+    LauncherError,
     LaunchSpec,
     Leftovers,
     OutputTooLong,
@@ -244,7 +251,7 @@ IMAGE_PULL_POLICIES = {'always': 'Always', 'ifnotpresent': 'IfNotPresent', 'neve
 UNPUBLISHED_IMAGE = re.compile(r'((docker\.io|index\.docker\.io)/)?rocketride/node([:@].*)?')
 
 
-class K8sError(RuntimeError):
+class K8sError(LauncherError):
     """A kubectl command failed, or the cluster cannot run the task."""
 
 
@@ -2287,13 +2294,16 @@ class K8sLauncher(Launcher):
             await asyncio.wait_for(pod.wait(settled), timeout)
         except asyncio.TimeoutError:
             state = ', '.join(filter(None, (pod.phase, pod.waiting))) or 'no pod yet'
-            raise K8sError(f'Job {pod.job} did not start within {timeout:g} s ({state})') from None
+            raise K8sError(f'Job {pod.job} did not start within {timeout:g} s ({state})', TOLD_TOO_SLOW) from None
         if pod.waiting in START_FAILURES:
-            raise K8sError(START_FAILURES[pod.waiting].format(image=self.config['image'], pod=pod.name))
+            said = START_FAILURES[pod.waiting].format(image=self.config['image'], pod=pod.name)
+            raise K8sError(said, TOLD_NOT_RUNNING)
         if pod.ended:
-            raise K8sError(f'Pod {pod.name} ended before the task was given to it (exit code {pod.exit_code})')
+            raise K8sError(
+                f'Pod {pod.name} ended before the task was given to it (exit code {pod.exit_code})', TOLD_NOT_RUNNING
+            )
         if not self.forwarded and ':' in pod.ip:
-            raise K8sError(f'Pod {pod.name} has no IPv4 address (task pods need IPv4)')
+            raise K8sError(f'Pod {pod.name} has no IPv4 address (task pods need IPv4)', TOLD_NOT_REACHED)
 
     async def _send(self, process: asyncio.subprocess.Process, payload: bytes, scrub: Callable[[str], str]) -> None:
         """
@@ -2312,12 +2322,14 @@ class K8sLauncher(Launcher):
         try:
             await asyncio.wait_for(process.stdin.drain(), timeout)
         except asyncio.TimeoutError:
-            raise K8sError(f'kubectl attach did not take the task within {timeout:g} s') from None
+            raise K8sError(f'kubectl attach did not take the task within {timeout:g} s', TOLD_NOT_TAKEN) from None
         except OSError:
             # A broken pipe says nothing; the attach's stderr says why, a role without pods/attach for one
             await _stop(process)
             said = await _tail(process.stderr, CONST_LOOK_TIMEOUT, scrub)
-            raise K8sError(f'kubectl attach ended before it took the task: {said or "no message"}') from None
+            raise K8sError(
+                f'kubectl attach ended before it took the task: {said or "no message"}', TOLD_NOT_TAKEN
+            ) from None
 
     async def _forward(self, pod: str, port: int) -> asyncio.subprocess.Process:
         """
@@ -2345,13 +2357,16 @@ class K8sLauncher(Launcher):
                 if 'Forwarding from' in line:
                     return process
                 if not line:
-                    raise K8sError(f'kubectl port-forward to pod {pod} failed: {said.strip() or "no message"}')
+                    raise K8sError(
+                        f'kubectl port-forward to pod {pod} failed: {said.strip() or "no message"}', TOLD_NOT_REACHED
+                    )
                 said = line
         except asyncio.TimeoutError:
             await _stop(process)
             raise K8sError(
                 f'kubectl port-forward to pod {pod} did not listen within {CONST_FORWARD_TIMEOUT:g} s: '
-                f'{said.strip() or "no message"}'
+                f'{said.strip() or "no message"}',
+                TOLD_NOT_REACHED,
             ) from None
         except BaseException:
             await _stop(process)
@@ -2426,7 +2441,7 @@ class K8sLauncher(Launcher):
             created = await answer_through_cancels(create_job())
             if created.returncode != 0:
                 detail = created.stderr.strip() or created.stdout.strip()
-                raise K8sError(f'kubectl create failed (exit {created.returncode}): {detail}')
+                raise K8sError(f'kubectl create failed (exit {created.returncode}): {detail}', TOLD_NOT_CREATED)
             await self._wait_running(pod)
             process = await self._cli.attach(['attach', '-i', '-q', '-c', CONST_CONTAINER_NAME, pod.name])
             # Until its start stream comes the pod only waits for it
@@ -2434,7 +2449,7 @@ class K8sLauncher(Launcher):
             await self._send(process, payload, spec.scrub)
             try:
                 if pod.vanished:
-                    raise K8sError(f'Pod {pod.name} was removed before it took the task')
+                    raise K8sError(f'Pod {pod.name} was removed before it took the task', TOLD_NOT_TAKEN)
                 if self.forwarded:
                     port = self._server.assign_port()
                     forward = await self._forward(pod.name, port)
@@ -2449,7 +2464,8 @@ class K8sLauncher(Launcher):
                 said = await _tail(process.stderr, CONST_LOOK_TIMEOUT, spec.scrub)
                 if not said:
                     raise
-                raise K8sError(f'{e}; kubectl attach had ended: {said}') from None
+                told = e.told if isinstance(e, LauncherError) else TOLD_NOT_STARTED
+                raise K8sError(f'{e}; kubectl attach had ended: {said}', told) from None
         except BaseException:
             # A stop that comes while a failed start rolls back cancels it: the rollback runs to its end all the same,
             # or the Job stays, watched by no one

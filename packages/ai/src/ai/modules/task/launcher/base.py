@@ -126,6 +126,39 @@ CONST_ENGINE_SET_ARGS = frozenset(
 )
 
 
+# What the client of a hosted engine is told of a start its runtime failed, by the kind of failure
+# (``LauncherError.told``): fixed words, the reason in "The engine ... could not be launched (<reason>)"
+TOLD_NOT_STARTED = 'its runtime could not start it'
+TOLD_NOT_CREATED = 'its container could not be created'
+TOLD_NOT_RUNNING = 'its container did not start, or ended at once'
+TOLD_TOO_SLOW = 'its container was not ready in time'
+TOLD_NOT_TAKEN = 'its container did not take the task'
+TOLD_NOT_REACHED = 'its container could not be reached'
+
+
+class LauncherError(RuntimeError):
+    """
+    A runtime's command failed, or the runtime cannot run a task.
+
+    The text is for whoever runs the engine: it quotes the runtime's CLI, its
+    daemon or the cluster, which name the installation's own objects. The
+    client of a hosted engine is somebody else and reads ``told`` in its place
+    (``TaskEngine.start_task``).
+    """
+
+    def __init__(self, text: str, told: str = TOLD_NOT_STARTED) -> None:
+        """
+        Keep the kind of failure beside the text.
+
+        Args:
+            text: What failed, in full.
+            told: What a hosted engine's client is told instead: one of the ``TOLD_`` reasons, never a text that
+                quotes anything.
+        """
+        super().__init__(text)
+        self.told = told
+
+
 def is_secret_egress_key(name: str) -> bool:
     """
     Whether a member of the task file's ``egress`` section is a secret.

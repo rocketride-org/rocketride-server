@@ -195,7 +195,9 @@ class TaskError(RuntimeError):
       source works by itself (a listener, a scan) as it started
     - TASK_ENGINE_START_FAILED: an engine never confirmed running (plan 3.8,
       7.2): no event from the subprocess for ``CONST_MAX_READY_TIME``, a
-      spec that cannot be keyed; ``engineKey``
+      spec that cannot be keyed, a launch the operating system refused or, on
+      a hosted engine, its runtime did (the message names the kind of failure,
+      the server's log the rest); ``engineKey``
     - TASK_PARAM_REJECTED: per-call ``params`` named a public name the
       pipeline's ``parameters`` map does not expose, or a value its setting
       refuses (plan 5.4 item 5); ``errors`` rides the error packet, one

@@ -45,7 +45,7 @@ from rocketride import TASK_STATE
 from ai.constants import CONST_STATUS_HISTORY_LIMIT
 from ai.modules.task import credential_scrub
 from ai.modules.task.launcher import SubprocessLauncher
-from ai.modules.task.launcher.base import finish_through_cancels
+from ai.modules.task.launcher.base import TOLD_NOT_CREATED, TOLD_NOT_STARTED, LauncherError, finish_through_cancels
 from ai.modules.task.launcher.docker import DockerLauncher
 from ai.modules.task.launcher.k8s import K8sLauncher
 from ai.modules.task.launcher.subprocess import SubprocessLaunch
@@ -77,6 +77,14 @@ from ai.modules.task.types import EngineState, TaskError
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+@contextlib.contextmanager
+def _reaches_the_launch(stand_in):
+    """The start goes as far as the launch, which raises ``stand_in``: a hosted engine wraps it (start_task)."""
+    with pytest.raises((stand_in, TaskError)) as ended:
+        yield
+    assert isinstance(ended.value, stand_in) or isinstance(ended.value.__cause__, stand_in)
 
 
 def _task(*, source='src-id', task_name=None, pipeline=None, status=None):
@@ -1354,7 +1362,7 @@ async def test_start_passes_only_the_operators_options(monkeypatch, saas, startu
 
     spawn = AsyncMock(side_effect=Launched)
     monkeypatch.setattr(engine.asyncio, 'create_subprocess_exec', spawn)
-    with pytest.raises(Launched):
+    with _reaches_the_launch(Launched):
         await TaskEngine.start_task(t)
 
     # Lower-cased: the engine matches options without regard to case, so the test must too
@@ -1545,7 +1553,7 @@ async def _start_argv(monkeypatch, *, saas, user, modelserver='localhost:5590', 
 
     spawn = AsyncMock(side_effect=Launched)
     monkeypatch.setattr(engine.asyncio, 'create_subprocess_exec', spawn)
-    with pytest.raises(Launched):
+    with _reaches_the_launch(Launched):
         await TaskEngine.start_task(t)
     return list(spawn.call_args.args[1:])
 
@@ -1941,7 +1949,7 @@ async def test_an_isolated_task_of_a_hosted_engine_gets_shared_host(monkeypatch,
         pass
 
     t._launcher = MagicMock(isolated=True, task_data_path='/opt/data', start=AsyncMock(side_effect=Launched))
-    with pytest.raises(Launched):
+    with _reaches_the_launch(Launched):
         await TaskEngine.start_task(t)
 
     assert checked == [True]
@@ -3581,11 +3589,13 @@ async def test_a_wait_for_running_tells_the_servers_stop_from_an_end_before_it(e
 
 
 @pytest.mark.asyncio
-async def test_a_stop_while_the_runtime_starts_the_task_ends_it(monkeypatch):
+@pytest.mark.parametrize('saas', [True, False], ids=['hosted', 'self-hosted'])
+async def test_a_stop_while_the_runtime_starts_the_task_ends_it(monkeypatch, saas):
     """A stop that lands while the runtime starts the task finds no launch
     yet; the start then ends the task it was given and goes through
     _terminated() instead of leaving it running.
     """
+    monkeypatch.setattr('ai.modules.task.task_engine._is_saas_engine', lambda: saas)
     launch = MagicMock()
 
     async def start_while_stopping(spec):
@@ -3602,12 +3612,14 @@ async def test_a_stop_while_the_runtime_starts_the_task_ends_it(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_a_start_cancelled_while_the_runtime_starts_the_task_ends_its_run(monkeypatch):
+@pytest.mark.parametrize('saas', [True, False], ids=['hosted', 'self-hosted'])
+async def test_a_start_cancelled_while_the_runtime_starts_the_task_ends_its_run(monkeypatch, saas):
     """A start withdrawn part way (the server stopping) still goes through _terminated() before it ends cancelled.
 
     Nothing else would end it: it would stay STARTING for good, and a stop that arrived meanwhile would wait for
     an end that never comes.
     """
+    monkeypatch.setattr('ai.modules.task.task_engine._is_saas_engine', lambda: saas)
     # A start whose runtime never comes back with the task
     reached = asyncio.Event()
 
@@ -3845,7 +3857,8 @@ async def test_a_start_cancelled_once_its_engine_runs_gives_the_servers_stop_as_
 @pytest.mark.parametrize('reason', ['shutdown', 'user', None])
 async def test_a_start_that_fails_after_its_launch_gives_the_servers_stop_as_the_reason(reason, failure, monkeypatch):
     """The stop signals what was launched, so a failure after it is taken for the stop's own work (#4532)."""
-    monkeypatch.setattr('ai.modules.task.task_engine.warning', MagicMock())
+    warned = MagicMock()
+    monkeypatch.setattr('ai.modules.task.task_engine.warning', warned)
     before = []
 
     async def cut_off():
@@ -3862,6 +3875,8 @@ async def test_a_start_that_fails_after_its_launch_gives_the_servers_stop_as_the
     with pytest.raises(RuntimeError) as ended:
         await TaskEngine.start_task(t)
     assert before == [False] and t._failed_by_itself is False
+    # A pipe the stop closed is no failed launch
+    assert warned.call_count == (reason != 'shutdown' and isinstance(failure, OSError))
     if reason == 'shutdown':
         assert (ended.value.code, ended.value.reason) == (TaskError.ENGINE_UNAVAILABLE, 'shutdown')
         assert ended.value.wire_fields() == {'reason': 'shutdown', 'mayHaveRun': True}
@@ -4098,10 +4113,12 @@ async def _stop_while_rolling_back(start, removal, failure, match=None):
 
 
 @pytest.mark.asyncio
-async def test_a_later_stop_leaves_a_cancelled_start_to_remove_what_it_made(monkeypatch):
+@pytest.mark.parametrize('saas', [True, False], ids=['hosted', 'self-hosted'])
+async def test_a_later_stop_leaves_a_cancelled_start_to_remove_what_it_made(monkeypatch, saas):
     """The first stop gave up while the runtime still removes what its cancelled start made: a later stop waits for
     that again and does not cancel it a second time, which would leave a container or a Job behind.
     """
+    monkeypatch.setattr('ai.modules.task.task_engine._is_saas_engine', lambda: saas)
     monkeypatch.setattr('ai.modules.task.task_engine.CONST_STOP_WAIT_TIMEOUT', 0.05)
     monkeypatch.setattr('ai.modules.task.task_engine.warning', MagicMock())
     reached, removing, removal = asyncio.Event(), asyncio.Event(), []
@@ -7095,8 +7112,11 @@ async def test_an_engine_that_ends_while_the_run_log_opens_ends_the_start(monkey
     ],
     ids=['build', 'connect'],
 )
-async def test_a_start_whose_stdio_cannot_be_read_ends_its_run(monkeypatch, stdio, error):
+@pytest.mark.parametrize('hosted', [False, True], ids=['self-hosted', 'hosted'])
+async def test_a_start_whose_stdio_cannot_be_read_ends_its_run(monkeypatch, stdio, error, hosted):
     """A start that cannot read the engine's stdio fails, and its run ends through _terminated().
+
+    The error is the engine's own, so a hosted engine raises it as it is too: only the runtime's are withheld.
 
     The stdio reader's end is what ends a run. A start that went on without it would leave the process
     unread, and the process's exit would end nothing: the launch would keep its port, its task file and
@@ -7107,6 +7127,7 @@ async def test_a_start_whose_stdio_cannot_be_read_ends_its_run(monkeypatch, stdi
     # An engine whose runtime launches a stand-in process. Its run ends through the real
     # _terminated(), with the teardown stubbed
     t, _ = _startable_task(monkeypatch)
+    monkeypatch.setattr(task_engine, '_is_saas_engine', lambda: hosted)
     t._status.name = ''
     del t._terminated
     t._teardown = AsyncMock()
@@ -7880,3 +7901,156 @@ async def test_start_task_masks_holder_value_in_os_launch_error_warning(monkeypa
         assert secret_path in warnings_logged[0]
     finally:
         credential_scrub.release_control(control_key)
+
+
+#: What a cluster says of a pod it refuses: names only the installation's operator knows
+CLUSTER_REFUSAL = 'kubectl create failed (exit 1): Error from server (Forbidden): user "acme-ops" in "acme-internal"'
+
+
+def _refused_start(monkeypatch, error, *, saas):
+    """An engine whose runtime refuses the launch with ``error``, hosted or not, and the list of its warnings."""
+    t, _ = _startable_task(monkeypatch)
+    t._launcher.start = AsyncMock(side_effect=error)
+    monkeypatch.setattr('ai.modules.task.task_engine._is_saas_engine', lambda: saas)
+    logged = []
+    monkeypatch.setattr('ai.modules.task.task_engine.warning', logged.append)
+    return t, logged
+
+
+@pytest.mark.parametrize(
+    ('error', 'reason'),
+    [
+        (LauncherError(CLUSTER_REFUSAL, TOLD_NOT_CREATED), TOLD_NOT_CREATED),
+        (LauncherError(CLUSTER_REFUSAL), TOLD_NOT_STARTED),
+        # A runtime error of no kind: the port pool used up, a settings file that does not parse
+        (RuntimeError(CLUSTER_REFUSAL), TOLD_NOT_STARTED),
+        (ValueError(CLUSTER_REFUSAL), TOLD_NOT_STARTED),
+    ],
+    ids=['kind', 'no-kind', 'runtime-error', 'value-error'],
+)
+async def test_a_hosted_engine_tells_a_refused_launch_in_fixed_words_and_logs_the_rest(monkeypatch, error, reason):
+    """The client of a hosted engine is not its operator: it reads the kind of failure, the log keeps the error."""
+    t, logged = _refused_start(monkeypatch, error, saas=True)
+
+    with pytest.raises(TaskError) as raised:
+        await TaskEngine.start_task(t)
+
+    assert raised.value.code == TaskError.ENGINE_START_FAILED
+    assert raised.value.engineKey == t.engine_key
+    assert str(raised.value) == f'The engine {t.engine_key!r} could not be launched ({reason})'
+    assert logged == [f'Engine "{t.engine_key}" failed to launch: {error!r}']
+    t._terminated.assert_awaited_once()
+
+
+async def test_a_self_hosted_engine_raises_a_refused_launch_as_it_is(monkeypatch):
+    """Its client is its operator: the error keeps its type and every word."""
+    error = LauncherError(CLUSTER_REFUSAL, TOLD_NOT_CREATED)
+    t, logged = _refused_start(monkeypatch, error, saas=False)
+
+    with pytest.raises(LauncherError) as raised:
+        await TaskEngine.start_task(t)
+
+    assert raised.value is error
+    assert str(raised.value) == CLUSTER_REFUSAL
+    assert logged == []
+
+
+@pytest.mark.parametrize(
+    'refusal', [LauncherError, lambda text: PermissionError(13, 'Permission denied', text)], ids=['runtime', 'system']
+)
+async def test_a_hosted_engine_logs_a_refused_launch_masked_and_cut(monkeypatch, refusal):
+    """The warning is the masked text, taken before the teardown lets go of the values, on one line and bounded."""
+    held = 'placeholder-held-000001'
+    credential_scrub.register_values('ctl-held', [held])
+    try:
+        error = refusal(f'the pod said {held}\n{"x" * (CONST_STARTUP_FAILURE_KEPT * 2)}')
+        t, logged = _refused_start(monkeypatch, error, saas=True)
+        t._holds = {'ctl-held': False}
+        t._terminated = AsyncMock(side_effect=t._holds.clear)
+
+        with pytest.raises(TaskError):
+            await TaskEngine.start_task(t)
+
+        (line,) = logged
+        assert held not in line and f'the pod said {credential_scrub.MASK}' in line
+        assert '\n' not in line
+        assert 'more characters not shown' in line and len(line) < CONST_STARTUP_FAILURE_KEPT + 200
+    finally:
+        credential_scrub.release_control('ctl-held')
+
+
+async def test_a_hosted_engine_has_logged_a_refused_launch_when_its_teardown_fails(monkeypatch):
+    """Whatever the teardown of the refused start runs into, the log has the runtime's error."""
+    error = LauncherError(CLUSTER_REFUSAL, TOLD_NOT_CREATED)
+    t, logged = _refused_start(monkeypatch, error, saas=True)
+    t._terminated = AsyncMock(side_effect=ConnectionError('no store'))
+
+    with pytest.raises(ConnectionError):
+        await TaskEngine.start_task(t)
+
+    assert logged == [f'Engine "{t.engine_key}" failed to launch: {error!r}']
+
+
+@pytest.mark.parametrize('saas', [True, False], ids=['hosted', 'self-hosted'])
+async def test_a_start_cancelled_as_its_runtime_refuses_it_stays_cancelled(monkeypatch, saas):
+    """The cancel goes on as it is, so on a hosted engine the log alone has what the runtime said."""
+    reached = asyncio.Event()
+    error = LauncherError(CLUSTER_REFUSAL, TOLD_NOT_CREATED)
+
+    async def refused_as_it_is_cancelled(spec):
+        """The runtime's start, whose rollback ends in its own failure."""
+        reached.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            raise error from None
+
+    t, logged = _refused_start(monkeypatch, error, saas=saas)
+    t._launcher.start = refused_as_it_is_cancelled
+    t._server.is_stopping = lambda: True
+    async with _running_start(t) as start:
+        await _reach_or_join(reached, start)
+        start.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(start, timeout=5)
+    assert logged == ([f'Engine "{t.engine_key}" failed to launch: {error!r}'] if saas else [])
+
+
+async def test_a_hosted_engine_raises_an_error_of_its_own_as_it_is(monkeypatch):
+    """Only the runtime's refusals are withheld: what the engine itself finds wrong before the launch is the client's."""
+    t, logged = _refused_start(monkeypatch, LauncherError(CLUSTER_REFUSAL), saas=True)
+    t._check_pipeline = MagicMock(side_effect=ValueError('Source component "src" not found'))
+
+    with pytest.raises(ValueError, match='Source component "src" not found'):
+        await TaskEngine.start_task(t)
+
+    t._launcher.start.assert_not_called()
+    assert logged == []
+
+
+@pytest.mark.parametrize('saas', [True, False], ids=['hosted', 'self-hosted'])
+def test_a_runtime_whose_settings_are_wrong_is_told_as_a_refused_launch(monkeypatch, saas):
+    """The error names the operator's settings: a hosted engine's client reads the general reason, the log the rest."""
+    error = ValueError(f"k8s.reach is 'nodeport{'x' * CONST_STARTUP_FAILURE_KEPT}' (RR_K8S_REACH)")
+    monkeypatch.setattr('ai.modules.task.task_engine._is_saas_engine', lambda: saas)
+    logged = []
+    monkeypatch.setattr('ai.modules.task.task_engine.warning', logged.append)
+
+    with pytest.raises(TaskError if saas else ValueError) as raised:
+        TaskEngine(
+            server=MagicMock(launcher=MagicMock(side_effect=error)),
+            id='t-1',
+            project_id='p-1',
+            source='s-1',
+            engine_key='enginehash:u-1',
+            address='acme.p-1.s-1',
+            pipeline={},
+        )
+
+    if saas:
+        assert raised.value.code == TaskError.ENGINE_START_FAILED
+        assert str(raised.value) == f"The engine 'enginehash:u-1' could not be launched ({TOLD_NOT_STARTED})"
+        assert logged == [f'Engine "enginehash:u-1" failed to launch: {repr(error)[:CONST_STARTUP_FAILURE_KEPT]}']
+    else:
+        assert raised.value is error
+        assert logged == []

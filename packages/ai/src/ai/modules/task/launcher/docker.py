@@ -61,8 +61,13 @@ from ai.constants import CONST_SUBPROCESS_BUFFER_LIMIT
 
 from .base import CONST_ENV_DIR_ENV, CONST_ENV_NODES_DIR
 from .base import (
+    TOLD_NOT_CREATED,
+    TOLD_NOT_REACHED,
+    TOLD_NOT_RUNNING,
+    TOLD_TOO_SLOW,
     Launch,
     Launcher,
+    LauncherError,
     LaunchSpec,
     Leftovers,
     OutputTooLong,
@@ -372,7 +377,7 @@ def refuse_an_index_offline(environ: Mapping[str, str], runtime: str, configured
         )
 
 
-class DockerError(RuntimeError):
+class DockerError(LauncherError):
     """A docker CLI command failed, or the daemon cannot be used."""
 
 
@@ -1816,7 +1821,9 @@ class DockerLauncher(Launcher):
         # container:build makes the default image only
         default = image == f'rocketride/node:{engine_version()}'
         fix = 'run ./builder container:build' if default else 'pull or load it'
-        return DockerError(f'Image {image} not found; {fix} (the runtime never pulls while a task starts)')
+        return DockerError(
+            f'Image {image} not found; {fix} (the runtime never pulls while a task starts)', TOLD_NOT_CREATED
+        )
 
     def staged_files(self, spec: LaunchSpec, overrides: Dict[str, str]) -> Dict[str, bytes]:
         """
@@ -1929,7 +1936,7 @@ class DockerLauncher(Launcher):
                 await process.wait()
                 refusal = await _start_refusal(process, scrub)
                 if refusal:
-                    raise DockerError(f'Container {container_id[:12]} did not start: {refusal}')
+                    raise DockerError(f'Container {container_id[:12]} did not start: {refusal}', TOLD_NOT_RUNNING)
                 return
             if result.returncode == 0 and status and status != 'created':
                 return
@@ -1938,10 +1945,13 @@ class DockerLauncher(Launcher):
                 _, said = await process.communicate()
                 detail = masked_said(said, scrub).strip()[-4000:]
                 raise DockerError(
-                    f'Container {container_id[:12]} did not start: {detail or "no message"}{last_inspect.suffix()}'
+                    f'Container {container_id[:12]} did not start: {detail or "no message"}{last_inspect.suffix()}',
+                    TOLD_NOT_RUNNING,
                 )
             await asyncio.sleep(0.05)
-        raise DockerError(f'Container {container_id[:12]} did not start{last_inspect.suffix()}')
+        raise DockerError(
+            f'Container {container_id[:12]} did not start{last_inspect.suffix()}', last_inspect.told_out_of_time()
+        )
 
     async def _container_address(
         self, container_id: str, process: asyncio.subprocess.Process, last_inspect: _LastInspect
@@ -1974,13 +1984,17 @@ class DockerLauncher(Launcher):
             await asyncio.sleep(0.05)
         if process.returncode is not None:
             raise DockerError(
-                f'Container {container_id[:12]} exited (code {process.returncode}) before its address was read'
+                f'Container {container_id[:12]} exited (code {process.returncode}) before its address was read',
+                TOLD_NOT_RUNNING,
             )
         if last_inspect.failed:
-            raise DockerError(f'Container {container_id[:12]} address could not be read{last_inspect.suffix()}')
+            raise DockerError(
+                f'Container {container_id[:12]} address could not be read{last_inspect.suffix()}', TOLD_NOT_REACHED
+            )
         raise DockerError(
             f'Container {container_id[:12]} has no IPv4 address on network {self.config["network"]} '
-            '(task containers need IPv4)'
+            '(task containers need IPv4)',
+            TOLD_NOT_REACHED,
         )
 
     async def start(self, spec: LaunchSpec) -> DockerLaunch:
@@ -2037,7 +2051,7 @@ class DockerLauncher(Launcher):
             created = await answer_through_cancels(create())
             if created.returncode != 0:
                 detail = created.stderr.strip() or created.stdout.strip()
-                failed = DockerError(f'docker create failed (exit {created.returncode}): {detail}')
+                failed = DockerError(f'docker create failed (exit {created.returncode}): {detail}', TOLD_NOT_CREATED)
                 raise self.image_missing(str(failed)) or failed
             owner = self.user or (CONST_IMAGE_UID, CONST_IMAGE_GID)
             await self._cli.run(
@@ -2062,7 +2076,8 @@ class DockerLauncher(Launcher):
                 )
             except asyncio.TimeoutError:
                 raise DockerError(
-                    f'Container {container_id[:12]} did not start within {CONST_CLI_TIMEOUT:g} s{last_inspect.suffix()}'
+                    f'Container {container_id[:12]} did not start within {CONST_CLI_TIMEOUT:g} s{last_inspect.suffix()}',
+                    last_inspect.told_out_of_time(),
                 ) from None
         except BaseException:
             # A stop that comes while a failed start rolls back cancels it: the rollback runs to its end all the same,
@@ -2207,6 +2222,10 @@ class _LastInspect:
     def suffix(self) -> str:
         """``: docker inspect failed: <why>`` when the last inspect failed, else ''."""
         return f': docker inspect failed: {self.failed}' if self.failed else ''
+
+    def told_out_of_time(self) -> str:
+        """The reason of a start whose time was up: a refused look says nothing of the container, which may run."""
+        return TOLD_NOT_REACHED if self.failed else TOLD_TOO_SLOW
 
 
 def _network_ip(networks_json: str, network: str) -> str:

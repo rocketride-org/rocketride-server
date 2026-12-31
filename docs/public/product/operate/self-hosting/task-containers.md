@@ -33,7 +33,8 @@ Pipelines, their results and the protocol clients speak do not change.
   daemon where you can.
 - The node image of the engine's own version, `rocketride/node:<version>`.
   The engine never pulls it while a task starts; a missing image fails the
-  start with a message naming the task that builds it. Build it from a Linux
+  start with a message naming the task that builds it (a hosted engine writes
+  it to [its log only](#when-a-task-does-not-start)). Build it from a Linux
   checkout with `./builder container:build`, or point `RR_DOCKER_IMAGE` at the
   published image of the same version
   (`ghcr.io/rocketride-org/rocketride-node:<version>`) after pulling it.
@@ -191,8 +192,9 @@ cache of the index it uses. So with the setting `true`, no task starts while
 the engine's environment sets `UV_INDEX_URL` or `UV_DEFAULT_INDEX` to another
 index than PyPI's own `https://pypi.org/simple` (spelled exactly so): the
 engine logs that the task runtime is not ready, each task start fails with an
-error naming the variable, and containers an earlier run left behind stay
-until the engine starts with a setting it can use. Set the setting back to
+error naming the variable (on a hosted engine only the log names it), and
+containers an earlier run left behind stay until the engine starts with a
+setting it can use. Set the setting back to
 `false` to have tasks download from that index; where a program that starts
 the engine itself sets `uv_offline` under the `docker` (or `k8s`) key of its
 `config`, set it there, since it wins over the variable. Or remove the index
@@ -264,6 +266,25 @@ port the container was published on stays taken until then. Every five minutes
 the engine also removes the task containers on its Docker host, its own and
 those of other engines, that were created more than ten minutes ago and do not
 run: Docker can create one after the start that asked for it has already failed.
+
+## When a task does not start
+
+The client that asked for the start gets the runtime's own error: what the
+docker CLI, `kubectl` or the cluster said, which can name the image, the
+network, the namespace or the account in use. A hosted engine (`--saas`) serves
+clients who do not run it, so there the client gets `TASK_ENGINE_START_FAILED`
+with the kind of failure only, and the runtime's error is in the engine's log,
+with the credentials the pipeline uses masked. An error in the runtime's own
+settings that is found before the start begins is logged unmasked, and can quote
+those settings. The client sees:
+
+```text
+The engine '...' could not be launched (its container could not be created)
+```
+
+An error of the operating system that the runtime passes on as it is gives that
+code on every engine, with the system's reason in the brackets, such as
+`Permission denied`.
 
 ## When a task ends without reporting it
 
@@ -395,7 +416,8 @@ enforces the `restricted` Pod Security Standard.
   their images from. `rocketride/node:<version>` is never pulled:
   no registry of the project publishes that name, so it has to be on the node
   already, as with `RR_K8S_IMAGE_PULL_POLICY=Never`; a missing image fails the
-  start with a message saying so.
+  start with a message saying so (a hosted engine writes it to
+  [its log only](#when-a-task-does-not-start)).
 - These permissions in that namespace, for the account `kubectl` uses:
 
 | Resource                  | Verbs                            | For                                                                                                                    |
