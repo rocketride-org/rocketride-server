@@ -43,6 +43,9 @@ langchain                   # agent_langchain: test_final_envelope.py
 # newer astrapy is installed for the tests, the node's depends() puts its own pin back when a test imports the
 # node, and under xdist one worker swaps the package on disk while another is importing it.
 astrapy==2.3.2              # store_astra: test_active_paths.py
+# The same range as nodes/src/nodes/store_elasticsearch/requirements.txt, so the node's depends()
+# keeps the installed version when a test imports the node.
+elasticsearch>=8.0.0,<9.0.0 # store_elasticsearch: test_elasticsearch_render.py
 pymilvus                    # store_milvus: test_store_milvus_live.py
 langchain-text-splitters    # summarization: test_summarization.py
 redis                       # tool_redis: real redis-py exceptions for unit tests
