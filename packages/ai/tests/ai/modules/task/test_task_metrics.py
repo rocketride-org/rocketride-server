@@ -6187,6 +6187,42 @@ async def test_a_last_reading_that_does_not_come_is_billed_as_all_the_box_may_us
     assert tm._owner_cpu_ms == pytest.approx(read_ms + 1000, abs=100)
 
 
+@pytest.mark.parametrize('answer', [1.5, None], ids=['read', 'unread'])
+async def test_a_reading_under_way_when_its_box_ends_is_billed_once_when_it_is_over(fake_psutil, answer):
+    """The box is kept until then; a reading that does not come is billed up to the box's end and no further."""
+    tm, _status, _posts = _engine_metrics(fake_psutil, {}, shared=False)
+    tm.sample_interval = 3600
+    tm._attribute_control = _owned_by
+    sampler, counts, asked, answered = _Sampler([]), [0.4], asyncio.Event(), asyncio.Event()
+
+    async def cpu_seconds():
+        if counts:
+            return counts.pop(0)
+        asked.set()
+        await answered.wait()
+        return answer
+
+    sampler.cpu_seconds = cpu_seconds
+    tm.add_box('rr-box-1', sampler, 'ctl-a', 1.0, 10.0)
+    meter = tm._boxes['rr-box-1']
+    await tm.read_box('rr-box-1')
+    meter.since -= 2
+    meter.read_at -= 2
+
+    # Told to end, it is read once more, and its container ends by itself before that reading is answered
+    reading = asyncio.ensure_future(tm.read_box('rr-box-1', 1.0))
+    await asyncio.wait_for(asked.wait(), 5)
+    tm.end_box('rr-box-1')
+    assert tm._boxes == {'rr-box-1': meter} and meter.cpu_ms == 0 and tm._owner_cpu_ms == 400
+    await asyncio.sleep(0.3)
+    answered.set()
+    await asyncio.wait_for(reading, 5)
+
+    assert not tm._boxes
+    assert tm._owner_cpu_ms == pytest.approx(1500 if answer else 2400, abs=100)
+    assert await tm.read_box('rr-box-1', 1.0) is False
+
+
 async def test_a_boxs_percentage_is_at_most_all_of_its_cores(fake_psutil):
     tm, _status, _posts = _engine_metrics(fake_psutil, {}, shared=False)
     tm.sample_interval = 3600
