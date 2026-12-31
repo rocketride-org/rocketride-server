@@ -476,15 +476,18 @@ tools/contract_checks/
     ├── test_extractor.py              ← framework unit tests
     ├── test_runner.py                 ← framework unit tests
     ├── test_own_folder.py             ← the run and the process of its own for a file that does not resolve
-    └── test_matplotlib_guard.py       ← the guard, in the run and in a process of its own
+    ├── test_matplotlib_guard.py       ← the guard, in the run and in a process of its own
+    └── test_rows_file.py              ← the failure rows CI makes its warnings from
 ```
 
 ## CI lanes
 
 Defined in [.github/workflows/check-externals.yml](../../.github/workflows/check-externals.yml). **Phase 1 posture: failures surface as GitHub Actions `::warning::` annotations only, non-blocking, no auto-issue yet.**
 
-- **PR lane** (`check-externals:run`): runs on every PR touching `packages/**`, `nodes/**`, or `tools/contract_checks/**`. `continue-on-error: true` (non-blocking) during the stabilization period. `[FAIL]` / `[install-failed]` lines are surfaced as warning annotations.
+- **PR lane** (`check-externals:run`): runs on every PR touching `packages/**`, `nodes/**`, or `tools/contract_checks/**`. `continue-on-error: true` (non-blocking) during the stabilization period. `[FAIL]` / `[install-failed]` rows are surfaced as warning annotations.
 - **Nightly lane** (`check-externals:run --rebuild-cache --install-all`): runs at 03:00 UTC against freshly-resolved constraints with every bundle installed. Same warning-only posture. The auto-issue-on-failure step is written but **commented out**, when enabled in a later phase it files a `check-externals,bug` issue, mirrored to Discord via `.github/workflows/discord-issues.yml`.
+
+Both lanes set `CHECK_EXTERNALS_ROWS_FILE`. The checker then also writes each `[FAIL]` and `[install-failed]` row to that file, one per line (line breaks inside a row are printed as `\n`), and so does a process of its own. The `Annotate failures` step (`scripts/ci/externals-report.mjs`) makes a warning of each row and lists all of them in the job summary. GitHub shows only 10 warnings of a step, so with more rows the tenth says how many are in the summary alone.
 
 Run the framework's own unit tests with `./builder.cmd check-externals:test` (not yet a separate CI job).
 
