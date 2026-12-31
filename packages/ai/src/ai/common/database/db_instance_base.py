@@ -60,6 +60,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from datetime import datetime, timezone
+from decimal import Decimal
 from typing import Any, Dict, List
 
 import json
@@ -108,6 +109,11 @@ def _format_table(table_info: dict) -> dict:
 
 # What get_data and the question lanes report when _executeSQLQuery returns None
 _QUERY_EXECUTION_FAILED = 'Query execution failed'
+
+
+def _cell_text(cell: Any) -> str:
+    """One markdown cell; a Decimal in plain digits, because ``str(Decimal('0.00000000'))`` is ``0E-8``."""
+    return format(cell, 'f') if isinstance(cell, Decimal) else str(cell)
 
 
 class MissingLlmError(ValueError):
@@ -1221,16 +1227,16 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
             first = result[0]
             if isinstance(first, dict):
                 headers = list(first.keys())
-                data = [[str(row.get(key, '')) for key in headers] for row in result]
+                data = [[_cell_text(row.get(key, '')) for key in headers] for row in result]
             elif isinstance(first, (list, tuple)):
-                data = [[str(cell) for cell in row] for row in result]
+                data = [[_cell_text(cell) for cell in row] for row in result]
             else:
-                data = [[str(row)] for row in result]
+                data = [[_cell_text(row)] for row in result]
         elif isinstance(result, tuple) and len(result) == 2:
             headers, rows = result
-            data = [[str(cell) for cell in row] for row in rows]
+            data = [[_cell_text(cell) for cell in row] for row in rows]
         else:
-            data = [[str(result)]]
+            data = [[_cell_text(result)]]
 
         return Table.generate_markdown_table(data, headers)
 
