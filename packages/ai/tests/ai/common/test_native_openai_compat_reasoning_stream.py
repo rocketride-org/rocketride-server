@@ -277,3 +277,38 @@ def test_truly_empty_stream_falls_back():
     result, *_ = _run(_Chat(comp))
 
     assert result is None
+
+
+def test_a_think_block_in_content_goes_to_reasoning_not_the_answer():
+    comp = _Completions(
+        [
+            _Chunk([_Choice(content='<thi')]),
+            _Chunk([_Choice(content='nk>cot</think>\n\nans')]),
+            _Chunk([_Choice(content='wer', finish_reason='stop')]),
+        ]
+    )
+    result, text, reasoning, _ = _run(_Chat(comp))
+
+    assert (result, text, reasoning) == ('answer', 'answer', 'cot')
+
+
+def test_a_retry_keeps_nothing_the_failed_attempt_held_back():
+    """'<th' may open a block, so it is held back; the attempt that held it fails, and the retry starts clean."""
+
+    class _HoldsThenFails(_Completions):
+        def create(self, **kwargs):
+            self.calls.append(kwargs)
+            if 'stream_options' in kwargs:
+
+                def fail():
+                    yield _Chunk([_Choice(content='<th')])
+                    err = RuntimeError('400 stream_options')
+                    err.status_code = 400
+                    raise err
+
+                return fail()
+            return iter([_Chunk([_Choice(content='answer', finish_reason='stop')])])
+
+    result, text, _, _ = _run(_Chat(_HoldsThenFails([])))
+
+    assert (result, text) == ('answer', 'answer')

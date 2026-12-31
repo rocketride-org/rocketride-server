@@ -632,6 +632,10 @@ export interface ShellApiConfig {
 	RR_ZITADEL_URL?: string;
 	/** Zitadel application client ID — required for PKCE OAuth login. */
 	RR_ZITADEL_CLIENT_ID?: string;
+	/** Zitadel id of the Google identity provider; set = a sign-in can go straight to Google. */
+	RR_ZITADEL_IDP_GOOGLE?: string;
+	/** Zitadel id of the Microsoft identity provider; set = a sign-in can go straight to Microsoft. */
+	RR_ZITADEL_IDP_MICROSOFT?: string;
 	/** Additional runtime settings loaded from .workspace/settings.json. */
 	[key: string]: string | undefined;
 }

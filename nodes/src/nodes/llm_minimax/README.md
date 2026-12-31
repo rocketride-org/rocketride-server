@@ -8,7 +8,7 @@ Provides MiniMax chat models as an `llm` invoke connection for agents and other 
 
 The MiniMax API is OpenAI-compatible, so the node uses **langchain-openai** (`ChatOpenAI`) aimed at the MiniMax API (`/v1`) with the key of the node's MiniMax connection (see Authentication), with `temperature: 0` (none for the models whose temperature MiniMax fixes, whose entries in `services.json` pin `fixedTemperature`: MiniMax-M4, MiniMax-M4-Highspeed, MiniMax-M3.1-Flash, MiniMax-M3 and DeepSeek-Flash) and the selected model's output-token limit as `max_tokens`. When the node configuration is saved, the node checks it against its schema; it no longer test-calls MiniMax: a connection's key is tested in Agent Connections.
 
-MiniMax M2-series models return chain-of-thought wrapped in `<think>...</think>` inside the `content` field; the node strips that block so downstream pipeline nodes only see the final answer.
+MiniMax M2-series models return their reasoning wrapped in `<think>...</think>` at the start of the `content` field, and the current models return it in `reasoning_content`; either way it is kept out of the answer, so downstream pipeline nodes only see the final answer. A reply that the output limit ends before any answer (`finish_reason: length` and no answer text) fails with an error that says so, on every lane, streamed or not. The listed models' output limits are fixed and MiniMax-M4 always thinks, so ask for a shorter answer, or choose **Custom model** and raise its **Output Tokens**.
 
 The node reaches only the MiniMax API. To run a MiniMax model on a server of your own (vLLM, SGLang, MLX, Ollama or any other OpenAI-compatible server), use the OpenAI-compatible node (`llm_openai_api`) with an OpenAI-compatible connection.
 

@@ -78,7 +78,15 @@ PIN = SimpleNamespace(version=4, deployment=SimpleNamespace(org_id='org-1', team
 
 
 def _client(
-    monkeypatch, apps=(HOME,), servable=(7,), pin=PIN, pipe_servable=(4,), files=None, capture=None, store=None
+    monkeypatch,
+    apps=(HOME,),
+    servable=(7,),
+    pin=PIN,
+    pipe_servable=(4,),
+    files=None,
+    capture=None,
+    store=None,
+    previews=None,
 ):
     """A TestClient over the shell module's artifact routes with the resolvers faked.
 
@@ -86,12 +94,13 @@ def _client(
         monkeypatch:   pytest fixture.
         apps:          Manifest entries _apps_for_token should resolve.
         servable:      App registry versions the caller may fetch (what
-                       _version_dirs_for reports for kind 'app').
+                       _verdict_for reports for kind 'app').
         pin:           The pin resolve_pipe_version answers (None = nothing serves).
         pipe_servable: Pipe registry versions the caller may fetch.
         files:         {store path: bytes} the fake store serves.
         capture:       Optional list collecting the tokens resolution saw.
         store:         A store backend to serve from in place of ``files``.
+        previews:      {app version: files shown to people the app is withheld from}.
     """
 
     async def fake_apps_for_token(token: str) -> list:
@@ -99,11 +108,11 @@ def _client(
             capture.append(token)
         return list(apps)
 
-    async def fake_version_dirs_for(
+    async def fake_verdict_for(
         token: str, kind: str, artifact_id: str, want: int | None = None, path: str | None = None
-    ) -> dict:
+    ) -> tuple:
         versions = servable if kind == 'app' else pipe_servable
-        return {version: f'{kind}/{artifact_id}/v{version}/dir' for version in versions}
+        return {version: f'{kind}/{artifact_id}/v{version}/dir' for version in versions}, previews or {}
 
     async def fake_resolve_pipe_version(info, pipe_id):
         return pin
@@ -135,7 +144,7 @@ def _client(
     )
 
     monkeypatch.setattr(shell_mod, '_apps_for_token', fake_apps_for_token)
-    monkeypatch.setattr(shell_mod, '_version_dirs_for', fake_version_dirs_for)
+    monkeypatch.setattr(shell_mod, '_verdict_for', fake_verdict_for)
     monkeypatch.setattr(pipe_deploy_mod, 'resolve_pipe_version', fake_resolve_pipe_version)
     monkeypatch.setattr(account_singleton, 'deployments_versions', fake_versions, raising=False)
     monkeypatch.setattr(Store, 'instance', staticmethod(lambda: SimpleNamespace(_store=backend)))
@@ -385,7 +394,7 @@ def test_a_range_or_head_of_an_html_file_is_still_a_sandboxed_download(
     monkeypatch, url, key, method, headers, status, content_range
 ):
     """The 206 and the HEAD answer carry the same protective headers as the whole file."""
-    client = _client(monkeypatch, files={key: b'<h1>hello</h1>\n'})
+    client = _client(monkeypatch, files={key: b'<h1>hello</h1>\n'}, previews={7: {'page.html'}})
 
     resp = client.request(method, url, headers=headers)
 
@@ -537,6 +546,52 @@ def test_artifacts_session_refuses_an_invalid_token(monkeypatch):
     assert client.post('/artifacts/session').json() == {'ok': False}
 
 
+# A page inside a code editor's webview, as VS Code names it
+_WEBVIEW_ORIGIN = 'vscode-webview://1icn81kir51gm7t9mab2sps0q2uli4i4nnhheoi9il060evc706u'
+
+
+@pytest.mark.parametrize(
+    'origin',
+    [
+        None,  # a same-origin request the browser sent without the header
+        'http://testserver',  # the server's own origin
+        'https://app.example.com',  # another website
+        'vscode-webview://',  # the scheme with no webview id
+        'https://vscode-webview.example.com',  # a website that only looks like one
+        'vscode-webview://abc/path',  # an origin never carries a path
+    ],
+)
+def test_artifacts_session_keeps_the_cookie_lax_for_every_origin_but_an_editor_webview(monkeypatch, origin):
+    client = _client(monkeypatch)
+    monkeypatch.setattr(shell_mod, '_authenticated', AsyncMock(return_value=SimpleNamespace(userId='u1')))
+    headers = {'Authorization': 'Bearer tok-1', **({'Origin': origin} if origin is not None else {})}
+
+    cookie = client.post('/artifacts/session', headers=headers).headers['set-cookie']
+
+    # Exactly the cookie a browser session had before the webview case existed
+    assert cookie == f'{shell_mod._APP_COOKIE}=tok-1; HttpOnly; Path=/; SameSite=lax'
+
+
+def test_artifacts_session_mints_a_cross_site_cookie_for_an_editor_webview(monkeypatch):
+    client = _client(monkeypatch)
+    monkeypatch.setattr(shell_mod, '_authenticated', AsyncMock(return_value=SimpleNamespace(userId='u1')))
+
+    resp = client.post('/artifacts/session', headers={'Authorization': 'Bearer tok-1', 'Origin': _WEBVIEW_ORIGIN})
+
+    # SameSite=None so the webview's cross-site bundle fetches carry it, and Secure, without which a browser drops it
+    assert resp.status_code == 200 and resp.json() == {'ok': True}
+    assert resp.headers['set-cookie'] == f'{shell_mod._APP_COOKIE}=tok-1; HttpOnly; Path=/; SameSite=none; Secure'
+
+
+def test_artifacts_session_still_refuses_an_invalid_token_from_an_editor_webview(monkeypatch):
+    client = _client(monkeypatch)
+    monkeypatch.setattr(shell_mod, '_authenticated', AsyncMock(return_value=None))
+
+    resp = client.post('/artifacts/session', headers={'Authorization': 'Bearer bad', 'Origin': _WEBVIEW_ORIGIN})
+
+    assert resp.status_code == 401 and 'set-cookie' not in resp.headers
+
+
 def test_apps_session_is_gone(monkeypatch):
     """The old mint point no longer exists: a POST finds no handler (the GET
     catch-all owns the path, so the router answers 405) and a GET resolves
@@ -588,9 +643,10 @@ def _source_folder_client(tmp_path, monkeypatch):
     )
 
     async def registered_only(token, kind, artifact_id, want=None, path=None):
-        return {7: f'app/{artifact_id}/v7/dir'} if (kind, artifact_id) == ('app', 'rocketride.home') else {}
+        served = {7: f'app/{artifact_id}/v7/dir'} if (kind, artifact_id) == ('app', 'rocketride.home') else {}
+        return served, {}
 
-    monkeypatch.setattr(shell_mod, '_version_dirs_for', registered_only)
+    monkeypatch.setattr(shell_mod, '_verdict_for', registered_only)
     client.app.add_api_route('/shell/{file_path:path}', shell_mod.shell_static, methods=['GET'])
     return client
 

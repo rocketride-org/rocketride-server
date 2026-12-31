@@ -29,14 +29,12 @@ and hands its key and region to this chat, which talks to that region's
 MiniMax API.
 """
 
-import re
 from typing import Any, Dict
-from ai.common.chat import ChatBase, UNBOUND_MODEL, note_finish
+from ai.common.chat import ChatBase, UNBOUND_MODEL
 from ai.common.provider_errors import first_use_error
 from rocketlib import warning
 from ai.common.utils import close_async_client, openai_ignores_the_environment
-from ai.common.llm_adapter import report_usage_metadata
-from ai.common.llm_tools import raw_stop_reason
+from ai.common.util import EmptyResponseError
 from langchain_openai import ChatOpenAI
 from openai import DefaultHttpxClient
 from openai import DefaultAsyncHttpxClient
@@ -46,12 +44,6 @@ MINIMAX_URLS = {
     'global': 'https://api.minimax.io/v1',
     'china': 'https://api.minimaxi.com/v1',
 }
-
-# MiniMax M2-series models return chain-of-thought wrapped in <think>...</think>
-# inside the `content` field (per the OpenAI-compatible spec at
-# https://platform.minimax.io/docs/api-reference/text-chat-openai). The block is
-# stripped here so downstream pipeline nodes only see the final answer.
-_THINK_BLOCK_RE = re.compile(r'<think>.*?</think>\s*', re.DOTALL | re.IGNORECASE)
 
 
 class Chat(ChatBase):
@@ -167,23 +159,18 @@ class Chat(ChatBase):
         """
         return {**super().call_kwargs(), **self.temperature_kwargs(0)}
 
-    def _chat(self, prompt: str) -> str:
+    def output_limit_error(self) -> Exception:
         """
-        Invoke the LLM and strip any <think>...</think> reasoning block from the response.
+        Name what a MiniMax user can change when the output limit ended a reply before any answer.
 
-        The provider's finish reason is kept for the shared ``chat()``, which makes it
-        the answer's ``stopReason`` (``max_tokens`` for a cut-off reply).
-
-        Args:
-            prompt: The complete prompt.
+        The listed models fix their output limit and MiniMax-M4 cannot stop thinking, so only
+        a shorter answer or Custom model with more Output Tokens helps.
 
         Returns:
-            The answer, without its reasoning block.
+            An ``EmptyResponseError`` that says so.
         """
-        llm = self.bound_llm()
-        results = llm.invoke(prompt)
-        # This override bypasses LangChainAdapter.collect(), the capture point that
-        # meters every other non-streaming call, so report from here or the call is not counted.
-        report_usage_metadata(getattr(results, 'usage_metadata', None), llm, provider=self.usage_provider)
-        note_finish(raw_stop_reason(results))
-        return _THINK_BLOCK_RE.sub('', results.content)
+        return EmptyResponseError(
+            'MiniMax: the model reached its output limit while still reasoning and gave no answer; '
+            'ask for a shorter answer, or choose Custom model and raise its Output Tokens '
+            f'(now {self.getOutputTokens()})'
+        )

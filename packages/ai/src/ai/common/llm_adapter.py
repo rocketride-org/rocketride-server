@@ -133,12 +133,14 @@ def drive_adapter(
 
 
 def _make_think_tag_splitter():
-    """Split ``<think>...</think>`` CoT out of the content stream (Ollama, Perplexity).
+    """Split ``<think>...</think>`` CoT out of the content stream (Ollama, Perplexity, MiniMax).
 
     Returns a ``feed(text) -> (visible, reasoning)`` closure; tags may span deltas.
+    A block opens only before the answer starts, so a literal ``<think>`` inside the
+    answer stays in it; the whitespace between a block and the answer is dropped.
     """
     OPEN, CLOSE = '<think>', '</think>'
-    state = {'mode': 'visible', 'buf': ''}
+    state = {'mode': 'visible', 'buf': '', 'answered': False, 'thought': False}
 
     def feed(text: str):
         if not text:
@@ -148,18 +150,28 @@ def _make_think_tag_splitter():
         reasoning_parts: list = []
         while buf:
             if state['mode'] == 'visible':
-                idx = buf.find(OPEN)
-                if idx < 0:
-                    # Hold back trailing chars that could be a partial '<think>'.
-                    safe = len(buf) - (len(OPEN) - 1)
-                    if safe > 0:
-                        visible_parts.append(buf[:safe])
-                        buf = buf[safe:]
-                    break
-                if idx:
-                    visible_parts.append(buf[:idx])
-                buf = buf[idx + len(OPEN) :]
-                state['mode'] = 'thinking'
+                if not state['answered']:
+                    idx = buf.find(OPEN)
+                    rest = buf.lstrip()
+                    lead = '' if state['thought'] else buf[: len(buf) - len(rest)]
+                    if idx >= 0 and not buf[:idx].strip():
+                        if lead:
+                            visible_parts.append(lead)
+                        buf = buf[idx + len(OPEN) :]
+                        state['mode'] = 'thinking'
+                        continue
+                    if idx < 0 and OPEN.startswith(rest):
+                        # Only whitespace so far, or what may be the start of '<think>': hold it back
+                        if lead:
+                            visible_parts.append(lead)
+                        buf = rest
+                        break
+                    # The answer has started: a '<think>' from here on is part of it
+                    state['answered'] = True
+                    buf = lead + rest
+                visible_parts.append(buf)
+                buf = ''
+                break
             else:
                 idx = buf.find(CLOSE)
                 if idx < 0:
@@ -172,6 +184,7 @@ def _make_think_tag_splitter():
                     reasoning_parts.append(buf[:idx])
                 buf = buf[idx + len(CLOSE) :]
                 state['mode'] = 'visible'
+                state['thought'] = True
         state['buf'] = buf
         return ''.join(visible_parts), ''.join(reasoning_parts)
 
@@ -644,7 +657,9 @@ class LangChainAdapter:
                 if text:
                     parts.append(text)
                     yield Event('text', text)
-                reason = (getattr(piece, 'response_metadata', None) or {}).get('finish_reason')
+                meta = getattr(piece, 'response_metadata', None) or {}
+                # ChatBedrock (InvokeModel) reports the reason only as stop_reason
+                reason = meta.get('finish_reason') or meta.get('stop_reason')
                 if reason:
                     self.finish_reason = reason
                 try:
@@ -699,6 +714,8 @@ class LangChainAdapter:
             else:
                 raise
         report_usage_metadata(getattr(result, 'usage_metadata', None), self.llm, provider=self.provider)
+        meta = getattr(result, 'response_metadata', None) or {}
+        self.finish_reason = meta.get('finish_reason') or meta.get('stop_reason')
         self.message = result
         text, self.reasoning = flatten_content_parts(getattr(result, 'content', ''))
         assistant = {'role': 'assistant', 'content': text}

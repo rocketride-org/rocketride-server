@@ -1776,11 +1776,11 @@ class IInstanceBase:
         # One door per instance, built on first use. It reads the binding frozen
         # at bind at each request, never at its own construction: the engine
         # binds the caller after the node's constructor ran, so a door a
-        # constructor built is the one kept and still names the binding
+        # constructor built is the one kept and still names the binding. Two
+        # threads building it at once keep one: the door holds its locks' tokens
         door = self.__dict__.get(_STATE_KEY)
         if door is None:
-            door = NodeState(self._bound_correlation_id)
-            self.__dict__[_STATE_KEY] = door
+            door = self.__dict__.setdefault(_STATE_KEY, NodeState(self._bound_correlation_id))
         return door
 
     @property
@@ -1795,8 +1795,7 @@ class IInstanceBase:
         # One door per instance, built on first use; like the state door it reads the binding at each request
         door = self.__dict__.get(_FILES_KEY)
         if door is None:
-            door = NodeFiles(self._bound_correlation_id)
-            self.__dict__[_FILES_KEY] = door
+            door = self.__dict__.setdefault(_FILES_KEY, NodeFiles(self._bound_correlation_id))
         return door
 
     @property

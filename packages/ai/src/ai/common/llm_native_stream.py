@@ -24,6 +24,7 @@ from ai.common.egress_chat import sanitize_provider_message
 
 from ai.common.llm_adapter import (
     Event,
+    _make_think_tag_splitter,
     drive_adapter,
     is_stop_rejection,
     is_usage_flag_rejection,
@@ -484,9 +485,23 @@ def try_openai_compat_reasoning_stream(
     finish_reason: Optional[str] = None
     usage: Any = None
     emitted = 0
+    split = _make_think_tag_splitter()
+
+    def _visible(text: str, thinking: str) -> None:
+        nonlocal emitted
+        if thinking and on_reasoning_chunk is not None:
+            on_reasoning_chunk(thinking)
+            emitted += 1
+        if text:
+            on_chunk(text)
+            parts.append(text)
+            emitted += 1
 
     def _drain(kw: Dict[str, Any]) -> None:
-        nonlocal finish_reason, usage, emitted
+        nonlocal finish_reason, usage, emitted, split
+        # A model that writes its reasoning into content as <think>...</think> (MiniMax M2) gets it
+        # split off here; a fresh splitter per attempt, so a retry keeps nothing the failed one held back
+        split = _make_think_tag_splitter()
         for chunk in client.chat.completions.create(**kw):
             # The final chunk carries usage with an empty choices list, so read it
             # before the choices guard skips that chunk.
@@ -501,9 +516,7 @@ def try_openai_compat_reasoning_stream(
                 on_reasoning_chunk(rc)
                 emitted += 1
             if delta.content:
-                on_chunk(delta.content)
-                parts.append(delta.content)
-                emitted += 1
+                _visible(*split(delta.content))
             if ch.finish_reason:
                 finish_reason = ch.finish_reason
 
@@ -562,6 +575,8 @@ def try_openai_compat_reasoning_stream(
                 )
                 return None
 
+    # What the splitter still holds: the end of the answer, or reasoning the output limit cut off
+    _visible(*split.flush())
     # The stream drained to completion (no exception escaped above). Report the usage it
     # carried, once, on this success path — a failure before any text returned None in the
     # except and falls back to the non-streaming path, which meters itself; one after text

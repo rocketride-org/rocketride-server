@@ -26,10 +26,12 @@
 third-party serving tree (an app's built ``dist/``, a pipe's ``store/``) on
 the MAIN origin. A page-type file there (HTML, SVG, XML, PDF) is one a
 browser renders as a page when someone opens its URL directly, and an HTML,
-SVG or XML page can run the developer's script with the shell's origin. The
-route therefore serves every page-type file, and any file whose extension its
-table does not list, as a download inside an opaque-origin sandbox, and
-leaves the inline types the shell loads as they are.
+SVG or XML page can run the developer's script with the shell's origin. An
+app's script runs there anyway once the app is opened, so an app's page-type
+files stay pages. The route serves a pipe's page-type files, an app's that are
+shown to people the app is withheld from (the icon and readme of a
+subscription app), and any file whose extension its table does not list as a
+download inside an opaque-origin sandbox.
 
 The tests mount ``artifact_static`` on a bare FastAPI app (no security-headers
 middleware), so every header asserted here is set by the route itself.
@@ -55,20 +57,23 @@ _ID = 'acme.brandy'
 _SERVING = f'{_ID}/v3/dist'
 
 
-def _client(monkeypatch, files):
+def _client(monkeypatch, files, previews=()):
     """A TestClient over artifact_static with one servable version (v3) of either kind.
 
     Args:
         monkeypatch: pytest fixture.
         files:       serving-tree-relative path -> bytes the store holds.
+        previews:    the app's files that are served without the app itself; None when the
+                     caller's token could not be checked.
 
     Returns:
         TestClient with GET /apps/{path} and /pipelines/{path} wired to the real handler.
     """
 
-    async def fake_version_dirs_for(token, kind, artifact_id, want=None, path=None):
+    async def fake_verdict_for(token, kind, artifact_id, want=None, path=None):
         """The caller may fetch v3 of acme.brandy, app or pipe, and nothing else."""
-        return {3: _SERVING} if artifact_id == _ID else {}
+        shown = None if previews is None else {3: frozenset(previews)}
+        return ({3: _SERVING} if artifact_id == _ID else {}), shown
 
     async def read_bytes(path):
         """The store's raw read: only the seeded files exist."""
@@ -77,7 +82,7 @@ def _client(monkeypatch, files):
             raise FileNotFoundError(path)
         return files[path[len(prefix) :]]
 
-    monkeypatch.setattr(shell_mod, '_version_dirs_for', fake_version_dirs_for)
+    monkeypatch.setattr(shell_mod, '_verdict_for', fake_verdict_for)
     monkeypatch.setattr(shell_mod, 'read_store_object', read_bytes)
     monkeypatch.setattr(
         Store, 'instance', classmethod(lambda cls: SimpleNamespace(_store=SimpleNamespace(read_bytes=read_bytes)))
@@ -89,9 +94,9 @@ def _client(monkeypatch, files):
     return TestClient(app)
 
 
-def _get(monkeypatch, name, body=b'x', prefix='apps'):
+def _get(monkeypatch, name, body=b'x', prefix='apps', previews=()):
     """Serve one file by name and return the response."""
-    return _client(monkeypatch, {name: body}).get(f'/{prefix}/{_ID}/v3/{name}')
+    return _client(monkeypatch, {name: body}, previews).get(f'/{prefix}/{_ID}/v3/{name}')
 
 
 def _is_sandboxed_download(resp) -> bool:
@@ -103,19 +108,42 @@ def _is_sandboxed_download(resp) -> bool:
 
 
 # =============================================================================
-# PAGE-TYPE AND UNLISTED FILES: download + sandbox
+# PAGE-TYPE FILES: pages of an app, otherwise download + sandbox. UNLISTED: always
 # =============================================================================
+
+
+_PAGES = ['index.html', 'docs/help.htm', 'icon.svg', 'feed.xml', 'page.xhtml', 'manual.pdf']
+
+
+@pytest.mark.parametrize('name', _PAGES)
+def test_an_apps_page_type_files_open_as_pages(monkeypatch, name):
+    """The home page shows some of its own HTML files in frames and reads them; an app's script runs on the origin anyway."""
+    resp = _get(monkeypatch, name)
+
+    assert resp.status_code == 200
+    assert 'content-disposition' not in resp.headers
+    assert 'content-security-policy' not in resp.headers
+    # Someone else may get this file sandboxed: the browser must not answer them from its cache
+    assert 'cookie' in [v.strip().lower() for v in resp.headers['vary'].split(',')]
+
+
+@pytest.mark.parametrize('name', _PAGES)
+def test_a_file_shown_without_the_app_is_a_sandboxed_download(monkeypatch, name):
+    """The icon and readme of a subscription app reach people who cannot open the app: no page of its developer for them."""
+    client = _client(monkeypatch, {name: b'x', 'other.html': b'x'}, previews=[name])
+
+    assert _is_sandboxed_download(client.get(f'/apps/{_ID}/v3/{name}'))
+    assert not _is_sandboxed_download(client.get(f'/apps/{_ID}/v3/other.html'))
+
+
+def test_without_a_verdict_a_page_is_a_sandboxed_download(monkeypatch):
+    """The caller's token could not be checked: which files are shown without the app is not known."""
+    assert _is_sandboxed_download(_get(monkeypatch, 'index.html', previews=None))
 
 
 @pytest.mark.parametrize(
     ('prefix', 'name'),
     [
-        ('apps', 'index.html'),
-        ('apps', 'docs/help.htm'),
-        ('apps', 'icon.svg'),
-        ('apps', 'feed.xml'),
-        ('apps', 'page.xhtml'),
-        ('apps', 'manual.pdf'),
         ('apps', 'payload.unknownext'),
         ('apps', 'noextension'),
         ('pipelines', 'evil.svg'),
@@ -123,11 +151,10 @@ def _is_sandboxed_download(resp) -> bool:
         ('pipelines', 'index.html'),
     ],
 )
-def test_page_type_and_unlisted_files_are_sandboxed_downloads(monkeypatch, prefix, name):
-    """A page-type file, or one whose extension the table does not list, is a
-    download (``Content-Disposition: attachment``) in an opaque-origin sandbox
-    (``Content-Security-Policy: sandbox``), from an app's build and a pipe's
-    store alike.
+def test_unlisted_files_and_a_pipes_pages_are_sandboxed_downloads(monkeypatch, prefix, name):
+    """A file whose extension the table does not list, from either kind, and a
+    pipe's page-type file are a download (``Content-Disposition: attachment``)
+    in an opaque-origin sandbox (``Content-Security-Policy: sandbox``).
     """
     resp = _get(monkeypatch, name, b'<svg xmlns="http://www.w3.org/2000/svg"/>', prefix=prefix)
 
@@ -233,8 +260,8 @@ def test_every_bundle_response_varies_on_service_worker(monkeypatch, name):
         ('static/js/APP.JS', 'text/javascript', True),
         ('static/js/async/123.mjs', 'text/javascript', True),
         ('static/font/inter.woff2', 'font/woff2', True),
-        ('docs/X.HTML', 'text/html', False),
-        ('icon.svg', 'image/svg+xml', False),
+        ('docs/X.HTML', 'text/html', True),
+        ('icon.svg', 'image/svg+xml', True),
         ('.js', 'application/octet-stream', False),
         ('trailing.js.', 'application/octet-stream', False),
         ('clip.ts', 'application/octet-stream', False),

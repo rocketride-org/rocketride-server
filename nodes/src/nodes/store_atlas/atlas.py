@@ -330,7 +330,7 @@ class Store(DocumentStoreBase):
             if chunk.embedding is None:
                 raise Exception('No embedding in document')
 
-            meta = chunk.metadata.__dict__
+            meta = chunk.metadata.toDict()
             doc = {
                 '_id': str(uuid4()),
                 'embedding': chunk.embedding,

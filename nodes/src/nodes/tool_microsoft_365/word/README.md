@@ -61,9 +61,19 @@ There are no destructive gate flags.
 Replacement runs in a single pass per paragraph (body and table cells
 alike), scanning each paragraph's *original* text exactly once:
 
-- `original = paragraph.text` (the concatenation of all its runs) is
-  scanned for `find` and the count and replacement are both computed from
-  that one, never-mutated string. Scanning already-replaced text instead
+- A paragraph is split into run groups: adjacent plain runs, and each
+  hyperlink's runs on their own. A tracked change, a simple field (`w:fldSimple`)
+  or a content control between runs, in a link too, ends a group and is left as it
+  is, so a match that crosses one is not replaced. A complex field's shown result
+  is plain runs, so it is replaced like any text. Each group's text (the concatenation of
+  its runs) is scanned for `find` and the count and replacement are both
+  computed from that one, never-mutated string. Link text is replaced
+  inside its link; a match that crosses a link's edge is not replaced.
+  Only top-level tables are visited, a merged cell once. Pictures and page
+  breaks in a replaced run are kept, and they split the text: the text on
+  each side is replaced on its own and stays on its side, so a match that
+  crosses a picture or page break is not replaced. Each such piece is a
+  text segment. Scanning already-replaced text instead
   (a run-then-paragraph two-pass approach) is how a `replace` value that
   itself contains `find` would double-count and corrupt the result — e.g.
   `find='foo'`, `replace='foobar'` on `'foo is here'` would match once,
@@ -73,10 +83,11 @@ alike), scanning each paragraph's *original* text exactly once:
   original text avoids this entirely.
 - Paragraphs with **zero** matches are left completely untouched — no run
   is touched, no formatting is disturbed.
-- Paragraphs with **at least one** match get their new text written into
-  the first run, with every other run in that paragraph blanked. The
-  first run's formatting wins for the whole merged text — a multi-run
-  paragraph that matches loses its intra-paragraph formatting boundaries
+- Segments with **at least one** match get their new text written in
+  place of their first text, with the rest of that segment's text removed;
+  segments with no match keep their text. The first run of a matched
+  segment gives its formatting to the whole merged text — a multi-run
+  segment that matches loses its formatting boundaries
   (bold/italic spans, etc.) on replacement. This is a known trade-off of a
   plain read-modify-write text replace, not a substitute for a real Word
   editing session.
@@ -131,10 +142,12 @@ Authentication section for the connection and both modes.
 - `word_export_pdf` relies on Graph's server-side format conversion
   (`?format=pdf`); very large or exotic documents may take longer to convert
   or fail conversion upstream.
-- `word_replace_text` writes a matched paragraph's new text into its first
-  run and blanks the rest, collapsing per-run formatting in that paragraph to
-  the first run's style — acceptable for plain text edits, not a substitute
-  for a real Word editing session. Unmatched paragraphs are untouched.
+- `word_replace_text` writes a matched text segment's new text into its first
+  run and removes the rest of that segment's text, collapsing per-run formatting
+  in that segment to the first run's style — acceptable for plain text edits, not a
+  substitute for a real Word editing session. Unmatched segments are untouched. A
+  match that crosses a hyperlink edge, a picture, a page break, a tracked change, a
+  field or a content control is not replaced.
 - Rate limits are per Entra app / tenant; the node retries `429`/`5xx` with
   exponential backoff.
 

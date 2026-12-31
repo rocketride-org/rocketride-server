@@ -89,8 +89,12 @@ def library(monkeypatch):
 
     transformers = types.ModuleType('transformers')
     transformers.AutoModel = SimpleNamespace(from_pretrained=lambda name, **kwargs: load(name, kwargs))
+    # An NER pipeline is built on the token classifier loaded first, so only that load is recorded
+    transformers.AutoModelForTokenClassification = SimpleNamespace(
+        from_pretrained=lambda name, **kwargs: (load(name, kwargs), {'missing_keys': []})
+    )
     transformers.pipeline = lambda task=None, model=None, device=None, **kwargs: (
-        load(model, kwargs) and SimpleNamespace()
+        (load(model, kwargs) if isinstance(model, str) else model) and SimpleNamespace()
     )
     sentence_transformers = types.ModuleType('sentence_transformers')
     sentence_transformers.SentenceTransformer = lambda model_name_or_path=None, device=None, **kwargs: load(
@@ -171,6 +175,7 @@ def test_any_other_load_error_passes_as_it_is(library, load):
         raise ValueError('the weights are corrupt')
 
     sys.modules['transformers'].AutoModel = SimpleNamespace(from_pretrained=lambda name, **kwargs: broken(name, kwargs))
+    sys.modules['transformers'].AutoModelForTokenClassification = sys.modules['transformers'].AutoModel
     sys.modules['transformers'].pipeline = lambda task=None, model=None, device=None, **kwargs: broken(model, kwargs)
     sys.modules['sentence_transformers'].SentenceTransformer = lambda model_name_or_path=None, device=None, **k: broken(
         model_name_or_path, k

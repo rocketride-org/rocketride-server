@@ -6,7 +6,7 @@ A RocketRide filter node that sends images to Google Gemini vision-capable model
 
 Sends images to Google Gemini vision models and returns text analysis: image description, OCR, visual understanding, and scene description. Accepts either a single streamed image (via the `image` lane) or a stream of image documents such as frames from a frame grabber (via the `documents` lane). Metadata such as frame number and timestamp is preserved on the `documents` output.
 
-Uses the **google-genai** SDK (`>=2`). Each inference call runs in its own client and worker thread with a **30-second hard timeout**, plus one automatic retry with exponential backoff for transient errors (timeouts, connection failures, 5xx responses). The **Prompt** field defaults to `Describe this image in detail.`
+Uses the **google-genai** SDK (`>=2`). Each inference call runs in its own client and worker thread, waits 30 seconds for an answer and then up to 35 more for its request to end, plus one automatic retry with exponential backoff for transient errors (timeouts, connection failures, 5xx responses). The **Prompt** field defaults to `Describe this image in detail.`
 
 Most models support a 1 million token context window, making this node well-suited for high-volume frame analysis pipelines where many images are processed in sequence. The exception is Gemini 3.1 Flash Image Preview, which has a 131,072-token limit.
 
@@ -153,7 +153,7 @@ sends a probe request to Gemini: a connection's key is tested in Agent Connectio
 
 API errors are mapped to user-friendly messages: authentication failures, rate limits, billing and quota issues, safety-filter blocks, model unavailability, timeouts, and 5xx service errors each produce a clear explanation instead of a raw stack trace.
 
-Retry behavior: one retry for transient errors (timeout, connection, `500`/`502`/`503`/`504`, service unavailable) with exponential backoff starting at 1 second. Repeated timeouts are not retried beyond the second attempt, so a hung request costs at most two 30-second waits before the error is surfaced.
+Retry behavior: one retry for transient errors (timeout, connection, `500`/`502`/`503`/`504`, service unavailable) with exponential backoff starting at 1 second. Each request carries its own 35-second limit. After a 30-second wait the call waits for the request to end on that limit: an answer that arrives then is used, a request that timed out is retried once, and a request still out is not retried. So each attempt waits at most 65 seconds; two requests that both end on their 35-second limit take about 71 seconds with the pause, and a call never takes more than about 131 seconds.
 
 ## Upstream docs
 

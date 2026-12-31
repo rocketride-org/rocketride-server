@@ -958,11 +958,18 @@ class MonitorCommands(DAPConn):
                             and self._may_monitor(target)
                             and in_endpoint_scope(endpoints, target.address)
                         ):
-                            # The same view polled status and task lists read (handles moved controls)
+                            # The same view polled status and task lists read (handles moved controls), with the
+                            # identity every task event body carries: a client tells a publication's run from a
+                            # sent one by it, as it does on the live status
+                            # Deferred: the server module imports this one
+                            from ..task_server import TaskServer
+
+                            status = target.status_view()
+                            status.update(TaskServer._control_identity(target))
                             await self.send_event(
                                 event='apaevt_status_update',
                                 id=target.id,
-                                body=target.status_view(),
+                                body=status,
                             )
                 elif project_id is not None and source is not None:
                     # Task is not running: send empty state so client shows "not running"

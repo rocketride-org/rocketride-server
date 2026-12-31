@@ -17,6 +17,7 @@
 
 import React, { useCallback, useEffect, useId, useReducer, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
+import { flushSync } from 'react-dom';
 import { Plus } from 'lucide-react';
 import { Button, commonStyles, getClient, useConnections } from 'shell';
 import type { Documents } from 'shell';
@@ -517,7 +518,11 @@ export const BuilderStart: React.FC<AgentStartViewProps> = ({ sessionId, disable
 	// the setup the chip and the tray are drawn over: the card's while a model is to connect, the last read once one can answer
 	const slotSetup = readiness.kind === 'connect' ? readiness.setup : ready && typeof read === 'object' ? read : null;
 
+	const rootRef = useRef<HTMLDivElement>(null);
 	const focusBox = useRef(false);
+	// the box is to take the focus as soon as it is drawn: it is not drawn while the tray is open, and a box that
+	// is not drawn cannot be focused, so the focus is handed over by the effect that follows the tray's closing
+	const focusWanted = useRef(false);
 	// the chip showed since the model was last ready: a read of its own that makes it ready is announced too
 	const chipShown = useRef(false);
 	if (readiness.kind === 'connect') chipShown.current = true;
@@ -530,7 +535,8 @@ export const BuilderStart: React.FC<AgentStartViewProps> = ({ sessionId, disable
 		// takes the focus at once, as the chat's model popup does; before that, the ready effect below does both once the
 		// read says the model can answer
 		if (ready) {
-			if (!sent.current && mayMoveFocus(trayRef.current)) boxRef.current?.focus();
+			// whether the focus is the tray's to give is asked now, while the tray is still there to ask
+			if (!sent.current && mayMoveFocus(trayRef.current)) focusWanted.current = true;
 			setTrayOpen(false);
 			return;
 		}
@@ -553,12 +559,12 @@ export const BuilderStart: React.FC<AgentStartViewProps> = ({ sessionId, disable
 			if (!wasShown) return;
 			const provider = typeof lastRead.current === 'object' ? askedReady(lastRead.current.setup, turnModel.current) : undefined;
 			setAnnounce(provider ? connected(provider.title) : 'A model is connected.');
-			if (!boxRef.current || boxRef.current.getClientRects().length === 0) return;
+			// on view: the screen itself, not the box, which is not drawn while the tray is open and takes the focus when it closes
+			if (!rootRef.current || rootRef.current.getClientRects().length === 0) return;
 		}
-		if (!sent.current && boxRef.current && mayMoveFocus(trayRef.current)) boxRef.current.focus();
+		if (!sent.current && boxRef.current && mayMoveFocus(trayRef.current)) focusWanted.current = true;
 	}, [ready]);
 
-	const rootRef = useRef<HTMLDivElement>(null);
 	const width = useWidth(rootRef);
 	const narrow = width > 0 && width < 420;
 
@@ -573,6 +579,8 @@ export const BuilderStart: React.FC<AgentStartViewProps> = ({ sessionId, disable
 
 	/** A starting point fills the box and puts the cursor at its end; the person finishes the sentence and sends it. Text they typed is kept. */
 	const fill = (starter: string) => {
+		// the box is not drawn while the tray is open: close the tray first, drawn at once, so the box can take the text and the cursor
+		if (trayOpen) flushSync(closeTray);
 		// at once: a frame later the key pressed next would still press the button
 		if (boxRef.current) fillPromptBox(boxRef.current, value.trim() === '' || isBareStarter(value) ? starter : value);
 	};
@@ -590,6 +598,16 @@ export const BuilderStart: React.FC<AgentStartViewProps> = ({ sessionId, disable
 	const onFocusIn = (e: React.FocusEvent<HTMLDivElement>) => {
 		if (!e.currentTarget.contains(e.relatedTarget as Node | null) && !stopRereads.current && !connecting.current) reread(false);
 	};
+
+	// the tray is drawn only once the model setup has been read
+	const trayShown = Boolean(slotSetup) && trayOpen;
+	// the focus handed to the box (focusWanted) is taken once the box is drawn: at once when no tray is open, and
+	// after the tray has closed when one was. Declared after the effects that ask for it, so it runs after them
+	useEffect(() => {
+		if (!focusWanted.current || trayShown) return;
+		focusWanted.current = false;
+		if (!sent.current) boxRef.current?.focus();
+	}, [trayShown, ready]);
 
 	return (
 		<div ref={rootRef} style={styles.root} onFocus={onFocusIn}>
@@ -618,12 +636,15 @@ export const BuilderStart: React.FC<AgentStartViewProps> = ({ sessionId, disable
 					</div>
 				)}
 				<div data-rr-tour="builder-prompt" style={boxStyle(focused)}>
-					{/* raw <textarea>: the shell has no multi-line text field */}
+					{/* raw <textarea>: the shell has no multi-line text field. While the
+					    connection tray is open the box is the tray's: the prompt is kept
+					    (its text and its place in the page) but not drawn, so the screen
+					    asks for one thing at a time. */}
 					<textarea
 						ref={boxRef}
 						aria-label="Describe what you want to build"
 						aria-describedby={hintId}
-						style={styles.textarea}
+						style={trayShown ? { ...styles.textarea, display: 'none' } : styles.textarea}
 						value={value}
 						disabled={disabled}
 						placeholder={disabled ? 'Connecting...' : 'Describe what you want to build'}
@@ -640,7 +661,7 @@ export const BuilderStart: React.FC<AgentStartViewProps> = ({ sessionId, disable
 					/>
 					{slotSetup && trayOpen && <ConnectTray ref={trayRef} id={trayId} setup={slotSetup} model={model} mediaStore={findAgentHost()?.media} disabled={disabled} narrow={narrow} onConnected={onConnected} onMediaPicked={() => reread(true)} onBusy={onBusy} onClose={closeTray} />}
 					<div style={styles.boxRow}>
-						<span id={hintId} style={styles.hint}>
+						<span id={hintId} style={trayShown ? { ...styles.hint, visibility: 'hidden' } : styles.hint}>
 							Enter to start · Shift+Enter for a new line
 						</span>
 						<span style={styles.boxEnd}>
@@ -657,7 +678,8 @@ export const BuilderStart: React.FC<AgentStartViewProps> = ({ sessionId, disable
 				<div data-rr-tour="builder-ideas" role="group" aria-label="Starting points" style={styles.starters}>
 					{STARTERS.map(({ label, fill: text }) => (
 						<span key={label} style={styles.starter}>
-							<Button variant="ghost" small disabled={disabled} onClick={() => fill(text)}>
+							{/* Not while a connect is being saved: the tray cannot close then (closeTray), so the box a starting point fills would stay undrawn */}
+							<Button variant="ghost" small disabled={disabled || connectBusy} onClick={() => fill(text)}>
 								{label}
 							</Button>
 						</span>

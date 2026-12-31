@@ -23,6 +23,8 @@
 
 """Keep complete HF pipeline results: every task's own fields, one result per input."""
 
+import sys
+import types
 from types import SimpleNamespace
 
 import numpy as np
@@ -99,3 +101,131 @@ def test_one_recording_gives_one_transcript():
     assert TransformersLoader.postprocess(pipe, pipe(ready['inputs']), ready['batch_size'], ['text']) == [
         {'text': 'hi'}
     ]
+
+
+def _stub_transformers(monkeypatch, missing_keys):
+    """Stub transformers: the token classifier loads with ``missing_keys``; returns the pipeline calls."""
+    model = SimpleNamespace(eval=lambda: None, parameters=lambda: [])
+    calls = []
+    model.loaded_with = {}
+    transformers = types.ModuleType('transformers')
+    transformers.AutoModelForTokenClassification = SimpleNamespace(
+        from_pretrained=lambda name, **kwargs: (
+            model.loaded_with.update(kwargs) or (model, {'missing_keys': missing_keys, 'unexpected_keys': []})
+        )
+    )
+    transformers.pipeline = lambda **kwargs: calls.append(kwargs) or SimpleNamespace(model=model)
+    torch = types.ModuleType('ai.common.torch')
+    torch.torch = SimpleNamespace(cuda=SimpleNamespace(is_available=lambda: False))
+    monkeypatch.setitem(sys.modules, 'transformers', transformers)
+    monkeypatch.setitem(sys.modules, 'ai.common.torch', torch)
+    monkeypatch.delenv('RR_TRUSTED_MODEL_CODE', raising=False)
+    return model, calls
+
+
+@pytest.mark.parametrize('task', ['ner', 'token-classification'])
+def test_a_model_whose_checkpoint_lacks_the_head_is_refused_at_load(monkeypatch, task):
+    """Before: a base model loaded with a random head and returned meaningless entities."""
+    _, calls = _stub_transformers(monkeypatch, ['classifier.weight', 'classifier.bias'])
+
+    with pytest.raises(ValueError, match=r'^The model org/base-model has no trained token-classification head'):
+        TransformersLoader._load_pipeline(task, 'org/base-model', 'cpu', None, [])
+    assert calls == []
+
+
+def test_a_model_with_every_weight_loads_and_the_pipeline_gets_it(monkeypatch):
+    """A trained model loads whatever its labels are called, and the pipeline is built on the model already loaded."""
+    model, calls = _stub_transformers(monkeypatch, [])
+
+    pipe, _, _ = TransformersLoader._load_pipeline(
+        'ner', 'org/ner-model', 'cpu', None, [], aggregation_strategy='simple'
+    )
+    assert pipe.model is model
+    assert calls == [
+        {
+            'task': 'ner',
+            'model': model,
+            'device': -1,
+            'aggregation_strategy': 'simple',
+            'trust_remote_code': False,
+            'tokenizer': 'org/ner-model',
+        }
+    ]
+
+
+def test_the_callers_tokenizer_is_kept(monkeypatch):
+    """A tokenizer the caller gives was replaced by the model's id, which fails for a folder without tokenizer files."""
+    _, calls = _stub_transformers(monkeypatch, [])
+    tokenizer = object()
+
+    TransformersLoader._load_pipeline('ner', 'org/ner-model', 'cpu', None, [], tokenizer=tokenizer)
+    assert calls[0]['tokenizer'] is tokenizer
+
+
+def test_the_callers_loading_options_load_the_weights(monkeypatch):
+    """The weights load before the pipeline, so revision, token, dtype and model_kwargs were dropped."""
+    model, _ = _stub_transformers(monkeypatch, [])
+
+    TransformersLoader._load_pipeline(
+        'ner',
+        'org/ner-model',
+        'cpu',
+        None,
+        [],
+        revision='v1',
+        token='hf_x',
+        torch_dtype='float16',
+        model_kwargs={'low_cpu_mem_usage': True, 'trust_remote_code': True},
+    )
+    assert model.loaded_with == {
+        'revision': 'v1',
+        'token': 'hf_x',
+        'torch_dtype': 'float16',
+        'low_cpu_mem_usage': True,
+        'output_loading_info': True,
+        'trust_remote_code': False,
+    }
+
+
+def test_weights_keep_the_checkpoints_dtype_when_the_caller_names_none(monkeypatch):
+    """The pipeline loads with torch_dtype='auto'; loading the weights first made a half-precision checkpoint float32."""
+    model, _ = _stub_transformers(monkeypatch, [])
+
+    TransformersLoader._load_pipeline('ner', 'org/ner-model', 'cpu', None, [])
+    assert model.loaded_with['torch_dtype'] == 'auto'
+
+
+def _tiny_model(tmp_path, name, model_class, config):
+    """Save a tiny model of ``model_class`` with a word-piece tokenizer under ``tmp_path/name``."""
+    from transformers import BertTokenizerFast
+
+    path = tmp_path / name
+    path.mkdir()
+    vocab = path / 'vocab.txt'
+    vocab.write_text('\n'.join(['[PAD]', '[UNK]', '[CLS]', '[SEP]', '[MASK]', 'alice', 'lives', 'in', 'paris']))
+    BertTokenizerFast(vocab_file=str(vocab)).save_pretrained(path)
+    model_class(config).save_pretrained(path)
+    return str(path)
+
+
+def test_real_checkpoints_are_judged_by_their_weights_not_their_label_names(tmp_path, monkeypatch):
+    """With the real transformers: a sentiment head is refused, an NER head without label names loads."""
+    pytest.importorskip('torch')
+    transformers = pytest.importorskip('transformers')
+    monkeypatch.delenv('RR_TRUSTED_MODEL_CODE', raising=False)
+    size = {'vocab_size': 9, 'hidden_size': 8, 'num_hidden_layers': 1, 'num_attention_heads': 2, 'intermediate_size': 8}
+
+    sentiment = _tiny_model(
+        tmp_path,
+        'sentiment',
+        transformers.RobertaForSequenceClassification,
+        transformers.RobertaConfig(**size, id2label={0: 'negative', 1: 'neutral', 2: 'positive'}),
+    )
+    with pytest.raises(ValueError, match=r'classifier\.bias, classifier\.weight'):
+        TransformersLoader._load_pipeline('ner', sentiment, 'cpu', None, [])
+
+    unnamed = _tiny_model(
+        tmp_path, 'unnamed', transformers.BertForTokenClassification, transformers.BertConfig(**size, num_labels=3)
+    )
+    pipe, _, _ = TransformersLoader._load_pipeline('ner', unnamed, 'cpu', None, [])
+    assert pipe('alice lives in paris')

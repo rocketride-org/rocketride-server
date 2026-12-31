@@ -119,7 +119,9 @@ def _engine() -> str:
     return sys.executable
 
 
-def _server_lines(tmp_path: Path, body: str, timeout: float = 180, check: bool = False) -> List[str]:
+def _server_lines(
+    tmp_path: Path, body: str, timeout: float = 180, check: bool = False, trace: str = 'debugOut'
+) -> List[str]:
     """
     Run a real engine child on ``body`` and return every line the server's reader would parse, stdout then stderr.
 
@@ -129,6 +131,7 @@ def _server_lines(tmp_path: Path, body: str, timeout: float = 180, check: bool =
         timeout: How long the child may run (a hang fails the test).
         check: Fail unless the child exits successfully (off for the cases
             that end the child on purpose).
+        trace: The engine's trace levels.
 
     Returns:
         The lines, as the reader hands them to the parser (stdout's end-of-stream ``>SVC*0`` left out).
@@ -136,7 +139,7 @@ def _server_lines(tmp_path: Path, body: str, timeout: float = 180, check: bool =
     script = tmp_path / 'child.py'
     script.write_text(CHILD_HEAD + body, encoding='utf-8')
     done = subprocess.run(
-        [_engine(), str(script), '--monitor=app', '--trace=debugOut'],
+        [_engine(), str(script), '--monitor=app', f'--trace={trace}'],
         capture_output=True,
         timeout=timeout,
     )

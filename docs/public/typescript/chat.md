@@ -53,14 +53,13 @@ the result body.
 
 `Answer` extracts structure from AI text, which often arrives wrapped in markdown
 or code fences. The client does **not** attach an `Answer` to the result — you read
-the body and feed it in:
+the entry under `answers` with `Answer.fromResult`:
 
 ```typescript
 import { Answer } from 'rocketride';
 
-const answerText = response?.answers?.[0];
-const answer = new Answer(true); // expectJson
-answer.setAnswer(answerText ?? '');
+const answer = Answer.fromResult(response);
+if (answer.error) throw new Error(answer.error.message);
 const structured = answer.isJson() ? answer.getJson() : answer.getText();
 ```
 

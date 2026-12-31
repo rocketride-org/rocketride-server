@@ -306,6 +306,49 @@ class TestHtmlToTextStripsStyleAndScript:
         assert text == 'visible'
 
 
+class TestGetAttachmentSizeCap:
+    def test_attachment_over_10mib_raises_instead_of_returning_its_base64(self):
+        inst = _instance(tier='readonly')
+        big = base64.b64encode(b'x' * (10 * 1024 * 1024 + 3)).decode()
+        with mock.patch.object(gc, '_urlopen', return_value=_resp({'name': 'big.bin', 'contentBytes': big})):
+            with pytest.raises(ValueError, match='10 MiB'):
+                inst.outlook_mail_get_attachment({'message_id': 'm1', 'attachment_id': 'a1'})
+
+    def test_attachment_of_exactly_10mib_is_returned(self):
+        inst = _instance(tier='readonly')
+        content = base64.b64encode(b'x' * (10 * 1024 * 1024)).decode()
+        with mock.patch.object(gc, '_urlopen', return_value=_resp({'name': 'a.bin', 'contentBytes': content})):
+            out = inst.outlook_mail_get_attachment({'message_id': 'm1', 'attachment_id': 'a1'})
+        assert out['content_base64'] == content
+
+    def test_attachment_listed_over_10mib_is_refused_before_its_download(self):
+        inst = _instance(tier='readonly')
+        listed = _resp({'size': 10 * 1024 * 1024 + 1})
+        with mock.patch.object(gc, '_urlopen', side_effect=[listed]) as u:
+            with pytest.raises(ValueError, match='10485761 bytes'):
+                inst.outlook_mail_get_attachment({'message_id': 'm1', 'attachment_id': 'a1'})
+        assert u.call_count == 1
+        assert '$select=size' in urllib.parse.unquote(u.call_args[0][0].full_url)
+
+
+class TestGetMessageBodyCap:
+    def test_body_over_50000_characters_is_cut_and_marked_truncated(self):
+        inst = _instance(tier='readonly')
+        msg = {'id': 'm1', 'body': {'contentType': 'text', 'content': 'a' * 50000 + 'b' * 10}}
+        with mock.patch.object(gc, '_urlopen', return_value=_resp(msg)):
+            out = inst.outlook_mail_get_message({'message_id': 'm1'})
+        assert out['body'] == 'a' * 50000
+        assert out['truncated'] is True
+
+    def test_body_of_exactly_50000_characters_is_whole_and_not_truncated(self):
+        inst = _instance(tier='readonly')
+        msg = {'id': 'm1', 'body': {'contentType': 'text', 'content': 'a' * 50000}}
+        with mock.patch.object(gc, '_urlopen', return_value=_resp(msg)):
+            out = inst.outlook_mail_get_message({'message_id': 'm1'})
+        assert out['body'] == 'a' * 50000
+        assert out['truncated'] is False
+
+
 class TestListMessagesSearchEscaping:
     def test_double_quotes_in_query_are_backslash_escaped(self):
         inst = _instance(tier='readonly')
@@ -313,6 +356,65 @@ class TestListMessagesSearchEscaping:
             inst.outlook_mail_list_messages({'query': 'say "hi" now'})
             url = urllib.parse.unquote_plus(u.call_args[0][0].full_url)
             assert '$search="say \\"hi\\" now"' in url
+
+    @pytest.mark.parametrize(
+        'query',
+        [
+            'réunion le lundi',
+            'facture le 3 mars',
+            'ne pas oublier',
+            'Q3 sales eq target',
+            'contains (budget forecast)',
+            'notes/any (open items)',
+            'facture le 12',
+            'rapport le 12',
+            'Q3 eq true',
+            'notes/any(n: n eq 1)',
+            'contains(budget) plan',
+        ],
+    )
+    def test_words_like_le_or_ne_are_searched_not_filtered(self, query):
+        inst = _instance(tier='readonly')
+        with mock.patch.object(gc, '_urlopen', return_value=_resp({'value': []})) as u:
+            inst.outlook_mail_list_messages({'query': query})
+            url = urllib.parse.unquote_plus(u.call_args[0][0].full_url)
+            assert f'$search="{query}"' in url
+            assert '$filter' not in url
+
+    def test_a_long_run_of_quote_pairs_in_an_open_call_is_searched_at_once(self):
+        # Each '' could end one literal and start the next: without a single reading this takes hours.
+        query = 'contains(subject,' + "''" * 40 + ' x'
+        inst = _instance(tier='readonly')
+        with mock.patch.object(gc, '_urlopen', return_value=_resp({'value': []})) as u:
+            inst.outlook_mail_list_messages({'query': query})
+            assert '$filter' not in urllib.parse.unquote_plus(u.call_args[0][0].full_url)
+
+    @pytest.mark.parametrize(
+        'query',
+        [
+            'isRead eq false',
+            "from/emailAddress/address eq 'a@b.com' and hasAttachments eq true",
+            'receivedDateTime ge 2026-01-01T00:00:00Z',
+            "startswith(subject,'Invoice')",
+            "not contains(subject,'spam')",
+            "toRecipients/any(r: r/emailAddress/address eq 'a@b.com')",
+            'not(isRead eq true)',
+            'not (isRead eq true)',
+            '((isRead eq false))',
+            '((isRead eq false) or (hasAttachments eq true))',
+            '(not (isRead eq false))',
+            'IsRead eq false',
+            "flag/flagStatus eq 'flagged'",
+            "contains(subject,'Q3 (draft)') and isRead eq false",
+        ],
+    )
+    def test_filter_expressions_are_sent_as_filter(self, query):
+        inst = _instance(tier='readonly')
+        with mock.patch.object(gc, '_urlopen', return_value=_resp({'value': []})) as u:
+            inst.outlook_mail_list_messages({'query': query})
+            url = urllib.parse.unquote_plus(u.call_args[0][0].full_url)
+            assert f'$filter={query}' in url
+            assert '$search' not in url
 
 
 class TestAddAttachmentSizeGuard:

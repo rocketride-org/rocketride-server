@@ -2214,9 +2214,11 @@ async def test_a_stream_over_its_byte_budget_evicts_its_oldest_segments_first(is
     stamp, raise_floor, _ = make_stamp()
     writer = await open_writer(istore, spool_root, stamp, raise_floor)
     deletes = _store_deletes(monkeypatch, writer)
+    listed = {}
     for _ in range(200):
         writer.append(stamp(narration_event('b' * 64)))
         await writer._drain_uploads()
+        listed.update((seg['id'], seg.get('bytes')) for seg in writer._control['segments'])
     assert deletes, 'nothing was evicted'
     await asyncio.gather(*deletes)
     sealed = int(writer._control['nextSegmentId'])
@@ -2227,10 +2229,11 @@ async def test_a_stream_over_its_byte_budget_evicts_its_oldest_segments_first(is
     assert retained and retained == list(range(sealed - len(retained), sealed))
     assert retained[0] > 0
 
-    # What the store holds for them fits the budget, and one more segment would not
+    # What the store holds for them fits the budget, and with the last evicted one it would not. Its own size
+    # counts: an event's time has more or fewer digits, so one segment holds five events and the next six.
     sizes = {seg_id: len((await stored_segment_text(istore, seg_id)).encode('utf-8')) for seg_id in retained}
     assert sum(sizes.values()) <= budget
-    assert sum(sizes.values()) + sizes[retained[0]] > budget
+    assert sum(sizes.values()) + listed[retained[0] - 1] > budget
     assert [seg.get('bytes') for seg in writer._control['segments']] == [sizes[seg_id] for seg_id in retained]
 
     # The evicted ones are gone from the store

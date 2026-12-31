@@ -32,6 +32,8 @@ namespace engine::store::pythonBase {
 std::mutex IPythonGlobalBase::s_registryLock;
 std::condition_variable IPythonGlobalBase::s_registryIdle;
 std::set<IPythonGlobalBase *> IPythonGlobalBase::s_registry;
+int IPythonGlobalBase::s_sweepsInside = 0;
+std::condition_variable IPythonGlobalBase::s_sweepEnded;
 Opt<async::Thread> IPythonGlobalBase::s_sweeper;
 std::atomic<uint64_t> IPythonGlobalBase::s_lastIncarnation{0};
 
@@ -40,6 +42,13 @@ std::atomic<uint64_t> IPythonGlobalBase::s_lastIncarnation{0};
 ///		The live caller-slot cap, which only a test lowers
 //-------------------------------------------------------------------------
 size_t g_maxCallerSlots = CONST_IGLOBAL_MAX_CALLER_SLOTS;
+
+//-------------------------------------------------------------------------
+/// @details
+///		The sweep period, which only a test shortens
+//-------------------------------------------------------------------------
+std::atomic<std::chrono::milliseconds> g_sweepPeriod{
+    std::chrono::seconds(CONST_IGLOBAL_SWEEP_SECONDS)};
 
 //-------------------------------------------------------------------------
 /// @details
@@ -861,8 +870,12 @@ void IPythonGlobalBase::sweepIdle(Clock::time_point before) noexcept {
                 candidates.push_back(slot);
     }
 
-    // Step 2: end each one that is still idle
+    // Step 2: end each one that is still idle. A sweep thread asked to stop
+    // goes on to no further slot
     for (auto &slot : candidates) {
+        if (async::cancelled())
+            return;
+
         std::lock_guard<std::mutex> guard(slot->lock);
 
         if (slot->retired || !slot->built.load() ||
@@ -1109,13 +1122,67 @@ void IPythonGlobalBase::releaseGlobals(const Text &controlId,
 
 //-------------------------------------------------------------------------
 /// @details
-///		The sweep thread: every CONST_IGLOBAL_SWEEP_SECONDS, end the
-///		controls idle longer than CONST_IGLOBAL_IDLE_SECONDS
+///		Stop the sweep thread, waiting at most `wait` for a sweep that is
+///		inside a node's endGlobal
+//-------------------------------------------------------------------------
+bool IPythonGlobalBase::stopSweep(std::chrono::milliseconds wait) noexcept {
+    // Step 1: ask it to stop and wait until it is out. async::Thread has no
+    // timed join, so the thread is taken for the join only once it has left:
+    // that join is short. Asked again on each wake: a global built meanwhile
+    // may have started another thread
+    Opt<async::Thread> retire;
+    bool ended = false;
+    _block() {
+        std::unique_lock<std::mutex> guard(s_registryLock);
+
+        ended = s_sweepEnded.wait_for(guard, wait, [] {
+            if (s_sweeper) s_sweeper->cancel();
+            return s_sweepsInside == 0;
+        });
+        if (ended) {
+            retire = _mv(s_sweeper);
+            s_sweeper.reset();
+        }
+    }
+
+    if (!ended) {
+        LOG(Always, "The IGlobal sweep did not end within", wait.count(),
+            "ms; a node's endGlobal may be hanging");
+        return false;
+    }
+    if (!retire)
+        return true;
+
+    // Step 2: join it outside the registry lock, which it takes itself
+    retire.reset();
+    LOG(Python, "The IGlobal sweep thread is stopped");
+    return true;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		The sweep thread: every CONST_IGLOBAL_SWEEP_SECONDS (which a test may
+///		shorten through g_sweepPeriod), end the controls idle longer than
+///		CONST_IGLOBAL_IDLE_SECONDS
 //-------------------------------------------------------------------------
 void IPythonGlobalBase::sweepProcess() noexcept {
+    // Counted from here until the return, for stopSweep
+    _block() {
+        std::lock_guard<std::mutex> guard(s_registryLock);
+        ++s_sweepsInside;
+    }
+    util::Guard leave{[] {
+        _block() {
+            std::lock_guard<std::mutex> guard(s_registryLock);
+            --s_sweepsInside;
+        }
+        s_sweepEnded.notify_all();
+    }};
+
     while (!async::cancelled()) {
         // Sleep the period in short steps so a stop is prompt
-        for (int tick = 0; tick < CONST_IGLOBAL_SWEEP_SECONDS * 10; ++tick) {
+        for (std::chrono::milliseconds slept{0}; slept < g_sweepPeriod.load();
+             slept += 100ms) {
             if (async::cancelled()) return;
             async::sleep(100ms);
         }

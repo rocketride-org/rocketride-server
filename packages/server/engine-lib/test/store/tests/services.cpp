@@ -2869,7 +2869,9 @@ json::Value customList(std::initializer_list<json::Value> defs) {
 Text registeredType() {
     auto schemas = IServices::getServiceSchemas();
     REQUIRE_NO_ERROR(schemas);
-    return (*schemas)["services"].getMemberNames().front();
+    const auto names = (*schemas)["services"].getMemberNames();
+    REQUIRE_FALSE(names.empty());
+    return names.front();
 }
 
 //-----------------------------------------------------------------------------

@@ -307,6 +307,270 @@ class TestReplaceText:
             uploaded = docx.Document(io.BytesIO(put_req.data))
             assert uploaded.paragraphs[0].text == 'bar and bar again'
 
+    @staticmethod
+    def _add_hyperlink(paragraph, text: str, url: str = 'https://example.com') -> None:
+        # python-docx reads hyperlinks but has no API to add one
+        from docx.opc.constants import RELATIONSHIP_TYPE
+        from docx.oxml import OxmlElement
+        from docx.oxml.ns import qn
+
+        r_id = paragraph.part.relate_to(url, RELATIONSHIP_TYPE.HYPERLINK, is_external=True)
+        link = OxmlElement('w:hyperlink')
+        link.set(qn('r:id'), r_id)
+        run = OxmlElement('w:r')
+        t = OxmlElement('w:t')
+        t.text = text
+        run.append(t)
+        link.append(run)
+        paragraph._p.append(link)
+
+    def _replace(self, original: bytes, find: str, replace: str):
+        inst = _instance(tier='write')
+        meta_resp = _json_resp({'eTag': '"abc"'})
+        content_resp = _binary_resp(original)
+        put_resp = _json_resp({'id': 'f1', 'name': 'doc.docx'})
+        with mock.patch.object(gc, '_urlopen', side_effect=[meta_resp, content_resp, put_resp]) as u:
+            out = inst.word_replace_text({'file': 'Docs/doc.docx', 'find': find, 'replace': replace})
+            return out, docx.Document(io.BytesIO(u.call_args_list[2][0][0].data))
+
+    def test_replace_keeps_hyperlink_text_in_place_once(self):
+        # Regression #3874: paragraph.text includes link text but paragraph.runs does
+        # not, so the link text was copied into the first run and appeared twice.
+        def _build(doc):
+            paragraph = doc.add_paragraph('See the ')
+            self._add_hyperlink(paragraph, 'foo page')
+            paragraph.add_run(' for foo.')
+            self._add_hyperlink(doc.add_paragraph(), 'foo')
+
+        out, uploaded = self._replace(_docx_bytes_from(_build), 'foo', 'bar')
+        assert out == {'replacements': 3}
+        assert uploaded.paragraphs[0].text == 'See the bar page for bar.'
+        assert [h.text for h in uploaded.paragraphs[0].hyperlinks] == ['bar page']
+        assert uploaded.paragraphs[1].text == 'bar'
+
+    def test_replace_keeps_pictures_and_page_breaks_in_matched_runs(self):
+        # Run.text = ... drops every child but w:rPr: a picture in a link or plain run went with it.
+        from docx.enum.text import WD_BREAK
+        from docx.oxml import OxmlElement
+
+        def _picture_run():
+            run = OxmlElement('w:r')
+            run.append(OxmlElement('w:drawing'))
+            return run
+
+        def _build(doc):
+            paragraph = doc.add_paragraph()
+            self._add_hyperlink(paragraph, 'foo ')
+            paragraph.hyperlinks[0]._hyperlink.append(_picture_run())
+            paragraph._p.append(_picture_run())
+            paragraph.add_run('foo')
+            doc.add_paragraph().add_run('foo').add_break(WD_BREAK.PAGE)
+
+        out, uploaded = self._replace(_docx_bytes_from(_build), 'foo', 'bar')
+        assert out == {'replacements': 3}
+        p = uploaded.paragraphs[0]._p
+        assert uploaded.paragraphs[0].text == 'bar bar'
+        assert len(p.xpath('./w:hyperlink/w:r/w:drawing')) == 1
+        assert len(p.xpath('./w:r/w:drawing')) == 1
+        # The replaced text stays before the page break
+        r = uploaded.paragraphs[1]._p.r_lst[0]
+        assert [e.tag.split('}')[1] for e in r.xpath('./*[not(self::w:rPr)]')] == ['t', 'br']
+
+    def test_replace_keeps_text_on_its_side_of_a_page_break_or_picture(self):
+        # Text after a break or picture was written before it, with the text that preceded it.
+        from docx.enum.text import WD_BREAK
+        from docx.oxml import OxmlElement
+
+        def _build(doc):
+            run = doc.add_paragraph().add_run('foo')
+            run.add_break(WD_BREAK.PAGE)
+            run.add_text('tail foo')
+            paragraph = doc.add_paragraph('foo ')
+            picture = OxmlElement('w:r')
+            picture.append(OxmlElement('w:drawing'))
+            paragraph._p.append(picture)
+            paragraph.add_run('foo')
+            fo = doc.add_paragraph().add_run('fo')
+            fo.add_break(WD_BREAK.PAGE)
+            fo.add_text('o')
+            # Word's last-rendered page marker holds no content and does not split the text
+            hint = doc.add_paragraph().add_run('fo')
+            hint._r.append(OxmlElement('w:lastRenderedPageBreak'))
+            hint.add_text('o')
+
+        out, uploaded = self._replace(_docx_bytes_from(_build), 'foo', 'bar')
+        assert out == {'replacements': 5}
+        r = uploaded.paragraphs[0]._p.r_lst[0]
+        assert [(e.tag.split('}')[1], e.text) for e in r.xpath('./*[not(self::w:rPr)]')] == [
+            ('t', 'bar'),
+            ('br', None),
+            ('t', 'tail bar'),
+        ]
+        assert [(run.text, len(run._r.xpath('./w:drawing'))) for run in uploaded.paragraphs[1].runs] == [
+            ('bar ', 0),
+            ('', 1),
+            ('bar', 0),
+        ]
+        # A match across the break is not replaced
+        assert [e.text for e in uploaded.paragraphs[2]._p.xpath('./w:r/w:t')] == ['fo', 'o']
+        assert uploaded.paragraphs[3].text == 'bar'
+
+    @pytest.mark.parametrize(
+        'wrapper',
+        ['ins', 'fldSimple', 'sdt', 'smartTag'],
+        ids=['tracked-insertion', 'field', 'content-control', 'smart-tag'],
+    )
+    def test_replace_leaves_text_in_place_around_an_element_with_text_of_its_own(self, wrapper):
+        # The runs either side of such an element were one group: their text was written into the
+        # first run, and the element's own text ended up after it
+        from docx.oxml import OxmlElement
+
+        def _build(doc):
+            paragraph = doc.add_paragraph('Dear foo, you owe ')
+            inner = OxmlElement('w:r')
+            t = OxmlElement('w:t')
+            t.text = '100'
+            inner.append(t)
+            holder = OxmlElement(f'w:{wrapper}')
+            if wrapper == 'sdt':
+                content = OxmlElement('w:sdtContent')
+                content.append(inner)
+                holder.append(content)
+            else:
+                holder.append(inner)
+            paragraph._p.append(holder)
+            paragraph.add_run(' dollars to foo.')
+
+        out, uploaded = self._replace(_docx_bytes_from(_build), 'foo', 'bar')
+        assert out == {'replacements': 2}
+        p = uploaded.paragraphs[0]._p
+        assert ''.join(p.xpath('.//w:t/text()')) == 'Dear bar, you owe 100 dollars to bar.'
+
+    @pytest.mark.parametrize(
+        'wrapper',
+        ['ins', 'fldSimple', 'sdt', 'smartTag'],
+        ids=['tracked-insertion', 'field', 'content-control', 'smart-tag'],
+    )
+    def test_replace_leaves_text_in_place_around_an_element_with_text_of_its_own_in_a_link(self, wrapper):
+        # A link's runs were one group, so the text after the element moved before it
+        from docx.oxml import OxmlElement
+
+        def _build(doc):
+            paragraph = doc.add_paragraph()
+            self._add_hyperlink(paragraph, 'Dear foo, you owe ')
+            link = paragraph._p[-1]
+            inner = OxmlElement('w:r')
+            t = OxmlElement('w:t')
+            t.text = '100'
+            inner.append(t)
+            holder = OxmlElement(f'w:{wrapper}')
+            if wrapper == 'sdt':
+                content = OxmlElement('w:sdtContent')
+                content.append(inner)
+                holder.append(content)
+            else:
+                holder.append(inner)
+            link.append(holder)
+            tail = OxmlElement('w:r')
+            t = OxmlElement('w:t')
+            t.text = ' dollars to foo.'
+            t.set('{http://www.w3.org/XML/1998/namespace}space', 'preserve')
+            tail.append(t)
+            link.append(tail)
+
+        out, uploaded = self._replace(_docx_bytes_from(_build), 'foo', 'bar')
+        assert out == {'replacements': 2}
+        p = uploaded.paragraphs[0]._p
+        assert ''.join(p.xpath('./w:hyperlink//w:t/text()')) == 'Dear bar, you owe 100 dollars to bar.'
+
+    def test_replace_leaves_a_match_across_a_tracked_insertion_alone(self):
+        from docx.oxml import OxmlElement
+
+        def _build(doc):
+            paragraph = doc.add_paragraph('fo')
+            ins = OxmlElement('w:ins')
+            ins.append(OxmlElement('w:r'))
+            paragraph._p.append(ins)
+            paragraph.add_run('o')
+
+        inst = _instance(tier='write')
+        resps = [_json_resp({'eTag': '"abc"'}), _binary_resp(_docx_bytes_from(_build))]
+        with mock.patch.object(gc, '_urlopen', side_effect=resps) as u:
+            assert inst.word_replace_text({'file': 'Docs/doc.docx', 'find': 'foo', 'replace': 'bar'}) == {
+                'replacements': 0
+            }
+            assert u.call_count == 2  # nothing uploaded
+
+    @pytest.mark.parametrize(
+        'marker',
+        [
+            'proofErr',
+            'bookmarkStart',
+            'commentRangeEnd',
+            'permStart',
+            'permEnd',
+            'moveFromRangeEnd',
+            'moveToRangeStart',
+        ],
+    )
+    def test_replace_finds_a_match_across_a_marker_without_text(self, marker):
+        # Word puts spell-check, bookmark and comment markers between runs; they hold no text
+        from docx.oxml import OxmlElement
+
+        def _build(doc):
+            paragraph = doc.add_paragraph('fo')
+            paragraph._p.append(OxmlElement(f'w:{marker}'))
+            paragraph.add_run('o')
+
+        out, uploaded = self._replace(_docx_bytes_from(_build), 'foo', 'bar')
+        assert out == {'replacements': 1}
+        assert uploaded.paragraphs[0].text == 'bar'
+
+    def test_replace_finds_a_match_across_a_comment_and_keeps_its_reference(self):
+        # Word follows commentRangeEnd with a run that holds only w:commentReference
+        def _build(doc):
+            paragraph = doc.add_paragraph('a ')
+            doc.add_comment(paragraph.add_run('red'), text='colour?')
+            paragraph.add_run(' car')
+
+        out, uploaded = self._replace(_docx_bytes_from(_build), 'red car', 'blue bike')
+        assert out == {'replacements': 1}
+        assert uploaded.paragraphs[0].text == 'a blue bike'
+        assert len(uploaded.paragraphs[0]._p.xpath('.//w:commentReference')) == 1
+
+    def test_replace_finds_a_match_across_an_empty_text_element(self):
+        # python-docx writes an empty w:t for add_text(''); it holds no text, so it splits nothing
+        def _build(doc):
+            run = doc.add_paragraph().add_run('fo')
+            run.add_text('')
+            run.add_text('o')
+
+        out, uploaded = self._replace(_docx_bytes_from(_build), 'foo', 'bar')
+        assert out == {'replacements': 1}
+        assert uploaded.paragraphs[0].text == 'bar'
+
+    def test_replace_leaves_a_match_across_a_link_edge_alone(self):
+        def _build(doc):
+            self._add_hyperlink(doc.add_paragraph('See fo'), 'o page')
+
+        inst = _instance(tier='write')
+        resps = [_json_resp({'eTag': '"abc"'}), _binary_resp(_docx_bytes_from(_build))]
+        with mock.patch.object(gc, '_urlopen', side_effect=resps) as u:
+            assert inst.word_replace_text({'file': 'Docs/doc.docx', 'find': 'foo', 'replace': 'bar'}) == {
+                'replacements': 0
+            }
+            assert u.call_count == 2  # nothing uploaded
+
+    def test_replace_visits_a_merged_cell_once(self):
+        # Regression #3874: row.cells yields a merged cell once per grid column.
+        def _build(doc):
+            row = doc.add_table(rows=1, cols=2).rows[0]
+            row.cells[0].merge(row.cells[1]).text = 'foo cell'
+
+        out, uploaded = self._replace(_docx_bytes_from(_build), 'foo', 'foobar')
+        assert out == {'replacements': 1}
+        assert uploaded.tables[0].rows[0].cells[0].text == 'foobar cell'
+
 
 @requires_docx
 class TestReadText:
@@ -318,6 +582,17 @@ class TestReadText:
         with mock.patch.object(gc, '_urlopen', side_effect=[meta_resp, content_resp]):
             out = inst.word_read_text({'file': 'Docs/doc.docx'})
             assert out == {'text': 'line one\ncell text'}
+
+    def test_read_text_reads_a_merged_cell_once(self):
+        def _build(doc):
+            row = doc.add_table(rows=1, cols=2).rows[0]
+            row.cells[0].merge(row.cells[1]).text = 'merged'
+
+        inst = _instance(tier='readonly')
+        with mock.patch.object(
+            gc, '_urlopen', side_effect=[_json_resp({'eTag': '"abc"'}), _binary_resp(_docx_bytes_from(_build))]
+        ):
+            assert inst.word_read_text({'file': 'Docs/doc.docx'}) == {'text': 'merged'}
 
 
 @requires_docx

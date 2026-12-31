@@ -85,7 +85,7 @@ from ai.common.retired_tokens import RETIRED_TASK_TOKEN_AUTH_MESSAGE, is_retired
 from ai.common.server_env import CLIENT_KEY_ONLY_MESSAGE
 from ai.modules import ALL as ALLOWED_MODULES
 from .access_log import install_access_log_redaction
-from .middleware import AuthMiddleware
+from .middleware import ArtifactSessionCORS, AuthMiddleware
 from .endpoints import use, ping, version, shutdown, status, auth_callback, vscode_oauth_bounce
 from .denied import (
     CONST_ACCESS_DENIED_HTML,
@@ -571,6 +571,11 @@ class WebServer:
         ]
         if widget_origins:
             self.app.add_middleware(WidgetUploadCORS, origins=widget_origins)
+
+        # An editor webview (the VS Code extension's pages) may ask the artifact-cookie route for
+        # its cookie. Added after the CORS above for the same reason: it answers that one
+        # route's preflight itself, for that one kind of origin.
+        self.app.add_middleware(ArtifactSessionCORS)
 
         # Compress responses. Without it the engine served the shell's ~4MB of
         # JavaScript raw, which is what a CDN was put in front of it to hide

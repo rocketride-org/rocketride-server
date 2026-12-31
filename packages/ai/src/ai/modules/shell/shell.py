@@ -71,7 +71,7 @@ from fastapi import HTTPException
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 
 from ai.web import Request
-from ai.web.middleware import route_path
+from ai.web.middleware import is_editor_webview_origin, route_path
 
 from rocketlib import warning
 
@@ -495,14 +495,18 @@ _PIPE_CSP = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
 _PIPE_INLINE_TYPES = frozenset({'image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif'})
 
 # A version's serving tree is third-party content on the MAIN origin, for apps
-# and pipes alike. The shell loads only subresources from it (the inline types
-# below). A page-type file (HTML, SVG, XML, PDF) renders as a page when its URL
-# is opened, and an HTML, SVG or XML page can run the developer's script with
-# the shell's origin and the signed-in user's storage. A page-type file, and any
-# file whose extension the table below does not list, is served as a download
-# in an opaque-origin sandbox. It keeps its real type, so an <img> still shows
-# an SVG icon. The inline types get no sandbox: a worker takes its CSP from its
-# script's response. nosniff comes from the server's global middleware.
+# and pipes alike. A page-type file (HTML, SVG, XML, PDF) renders as a page when
+# its URL is opened, and an HTML, SVG or XML page can run the developer's script
+# with the shell's origin and the signed-in user's storage. An app's own script
+# runs there anyway once the app is opened, so its page-type files open as pages
+# for the people the app is served to (the home page shows some in frames). The
+# exception is a file shown to people the app is withheld from: the icon and
+# readme of a subscription app (ServingGrant.previews). That one, a pipe's
+# page-type file, and any file whose extension the table below does not list are
+# served as a download in an opaque-origin sandbox. The file keeps its real type,
+# so an <img> still shows an SVG icon. The inline types get no sandbox: a worker
+# takes its CSP from its script's response. nosniff comes from the server's
+# global middleware.
 _INLINE_BUNDLE_TYPES = frozenset(
     {
         'text/javascript',
@@ -513,6 +517,15 @@ _INLINE_BUNDLE_TYPES = frozenset(
     }
 )
 _INLINE_BUNDLE_PREFIXES = ('font/', 'audio/', 'video/', 'image/')
+_PAGE_BUNDLE_TYPES = frozenset(
+    {
+        'text/html',
+        'image/svg+xml',
+        'application/xml',
+        'application/xhtml+xml',
+        'application/pdf',
+    }
+)
 _SANDBOXED_DOWNLOAD_HEADERS = {'Content-Security-Policy': 'sandbox', 'Content-Disposition': 'attachment'}
 
 # Each file's type, fixed here rather than read from the host's mimetypes
@@ -560,13 +573,16 @@ def _bundle_media_type(name: str) -> str:
     return known or 'application/octet-stream'
 
 
-def _bundle_headers(media_type: str) -> dict:
-    """Response headers for one serving-tree file of the given type (see above)."""
+def _bundle_headers(media_type: str, pages_open: bool = False) -> dict:
+    """Response headers for one serving-tree file of the given type (see above); ``pages_open`` leaves a page a page."""
     headers = {'Cache-Control': _BUNDLE_CACHE, 'Vary': 'Service-Worker'}
     inline = media_type in _INLINE_BUNDLE_TYPES or (
         media_type.startswith(_INLINE_BUNDLE_PREFIXES) and 'svg' not in media_type
     )
-    if not inline:
+    if pages_open and media_type in _PAGE_BUNDLE_TYPES:
+        # Another caller may get the same file sandboxed: a browser keeps one answer per sign-in
+        headers['Vary'] = 'Service-Worker, Cookie'
+    elif not inline:
         headers.update(_SANDBOXED_DOWNLOAD_HEADERS)
     return headers
 
@@ -599,7 +615,15 @@ _VERSION_MISS_REFRACTORY = 5.0
 async def _version_dirs_for(
     token: str, kind: str, artifact_id: str, want: Optional[int] = None, path: Optional[str] = None
 ) -> dict:
-    """Hard-expiry cached: registry version -> servable dir for a caller, per kind.
+    """Registry version -> servable dir for a caller, per kind: :func:`_verdict_for` without the previews."""
+    dirs, _previews = await _verdict_for(token, kind, artifact_id, want=want, path=path)
+    return dirs
+
+
+async def _verdict_for(
+    token: str, kind: str, artifact_id: str, want: Optional[int] = None, path: Optional[str] = None
+) -> Tuple[dict, Optional[dict]]:
+    """Hard-expiry cached: registry version -> servable dir for a caller, per kind, and the previews of that verdict.
 
     SaaS resolves the caller's entitled set (anonymous = public only);
     OSS resolves every servable version (open serving — single-tenant).
@@ -626,6 +650,11 @@ async def _version_dirs_for(
     ``path`` is the file the caller asks for under ``want`` (``/``-joined
     segments): a subscription version's icon and readme are served without
     the subscription (``ServingGrant.previews``).
+
+    The previews (version -> those files) come from the very verdict the dirs
+    do, never from a second look at the cache, which a deploy change may have
+    dropped or replaced meanwhile. None when the token could not be checked:
+    which files are previews is not known then.
     """
     key = hashlib.sha256(f'{token}.{kind}.{artifact_id}'.encode('utf-8')).hexdigest()
     now = time.time()
@@ -637,7 +666,7 @@ async def _version_dirs_for(
         # key's current floor answers stale to keep the miss path from
         # becoming a per-request walk.
         if want is None or want in hit['dirs'] or now - hit['resolvedAt'] < hit['floor']:
-            return await _subscribed_dirs(hit, artifact_id, want, path)
+            return await _subscribed_dirs(hit, artifact_id, want, path), hit.get('previews') or {}
 
     from ai.account.app_deploy import ServingGrant, entitled_serving, entitled_version_dirs, open_version_dirs
 
@@ -647,7 +676,7 @@ async def _version_dirs_for(
         except _AuthUnavailable:
             # Not a verdict: the anonymous (public only) map, uncached, so the
             # caller's own map is resolved again as soon as authentication answers
-            return await entitled_version_dirs(None, artifact_id, kind)
+            return await entitled_version_dirs(None, artifact_id, kind), None
         grant = await entitled_serving(info, artifact_id, kind)
     else:
         # OSS serving is open: no binding walk and no subscription
@@ -680,7 +709,7 @@ async def _version_dirs_for(
             overflow = len(_version_dir_cache) - 4096
             for k in sorted(_version_dir_cache, key=lambda k: _version_dir_cache[k]['expiry'])[:overflow]:
                 _version_dir_cache.pop(k, None)
-    return await _subscribed_dirs(entry, artifact_id, want, path)
+    return await _subscribed_dirs(entry, artifact_id, want, path), entry['previews']
 
 
 async def serving_dirs(token: str, kind: str, artifact_id: str, want: Optional[int] = None) -> dict:
@@ -952,9 +981,11 @@ async def _serve_versioned(request: Request, kind: str, artifact_id: str, versio
     # requests after the version is revoked. Same oracle-free 404 as a miss.
     if 'service-worker' in request.headers:
         raise HTTPException(status_code=404, detail='Not found', headers={'Vary': 'Service-Worker'})
-    dirs = await _version_dirs_for(
-        request.cookies.get(_APP_COOKIE, ''), kind, artifact_id, want=version, path='/'.join(rest)
+    path = '/'.join(rest)
+    dirs, previews = await _verdict_for(
+        request.cookies.get(_APP_COOKIE, ''), kind, artifact_id, want=version, path=path
     )
+    pages_open = kind == 'app' and previews is not None and path not in previews.get(version, ())
     serving_dir = dirs.get(version)
     if not serving_dir:
         # Never stored: what refuses a caller now (no binding yet, no
@@ -967,7 +998,7 @@ async def _serve_versioned(request: Request, kind: str, artifact_id: str, versio
 
     # Each serving tree is read the way its one writer wrote it: a pipe's store/ files raw
     # (the file store's write), an app's dist/ through write_bytes, so through read_bytes
-    where = f'{serving_dir}/{"/".join(rest)}'
+    where = f'{serving_dir}/{path}'
     media_type = _bundle_media_type(rest[-1])
     # A browser keeps a partial answer only with a strong validator. A version's files never change, so the
     # version names them. Media only: other types are compressed on the way out, which is another representation.
@@ -987,7 +1018,7 @@ async def _serve_versioned(request: Request, kind: str, artifact_id: str, versio
         raise HTTPException(status_code=404, detail='Not found')
     if wanted is not None and chunks is None:
         return Response(status_code=416, headers={'Content-Range': f'bytes */{size}', 'Cache-Control': 'no-store'})
-    headers = {**_bundle_headers(media_type), 'Accept-Ranges': 'bytes'}
+    headers = {**_bundle_headers(media_type, pages_open), 'Accept-Ranges': 'bytes'}
     if etag:
         headers['ETag'] = etag
     if media_type == 'text/html':
@@ -1025,6 +1056,15 @@ async def artifacts_session(request: Request):
     this is defense in depth, not the only gate. Called by the shell right
     after a successful connect, so a valid session always mints cleanly. The
     cookie's path is '/': it rides /apps/* and /pipelines/* alike.
+
+    An editor webview (the VS Code extension's pages, ``is_editor_webview_origin``)
+    is not served by this server, so its bundle fetches are cross-site and a
+    ``SameSite=Lax`` cookie would never be sent with them: a gated app could not
+    load there at all. For that origin alone the cookie is ``SameSite=None``,
+    which a browser keeps only with ``Secure`` (and accepts ``Secure`` on
+    ``https`` and on ``localhost``). It is that webview's own cookie jar: a
+    website in the user's browser can neither send that origin nor reach that
+    jar, so every browser session keeps ``Lax`` exactly as before.
     """
     auth = request.headers.get('authorization', '')
     token = auth[7:].strip() if auth[:7].lower() == 'bearer ' else auth.strip()
@@ -1043,14 +1083,15 @@ async def artifacts_session(request: Request):
     # comma-joined header (client, proxy1, proxy2).
     forwarded = request.headers.get('x-forwarded-proto', '').split(',')[0].strip().lower()
     secure = request.url.scheme == 'https' or forwarded == 'https'
+    webview = is_editor_webview_origin(request.headers.get('origin', ''))
     resp = JSONResponse({'ok': True})
     resp.set_cookie(
         key=_APP_COOKIE,
         value=token,
         path='/',
         httponly=True,
-        secure=secure,
-        samesite='lax',
+        secure=secure or webview,
+        samesite='none' if webview else 'lax',
     )
     return resp
 

@@ -5,6 +5,7 @@ import asyncio
 import base64
 import dataclasses
 import io
+import json
 import zipfile
 from types import SimpleNamespace
 
@@ -763,6 +764,116 @@ async def test_list_components_and_fs_list_dir_page_with_next_offset():
     for name, args in (('list_components', {'limit': 101}), ('fs_list_dir', {'limit': 501})):
         with pytest.raises(ValidationError):
             table[name].check(args)
+
+
+class CatalogSdk:
+    """The SDK's two catalogs: 140 services with icons, and 60 credential types, one of them over 30,000 characters."""
+
+    SERVICES = {
+        f'rocketride.n{i:03}': {
+            'title': f'Node {i}',
+            'classType': ['text'],
+            'description': 'é' * 150,
+            'icon': str(i % 7),
+        }
+        for i in range(140)
+    }
+    TYPES = [
+        {'type': f't{i:02}', 'label': f'T{i}', 'standardName': f'T{i}', 'description': 'd', 'fields': []}
+        for i in range(60)
+    ]
+    TYPES[29]['scopes'] = [{'field': 'model', 'kind': 'choice', 'choices': [{'value': 'v' * 30_500}]}]
+
+    def __init__(self):
+        async def types():
+            return [dict(row) for row in self.TYPES]
+
+        self.credentials = SimpleNamespace(types=types)
+
+    async def get_services(self):
+        return {
+            'services': {name: dict(row) for name, row in self.SERVICES.items()},
+            'icons': {'0': '<svg/>'},
+            'version': 3,
+        }
+
+
+async def walk(name, key, args=None):
+    """Every page of ``name`` from offset 0, passing each next_offset on: the rows in order, and the pages as sent."""
+    from ai.modules.mcp.handlers import _result
+    from ai.modules.mcp.tooling import Outcome
+
+    table, sdk, rows, sent, offset = functions.load_functions(), CatalogSdk(), [], [], 0
+    while offset is not None:
+        page = await call(name, sdk, {**(args or {}), 'offset': offset}, table)
+        sent.append(_result(Outcome({'ok': True, 'result': page})).structured_content)
+        rows += list(page[key].items()) if key == 'services' else page[key]
+        offset = page['next_offset']
+        assert len(sent) <= len(CatalogSdk.SERVICES), 'the walk does not move on'
+        assert page['total'] == (len(CatalogSdk.SERVICES) if key == 'services' else len(CatalogSdk.TYPES))
+    return rows, sent
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('limit', [None, 100, 7])
+async def test_get_services_pages_to_the_last_component_each_once_and_no_page_is_cut(limit):
+    rows, sent = await walk('get_services', 'services', {} if limit is None else {'limit': limit})
+
+    assert [name for name, _ in rows] == list(CatalogSdk.SERVICES)
+    assert all(row == {k: v for k, v in CatalogSdk.SERVICES[name].items() if k != 'icon'} for name, row in rows)
+    assert not any(page.get('truncated') for page in sent)
+    assert all('icons' not in page['result'] for page in sent)
+    sizes = [len(page['result']['services']) for page in sent]
+    # 30,000 characters end a page before 50 rows (about 1,000 characters each); a limit of 7 ends it first
+    assert max(sizes) == 7 if limit == 7 else max(sizes) < functions.COMPONENTS_DEFAULT
+
+
+@pytest.mark.asyncio
+async def test_credentials_types_pages_to_the_last_type_each_once_and_a_type_over_the_bound_comes_alone():
+    rows, sent = await walk('credentials.types', 'types')
+
+    assert rows == CatalogSdk.TYPES
+    assert not any(page.get('truncated') for page in sent)
+    assert [[row['type'] for row in page['result']['types']] for page in sent if len(page['result']['types']) == 1] == [
+        ['t29']
+    ]
+
+
+@pytest.mark.asyncio
+async def test_catalog_pages_refuse_a_limit_over_100_and_end_past_the_last_item():
+    from ai.modules.mcp.tools.execute import _more
+
+    table = functions.load_functions()
+    for name, key in (('get_services', 'services'), ('credentials.types', 'types')):
+        assert {'offset', 'limit'} <= set(table[name].schema['properties'])
+        assert 'set offset, limit' in _more(table[name])
+        for bad in ({'limit': 101}, {'limit': 0}, {'offset': -1}, {'filter': 'x'}):
+            with pytest.raises(ValidationError):
+                table[name].check(bad)
+        past = await call(name, CatalogSdk(), {'offset': 500}, table)
+        assert (len(past[key]), past['next_offset']) == (0, None)
+        first = await call(name, CatalogSdk(), {}, table)
+        assert first['offset'] == 0 and 'version' not in first and 'icons' not in first
+        assert table[name].schema['properties']['limit']['default'] == 50
+
+
+@pytest.mark.asyncio
+async def test_a_full_catalog_page_stays_under_the_result_limit():
+    from ai.modules.mcp.handlers import RESULT_CHARS, _result
+    from ai.modules.mcp.tooling import Outcome
+
+    sdk = CatalogSdk()
+
+    async def types():
+        # 100 rows of about 400 characters each, of non-ASCII text, which the result sends escaped
+        return [{'type': f't{i:03}', 'description': 'é' * 64} for i in range(100)]
+
+    sdk.credentials = SimpleNamespace(types=types)
+    page = await call('credentials.types', sdk, {'limit': 100})
+    sent = _result(Outcome({'ok': True, 'result': page})).structured_content
+
+    assert 50 < len(page['types']) < 100 and page['next_offset'] == len(page['types'])
+    assert not sent.get('truncated') and len(json.dumps(sent)) <= RESULT_CHARS
 
 
 @pytest.mark.asyncio

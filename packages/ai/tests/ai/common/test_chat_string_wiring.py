@@ -5,6 +5,8 @@
 
 """Integration: chat_string streams the LangChain path through the normalized adapter."""
 
+import pytest
+
 from ai.common.chat import ChatBase
 
 
@@ -331,3 +333,87 @@ def test_chat_marks_only_json_calls():
 
     assert seen == [True, False]
     assert _EXPECT_JSON_VAR.get() is False
+
+
+def test_a_stream_the_output_limit_ended_before_any_text_fails_without_a_second_request():
+    import pytest
+
+    from ai.common.util import EmptyResponseError
+
+    class _Counting(_FakeLLM):
+        invoked = 0
+
+        def invoke(self, messages, **kwargs):
+            self.invoked += 1
+            return super().invoke(messages, **kwargs)
+
+    llm = _Counting([_Piece('<think>still thinking', {'finish_reason': 'length'})])
+    chunks, finishes = [], []
+
+    with pytest.raises(EmptyResponseError, match=r'modelOutputTokens \(now 4096\)'):
+        _Chat(llm).chat_string('hi', on_chunk=chunks.append, on_finish=finishes.append)
+    assert (chunks, finishes, llm.invoked) == ([], ['length'], 0)
+
+
+def test_the_responses_fallback_reports_the_finish_reason_of_its_reply():
+    class _FailEvent:
+        type = 'response.failed'
+
+    class _Responses:
+        def create(self, **kwargs):
+            return iter([_FailEvent()])
+
+    class _RawClient:
+        responses = _Responses()
+
+    chat = _Chat(_FakeLLM([_Piece('', {'finish_reason': 'length'})]))
+    chat._raw_client = _RawClient()
+    finishes = []
+    chat._chat_string_responses('q', on_chunk=lambda t: None, on_finish=finishes.append, emitted={'any': False})
+    assert finishes == ['length']
+
+
+class _Counted(_FakeLLM):
+    requests = 0
+
+    def stream(self, messages, **kwargs):
+        self.requests += 1
+        yield from super().stream(messages, **kwargs)
+
+    def invoke(self, messages, **kwargs):
+        self.requests += 1
+        return super().invoke(messages, **kwargs)
+
+
+def _ask(chat, mode):
+    from ai.common.schema import Question
+
+    if mode == 'stream':
+        return chat.chat_string('hi', on_chunk=lambda t: None)
+    if mode == 'text':
+        return chat.chat_string('hi')
+    question = Question(expectJson=True)
+    question.addQuestion('x')
+    return chat.chat(question)
+
+
+# Claude and Bedrock Converse report the limit as finish_reason max_tokens; ChatBedrock (InvokeModel) only as stop_reason
+@pytest.mark.parametrize('meta', [{'finish_reason': 'max_tokens'}, {'stop_reason': 'max_tokens'}])
+@pytest.mark.parametrize('mode', ['text', 'stream', 'json'])
+def test_a_reply_ended_on_max_tokens_fails_on_the_output_limit_after_one_request(meta, mode):
+    from ai.common.util import EmptyResponseError
+
+    llm = _Counted([_Piece([{'type': 'thinking', 'thinking': 'still thinking'}], meta)])
+    with pytest.raises(EmptyResponseError, match='output limit'):
+        _ask(_Chat(llm), mode)
+    assert llm.requests == 1
+
+
+@pytest.mark.parametrize('reason', ['content_filter', 'refusal'])
+def test_a_refused_json_call_is_not_sent_again(reason):
+    from ai.common.util import EmptyResponseError
+
+    llm = _Counted([_Piece('', {'finish_reason': reason})])
+    with pytest.raises(EmptyResponseError):
+        _ask(_Chat(llm), 'json')
+    assert llm.requests == 1

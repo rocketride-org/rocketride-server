@@ -1,0 +1,7 @@
+- **shell (changing a plan)**: RocketRide's own plans show as rows. One line says what the chosen plan does and when, and a receipt stays until it is closed. A plan that is past due, in trial or set to end says why it cannot be changed.
+- **shell (buying tokens)**: Buy tokens ends on a receipt with the tokens added and a Done button, instead of closing by itself.
+- **shell (billing words)**: Billing no longer shows a "used" figure, which was wrong after a plan change or a token pack. A workspace with no free tokens says so.
+- **nodes (`llm_openai`)**: a failed call is said in one sentence that names what went wrong and where to fix it.
+- **nodes (`image_generate_local`)**: the node is titled "Built-in Images".
+- **clients (app scaffold)**: a new app's files carry no licence header and its `package.json` no `license` field.
+- **docs (hosted MCP server)**: the start pages lead with browser sign-in; an API key is for clients that cannot open a browser.

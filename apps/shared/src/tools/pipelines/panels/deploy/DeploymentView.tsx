@@ -37,6 +37,7 @@ import { TabPanel } from 'shell';
 import CanvasPanel from 'shared/tools/pipelines/panels/design/canvas';
 import { SourcePanel } from 'shared/tools/pipelines/panels/development/SourcePanel';
 import { describeCron } from './SchedulePanel';
+import { isSourceComponent } from '../../utils/parse';
 import { OAUTH_ROOT_URL } from 'shell';
 import { formatDayTime, formatTime } from 'shell';
 import type { GridColumnDefinition } from 'shell';
@@ -245,10 +246,10 @@ export const DeploymentView: React.FC<IDeploymentViewProps> = ({ documentTitle, 
 	const sources = useMemo(
 		() =>
 			components
-				.filter((c: { config?: { mode?: string } }) => c.config?.mode === 'Source')
+				.filter((c: { provider?: string; config?: unknown }) => isSourceComponent(c, servicesJson))
 				.map((c: { id?: string; name?: string; provider?: string }) => ({ id: c.id || c.name || c.provider || '', name: c.name || c.id || c.provider || '' }))
 				.filter((src: { id: string }) => src.id === sourceId),
-		[components, sourceId]
+		[components, servicesJson, sourceId]
 	);
 	const componentNames: Map<string, string> = useMemo(() => {
 		const map = new Map<string, string>();

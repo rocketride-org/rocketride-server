@@ -85,7 +85,7 @@ ConnectionManager.getInstance().emit('shell:switchApp', { appId: 'monitor' });`,
 			label: 'Auth',
 			rows: [
 				{ name: 'shell:login / shell:logout', type: '{ user: ConnectResult } / void', dir: 'out', note: 'Authentication succeeded / identity cleared.' },
-				{ name: 'shell:loginRequest / shell:logoutRequest', type: '{ appId?, register? } / void', dir: 'in', note: 'UI-initiated sign-in / sign-out requests.' },
+				{ name: 'shell:loginRequest / shell:logoutRequest', type: "{ appId?, register?, idp?: 'google' | 'microsoft', createAccount? } / void", dir: 'in', note: 'UI-initiated sign-in / sign-out requests. idp goes straight to that provider when its id is configured; createAccount opens the registration form.' },
 			],
 		},
 		{

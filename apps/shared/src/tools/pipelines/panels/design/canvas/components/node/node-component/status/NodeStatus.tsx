@@ -16,8 +16,11 @@
  *   - Waiting for its next request (a restart moved the control; nothing of
  *     it has run yet): "Stopped" + what starts it
  *
+ * A source's footer is also its **menu**: Run while nothing is running, Stop
+ * while its run is live (the `runControl` button), then its other buttons.
+ *
  * A **request source** that is not live (stopped, completed, failed) shows its
- * start button (W1): Open in Playground, which presses Play and opens the
+ * start button (W1) in place of Run: Open in Playground, which presses Play and opens the
  * Playground once the source is ready; while that run starts, the status line
  * reads the start button's wait message instead of the run's own.
  *
@@ -34,6 +37,7 @@ import type { ICallExampleParam } from 'shared/tools/pipelines/panels/params/cal
 
 import { ITaskStatus, ITaskState } from '../../../../types';
 import { PipelineActions } from 'shared/tools/pipelines/components/pipeline-actions';
+import { servingLabel } from 'shared/tools/pipelines/servingRun';
 import { commonStyles } from 'shell';
 
 // =============================================================================
@@ -104,6 +108,8 @@ interface INodeStatusProps {
 	startToolBusy?: boolean;
 	/** The status line while a wanted open waits for its run ("The Playground opens when it is ready"); null = the run's own. */
 	waitText?: string | null;
+	/** A source's Run / Stop button, the first button of its menu; null or absent = none (not a source, or no server). */
+	runControl?: ReactElement | null;
 }
 
 /**
@@ -114,15 +120,18 @@ interface INodeStatusProps {
  * @param props - {@link INodeStatusProps}.
  * @returns The footer, or null when there is nothing to show.
  */
-export default function NodeStatus({ componentProvider, isSourceNode, taskStatus, componentPipeCounts, totalPipes, onOpenStatus, onOpenLink, onOpenTool, openTools, serverHost, onCreateEndpointKey, displayName, params, lanes, startTool, onStartTool, startToolBusy = false, waitText }: INodeStatusProps): ReactElement | null {
-	// A request source that is not live: its start button, drawn alone, disabled while its press is out
-	const startActions = startTool && onStartTool ? <PipelineActions startTool={startTool} onStartTool={onStartTool} disabled={startToolBusy} displayName={displayName} /> : null;
+export default function NodeStatus({ componentProvider, isSourceNode, taskStatus, componentPipeCounts, totalPipes, onOpenStatus, onOpenLink, onOpenTool, openTools, serverHost, onCreateEndpointKey, displayName, params, lanes, startTool, onStartTool, startToolBusy = false, waitText, runControl = null }: INodeStatusProps): ReactElement | null {
+	// A request source that is not live: its start button, disabled while its press is out
+	const startActions = startTool && onStartTool ? <PipelineActions leading={runControl} startTool={startTool} onStartTool={onStartTool} disabled={startToolBusy} displayName={displayName} /> : null;
+	// A source with no start button and nothing running: its menu is Run alone
+	const runActions = runControl ? <PipelineActions leading={runControl} displayName={displayName} /> : null;
 
 	// ========================================================================
 	// Source node, never run: the start button alone
 	// ========================================================================
 	if (isSourceNode && !taskStatus) {
-		return startActions ? <div style={styles.footer}>{startActions}</div> : null;
+		const menu = startActions ?? runActions;
+		return menu ? <div style={styles.footer}>{menu}</div> : null;
 	}
 
 	// ========================================================================
@@ -159,12 +168,22 @@ export default function NodeStatus({ componentProvider, isSourceNode, taskStatus
 		) : null;
 
 		// The source's action strip; its endpoint modal shows the pipeline's parameters and the body the source accepts
-		const pipelineActions = <PipelineActions notes={taskStatus.notes} tools={openTools} sourceId={componentProvider} host={serverHost} onOpenLink={onOpenLink} onOpenTool={onOpenTool} onCreateEndpointKey={onCreateEndpointKey} displayName={displayName} params={params} lanes={lanes} />;
+		const pipelineActions = <PipelineActions leading={runControl} notes={taskStatus.notes} tools={openTools} sourceId={componentProvider} host={serverHost} onOpenLink={onOpenLink} onOpenTool={onOpenTool} onCreateEndpointKey={onCreateEndpointKey} displayName={displayName} params={params} lanes={lanes} />;
+
+		// What is running, said above the counts of a live run: the person's Play run, or the version they
+		// published and its rung. A status that does not say (an older server's) shows no line
+		const servingText = servingLabel(taskStatus);
+		const serving = servingText ? (
+			<span style={styles.serving} title={servingText}>
+				{servingText}
+			</span>
+		) : null;
 
 		// ── Starting / Initializing ──────────────────────────────────────
 		if (isRunning && (taskStatus.state === ITaskState.STARTING || taskStatus.state === ITaskState.INITIALIZING)) {
 			return (
 				<div style={styles.footer}>
+					{serving}
 					<div style={styles.sourceFooterMain}>
 						<span style={{ ...styles.footerText, color: 'var(--rr-text-disabled)' }}>Initializing...</span>
 						{statusLink}
@@ -186,6 +205,7 @@ export default function NodeStatus({ componentProvider, isSourceNode, taskStatus
 		if (isRunning) {
 			return (
 				<div style={styles.footer}>
+					{serving}
 					<div style={styles.sourceFooterMain}>
 						<span style={styles.footerText}>
 							<span style={{ color: 'var(--rr-color-success)' }}>{completedCount} done</span>
@@ -253,7 +273,7 @@ export default function NodeStatus({ componentProvider, isSourceNode, taskStatus
 								{parsed.message}
 							</span>
 						)}
-						{startActions}
+						{startActions ?? runActions}
 						<div style={styles.accentBarError} />
 					</div>
 				);
@@ -280,8 +300,9 @@ export default function NodeStatus({ componentProvider, isSourceNode, taskStatus
 			);
 		}
 
-		// No status to show (NONE state, no data yet, stopping): the start button alone, if any
-		return startActions ? <div style={styles.footer}>{startActions}</div> : null;
+		// No status to show (NONE state, no data yet, stopping): the menu alone, if any
+		const menu = startActions ?? runActions;
+		return menu ? <div style={styles.footer}>{menu}</div> : null;
 	}
 
 	// ========================================================================
@@ -347,6 +368,17 @@ const styles = {
 		whiteSpace: 'nowrap' as const,
 		textDecoration: 'none',
 		flexShrink: 0,
+	} as React.CSSProperties,
+	// What is running, above the counts: the Play run, or the published version and its rung
+	serving: {
+		fontSize: '9px',
+		fontWeight: 600,
+		letterSpacing: '0.04em',
+		textTransform: 'uppercase' as const,
+		color: 'var(--rr-text-secondary)',
+		marginBottom: '2px',
+		...commonStyles.textEllipsis,
+		display: 'block',
 	} as React.CSSProperties,
 	statusMessage: {
 		fontSize: '9px',

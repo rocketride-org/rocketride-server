@@ -70,6 +70,7 @@ from .. import graph_client
 from ..IInstance import MicrosoftToolInstanceBase
 from .client import (
     ATTACHMENT_SELECT,
+    MAX_GET_ATTACHMENT_BYTES,
     MAX_INLINE_ATTACHMENT_BYTES,
     MAX_TOP,
     MESSAGE_SELECT,
@@ -119,6 +120,15 @@ _COMPOSE_SCHEMA_PROPERTIES = {
     'bcc': {'type': 'array', 'items': {'type': 'string'}, 'description': 'Bcc recipient email addresses'},
     'html': {'type': 'boolean', 'description': 'Treat "body" as HTML (default false, plain text)'},
 }
+
+
+def _check_attachment_size(attachment_id: str, size: int) -> None:
+    """Refuse an attachment over ``MAX_GET_ATTACHMENT_BYTES``, naming its size."""
+    if size > MAX_GET_ATTACHMENT_BYTES:
+        raise ValueError(
+            f'outlook_mail_get_attachment: {attachment_id!r} is {size} bytes, over the '
+            f'{MAX_GET_ATTACHMENT_BYTES}-byte (10 MiB) cap. Retrieve this attachment out of band.'
+        )
 
 
 class IInstance(MicrosoftToolInstanceBase):
@@ -175,7 +185,9 @@ class IInstance(MicrosoftToolInstanceBase):
                     'type': 'string',
                     'description': (
                         'Free-text search (e.g. "invoice from:alice"), or an OData filter expression '
-                        '(e.g. "isRead eq false") — detected automatically. Empty lists the most recent messages.'
+                        '(e.g. "isRead eq false") — detected automatically: a filter starts with a message property '
+                        '(isRead, receivedDateTime, from, subject, ...) or a filter function. Empty lists the most '
+                        'recent messages.'
                     ),
                 },
                 'top': {'type': 'integer', 'description': f'Max messages to return (1-{MAX_TOP}, default 25)'},
@@ -208,7 +220,10 @@ class IInstance(MicrosoftToolInstanceBase):
                 'message_id': {'type': 'string', 'description': 'Message id'},
             },
         },
-        description='Get a single message, including its full body (HTML bodies are converted to readable text).',
+        description=(
+            'Get a single message, including its full body (HTML bodies are converted to readable text). '
+            'The body is capped at 50,000 characters; a longer one is cut and truncated: true.'
+        ),
     )
     def outlook_mail_get_message(self, args: dict) -> dict:
         """Get a single message with its full body. Read-only."""
@@ -539,14 +554,24 @@ class IInstance(MicrosoftToolInstanceBase):
                 },
             },
         },
-        description="Download an attachment's content by message and attachment id. Returns name, contentType, and base64 content.",
+        description=(
+            "Download an attachment's content by message and attachment id. Returns name, contentType, and "
+            'base64 content. Capped at 10 MiB; larger attachments raise with their size.'
+        ),
     )
     def outlook_mail_get_attachment(self, args: dict) -> dict:
         """Download an attachment's content (base64) by message and attachment id. Read-only."""
         args = normalize_tool_input(args, tool_name='tool_outlook_mail')
         message_id = require_str(args, 'message_id', tool_name='outlook_mail_get_attachment')
         attachment_id = require_str(args, 'attachment_id', tool_name='outlook_mail_get_attachment')
-        data = request(self._auth(), 'GET', f'{self._msg(message_id)}/attachments/{path_segment(attachment_id)}')
+        url = f'{self._msg(message_id)}/attachments/{path_segment(attachment_id)}'
+        # The full answer carries the whole file, so a large one is refused from its listed size first
+        listed = request(self._auth(), 'GET', url, params={'$select': 'size'}).get('size') or 0
+        _check_attachment_size(attachment_id, listed)
+        data = request(self._auth(), 'GET', url)
+        # base64 carries 3 bytes in every 4 characters, less one per trailing '=' of padding
+        content = data.get('contentBytes') or ''
+        _check_attachment_size(attachment_id, len(content) * 3 // 4 - content[-2:].count('='))
         return {
             'name': data.get('name'),
             'contentType': data.get('contentType'),

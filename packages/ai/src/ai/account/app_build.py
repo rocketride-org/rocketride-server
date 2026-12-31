@@ -37,33 +37,44 @@ The store (S3-backed in production) is the system of record only — the
 toolchain never touches it. Each job:
 
   MATERIALIZE  one store fetch of the retained zip -> local scratch
-               workspace; the server's OWN shell/rocketride tgzs placed at
-               the override paths; platform overrides FORCED into the
-               scratch workspace yaml (or a minimal one generated when the
-               pack carried none); the canonical rsbuild config emitted
-               OUTSIDE the app dir so user devDep toolchains can never
-               capture its imports
-  INSTALL      pnpm install --no-frozen-lockfile --ignore-scripts
-               --prefer-offline, filtered to the packed importers —
-               devDependencies INCLUDED (the user's typescript + @types
-               feed the typecheck gate); post-install lockfile drift diff
-  TYPECHECK    the USER's typescript (their editor triple: their tsc, their
-               tsconfig, their @types; baked fallback when undeclared)
+               workspace (entries under node_modules, paths holding '!' and
+               package.yaml/package.json5 manifests refused); .npmrc,
+               pnpmfile, .swcrc, browserslist and .corepack.env files
+               removed; postcss/babel config files emptied, config keys
+               stripped from every package.json; out-of-tree paths refused
+               in the packed lockfile; the server's OWN
+               shell/rocketride tgzs placed at the override paths; the
+               scratch workspace yaml reduced to an allowlist, the root
+               package.json's pnpm settings folded in, platform overrides
+               FORCED (a minimal one generated when the pack carried none);
+               the canonical rsbuild config emitted OUTSIDE the app dir so
+               user devDep toolchains can never capture its imports
+  INSTALL      two pnpm runs, both --ignore-scripts --ignore-pnpmfile
+               --prefer-offline (package-manager version switching off).
+               The first resolves only (--no-frozen-lockfile
+               --lockfile-only), unfiltered, with a store inside the job
+               directory. The second installs with --frozen-lockfile,
+               filtered to the packed importers — devDependencies
+               INCLUDED (the user's @types feed the typecheck gate). The
+               lockfile is checked for out-of-tree paths after each run;
+               post-install lockfile drift diff
+  TYPECHECK    the PLATFORM's baked tsc over the user's tsconfig and @types
+               (_TSC_FLAGS resets the tsconfig options that write files or
+               print file lists and traces)
   BUNDLE       the PLATFORM's rsbuild + Module Federation (the artifact
                format is a runtime contract with the shell — never the
                user's bundler), run with ``--no-env``: no .env file is
-               ever loaded into the bundle
+               ever loaded into the bundle; _RESOLVED_GUARD_JS limits the
+               loaders and modules it accepts
   HARVEST      dist tree + manifest-referenced assets (icon/readme) ->
-               store dist/; full output -> build.log
+               store dist/ (a file that links out of its tree is refused);
+               full output -> build.log
   FINALIZE     metadata.build ok|failed (review state is NEVER touched — a
                failed build stays 'private' on the rail), deploy event,
                account refresh for the deployer
 
-v1 executes NO user-authored code: lifecycle scripts are ignored, script
-strings are never run, the rsbuild config is the platform's, and auto-loaded
-config files (postcss/babel) are neutralized. The user's typescript is the
-ONE registry package deliberately executed — locked, integrity-verified by
-pnpm, and alias-guarded at preflight.
+These steps narrow what an upload can make the build load or run. They are
+not a sandbox: tsc and the bundler run with the engine's own file access.
 """
 
 import asyncio
@@ -71,6 +82,7 @@ import glob
 import hashlib
 import json
 import os
+import posixpath
 import re
 import shutil
 import socket
@@ -86,6 +98,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from rocketlib import debug, error
 
 from ai.account.deployment_backend import BuildWriteRefused, artifact_content_dir, build_fingerprint
+from ai.account.file_store import _clean_segment, _path_segments
 
 # =============================================================================
 # CONFIGURATION — env knobs, phase timeouts, toolchain pins
@@ -105,6 +118,15 @@ _PHASE_TIMEOUTS = {
     'bundle': int(os.environ.get('RR_BUILD_TIMEOUT_BUNDLE_SECONDS', '900') or 900),
     'harvest': int(os.environ.get('RR_BUILD_TIMEOUT_HARVEST_SECONDS', '600') or 600),
 }
+
+# `null`/`false` reset the tsconfig value: no build-info or trace file is
+# written, and no file list, resolution trace or source line reaches the build
+# log. (typescript < 5.6 reports TS5069 for tsBuildInfoFile without incremental.)
+_TSC_FLAGS = (
+    '--noEmit --pretty false --incremental false --composite false --tsBuildInfoFile null'
+    ' --generateTrace null --listFiles false --explainFiles false --traceResolution false'
+    ' --extendedDiagnostics false --diagnostics false'
+).split()
 
 # Bounded retry for INFRA-flavored failures only (store IO, spawn errors,
 # signal kills). A positive nonzero tsc/rsbuild exit is the USER's to fix —
@@ -162,19 +184,85 @@ _TOOLCHAIN_PINS = {
 _SHELL_REL = '.rocketride/shell/shell.tgz'
 _ROCKETRIDE_REL = '.rocketride/client/rocketride.tgz'
 
+# The platform's css-loader inside the job's node_modules: the one loader file
+# a request string may name (see _RESOLVED_GUARD_JS).
+_CSS_LOADER_REL = ('@rsbuild', 'core', 'compiled', 'css-loader', 'index.js')
+
 # Auto-loaded config files rsbuild would execute from the project tree —
-# neutralized at materialize (user JS must never run). Content by extension.
+# emptied at materialize (user JS must never run).
 _NEUTRALIZED_CONFIGS = (
+    # Every name postcss-load-config (rsbuild 2) searches — the JSON/YAML
+    # forms load plugins BY NAME, so they are code too.
+    '.postcssrc',
+    *(f'.postcssrc.{ext}' for ext in ('json', 'yaml', 'yml', 'js', 'cjs', 'mjs', 'ts', 'cts', 'mts')),
     'postcss.config.js',
     'postcss.config.cjs',
     'postcss.config.mjs',
     'postcss.config.ts',
+    'postcss.config.cts',
+    'postcss.config.mts',
     'babel.config.js',
     'babel.config.cjs',
     '.babelrc',
     '.babelrc.js',
     '.babelrc.cjs',
 )
+
+# package.json keys REMOVED from every manifest: `postcss` is loader config
+# (plugins by name); `browserslist` steers the transpiler's targets;
+# `packageManager` and `devEngines` pin a package manager a Corepack shim would
+# fetch and run. Of `pnpm` and `resolutions`, the root manifest's `resolutions`
+# and _PNPM_SETTING_KEYS move to the scratch workspace yaml; the rest is dropped.
+_NEUTRALIZED_PACKAGE_KEYS = ('postcss', 'pnpm', 'resolutions', 'browserslist', 'packageManager', 'devEngines')
+
+# The browser targets of the generated rsbuild config; any developer
+# browserslist (file or package.json key) is removed.
+_BROWSERSLIST_DEFAULT = ('chrome >= 107', 'edge >= 107', 'firefox >= 104', 'safari >= 16')
+
+# Developer files REMOVED from the tree before install: .npmrc can redirect
+# pnpm's dirs and name a pnpmfile (code; --ignore-pnpmfile is the second lock);
+# .swcrc loads SWC plugins by path; browserslist files steer targets; Corepack
+# reads .corepack.env.
+_REMOVED_CONFIG_FILES = (
+    '.npmrc',
+    '.pnpmfile.cjs',
+    '.pnpmfile.mjs',
+    '.swcrc',
+    '.browserslistrc',
+    'browserslist',
+    '.corepack.env',
+)
+
+# The allowlisted settings pnpm 10 also reads from the root package.json
+# `pnpm` field.
+_PNPM_SETTING_KEYS = (
+    'overrides',
+    'peerDependencyRules',
+    'allowedDeprecatedVersions',
+    'ignoredOptionalDependencies',
+    'supportedArchitectures',
+    'neverBuiltDependencies',
+    'ignoredBuiltDependencies',
+)
+
+# The pnpm-workspace.yaml keys that survive into the scratch workspace: layout
+# and resolution only. Every other setting (pnpm 10 accepts any here: pnpmfile,
+# configDependencies, modulesDir, storeDir, nodeOptions, ...) is dropped.
+_WORKSPACE_YAML_KEYS = (
+    'packages',
+    'catalog',
+    'catalogs',
+    'autoInstallPeers',
+    'strictPeerDependencies',
+    'dedupePeerDependents',
+    'resolutionMode',
+    'linkWorkspacePackages',
+    'preferWorkspacePackages',
+    'injectWorkspacePackages',
+    *_PNPM_SETTING_KEYS,
+)
+
+_REFUSED_MANIFESTS = frozenset({'package.yaml', 'package.json5'})
 
 
 def _scratch_root() -> str:
@@ -334,9 +422,10 @@ def _build_env() -> Dict[str, str]:
 
     WHITELIST copy — no DB DSNs, brokers, tokens, or RR secrets ever reach a
     build (the engine-child scrub posture). ``CI`` is deliberately absent:
-    pnpm auto-enables --frozen-lockfile under CI-like environments, which
-    would resurrect the missing-importer failure the non-frozen install
-    design exists to avoid.
+    pnpm changes its defaults under CI-like environments, and each install
+    run names its own lockfile mode instead. The resolve-only run is not
+    frozen, so a packed lockfile that names an importer the pack left out
+    is rewritten there; the real install is frozen to that result.
     """
     keep = (
         'PATH',
@@ -610,25 +699,13 @@ def _installed_version(base_dir: str, package: str) -> str:
         return ''
 
 
-def _resolve_user_tsc(app_dir: str, stop_dir: str) -> Optional[str]:
-    """The USER's tsc script, by upward node resolution from the app dir.
-
-    Walks ``node_modules/typescript`` from the app dir up to (and including)
-    ``stop_dir`` — the jobdir whose node_modules is the baked toolchain
-    layer, making the platform tsc the natural last rung of the SAME walk.
+def _resolve_platform_tsc(env_dir: str) -> Optional[str]:
+    """The PLATFORM's tsc script from the baked toolchain env, never one pnpm
+    installed in the developer tree. None when the script is missing, so the
+    caller fails the build as an infra failure and retries.
     """
-    current = os.path.abspath(app_dir)
-    stop = os.path.abspath(stop_dir)
-    while True:
-        candidate = _resolve_bin(current, 'typescript', ('tsc',))
-        if candidate and os.path.isfile(candidate):
-            return candidate
-        if current == stop:
-            return None
-        parent = os.path.dirname(current)
-        if parent == current:
-            return None
-        current = parent
+    tsc = _resolve_bin(env_dir, 'typescript', ('tsc',))
+    return tsc if tsc and os.path.isfile(tsc) else None
 
 
 # =============================================================================
@@ -636,22 +713,24 @@ def _resolve_user_tsc(app_dir: str, stop_dir: str) -> Optional[str]:
 # =============================================================================
 
 
-def _patched_workspace_yaml(source_text: Optional[str], app_root: str, include_roots: List[str]) -> str:
-    """The scratch workspace yaml: the user's, with platform overrides FORCED.
+def _patched_workspace_yaml(
+    source_text: Optional[str],
+    app_root: str,
+    include_roots: List[str],
+    dropped: Optional[List[str]] = None,
+    root_settings: Optional[Dict[str, Any]] = None,
+) -> str:
+    """The scratch workspace yaml.
 
-    The ONE deliberate edit of transported workspace truth — the platform's
-    packages are the platform's to pin, unconditionally: `overrides.shell`
-    and `overrides.rocketride` point at the server's placed tgzs whatever
-    the user's yaml said (a dev tgz override, the in-repo `workspace:*`, or
-    nothing). Every other line survives verbatim. A pack with NO workspace
-    yaml gets the minimal fallback: the packed importers + the same two
-    overrides (synthesis only where the user had no workspace truth).
+    The upload's yaml reduced to _WORKSPACE_YAML_KEYS (dropped names are
+    appended to ``dropped``), or the packed importers when the pack carried
+    none; the root package.json's pnpm settings (``root_settings``) laid over
+    it; `overrides.shell` and `overrides.rocketride` forced to the server's
+    placed tgzs whatever either file said.
 
     Raises:
-        BuildFailure: The yaml is unparseable, or it aliases the
-            ``typescript`` package name (the alias guard — the typecheck
-            gate executes the real typescript at the user's version, never
-            an arbitrary package wearing the name).
+        BuildFailure: The yaml is unparseable, or ``packages`` is not a list
+            of safe strings.
     """
     import yaml
 
@@ -661,45 +740,41 @@ def _patched_workspace_yaml(source_text: Optional[str], app_root: str, include_r
         except Exception as exc:
             raise BuildFailure('materialize', f'pnpm-workspace.yaml is not valid YAML: {exc}')
         data = data if isinstance(data, dict) else {}
+        for key in [k for k in data if k not in _WORKSPACE_YAML_KEYS]:
+            data.pop(key)
+            if dropped is not None:
+                dropped.append(str(key))
+        if 'packages' in data:
+            packages = data['packages']
+            if not isinstance(packages, list) or not all(isinstance(entry, str) for entry in packages):
+                raise BuildFailure('materialize', 'pnpm-workspace.yaml packages must be a list of strings')
+            for entry in packages:
+                glob_path = entry.lstrip('!').replace('\\', '/')
+                if '{' in glob_path:
+                    raise BuildFailure(
+                        'materialize',
+                        f'pnpm-workspace.yaml packages entry {entry!r} uses braces, which the server build '
+                        'does not accept: list each folder on its own line',
+                    )
+                if glob_path.startswith('/') or ':' in glob_path or '..' in glob_path.split('/'):
+                    raise BuildFailure(
+                        'materialize',
+                        f'pnpm-workspace.yaml packages entry {entry!r} reaches outside the source tree',
+                    )
     else:
         packages = [app_root or '.'] + [inc for inc in include_roots if inc]
         data = {'packages': packages}
     overrides = data.get('overrides')
     overrides = dict(overrides) if isinstance(overrides, dict) else {}
-    # The alias guard parses each selector the way pnpm does: an override
-    # key may scope by parent (`app>typescript`) and version-qualify the
-    # target (`typescript@5`, `@scope/name@1`), and EVERY spelling whose
-    # target package is `typescript` would swap the binary the typecheck
-    # gate executes — an exact-key check misses all but the bare name.
-    for selector in overrides:
-        if _override_target(str(selector)) == 'typescript':
-            raise BuildFailure(
-                'materialize',
-                f'pnpm-workspace.yaml override {selector!r} targets the "typescript" package — the '
-                'typecheck gate runs the real typescript at your locked version; aliasing the name '
-                'is not supported',
-            )
+    # The root package.json's pnpm settings win on the same key; override
+    # entries from both files are kept.
+    root_settings = root_settings or {}
+    data.update(root_settings)
+    overrides.update(root_settings.get('overrides', {}))
     overrides['shell'] = f'file:{_SHELL_REL}'
     overrides['rocketride'] = f'file:{_ROCKETRIDE_REL}'
     data['overrides'] = overrides
     return yaml.safe_dump(data, sort_keys=False)
-
-
-def _override_target(selector: str) -> str:
-    """The package NAME a pnpm override selector targets.
-
-    pnpm selectors: an optional ``parent>`` scope (the TARGET is the last
-    ``>`` segment) and an optional version qualifier (``name@range``,
-    ``@scope/name@range``) — the name ends at the qualifier's ``@``, never
-    the scope's leading one.
-    """
-    target = selector.split('>')[-1].strip()
-    if target.startswith('@'):
-        slash = target.find('/')
-        at = target.find('@', slash + 1) if slash >= 0 else -1
-    else:
-        at = target.find('@')
-    return target if at < 0 else target[:at]
 
 
 def _place_platform_tgzs(ws_dir: str) -> None:
@@ -735,32 +810,183 @@ def _place_platform_tgzs(ws_dir: str) -> None:
         shutil.copyfile(src, dest)
 
 
-def _neutralize_tool_configs(ws_dir: str, app_dir: str) -> None:
-    """Overwrite auto-loaded postcss/babel configs with inert content.
+def _neutralize_tool_configs(ws_dir: str, root_settings: Optional[Dict[str, Any]] = None) -> List[str]:
+    """Empty the config files _NEUTRALIZED_CONFIGS names, anywhere in the tree,
+    and strip the config keys (_NEUTRALIZED_PACKAGE_KEYS) from every package.json.
 
-    rsbuild executes these from the project tree when present — user JS that
-    the config-emission strategy otherwise keeps off the server. Only
-    EXISTING files are overwritten (creating absent ones is pointless).
+    postcss-load-config searches upward from the app root, so the WHOLE source
+    tree is walked. The root package.json's pnpm settings (the _PNPM_SETTING_KEYS of its ``pnpm``
+    field, and ``resolutions`` as overrides) move into ``root_settings``.
+
+    Returns:
+        What was dropped, workspace-relative (emptied files, and
+        ``<package.json>:<key>`` for stripped keys), for the build log.
+
+    Raises:
+        BuildFailure: A package.json is not UTF-8 JSON.
     """
-    inert = {
-        '.js': 'module.exports = {};\n',
-        '.cjs': 'module.exports = {};\n',
-        '.mjs': 'export default {};\n',
-        '.ts': 'export default {};\n',
-        '': '{}\n',  # .babelrc (JSON)
-    }
-    for root in {ws_dir, app_dir}:
-        for name in _NEUTRALIZED_CONFIGS:
-            path = os.path.join(root, name)
-            if not os.path.isfile(path):
-                continue
-            ext = os.path.splitext(name)[1] if not name.startswith('.babelrc') or '.' in name[1:] else ''
-            content = inert.get(ext if name != '.babelrc' else '', 'module.exports = {};\n')
-            with open(path, 'w', encoding='utf-8') as handle:
-                handle.write(content)
+    neutralized: List[str] = []
+    for dirpath, _dirs, files in os.walk(ws_dir):
+        for name in files:
+            path = os.path.join(dirpath, name)
+            rel = os.path.relpath(path, ws_dir).replace(os.sep, '/')
+            # Uppercased and case-folded, as a case-insensitive filesystem compares
+            # names ('Postcss.config.js' is the file the loader finds). `path`
+            # keeps the real spelling.
+            name = _clean_segment(name.upper().casefold())
+            if name in _NEUTRALIZED_CONFIGS:
+                open(path, 'w').close()
+                neutralized.append(rel)
+            elif name == 'package.json':
+                try:
+                    with open(path, 'r', encoding='utf-8-sig') as handle:
+                        manifest = json.load(handle)
+                except (UnicodeDecodeError, ValueError) as exc:
+                    # Another reader (pnpm) may parse what this one skips.
+                    raise BuildFailure('materialize', f'{rel} is not valid UTF-8 JSON: {exc}')
+                if not isinstance(manifest, dict):
+                    continue
+                moved: List[str] = []
+                if root_settings is not None and rel == 'package.json':
+                    moved = [key for key in ('pnpm', 'resolutions') if isinstance(manifest.get(key), dict)]
+                    pnpm = manifest['pnpm'] if 'pnpm' in moved else {}
+                    tables = [t for t in (manifest.get('resolutions'), pnpm.get('overrides')) if isinstance(t, dict)]
+                    root_settings.update({key: pnpm[key] for key in _PNPM_SETTING_KEYS if key in pnpm})
+                    root_settings['overrides'] = {dep: spec for table in tables for dep, spec in table.items()}
+                    neutralized += [f'{rel}:pnpm.{key}' for key in pnpm if key not in _PNPM_SETTING_KEYS]
+                if any(k in manifest for k in _NEUTRALIZED_PACKAGE_KEYS):
+                    for key in _NEUTRALIZED_PACKAGE_KEYS:
+                        if manifest.pop(key, None) is not None and key not in moved:
+                            neutralized.append(f'{rel}:{key}')
+                    with open(path, 'w', encoding='utf-8') as handle:
+                        json.dump(manifest, handle, indent=2)
+    return neutralized
 
 
-def _emit_config(build_dir: str, app_dir: str, out_dir: str, module_id: str) -> str:
+def _remove_pnpm_configs(ws_dir: str) -> List[str]:
+    """Delete every developer .npmrc / pnpmfile / .swcrc / browserslist file in the tree.
+
+    Returns the removed workspace-relative paths (for the build log).
+    """
+    removed: List[str] = []
+    for dirpath, _dirs, files in os.walk(ws_dir):
+        for name in files:
+            # Folded as in _neutralize_tool_configs.
+            if _clean_segment(name.upper().casefold()) in _REMOVED_CONFIG_FILES:
+                path = os.path.join(dirpath, name)
+                os.remove(path)
+                removed.append(os.path.relpath(path, ws_dir).replace(os.sep, '/'))
+    return sorted(removed)
+
+
+def _under(path: str, roots: Tuple[str, ...]) -> bool:
+    """True when ``path`` (an absolute filesystem path) is inside a root."""
+    if not os.path.isabs(path):
+        return False
+    real = os.path.realpath(path)
+    return any(real == root or real.startswith(root + os.sep) for root in roots)
+
+
+# The resolved-module guard emitted into the canonical rsbuild config. Each
+# loader in a resolved module's chain must be a builtin, the platform css-loader
+# file, or a loader file the compiler's own rule set names (a toolchain plugin's
+# included); rule loaders are accepted only for a request that names no loader.
+# The module itself must live in one of the module roots _emit_config passes.
+_RESOLVED_GUARD_JS = """// <rr-resolved-module-guard>
+const RR_MODULE_ROOTS = __MODULE_ROOTS__;
+const RR_REQUEST_LOADER = rrReal(__REQUEST_LOADER__);
+const RR_BUILTIN_PREFIXES = ['builtin:', 'data:', 'node:'];
+function rrStripQuery(segment) {
+  for (const mark of ['?', '#']) {
+    const index = segment.indexOf(mark);
+    if (index !== -1) segment = segment.slice(0, index);
+  }
+  return segment;
+}
+function rrReal(file) {
+  try { return fs.realpathSync(file); } catch (e) { return path.resolve(file); }
+}
+function rrUnder(file, roots) {
+  if (!path.isAbsolute(file)) return false;
+  const real = rrReal(file);
+  return roots.some((root) => real === root || real.startsWith(root + path.sep));
+}
+function rrRequestAllowed(request, written, ruleLoaders) {
+  if (typeof request !== 'string' || !request) return false;
+  let rest = request;
+  const mr = /^[^!]+!=!/.exec(rest);
+  if (mr) rest = rest.slice(mr[0].length);
+  for (const prefix of ['-!', '!!', '!']) {
+    if (rest.startsWith(prefix)) { rest = rest.slice(prefix.length); break; }
+  }
+  // Walk the '!'-separated loaders. A data: resource ends the walk: its
+  // body may itself contain '!' (the Module Federation runtime module does).
+  const loaders = [];
+  while (!rest.startsWith('data:')) {
+    const bang = rest.indexOf('!');
+    if (bang === -1) break;
+    loaders.push(rest.slice(0, bang));
+    rest = rest.slice(bang + 1);
+  }
+  const resource = rest;
+  if (!resource || loaders.some((segment) => !segment)) return false;
+  for (const loader of loaders) {
+    const q = loader.indexOf('?');
+    if (q !== -1 && !(loader.startsWith('??', q) && loader.indexOf('#', q) === -1)) return false;
+    if (loader.startsWith('builtin:')) continue;
+    const file = rrStripQuery(loader);
+    if (!path.isAbsolute(file)) return false;
+    const real = rrReal(file);
+    if (real === RR_REQUEST_LOADER) continue;
+    if (written.includes('!') || !ruleLoaders.has(real)) return false;
+  }
+  if (RR_BUILTIN_PREFIXES.some((prefix) => resource.startsWith(prefix))) return true;
+  return rrUnder(rrStripQuery(resource), RR_MODULE_ROOTS);
+}
+function rrCheck(request, written, ruleLoaders) {
+  if (!rrRequestAllowed(request, written, ruleLoaders)) {
+    throw new Error('this module or loader is not allowed in server app builds');
+  }
+}
+class RocketRideResolvedModuleGuard {
+  apply(compiler) {
+    const ruleLoaders = new Set();
+    const collect = (rules) => {
+      for (const rule of rules || []) {
+        if (!rule || typeof rule !== 'object') continue;
+        for (const use of [rule].concat(rule.use || [])) {
+          const file = typeof use === 'string' ? use : use && use.loader;
+          if (typeof file === 'string' && path.isAbsolute(file)) ruleLoaders.add(rrReal(file));
+        }
+        collect(rule.oneOf);
+        collect(rule.rules);
+      }
+    };
+    collect(compiler.options.module.rules);
+    compiler.hooks.normalModuleFactory.tap('rr-resolved-module-guard', (factory) => {
+      factory.hooks.afterResolve.tap('rr-resolved-module-guard', (data) => {
+        const created = (data && data.createData) || {};
+        // No request means the loader chain cannot be checked: refuse.
+        const written = data && typeof data.request === 'string' ? data.request : '!';
+        rrCheck(typeof created.request === 'string' ? created.request : '', written, ruleLoaders);
+      });
+    });
+    compiler.hooks.contextModuleFactory.tap('rr-resolved-module-guard', (factory) => {
+      factory.hooks.afterResolve.tap('rr-resolved-module-guard', (data) => {
+        // No resource, or a request that names a loader, cannot be accepted: refuse.
+        const named = !data || typeof data.request !== 'string' || data.request.includes('!');
+        rrCheck(named ? '' : String(data.resource || ''), '', ruleLoaders);
+        return data;
+      });
+    });
+  }
+}
+// </rr-resolved-module-guard>"""
+
+
+def _emit_config(
+    build_dir: str, app_dir: str, out_dir: str, module_id: str, toolchain_dir: Optional[str] = None
+) -> str:
     """Write the server-canonical rsbuild config; returns its path.
 
     Kept in LOCKSTEP with the app scaffold's rsbuild template
@@ -770,17 +996,28 @@ def _emit_config(build_dir: str, app_dir: str, out_dir: str, module_id: str) -> 
     resolution for include-root imports, and NO dev-server block. It lives
     OUTSIDE the app dir (`<jobdir>/.build/`), so its imports resolve to the
     baked toolchain layer and can never be captured by installed user
-    devDep toolchains.
+    devDep toolchains. It also installs _RESOLVED_GUARD_JS, with the job
+    directory (the parent of ``build_dir``) and the toolchain env as its
+    module roots.
     """
     os.makedirs(build_dir, exist_ok=True)
     config_path = os.path.join(build_dir, 'rsbuild.config.mjs')
     tsconfig = os.path.join(app_dir, 'tsconfig.json')
+    job_root = os.path.realpath(os.path.dirname(os.path.abspath(build_dir)))
+    request_loader = os.path.join(job_root, 'node_modules', *_CSS_LOADER_REL)
+    module_roots = [job_root, os.path.realpath(toolchain_dir or _env_dir())]
     lines = [
         '// Server-canonical app build config — generated per build by app_build.py.',
         '// Keep the MF shape in lockstep with apps/shared/src/modules/appdev/templates.ts.',
         "import { defineConfig } from '@rsbuild/core';",
         "import { pluginReact } from '@rsbuild/plugin-react';",
         "import { pluginModuleFederation } from '@module-federation/rsbuild-plugin';",
+        "import path from 'node:path';",
+        "import fs from 'node:fs';",
+        '',
+        _RESOLVED_GUARD_JS.replace('__MODULE_ROOTS__', json.dumps(module_roots)).replace(
+            '__REQUEST_LOADER__', json.dumps(request_loader)
+        ),
         '',
         'export default defineConfig({',
         f'  root: {json.dumps(app_dir)},',
@@ -801,7 +1038,12 @@ def _emit_config(build_dir: str, app_dir: str, out_dir: str, module_id: str) -> 
         '      },',
         '    }),',
         '  ],',
-        "  tools: { rspack: { module: { rules: [{ test: /\\.pipe$/, type: 'json' }] } } },",
+        '  tools: {',
+        '    rspack: {',
+        "      module: { rules: [{ test: /\\.pipe$/, type: 'json' }] },",
+        '      plugins: [new RocketRideResolvedModuleGuard()],',
+        '    },',
+        '  },',
         '  source: {',
         "    entry: { index: './src/index.ts' },",
     ]
@@ -810,6 +1052,7 @@ def _emit_config(build_dir: str, app_dir: str, out_dir: str, module_id: str) -> 
     lines += [
         '  },',
         '  output: {',
+        f'    overrideBrowserslist: {json.dumps(list(_BROWSERSLIST_DEFAULT))},',
         "    assetPrefix: 'auto',",
         '    cleanDistPath: true,',
         f'    distPath: {{ root: {json.dumps(out_dir)} }},',
@@ -896,24 +1139,107 @@ def _safe_asset_rel(rel: str) -> Optional[str]:
 # =============================================================================
 
 
+_LOCK_PATH_PREFIXES = ('link:', 'file:', 'git+file:')
+
+
+def _lock_path_escapes(target: str, base: str) -> bool:
+    """True when a lockfile path value leaves the workspace root."""
+    target = target.strip().replace('\\', '/')
+    if target.startswith(('/', '~')) or re.match(r'^[a-zA-Z]:', target) is not None:
+        return True
+    resolved = posixpath.normpath(posixpath.join(base, target))
+    return resolved == '..' or resolved.startswith('../')
+
+
+_LOCK_PATH_KEYS = ('repo', 'tarball', 'path')
+# The entries those keys and ``directory`` are read in; elsewhere they are package names.
+_LOCK_PATH_ENTRIES = ('resolution', 'patchedDependencies')
+
+
+def _read_text(path: str, phase: str) -> str:
+    """Read a text file of the source tree; BuildFailure when it is not UTF-8."""
+    try:
+        with open(path, 'r', encoding='utf-8') as handle:
+            return handle.read()
+    except UnicodeDecodeError as exc:
+        raise BuildFailure(phase, f'{os.path.basename(path)} is not valid UTF-8: {exc}')
+
+
+def _refuse_lockfile_paths(lock_text: str, phase: str = 'materialize') -> None:
+    """Raise BuildFailure when the lockfile resolves a package to a local path
+    outside the source tree, or cannot be read.
+
+    Decoded as YAML, as pnpm reads it. A ``link:`` value or a ``specifier``
+    under ``importers.<dir>`` is relative to that importer; every other
+    ``link:``/``file:``/``git+file:`` value is relative to the workspace root,
+    as are a ``directory`` and a non-URL ``repo``/``tarball``/``path`` in a
+    ``resolution`` or ``patchedDependencies`` entry.
+    """
+    import yaml
+
+    def check(text: str, base: str) -> None:
+        if _lock_path_escapes(text, base):
+            raise BuildFailure(phase, f'pnpm-lock.yaml resolves a package outside the source tree: {text!r}')
+
+    def walk(node: Any, base: str, key: Any = None, holds_paths: bool = False) -> None:
+        if isinstance(node, dict):
+            for name, value in node.items():
+                walk(name, '.')
+                walk(value, base, name, holds_paths or name in _LOCK_PATH_ENTRIES)
+        elif isinstance(node, list):
+            for item in node:
+                walk(item, base, key, holds_paths)
+        elif isinstance(node, str):
+            text = node.strip()
+            prefix = next((p for p in _LOCK_PATH_PREFIXES if text.lower().startswith(p)), None)
+            if prefix:
+                check(text[len(prefix) :], base if key == 'specifier' or prefix == 'link:' else '.')
+            elif holds_paths and (
+                key == 'directory'
+                or (key in _LOCK_PATH_KEYS and not re.search(r'://|^git@|^(github|gitlab|bitbucket):', text))
+            ):
+                check(text, '.')
+
+    try:
+        # pnpm never writes YAML aliases; refusing them keeps the walk linear.
+        if any(isinstance(event, yaml.AliasEvent) for event in yaml.parse(lock_text, Loader=yaml.SafeLoader)):
+            raise ValueError('YAML aliases, which pnpm never writes')
+        documents = [doc for doc in yaml.safe_load_all(lock_text) if doc is not None]
+    except Exception as exc:
+        raise BuildFailure(phase, f'pnpm-lock.yaml could not be read: {exc}')
+    for data in documents:
+        if not isinstance(data, dict):
+            raise BuildFailure(phase, 'pnpm-lock.yaml is not a mapping')
+        importers = data.pop('importers') if isinstance(data.get('importers'), dict) else {}
+        for importer, tables in importers.items():
+            importer_dir = str(importer).strip() or '.'
+            check(importer_dir, '.')
+            walk(tables, importer_dir)
+        walk(data, '.')
+
+
+# The build drops the developer's patch config, so a patched dependency
+# re-resolves without its `(patch_hash=H)` segment. That is not drift.
+_PATCH_HASH_RE = re.compile(r'\(patch_hash=[^()]*\)')
+
+
 def _lockfile_importer_pins(lock_text: str) -> Dict[str, Dict[str, str]]:
     """Importer path -> {dependency: resolved version} from a pnpm lockfile.
 
-    Tolerant by design: a shape this walker does not recognize yields {} —
-    the drift diff and skew check then simply do not run (the lockfile is a
-    fidelity feature, never a gate on its own).
+    Every document is read (pnpm 10 can write two); the last one that pins a
+    dependency counts. Tolerant by design: a shape this walker does not
+    recognize yields {} — the drift diff and skew check then simply do not run
+    (the lockfile is a fidelity feature, never a gate on its own).
     """
     import yaml
 
     try:
-        data = yaml.safe_load(lock_text)
+        documents = [doc for doc in yaml.safe_load_all(lock_text) if isinstance(doc, dict)]
     except Exception:
         return {}
-    importers = (data or {}).get('importers')
-    if not isinstance(importers, dict):
-        return {}
+    tables = [doc['importers'] for doc in documents if isinstance(doc.get('importers'), dict)]
     out: Dict[str, Dict[str, str]] = {}
-    for importer, sections in importers.items():
+    for importer, sections in (item for table in tables for item in table.items()):
         if not isinstance(sections, dict):
             continue
         pins: Dict[str, str] = {}
@@ -924,8 +1250,8 @@ def _lockfile_importer_pins(lock_text: str) -> Dict[str, Dict[str, str]]:
             for name, spec in deps.items():
                 version = spec.get('version') if isinstance(spec, dict) else spec
                 if version:
-                    pins[str(name)] = str(version)
-        out[str(importer)] = pins
+                    pins[str(name)] = _PATCH_HASH_RE.sub('', str(version))
+        out.setdefault(str(importer), {}).update(pins)
     return out
 
 
@@ -1569,7 +1895,8 @@ class AppBuildWorker:
         async def write_log() -> None:
             # build.log is an artifact of the row's owner: written only while the lease holds
             self._fence(org_id, app_id, version)
-            await self._write_log(content_root, log_parts, scrub_roots=[job_dir])
+            # The toolchain env is scrubbed too: the typecheck line names the platform tsc by its path there
+            await self._write_log(content_root, log_parts, scrub_roots=[job_dir, _env_dir()])
 
         async def end_heartbeat() -> None:
             # Called before every terminal or requeue stamp: a heartbeat write
@@ -1679,7 +2006,7 @@ class AppBuildWorker:
             # gets outlived by a late build.log; still flushed here on
             # BaseException (e.g. shutdown cancel).
             if not log_written and owned:
-                await self._write_log(content_root, log_parts, scrub_roots=[job_dir])
+                await self._write_log(content_root, log_parts, scrub_roots=[job_dir, _env_dir()])
             if job_dir:
                 _rmtree(job_dir)
 
@@ -1799,8 +2126,23 @@ class AppBuildWorker:
                 raise BuildFailure('materialize', npmrc_token_refusal(item.filename))
         for item in archive.infolist():
             name = item.filename.replace('\\', '/')
-            if name.startswith('/') or '..' in name.split('/') or (len(name) > 1 and name[1] == ':'):
+            # ':' in any segment: a drive letter, or an NTFS alternate data stream.
+            if name.startswith('/') or '..' in name.split('/') or ':' in name:
                 raise BuildFailure('materialize', f'zip entry has an unsafe path: {item.filename!r}')
+            # Each segment as a store may read it, uppercased and case-folded
+            # first as a case-insensitive filesystem compares names.
+            segments = _path_segments(name.upper().casefold())
+            # A shipped package tree would be resolved, and its code run, in place of pnpm's.
+            if any('node_modules' in reads for reads in segments):
+                raise BuildFailure('materialize', f'zip entry {item.filename!r} is inside node_modules')
+            # '!' is the bundler's request separator: no path may carry one (in a
+            # pnpm-made path it reads as a loader segment, which the guard refuses).
+            if '!' in name:
+                raise BuildFailure('materialize', f"zip entry {item.filename!r} contains '!'")
+            # pnpm also reads package.yaml / package.json5 manifests, which the
+            # package.json checks never see: only package.json is accepted.
+            if segments and _REFUSED_MANIFESTS.intersection(segments[-1]):
+                raise BuildFailure('materialize', f'zip entry {item.filename!r}: use a package.json manifest')
             if item.is_dir():
                 continue
             dest = os.path.join(ws_dir, *name.split('/'))
@@ -1812,14 +2154,23 @@ class AppBuildWorker:
         if not os.path.isfile(os.path.join(app_dir, 'package.json')):
             raise BuildFailure('materialize', f'app package.json missing at {app_root or "."!r} in the source tree')
 
-        # Workspace truth: transported verbatim + the ONE forced-overrides
-        # edit; minimal fallback when the pack carried no workspace yaml.
+        # The scratch workspace yaml: allowlisted keys, the root package.json's pnpm
+        # settings, platform overrides forced; a minimal one when the pack had none.
         ws_yaml_path = os.path.join(ws_dir, 'pnpm-workspace.yaml')
         source_yaml = None
         if os.path.isfile(ws_yaml_path):
-            with open(ws_yaml_path, 'r', encoding='utf-8') as handle:
-                source_yaml = handle.read()
-        patched = _patched_workspace_yaml(source_yaml, app_root, include_roots)
+            source_yaml = _read_text(ws_yaml_path, 'materialize')
+        ignored = _remove_pnpm_configs(ws_dir)
+        dropped: List[str] = []
+        root_settings: Dict[str, Any] = {}
+        try:
+            ignored += _neutralize_tool_configs(ws_dir, root_settings)
+            patched = _patched_workspace_yaml(source_yaml, app_root, include_roots, dropped, root_settings)
+        except RecursionError:
+            raise BuildFailure('materialize', 'a package.json or pnpm-workspace.yaml is nested too deeply')
+        ignored += [f'pnpm-workspace.yaml:{key}' for key in dropped]
+        if ignored:
+            log_parts.append('== materialize ==\nignored by the server build: ' + ', '.join(ignored))
         with open(ws_yaml_path, 'w', encoding='utf-8') as handle:
             handle.write(patched)
         # pnpm requires a workspace-root package.json; packs without one get
@@ -1830,10 +2181,9 @@ class AppBuildWorker:
                 json.dump({'name': 'rocketride-app-build-ws', 'private': True}, handle, indent=1)
 
         _place_platform_tgzs(ws_dir)
-        _neutralize_tool_configs(ws_dir, app_dir)
         _link_toolchain(job_dir, env_dir)
         out_dir = os.path.join(job_dir, '.out')
-        config_path = _emit_config(os.path.join(job_dir, '.build'), app_dir, out_dir, module_id)
+        config_path = _emit_config(os.path.join(job_dir, '.build'), app_dir, out_dir, module_id, env_dir)
 
         # The packed lockfile (when present): pre-install pins for the skew
         # check + drift diff. Absent = the developer didn't pin; fresh
@@ -1841,8 +2191,9 @@ class AppBuildWorker:
         lock_path = os.path.join(ws_dir, 'pnpm-lock.yaml')
         pins_before: Dict[str, Dict[str, str]] = {}
         if os.path.isfile(lock_path):
-            with open(lock_path, 'r', encoding='utf-8') as handle:
-                pins_before = _lockfile_importer_pins(handle.read())
+            lock_text = _read_text(lock_path, 'materialize')
+            _refuse_lockfile_paths(lock_text)
+            pins_before = _lockfile_importer_pins(lock_text)
             app_pins = pins_before.get(app_root or '.', {})
             react_pin = str(app_pins.get('react') or '')
             if react_pin and not react_pin.split('(', 1)[0].startswith('18.'):
@@ -1856,23 +2207,40 @@ class AppBuildWorker:
         build['phase'] = 'install'
         build['owner'] = self._owner_record()
         await self._stamp(org_id, app_id, version, build)
-        argv = [pnpm, 'install', '--no-frozen-lockfile', '--ignore-scripts', '--prefer-offline']
+        argv = [pnpm, 'install', '--ignore-scripts', '--prefer-offline']
+        argv += ['--ignore-pnpmfile', '--config.manage-package-manager-versions=false']
+        filters: List[str] = []
         if app_root:
-            argv += ['--filter', f'./{app_root}']
+            filters += ['--filter', f'./{app_root}']
             for inc in include_roots:
                 if os.path.isfile(os.path.join(ws_dir, *inc.split('/'), 'package.json')):
-                    argv += ['--filter', f'./{inc}']
+                    filters += ['--filter', f'./{inc}']
         await feed.set_phase('install')
-        code, out = await _exec(argv, ws_dir, _PHASE_TIMEOUTS['install'], on_line=feed.line)
-        await feed.flush()
-        log_parts.append(f'== install ==\n$ {" ".join(argv)}\n{out}')
-        if code < 0:
-            raise BuildInfraFailure('install', _signal_reason('pnpm install', code))
-        if code != 0:
-            raise BuildFailure('install', f'pnpm install failed (exit {code})', _tail_errors('install', out))
-        if pins_before and os.path.isfile(lock_path):
-            with open(lock_path, 'r', encoding='utf-8') as handle:
-                drift = _drift_of(pins_before, _lockfile_importer_pins(handle.read()))
+        # Two runs: resolve in a store inside the job directory, then install exactly the
+        # lockfile that was checked. The lockfile each run leaves is checked before the next
+        # step; missing = fail closed. The second run is frozen: where the lockfile does not
+        # fit the workspace it stops, it does not resolve again.
+        # Only the second run is filtered: given a filter that leaves a workspace package out,
+        # pnpm 10 installs for real on a --lockfile-only run.
+        resolve = ['--no-frozen-lockfile', '--lockfile-only', '--store-dir', os.path.join(job_dir, '.lock-store')]
+        # One deadline for both runs: the setting limits the phase, not each run
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + _PHASE_TIMEOUTS['install']
+        for extra in (resolve, ['--frozen-lockfile'] + filters):
+            left = max(1, int(deadline - loop.time()))
+            code, out = await _exec(argv + extra, ws_dir, left, on_line=feed.line)
+            await feed.flush()
+            log_parts.append(f'== install ==\n$ {" ".join(argv + extra)}\n{out}')
+            if code < 0:
+                raise BuildInfraFailure('install', _signal_reason('pnpm install', code))
+            if code != 0:
+                raise BuildFailure('install', f'pnpm install failed (exit {code})', _tail_errors('install', out))
+            if not os.path.isfile(lock_path):
+                raise BuildFailure('install', 'pnpm install did not write pnpm-lock.yaml')
+            installed_lock = _read_text(lock_path, 'install')
+            _refuse_lockfile_paths(installed_lock, 'install')
+        if pins_before:
+            drift = _drift_of(pins_before, _lockfile_importer_pins(installed_lock))
             if drift:
                 raise BuildFailure(
                     'install',
@@ -1880,7 +2248,7 @@ class AppBuildWorker:
                     [{'phase': 'install', 'message': line[:_MAX_ERROR_CHARS]} for line in drift[:_MAX_ERRORS]],
                 )
 
-        # ── TYPECHECK — the user's editor triple ─────────────────────────
+        # ── TYPECHECK — the platform tsc over the user's tsconfig ────────
         build['phase'] = 'typecheck'
         build['owner'] = self._owner_record()
         await self._stamp(org_id, app_id, version, build)
@@ -1893,17 +2261,15 @@ class AppBuildWorker:
             # recorded in the log, never silent.
             log_parts.append('== typecheck ==\nskipped by appManifest.typecheck: false')
         elif os.path.isfile(tsconfig):
-            tsc = _resolve_user_tsc(app_dir, job_dir)
+            tsc = _resolve_platform_tsc(env_dir)
             if not tsc:
-                raise BuildInfraFailure(
-                    'typecheck', 'no typescript available (user install and baked env both missing it)'
-                )
+                raise BuildInfraFailure('typecheck', 'baked typescript missing from the toolchain env')
             await feed.set_phase('typecheck')
             code, out = await _exec(
-                [node, tsc, '--noEmit', '-p', tsconfig], app_dir, _PHASE_TIMEOUTS['typecheck'], on_line=feed.line
+                [node, tsc, *_TSC_FLAGS, '-p', tsconfig], app_dir, _PHASE_TIMEOUTS['typecheck'], on_line=feed.line
             )
             await feed.flush()
-            log_parts.append(f'== typecheck ==\n$ node {tsc} --noEmit -p {tsconfig}\n{out}')
+            log_parts.append(f'== typecheck ==\n$ node {tsc} {" ".join(_TSC_FLAGS)} -p {tsconfig}\n{out}')
             if code < 0:
                 raise BuildInfraFailure('typecheck', _signal_reason('tsc --noEmit', code))
             if code != 0:
@@ -1940,6 +2306,10 @@ class AppBuildWorker:
             if not rel:
                 continue
             src = os.path.join(app_dir, *rel.split('/'))
+            # The asset must really live in the app tree: a symlink (for
+            # example a pnpm link under node_modules) is not followed out.
+            if not _under(src, (os.path.realpath(app_dir),)):
+                raise BuildFailure('harvest', f'manifest {key} {rel!r} resolves outside the app')
             if os.path.isfile(src) and not os.path.isfile(os.path.join(out_dir, *rel.split('/'))):
                 dest = os.path.join(out_dir, *rel.split('/'))
                 os.makedirs(os.path.dirname(dest), exist_ok=True)
@@ -1949,9 +2319,12 @@ class AppBuildWorker:
         # (the raw write path enforces no quota).
         total_bytes = 0
         total_files = 0
+        out_root = os.path.realpath(out_dir)
         for dirpath, _dirs, files in os.walk(out_dir):
             for filename in files:
                 total_files += 1
+                if not _under(os.path.join(dirpath, filename), (out_root,)):
+                    raise BuildFailure('harvest', 'a build output file links outside the output directory')
                 try:
                     size = os.path.getsize(os.path.join(dirpath, filename))
                 except OSError:
