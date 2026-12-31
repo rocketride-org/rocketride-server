@@ -520,6 +520,25 @@ class TestHeldAndRecorded:
 
 
 class TestConfig:
+    _MISTRAL_MODELS = {'mistral-large-4-0', 'mistral-5-flash', 'mistral-5-nano'}
+
+    @pytest.mark.parametrize(
+        ('node', 'field', 'required'),
+        [
+            ('llm_mistral', 'protected_profiles', _MISTRAL_MODELS),
+            ('llm_vision_mistral', 'protected_profiles', _MISTRAL_MODELS),
+            ('accessibility_describe', 'exclude_patterns', {'nano-banana'}),
+            ('llm_anthropic', 'exclude_exact', {'claude-haiku-4-5-20251001', 'claude-opus-4-5-20251101'}),
+        ],
+    )
+    def test_weekly_sync_keeps_required_protections_and_exclusions(self, node, field, required):
+        provider = sync_models._load_config()['providers'][node]
+        if field == 'protected_profiles':
+            entries = {entry if isinstance(entry, str) else entry[0] for entry in provider[field]}
+        else:
+            entries = set(provider['model_filter'][field])
+        assert required <= entries
+
     def test_every_protected_entry_names_a_branch(self):
         """protected_profiles name model ids: the branch keys of the node's model selector."""
         config = sync_models._load_config()
