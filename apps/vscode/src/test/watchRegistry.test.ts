@@ -118,3 +118,18 @@ test('(c) dispose drops every watcher', () => {
 	assert.deepEqual(registry.keys(), []);
 	assert.deepEqual(disposed.sort(), ['fs-new-1', 'fs-new-2', 'fs-old-1']);
 });
+
+test('dispose resets the registry for a later sidebar view', () => {
+	const { registry, disposed, watch } = harness();
+	watch('fs-old-1');
+	registry.resetForPageBoot();
+	registry.dispose();
+	registry.dispose();
+	assert.deepEqual(disposed, ['fs-old-1']);
+	watch('fs-old-2');
+	registry.resetForPageBoot();
+	assert.deepEqual(registry.keys(), ['fs-old-2']);
+	watch('fs-next-1');
+	assert.deepEqual(registry.keys(), ['fs-next-1']);
+	assert.deepEqual(disposed, ['fs-old-1', 'fs-old-2']);
+});

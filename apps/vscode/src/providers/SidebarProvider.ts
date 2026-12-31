@@ -183,6 +183,8 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
 		// the previous attachment (rejects its in-flight requests, clears
 		// its registrations) before attaching the new one.
 		this.detachBusRealm?.();
+		// Retire the previous view's watchers before the new realm can subscribe.
+		this.workspaceFs.dispose();
 		this.detachBusRealm = this.busHost?.attachWebview(webviewView.webview, 'sidebar');
 
 		webviewView.webview.options = {
@@ -195,6 +197,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
 
 		// Handle messages from the webview
 		webviewView.webview.onDidReceiveMessage(async (message) => {
+			if (this._view !== webviewView) return;
 			try {
 				switch (message.type) {
 					case 'view:ready':
@@ -214,8 +217,11 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
 		});
 
 		webviewView.onDidDispose(() => {
+			if (this._view !== webviewView) return;
 			this.detachBusRealm?.();
 			this.detachBusRealm = undefined;
+			// Stop the disposed view's workspace watchers; the service can be reused.
+			this.workspaceFs.dispose();
 			this._view = undefined;
 		});
 	}
