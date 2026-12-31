@@ -575,6 +575,22 @@ def test_search_falls_back_to_keyword_on_semantic_exception() -> None:
     assert any('semantic search failed' in w for w in _WARNINGS)
 
 
+def test_search_keeps_the_semantic_error_when_the_keyword_fallback_also_fails() -> None:
+    store = FakeStore()
+    store.raise_semantic = RuntimeError('The collection uses model-a but the question was encoded with model-b.')
+
+    def _no_keyword(question: Any, doc_filter: Any) -> list:
+        raise RuntimeError('keyword search is not supported')
+
+    store.searchKeyword = _no_keyword
+    instance = FakeIInstance(FakeIGlobal(store=store, server_name='vdb', embed_query=lambda _t: [0.0, 0.1]))
+
+    result = instance.search({'query': 'hello'})
+
+    assert result['success'] is False
+    assert 'model-a' in result['error'] and 'keyword search is not supported' in result['error']
+
+
 def test_search_raises_when_store_missing() -> None:
     instance = FakeIInstance(FakeIGlobal(store=None, server_name='vdb'))
     try:

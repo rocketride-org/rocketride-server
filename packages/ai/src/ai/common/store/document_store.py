@@ -11,6 +11,13 @@ from ..schema import Doc, DocFilter, DocMetadata, Question, QuestionText, Questi
 # still spells the literal.
 CONTROL_OBJECT_ID = 'schema'
 
+# Models published under two names with the same weights: a question embedded by one
+# lies in the space of the other's vectors (CLIP images and text, #4313).
+SAME_MODEL = {
+    'sentence-transformers/clip-ViT-B-16': 'openai/clip-vit-base-patch16',
+    'sentence-transformers/clip-ViT-B-32': 'openai/clip-vit-base-patch32',
+}
+
 
 class DocumentStoreBase(ABC):
     """
@@ -27,6 +34,9 @@ class DocumentStoreBase(ABC):
         'Documents are missing an embedding model name. Check the embedding configuration '
         'or supply vectors with their model name.'
     )
+
+    # Whether a pipeline question has read the collection's model yet (_checkQuestionModel)
+    _questionModelRead = False
 
     def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any]):
         """
@@ -238,7 +248,9 @@ class DocumentStoreBase(ABC):
     def _getTableKey(self, doc: Doc) -> Tuple[str, int]:
         return (doc.metadata.objectId, doc.metadata.tableId)
 
-    def _processFullTables(self, documents: Dict[Tuple[str, int], Doc]) -> Dict[Tuple[str, int], Doc]:
+    def _processFullTables(
+        self, documents: Dict[Tuple[str, int], Doc], questionFilter: DocFilter
+    ) -> Dict[Tuple[str, int], Doc]:
         """
         Process tables.
 
@@ -287,8 +299,17 @@ class DocumentStoreBase(ABC):
 
         # Now, we can do our queries
         for objectId in tableIds.keys():
-            # Build the filter
-            tableFilter = DocFilter(isTable=True, objectIds=[objectId], tableIds=tableIds[objectId])
+            # Keep the question's permission, parent, node and trash filters: join only chunks the caller may see
+            tableFilter = DocFilter(
+                isTable=True,
+                objectIds=[objectId],
+                tableIds=tableIds[objectId],
+                permissions=questionFilter.permissions,
+                parents=questionFilter.parents,
+                parent=questionFilter.parent,
+                nodeId=questionFilter.nodeId,
+                isDeleted=questionFilter.isDeleted,
+            )
 
             # Get all the table chunks for these tables in
             # the document
@@ -347,7 +368,9 @@ class DocumentStoreBase(ABC):
         # Return the new document list
         return newDocs
 
-    def _processFullDocuments(self, documents: Dict[Tuple[str, int], Doc]) -> Dict[Tuple[str, int], Doc]:
+    def _processFullDocuments(
+        self, documents: Dict[Tuple[str, int], Doc], questionFilter: DocFilter
+    ) -> Dict[Tuple[str, int], Doc]:
         # Make sure we only read it once
         objectIds: Dict[str, Doc] = {}
 
@@ -360,7 +383,7 @@ class DocumentStoreBase(ABC):
             if objectId in objectIds:
                 if doc.score > objectIds[objectId].score:
                     objectIds[objectId].score = doc.score
-                    continue
+                continue
 
             # We will be filling this all in
             doc.page_content = ''
@@ -372,8 +395,15 @@ class DocumentStoreBase(ABC):
         # Now, we have a collection of object ids we need to retrieve
         newDocs: Dict[Tuple[str, int], Doc] = {}
         for objectId in objectIds.keys():
-            # Build the filter
-            docFilter = DocFilter(objectIds=[objectId])
+            # Keep the question's permission, parent, node and trash filters: join only chunks the caller may see
+            docFilter = DocFilter(
+                objectIds=[objectId],
+                permissions=questionFilter.permissions,
+                parents=questionFilter.parents,
+                parent=questionFilter.parent,
+                nodeId=questionFilter.nodeId,
+                isDeleted=questionFilter.isDeleted,
+            )
 
             # Get all the table chunks for these tables in
             # the document
@@ -408,8 +438,8 @@ class DocumentStoreBase(ABC):
             documents[key] = doc
 
         def _addDoc(doc: Doc):
-            # If it doesn't meet our score threshold, skip it
-            if doc.score < self.threshold_search:
+            # If it doesn't meet our score threshold, skip it; GET and keyword results carry no similarity score
+            if type not in (QuestionType.GET, QuestionType.KEYWORD) and doc.score < self.threshold_search:
                 return
 
             # Get the key for this document
@@ -443,6 +473,9 @@ class DocumentStoreBase(ABC):
                     raise Exception(
                         'Question has no embedding model name. Embed questions with the same model as the stored documents.'
                     )
+
+                # Another model's vector lies in another space: refuse it as a write is refused
+                self._checkQuestionModel(query.embedding_model)
 
                 # Do a find operation
                 docs = self.searchSemantic(query, question.filter)
@@ -479,11 +512,11 @@ class DocumentStoreBase(ABC):
 
         # Process full table request
         if question.filter.fullTables and not question.filter.fullDocuments:
-            documents = self._processFullTables(documents)
+            documents = self._processFullTables(documents, question.filter)
 
         # Process full document request
         if question.filter.fullDocuments:
-            documents = self._processFullDocuments(documents)
+            documents = self._processFullDocuments(documents, question.filter)
 
         # Get the resulting documents as a list
         documentList = list(documents.values())
@@ -579,11 +612,49 @@ class DocumentStoreBase(ABC):
         If a `modelName` is provided, it ensures that the existing collection was encoded with the same model.
 
         :param modelName: Optional name of the embedding model to validate against the collection.
-        :return: True if the collection exists and matches the model (if specified), otherwise False.
+        :return: True if the collection exists, otherwise False.
+        :raises Exception: The collection was encoded with another model than `modelName`.
         """
         # Acquire the lock to ensure thread-safe checking
         with self.collectionLock:
-            return self._checkCollectionExists()
+            exists = self._checkCollectionExists()
+        if exists and modelName:
+            self._refuseQuestionModel(modelName)
+        return exists
+
+    def _isOtherModel(self, modelName: str) -> bool:
+        """Whether the collection records a model and the question's is another one (aliases of one model match)."""
+        if not self.modelName:
+            return False
+        return SAME_MODEL.get(modelName, modelName) != SAME_MODEL.get(self.modelName, self.modelName)
+
+    def _refuseQuestionModel(self, modelName: str) -> None:
+        """Refuse a question embedded with another model than the collection's; one that records none is not checked."""
+        if self._isOtherModel(modelName):
+            raise Exception(
+                f'The collection uses {self.modelName} but the question was encoded with {modelName}. '
+                'Embed questions with the same model as the stored documents.'
+            )
+
+    def _checkQuestionModel(self, modelName: str) -> None:
+        """
+        Refuse a pipeline question embedded with another model than the collection's.
+
+        The setup record is read until a question finds it, and again before a refusal, since the
+        collection may have been recreated with another model. A record that cannot be read
+        (none, or several) skips the check, not the search, as a read of such a collection works.
+        """
+        if self._questionModelRead and not self._isOtherModel(modelName):
+            return
+        try:
+            exists = self.doesCollectionExist()
+        except Exception as exc:  # noqa: BLE001 - the base wraps every cause in a plain Exception
+            warning(f'The model of the question was not checked: {exc}')
+            return
+        if exists:
+            # Cache only a read that found the record, so a missing or failed one is tried again
+            self._questionModelRead = True
+            self._refuseQuestionModel(modelName)
 
     @classmethod
     def _checkDocumentEmbedding(cls, doc: Doc) -> None:
@@ -1146,7 +1217,7 @@ class VectorStoreToolMixin:
             try:
                 docs = store.searchKeyword(question, doc_filter)
             except Exception as exc2:
-                return {'success': False, 'error': f'vectordb tool: search failed: {exc2}'}
+                return {'success': False, 'error': f'vectordb tool: search failed: {exc}; keyword search: {exc2}'}
 
         score_threshold = self._vectordb_score_threshold()
         results: List[Dict[str, Any]] = []

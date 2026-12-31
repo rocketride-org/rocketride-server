@@ -254,6 +254,12 @@ semantic search ranks keywords too, as above); semantic search needs an
 embedding bound to the question and raises if none is available. Missing tables
 produce empty search results rather than an error.
 
+A pipeline semantic question embedded with another model than the one the table
+records is refused with a message naming both models. The two names of one CLIP
+model (`sentence-transformers/clip-ViT-B-16` and `openai/clip-vit-base-patch16`,
+and the B-32 pair) match. A table whose setup record cannot be read (none, or
+several) is searched without this check.
+
 The search behavior below is the server's pgvector backend, which runs the
 same statements this node ran before the vector door.
 

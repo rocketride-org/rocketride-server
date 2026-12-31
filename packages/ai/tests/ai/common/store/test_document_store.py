@@ -444,3 +444,224 @@ def test_the_questions_pending_documents_are_emitted_with_what_the_store_found()
     assert [doc.page_content for doc in emitted] == ['a document sent with the question', 'found by the store']
     (answer,) = node.instance.writeAnswers.call_args[0]
     assert 'a document sent with the question' in answer.getText()
+
+
+def test_a_question_encoded_with_another_model_is_refused():
+    store = _ExistingCollectionStore(control_docs=[_control_doc()])
+    store.searchSemantic = MagicMock(return_value=[])
+
+    with pytest.raises(Exception, match='collection uses test-model but the question was encoded with other-model'):
+        store.dispatchSearch(MagicMock(), _semantic_question([0.1, 0.2, 0.3], 'other-model'))
+
+    store.searchSemantic.assert_not_called()
+
+
+def _search_results(store, question):
+    pSelf = MagicMock()
+    pSelf.instance.getListeners.return_value = ['documents']
+    store.dispatchSearch(pSelf, question)
+    return pSelf.instance.writeDocuments.call_args.args[0]
+
+
+def test_a_full_document_keeps_its_best_chunk_score():
+    # A later, lower-scoring chunk of the same object replaced the entry and its score.
+    store = _FakeStore(create_result=True)
+    store.searchSemantic = MagicMock(
+        return_value=[
+            Doc(page_content='a', metadata=DocMetadata(objectId='obj', chunkId=0), score=0.6),
+            Doc(page_content='b', metadata=DocMetadata(objectId='obj', chunkId=1), score=0.9),
+            Doc(page_content='c', metadata=DocMetadata(objectId='obj', chunkId=2), score=0.3),
+        ]
+    )
+    question = _semantic_question([0.1, 0.2, 0.3], 'test-model')
+    question.filter.fullDocuments = True
+
+    docs = _search_results(store, question)
+
+    assert [doc.score for doc in docs] == [0.9]
+
+
+def test_a_get_question_returns_documents_below_the_search_threshold():
+    # GET results carry no similarity, so the search threshold dropped every one of them.
+    store = _FakeStore(create_result=True)
+    store.get = MagicMock(
+        return_value=[Doc(page_content='a', metadata=DocMetadata(objectId='obj', chunkId=0), score=0)]
+    )
+
+    docs = _search_results(store, Question(type=QuestionType.GET))
+
+    assert [doc.metadata.objectId for doc in docs] == ['obj']
+
+
+def test_a_keyword_question_returns_matches_below_the_search_threshold():
+    # Keyword matches carry no similarity: a driver gives them 0 or a fetch score, and the threshold dropped them.
+    store = _FakeStore(create_result=True)
+    store.threshold_search = 0.7
+    store.searchKeyword = MagicMock(
+        return_value=[
+            Doc(page_content='red fox', metadata=DocMetadata(objectId='a', chunkId=0), score=0.0),
+            Doc(page_content='red car', metadata=DocMetadata(objectId='b', chunkId=0), score=-0.2),
+        ]
+    )
+    question = Question(type=QuestionType.KEYWORD)
+    question.addQuestion('red')
+
+    docs = _search_results(store, question)
+
+    assert sorted(doc.metadata.objectId for doc in docs) == ['a', 'b']
+
+
+@pytest.mark.parametrize('found', [[], [_control_doc(), _control_doc()]], ids=['missing', 'duplicated'])
+def test_a_semantic_question_searches_a_collection_whose_model_cannot_be_read(found):
+    # Such a collection is read by every other path; the unreadable model skips the check, not the search.
+    store = _ExistingCollectionStore(control_docs=found)
+    store.searchSemantic = MagicMock(return_value=[])
+
+    store.dispatchSearch(MagicMock(), _semantic_question([0.1, 0.2, 0.3], 'other-model'))
+
+    store.searchSemantic.assert_called_once()
+
+
+def test_the_collections_model_is_read_once_for_several_questions():
+    store = _ExistingCollectionStore(control_docs=[_control_doc()])
+    store.get = MagicMock(return_value=[_control_doc()])
+    question = _semantic_question([0.1, 0.2, 0.3], 'test-model')
+    question.addQuestion('and what else?')
+    question.questions[1].embedding = [0.3, 0.2, 0.1]
+    question.questions[1].embedding_model = 'test-model'
+
+    store.dispatchSearch(MagicMock(), question)
+    store.dispatchSearch(MagicMock(), question)
+
+    assert store.get.call_count == 1
+
+
+def test_a_cached_model_is_read_again_before_a_refusal():
+    # The collection was recreated with another model since the store last read it.
+    store = _ExistingCollectionStore(control_docs=[_control_doc()])
+    store.modelName = 'old-model'
+    store._questionModelRead = True
+    store.searchSemantic = MagicMock(return_value=[])
+
+    store.dispatchSearch(MagicMock(), _semantic_question([0.1, 0.2, 0.3], 'test-model'))
+
+    store.searchSemantic.assert_called_once()
+
+
+def test_a_question_for_a_deleted_collection_is_not_refused_on_its_old_model():
+    store = _FakeStore(create_result=True)
+    store.modelName = 'old-model'
+    store._questionModelRead = True
+    store.searchSemantic = MagicMock(return_value=[])
+
+    store.dispatchSearch(MagicMock(), _semantic_question([0.1, 0.2, 0.3], 'test-model'))
+
+    store.searchSemantic.assert_called_once()
+
+
+def test_a_text_question_by_the_same_clip_model_under_its_other_name_searches_image_vectors():
+    clip = _control_doc()
+    clip.metadata.modelName = 'openai/clip-vit-base-patch16'
+    store = _ExistingCollectionStore(control_docs=[clip])
+    store.searchSemantic = MagicMock(return_value=[])
+
+    store.dispatchSearch(MagicMock(), _semantic_question([0.1, 0.2, 0.3], 'sentence-transformers/clip-ViT-B-16'))
+
+    store.searchSemantic.assert_called_once()
+
+
+def test_the_model_a_driver_names_to_the_existence_check_is_compared():
+    # Seven drivers pass the question's model from searchSemantic; the base ignored it.
+    store = _ExistingCollectionStore(control_docs=[_control_doc()])
+
+    assert store.doesCollectionExist('test-model') is True
+    with pytest.raises(Exception, match='collection uses test-model but the question was encoded with other-model'):
+        store.doesCollectionExist('other-model')
+
+
+def test_a_later_question_with_another_model_is_refused_after_the_model_was_read():
+    store = _ExistingCollectionStore(control_docs=[_control_doc()])
+    store.searchSemantic = MagicMock(return_value=[])
+    store.dispatchSearch(MagicMock(), _semantic_question([0.1, 0.2, 0.3], 'test-model'))
+
+    with pytest.raises(Exception, match='collection uses test-model but the question was encoded with other-model'):
+        store.dispatchSearch(MagicMock(), _semantic_question([0.1, 0.2, 0.3], 'other-model'))
+
+
+def test_a_failed_read_of_the_collections_model_is_tried_again_on_the_next_question():
+    store = _ExistingCollectionStore(control_docs=[_control_doc()])
+    store.searchSemantic = MagicMock(return_value=[])
+    store.get = MagicMock(side_effect=[Exception('store unreachable'), [_control_doc()]])
+    store.dispatchSearch(MagicMock(), _semantic_question([0.1, 0.2, 0.3], 'other-model'))
+
+    with pytest.raises(Exception, match='collection uses test-model but the question was encoded with other-model'):
+        store.dispatchSearch(MagicMock(), _semantic_question([0.1, 0.2, 0.3], 'other-model'))
+
+
+class _PermissionedStore(_FakeStore):
+    """A store whose get applies the filter as drivers do: object, table, permission, parent, node and trash."""
+
+    def __init__(self, chunks):
+        super().__init__(create_result=True)
+        self._chunks = chunks
+
+    def get(self, docFilter, checkCollection=True):
+        found = []
+        for chunk in self._chunks:
+            meta = chunk.metadata
+            if docFilter.objectIds and meta.objectId not in docFilter.objectIds:
+                continue
+            if docFilter.isTable is not None and meta.isTable != docFilter.isTable:
+                continue
+            if docFilter.tableIds and meta.tableId not in docFilter.tableIds:
+                continue
+            if docFilter.permissions is not None and meta.permissionId not in docFilter.permissions:
+                continue
+            if docFilter.parents is not None and meta.parent not in docFilter.parents:
+                continue
+            if docFilter.parent is not None and meta.parent != docFilter.parent:
+                continue
+            if docFilter.nodeId is not None and meta.nodeId != docFilter.nodeId:
+                continue
+            # Drivers read only active chunks unless the filter asks for the trash
+            if bool(meta.isDeleted) != bool(docFilter.isDeleted):
+                continue
+            found.append(chunk.model_copy(deep=True))
+        return found
+
+
+@pytest.mark.parametrize('isTable', [False, True], ids=['full-document', 'full-table'])
+@pytest.mark.parametrize(
+    'question_filter, shown, hidden',
+    [
+        ({'permissions': [1]}, {'permissionId': 1}, {'permissionId': 2}),
+        ({'parents': ['/open']}, {'parent': '/open'}, {'parent': '/restricted'}),
+        ({'parent': '/open'}, {'parent': '/open'}, {'parent': '/restricted'}),
+        ({'nodeId': 'node-a'}, {'nodeId': 'node-a'}, {'nodeId': 'node-b'}),
+        ({'isDeleted': True}, {'isDeleted': True}, {'isDeleted': False}),
+    ],
+    ids=['permissions', 'parents', 'parent', 'nodeId', 'isDeleted'],
+)
+def test_a_full_read_joins_only_the_chunks_the_question_may_see(isTable, question_filter, shown, hidden):
+    # One object whose two chunks differ in one filtered field: the second read must keep the question's filter.
+    store = _PermissionedStore(
+        [
+            Doc(
+                page_content='open ',
+                metadata=DocMetadata(objectId='obj', chunkId=0, isTable=isTable, tableId=0, **shown),
+                score=0,
+            ),
+            Doc(
+                page_content='restricted',
+                metadata=DocMetadata(objectId='obj', chunkId=1, isTable=isTable, tableId=0, **hidden),
+                score=0,
+            ),
+        ]
+    )
+    question = Question(type=QuestionType.GET)
+    for name, value in {**question_filter, ('fullTables' if isTable else 'fullDocuments'): True}.items():
+        setattr(question.filter, name, value)
+
+    docs = _search_results(store, question)
+
+    assert [doc.page_content for doc in docs] == ['open ']

@@ -192,6 +192,11 @@ def _first_use_reason(e: BaseException) -> str | None:
 #: What a sentence ends with when Pinecone or the SDK gave no words of its own.
 _SEE_THE_LOG = 'the run log holds its message'
 
+#: Why a keyword question is refused (#4183).
+KEYWORD_UNSUPPORTED = (
+    'Keyword search is not supported on Pinecone: its metadata filters have no text match. Ask a semantic question.'
+)
+
 
 def _status_code(error: BaseException) -> int | None:
     """
@@ -721,27 +726,11 @@ class Store(DocumentStoreBase):
 
     def searchKeyword(self, query: QuestionText, docFilter: DocFilter) -> List[Doc]:
         """
-        Keyword search.
+        Keyword search: refused, Pinecone cannot do it completely.
         """
-        # If the collection does not exists, by definition there are
-        # no search results to return
-        if not self.doesCollectionExist():
-            return []
-
-        # Declare the results list
-        docs: List[Doc] = []
-
-        # Build up the filter
-        filter = self._convertFilter(docFilter)
-
-        # Adding keyword search to filters
-        filter['$and'].append({'content': {'$contains': query.text}})
-
-        # Convert the points into groups
-        docs = self.get(filter)
-
-        # Return them
-        return docs
+        # Metadata filters have no text match, and a query returns at most 10,000
+        # matches within 4 MB, so matching the text on fetched chunks would miss some
+        raise Exception(KEYWORD_UNSUPPORTED)
 
     def searchSemantic(self, query: QuestionText, docFilter: DocFilter) -> List[Doc]:
         """

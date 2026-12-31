@@ -166,7 +166,8 @@ class Store(PgVectorStoreBase):
         @returns: True if the collection exists, False otherwise.
         """
         with self._cursor() as cur:
-            cur.execute(SQL_QUERIES['check_collection_exists'], (self.collection,))
+            # CREATE TABLE leaves the name unquoted, so PostgreSQL stores its ASCII letters in lower case
+            cur.execute(SQL_QUERIES['check_collection_exists'], (self.collection.lower(),))
             return cur.fetchone()[0]
 
     def _createCollection(self, vectorSize: int = 0) -> None:

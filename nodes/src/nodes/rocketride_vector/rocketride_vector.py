@@ -353,8 +353,9 @@ class Store(DocumentStoreBase):
         column without an index), a scan of the whole table, and ``count``
         adds a ``COUNT(*)``. So no read, delete or trash mark calls it;
         only a write (``_checkCollectionExists``), the stats tool's model
-        read (the same), ``count_documents`` and a semantic search without an
-        embedding (``_doesCollectionExist``) do.
+        read and a pipeline lane's semantic questions until one finds the
+        setup record, to check the question's model (the same), ``count_documents`` and a
+        semantic search without an embedding (``_doesCollectionExist``) do.
 
         A collection with several setup records (two pipelines that created it
         at once, or a mixed-case name the driver kept re-creating) still reads,
@@ -388,7 +389,9 @@ class Store(DocumentStoreBase):
         this check gave, and goes on a collection with zero or several setup
         records, as the driver's ``pg_tables`` check let them. Its one caller
         is a semantic search without an embedding, which answers ``[]`` on an
-        absent collection and refuses on one that exists, as it did.
+        absent collection and refuses on one that exists, as it did. A
+        pipeline lane's semantic question reads ``info`` through
+        ``_checkCollectionExists`` for its model check, until a read finds it.
 
         Returns:
             True when the door reports it.
@@ -402,7 +405,9 @@ class Store(DocumentStoreBase):
         The control row is the server's now (``ensure`` writes it, ``info``
         reads it), so the base's read of it through ``get`` is replaced here,
         with the base's rule: exactly one setup record, or a refusal. Only a
-        write (``createCollection``) and the stats tool's model read come here.
+        write (``createCollection``), a pipeline lane's model check (until a
+        read finds the record; a question whose read fails is not checked) and the stats tool's
+        model read come here.
 
         Returns:
             True when the collection exists; ``vectorSize`` and ``modelName`` are then set.

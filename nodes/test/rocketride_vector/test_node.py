@@ -43,6 +43,7 @@ import math
 import re
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 from typing import Any, Dict, List
 
 import numpy as np
@@ -2020,3 +2021,21 @@ def test_the_validator_takes_a_team_by_id_and_refuses_another_identity(monkeypat
     # this validator is reached -- so it is an error now rather than a warning
     with pytest.raises(ConfigError, match=r'"scope" must be @org \(the default\)'):
         _validate({'scope': '=user/u-1'}, monkeypatch)
+
+
+@pytest.mark.parametrize('setup_rows', [0, 2])
+def test_the_questions_lane_searches_a_collection_without_exactly_one_setup_record(door, setup_rows):
+    # Its model cannot be read, so the lane's model check is skipped, not the search
+    _stored(door, setup_rows, 'a', 'b')
+    store = Store(door, SETTINGS)
+    pSelf = SimpleNamespace(instance=SimpleNamespace(getListeners=lambda: ['documents'], writeDocuments=MagicMock()))
+    pSelf.preventDefault = lambda: None
+    question = Question(
+        type=QuestionType.SEMANTIC,
+        questions=[QuestionText(text='q', embedding=_unit(1, 0), embedding_model='other-model')],
+    )
+
+    store.dispatchSearch(pSelf, question)
+
+    (docs,) = pSelf.instance.writeDocuments.call_args.args
+    assert [doc.metadata.objectId for doc in docs] == ['a']
