@@ -98,7 +98,7 @@ otel = [
     # otelbridge/setup.py subclasses requests.Session, and the OTLP/HTTP
     # exporter does not bring requests along from 1.45 on. 2.32.4 fixes
     # CVE-2024-47081 (.netrc credentials sent to a crafted URL).
-    "requests>=2.32.4",
+    "requests>=2.34.2",
 ]
 
 [project.urls]
