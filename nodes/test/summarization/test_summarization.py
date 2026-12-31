@@ -127,6 +127,10 @@ class _FakeMetadata:
         """
         self.__dict__.update(kwargs)
 
+    def model_copy(self):
+        """Return a shallow copy, as pydantic does."""
+        return _FakeMetadata(**self.__dict__)
+
 
 class _FakeDoc:
     """Stand-in for ai.common.schema.Doc."""
@@ -424,10 +428,119 @@ def test_flush_writes_one_document_per_section(build, splitter):
     assert engine.text == []
     summary, key_points, entities = [doc.page_content for doc in engine.documents]
     assert summary == 'Summary:\nA short summary.\n'
-    assert key_points.startswith('Key Points:')
-    assert '- first point\n' in key_points and '- second point\n' in key_points
+    assert key_points == 'Key Points:\n- first point\n- second point\n'
     assert entities == 'Entities:\n- Acme\n- Bob\n'
     assert all(doc.type == 'Document' for doc in engine.documents)
+
+
+def test_flush_formats_structured_and_non_string_output_on_the_documents_lane(build, splitter):
+    """Titled key points and non-string values are written as text, as on the text lane.
+
+    Args:
+        build: Instance factory fixture.
+        splitter: Fixture that installs the fake text splitter.
+    """
+    result = {
+        'summary': 42,
+        'keyPoints': ['plain point', {'title': 'Titled', 'summary': 'with detail'}],
+        'entities': [7],
+    }
+    inst, engine = build(listeners=['documents'], results=[result])
+    _write(inst.writeText, 'the whole document')
+
+    inst.flush()
+
+    summary, key_points, entities = [doc.page_content for doc in engine.documents]
+    assert summary == 'Summary:\n42\n'
+    assert '- plain point\n' in key_points and '- Titled: with detail\n' in key_points
+    assert entities == 'Entities:\n- 7\n'
+
+
+def test_flush_formats_non_string_output_on_the_text_lane(build, splitter):
+    """A summary or an entity that is not a string is written as text.
+
+    Args:
+        build: Instance factory fixture.
+        splitter: Fixture that installs the fake text splitter.
+    """
+    result = {'summary': 42, 'keyPoints': ['plain point'], 'entities': [7]}
+    inst, engine = build(listeners=['text'], results=[result])
+    _write(inst.writeText, 'the whole document')
+
+    inst.flush()
+
+    assert '    42\n' in engine.text[0] and '   -7\n' in engine.text[0]
+
+
+def test_a_key_point_without_title_and_summary_is_written_whole(build, splitter):
+    """Only a key point with both a title and a summary is shortened to ``title: summary``.
+
+    Args:
+        build: Instance factory fixture.
+        splitter: Fixture that installs the fake text splitter.
+    """
+    key_points = [{'point': 'Revenue grew 12%'}, {'title': 'Costs', 'description': 'fell 3%'}]
+    inst, engine = build(listeners=['documents'], results=[{'keyPoints': key_points}])
+    _write(inst.writeText, 'the whole document')
+
+    inst.flush()
+
+    assert [doc.page_content for doc in engine.documents] == [
+        "Key Points:\n- {'point': 'Revenue grew 12%'}\n- {'title': 'Costs', 'description': 'fell 3%'}\n"
+    ]
+
+
+@pytest.mark.parametrize('lane', ['text', 'documents'])
+def test_a_null_summary_is_not_written(build, splitter, lane):
+    """A summary the model answers as null is skipped, as empty key points and entities are.
+
+    Args:
+        build: Instance factory fixture.
+        splitter: Fixture that installs the fake text splitter.
+        lane: The listening lane.
+    """
+    inst, engine = build(listeners=[lane], results=[{**_RESULT, 'summary': None}])
+    _write(inst.writeText, 'the whole document')
+
+    inst.flush()
+
+    written = engine.text if lane == 'text' else [doc.page_content for doc in engine.documents]
+    assert written and not any('None' in text or 'mary:' in text for text in written)
+
+
+@pytest.mark.parametrize('lane', ['text', 'documents'])
+def test_a_lone_string_instead_of_a_list_is_one_item(build, splitter, lane):
+    """Key points or entities answered as one string are one item, not one letter per line.
+
+    Args:
+        build: Instance factory fixture.
+        splitter: Fixture that installs the fake text splitter.
+        lane: The listening lane.
+    """
+    inst, engine = build(listeners=[lane], results=[{'keyPoints': 'Grew', 'entities': 'Acme'}])
+    _write(inst.writeText, 'the whole document')
+
+    inst.flush()
+
+    if lane == 'text':
+        assert engine.text == ['Key Points:\n   - Grew\n\n\nEntities:\n   -Acme\n\n\n']
+    else:
+        assert [doc.page_content for doc in engine.documents] == ['Key Points:\n- Grew\n', 'Entities:\n- Acme\n']
+
+
+def test_each_document_of_a_flush_has_its_own_chunk_id(build, splitter):
+    """The summary, key-points and entities documents carry increasing chunk ids.
+
+    Args:
+        build: Instance factory fixture.
+        splitter: Fixture that installs the fake text splitter.
+    """
+    inst, engine = build(listeners=['documents'], results=[_RESULT])
+    _write(inst.writeText, 'the whole document')
+
+    inst.flush()
+
+    assert [doc.metadata.chunkId for doc in engine.documents] == [0, 1, 2]
 
 
 def test_flush_summarizes_only_the_configured_number_of_chunks(build, splitter):

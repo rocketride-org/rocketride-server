@@ -26,7 +26,7 @@ import os
 import secrets
 import threading
 import uuid
-from typing import Any, Callable, Dict
+from typing import Any, Callable, Dict, Optional
 from urllib.parse import urlparse
 
 from depends import depends  # type: ignore
@@ -49,6 +49,7 @@ from rocketlib import (
     monitorCompleted,
     monitorFailed,
     debug,
+    warning,
     getObject,
     AVI_ACTION,
 )
@@ -109,6 +110,10 @@ START_TIMEOUT = 30
 
 #: The credential type the endpoint asks the server for (services.json "credentials")
 CONNECTION_TYPE = 'telegram'
+
+#: How long each Bot API call of the start waits, in seconds (aiohttp rounds the end up to a whole second): a webhook
+#: start makes three (getMe, deleteWebhook, setWebhook), which together stay under START_TIMEOUT.
+API_TIMEOUT = 8
 
 
 class IEndpoint(IEndpointBase):
@@ -202,8 +207,8 @@ class IEndpoint(IEndpointBase):
             None
 
         Raises:
-            RuntimeError: The bot token is missing, or the webhook or polling
-                setup failed.
+            RuntimeError: The bot token is missing or Telegram rejected it, or
+                the webhook or polling setup failed.
         """
         self._inflight = set()
         self._startup_task = asyncio.current_task()
@@ -225,7 +230,10 @@ class IEndpoint(IEndpointBase):
 
         failure = ''
         try:
-            if self._mode == 'webhook':
+            refusal = await self._check_token()
+            if refusal:
+                failure = f'bot token rejected ({refusal})'
+            elif self._mode == 'webhook':
                 self._webhook_secret = secrets.token_hex(32)
                 self._webhook_refusal = ''
                 if not await self._setup_webhook():
@@ -369,10 +377,15 @@ class IEndpoint(IEndpointBase):
         if not self._webhook_url:
             debug('Telegram: webhook mode selected but no webhook URL configured')
             return False
+        import aiohttp
+
         await self._delete_webhook()
         url = f'https://api.telegram.org/bot{self._bot_token}/setWebhook'
         async with self._http_session.post(
-            url, json={'url': self._webhook_url, 'secret_token': self._webhook_secret}, **self._outbound
+            url,
+            json={'url': self._webhook_url, 'secret_token': self._webhook_secret},
+            timeout=aiohttp.ClientTimeout(total=API_TIMEOUT),
+            **self._outbound,
         ) as resp:
             data = await resp.json()
             if not data.get('ok'):
@@ -383,6 +396,54 @@ class IEndpoint(IEndpointBase):
                 return False
         return True
 
+    async def _check_token(self) -> str:
+        """Ask Telegram's getMe whether it knows the bot token.
+
+        Only an ``ok: false`` with 401 (wrong or revoked token) or 404 (malformed
+        token) is a refusal. An unreachable API, a 429 or 5xx, or a reply that is
+        not a Bot API answer says nothing about the token: it is warned of and the
+        start goes on.
+
+        Returns:
+            str: The refusal's HTTP status and error code, or '' when the start goes on.
+        """
+        import aiohttp
+
+        url = f'https://api.telegram.org/bot{self._bot_token}/getMe'
+        try:
+            async with self._http_session.get(
+                url, timeout=aiohttp.ClientTimeout(total=API_TIMEOUT), **self._outbound
+            ) as resp:
+                status = resp.status
+                try:
+                    data = await resp.json()
+                except ValueError:
+                    # A body labelled JSON that does not parse raises json's own error, not a ClientError
+                    data = None
+        except (aiohttp.ClientError, asyncio.TimeoutError) as e:
+            warning(f'Telegram: could not check the bot token (getMe): {_failure(e)}')
+            return ''
+        if not isinstance(data, dict):
+            warning(f'Telegram: could not check the bot token (getMe): HTTP {status}, not a Bot API reply')
+            return ''
+        if data.get('ok') is True:
+            return ''
+        said = f'HTTP {status}, error {data.get("error_code")}'
+        if data.get('ok') is not False or data.get('error_code') not in (401, 404):
+            warning(f'Telegram: could not check the bot token (getMe): {said}')
+            return ''
+        return said
+
+    def _show_poll_problem(self, shown: Optional[str], problem: Optional[str]) -> Optional[str]:
+        """Show a polling failure, or the recovery from one, once per change; returns the problem now shown."""
+        if problem != shown:
+            if problem:
+                warning(f'Telegram: {problem}')
+                monitorStatus(f'Telegram Bot: {problem}')
+            else:
+                monitorStatus('Telegram Bot ready - waiting for messages')
+        return problem
+
     async def _delete_webhook(self):
         """Tell Telegram to stop sending webhook calls.
 
@@ -392,9 +453,13 @@ class IEndpoint(IEndpointBase):
         Returns:
             None
         """
+        import aiohttp
+
         try:
             url = f'https://api.telegram.org/bot{self._bot_token}/deleteWebhook'
-            async with self._http_session.post(url, **self._outbound) as resp:
+            async with self._http_session.post(
+                url, timeout=aiohttp.ClientTimeout(total=API_TIMEOUT), **self._outbound
+            ) as resp:
                 await resp.json()
         except Exception as e:
             debug(f'Telegram: deleteWebhook error: {_failure(e)}')
@@ -420,7 +485,8 @@ class IEndpoint(IEndpointBase):
         Calls the Telegram getUpdates API in a continuous loop using a 30-second
         server-side timeout and a batch size of 100. Advances the offset after
         each processed update so acknowledged messages are not re-delivered.
-        Sleeps 5 seconds on network/API errors before retrying. Exits cleanly on
+        Sleeps 5 seconds on network/API errors before retrying; a new failure is
+        warned of and shown in the status until a poll succeeds. Exits cleanly on
         asyncio.CancelledError (triggered by _shutdown).
 
         Returns:
@@ -432,6 +498,8 @@ class IEndpoint(IEndpointBase):
 
         offset = 0
         poll_count = 0
+        shown = None
+        polled = False
         while True:
             try:
                 url = f'https://api.telegram.org/bot{self._bot_token}/getUpdates'
@@ -450,9 +518,15 @@ class IEndpoint(IEndpointBase):
                 updates = data.get('result', []) if ok else []
 
                 if not ok:
-                    debug(f'Telegram: getUpdates error response: error {data.get("error_code")}')
+                    # 401: token revoked; 409: another poller or a webhook holds the bot
+                    shown = self._show_poll_problem(shown, f'getUpdates refused (error {data.get("error_code")})')
+                    if data.get('error_code') == 409 and not polled:
+                        # Retry a deleteWebhook the start lost; after a good poll, a webhook is another listener's
+                        await self._delete_webhook()
                     await asyncio.sleep(5)
                     continue
+                shown = self._show_poll_problem(shown, None)
+                polled = True
 
                 for update in updates:
                     uid = update.get('update_id')
@@ -462,7 +536,7 @@ class IEndpoint(IEndpointBase):
             except asyncio.CancelledError:
                 break
             except Exception as e:
-                debug(f'Telegram polling error: {_failure(e)}')
+                shown = self._show_poll_problem(shown, f'polling error ({_failure(e)})')
                 await asyncio.sleep(5)
 
     # -------------------------------------------------------------------------
@@ -491,7 +565,7 @@ class IEndpoint(IEndpointBase):
             return JSONResponse({'ok': False}, status_code=status_codes.not_found)
 
         secret = request.headers.get('X-Telegram-Bot-Api-Secret-Token', '')
-        if secret != self._webhook_secret:
+        if not secrets.compare_digest(secret.encode(), self._webhook_secret.encode()):
             return JSONResponse({'ok': False}, status_code=status_codes.forbidden)
 
         try:
