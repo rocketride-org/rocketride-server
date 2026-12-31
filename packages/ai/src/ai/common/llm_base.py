@@ -24,6 +24,7 @@ from ai.common.schema import Question, Answer, AnswerError, MediaItem, MediaValu
 from ai.common.scopes import setting_words
 from ai.common.llm_native_stream import STOP_SEQUENCES_VAR
 from ai.common.llm_adapter import turn_usage
+from ai.common.llm_failover import FAILOVER, is_failover_error
 from ai.common.llm_tools import (
     MEDIA_READER_VAR,
     InvalidRequest,
@@ -378,10 +379,15 @@ class LLMBase(IInstanceBase):
                 # alone, losing the type and the code. A caller that asks for it (the agents'
                 # call_llm, EXPLAINED_AS_ANSWER) gets a failure our code classifies as data instead:
                 # the Answer's error, as writeQuestions answers it. Any other failure is raised
-                explained = (
-                    _explained_error(e, self._node_title()) if getattr(param, EXPLAINED_AS_ANSWER, False) else None
-                )
-                if explained is None:
+                as_data = getattr(param, EXPLAINED_AS_ANSWER, False)
+                # An agent with backup models asks whether one of them could answer (FAILOVER is False)
+                has_backup = getattr(param, FAILOVER, None) is False
+                explained = _explained_error(e, self._node_title()) if as_data or has_backup else None
+                # A refusal of our own (invalid_request, tools_unsupported) is one any model would get;
+                # only a provider error is looked at
+                if has_backup and (explained is None or explained.code == 'provider_error'):
+                    setattr(param, FAILOVER, is_failover_error(e))
+                if explained is None or not as_data:
                     raise
                 debug(f'ask: the call failed, answered with its error: {type(e).__name__}: {explained.message}')
                 answer = Answer(error=explained)

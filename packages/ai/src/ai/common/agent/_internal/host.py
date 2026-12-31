@@ -17,10 +17,11 @@ import threading
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-from rocketlib import Ec, ToolDescriptor
+from rocketlib import Ec, ToolDescriptor, debug, warning
 from rocketlib.types import IInvokeOp, IInvokeTool, IInvokeMemory
 
-from ai.common.schema import MediaItem
+from ai.common.llm_failover import FAILOVER
+from ai.common.schema import Answer, MediaItem
 
 from .answer import MediaRegistry
 
@@ -55,23 +56,37 @@ class ToolNotFoundError(ValueError):
 
 class AgentHostServices:
     class LLM:
-        """LLM host interface backed by IInvokeLLM operations."""
+        """LLM host interface backed by IInvokeLLM operations.
+
+        One or more ``llm`` nodes can be connected. The first is the primary and the
+        rest are backups, in the order the engine lists them. A call goes to the primary;
+        if that fails in a way another model could get around (the model node says so,
+        see ``ai.common.llm_failover``) the next one is tried, and so on. Any other failure
+        reaches the caller at once, and when every model has failed the caller gets the
+        last failure. With one node nothing changes.
+        """
 
         def __init__(self, invoker):
             """Create an LLM host service wrapper bound to an engine invoker."""
-            node = invoker.instance.getControllerNodeIds('llm')
+            nodes = invoker.instance.getControllerNodeIds('llm')
 
-            # There needs to be exactly 1 llm node
-            if len(node) != 1:
-                raise ValueError('You must have 1, and only 1 llm node connected to your agent')
+            # There needs to be at least 1 llm node
+            if not nodes:
+                raise ValueError('You must have at least 1 llm node connected to your agent')
 
-            # Save it
+            # Save them, primary first
             self._invoker = invoker
-            self._llm = node[0]
+            self._nodes: List[str] = list(nodes)
+            self._llm = self._nodes[0]
 
         def invoke(self, param: IInvokeOp) -> Any:
             """
             Invoke the host LLM control-plane operation.
+
+            With backups connected, a call the model node marks as one another model could
+            answer goes to the next node, whether the node raised it or answered it as the
+            Answer's ``error``. Each move to a backup is a warning in the run log; which backup
+            answered is a debug line only.
 
             Args:
                 param: An IInvokeLLM operation (e.g. IInvokeLLM.Ask(question=q)).
@@ -79,7 +94,28 @@ class AgentHostServices:
             Returns:
                 The engine-native response object.
             """
-            return self._invoker.instance.invoke(param, component_id=self._llm)
+            last = len(self._nodes) - 1
+            for position, node in enumerate(self._nodes):
+                if last:
+                    # Ask the node to say whether a backup could answer a failure of this call
+                    setattr(param, FAILOVER, False)
+                try:
+                    result = self._invoker.instance.invoke(param, component_id=node)
+                except Exception as error:
+                    if position == last or getattr(param, FAILOVER) is not True:
+                        raise
+                    # The type only: a provider's text can hold a URL, an org name or part of a key
+                    reason = type(error).__name__
+                else:
+                    failed = isinstance(result, Answer) and result.error is not None
+                    if position == last or not failed or getattr(param, FAILOVER) is not True:
+                        if position and not failed:
+                            debug(f'agent llm call answered by backup llm node {node}')
+                        return result
+                    # The node's own sentence for the failure, never the provider's words
+                    reason = result.error.message
+                warning(f'llm node {node} failed ({reason}); trying backup node {self._nodes[position + 1]}')
+            raise AssertionError('unreachable')  # the loop returns or raises on every path
 
     class Tools:
         """Tool host interface backed by IInvokeTool operations."""
