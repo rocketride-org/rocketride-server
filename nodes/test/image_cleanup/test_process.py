@@ -176,3 +176,66 @@ def test_ensure_png_reports_conversion_failures(monkeypatch):
 
     with pytest.raises(ValueError, match='Failed to convert image to PNG: bad image'):
         module.ensure_png('image/jpeg', b'not-an-image')
+
+
+@pytest.mark.parametrize(('paper', 'tilt'), [(190, 5.0), (190, -5.0), (255, 5.0), (255, -5.0)])
+def test_deskew_levels_text_on_gray_and_white_paper(monkeypatch, paper, tilt):
+    """A tilted page comes out level on gray and on white paper."""
+    from ai.common.opencv import cv2
+    import numpy as np
+
+    module = _load_module(monkeypatch, '_image_cleanup_deskew_test.deskew', 'deskew.py')
+
+    def inked_rows(image):
+        return int(((image < 128).sum(axis=1) > 0).sum())
+
+    level = np.full((600, 800), paper, np.uint8)
+    for y in range(80, 540, 30):
+        for x in range(80, 720, 50):
+            cv2.rectangle(level, (x, y), (x + 38, y + 12), 20, -1)
+    tilted = cv2.warpAffine(
+        level, cv2.getRotationMatrix2D((400, 300), tilt, 1.0), (800, 600), borderMode=cv2.BORDER_REPLICATE
+    )
+
+    out = module.deskew_image(cv2.imencode('.png', tilted)[1].tobytes())
+    out = cv2.imdecode(np.frombuffer(out, np.uint8), cv2.IMREAD_GRAYSCALE)
+
+    # Level text lines leave the gaps between them blank; a 5 degree tilt inks nearly every row
+    assert inked_rows(out) <= inked_rows(level) + 20
+
+
+@pytest.mark.parametrize(('paper', 'row'), [(235, 980), (255, 980), (235, 230), (255, 230)])
+def test_deskew_leaves_a_level_page_with_ink_in_two_blocks(monkeypatch, paper, row):
+    """Two blocks at different heights give a tilted bounding box; the page stays as it is."""
+    from ai.common.opencv import cv2
+    import numpy as np
+
+    module = _load_module(monkeypatch, '_image_cleanup_deskew_test.deskew', 'deskew.py')
+
+    level = np.full((1100, 850), paper, np.uint8)
+    for y in range(60, 160, 25):
+        cv2.rectangle(level, (60, y), (300, y + 12), 20, -1)
+    cv2.rectangle(level, (560, row), (790, row + 20), 20, -1)
+
+    out = module.deskew_image(cv2.imencode('.png', level)[1].tobytes())
+
+    assert np.array_equal(cv2.imdecode(np.frombuffer(out, np.uint8), cv2.IMREAD_GRAYSCALE), level)
+
+
+def test_deskew_leaves_a_page_tilted_past_the_limit(monkeypatch):
+    """A tilt larger than a scan can have is not corrected."""
+    from ai.common.opencv import cv2
+    import numpy as np
+
+    module = _load_module(monkeypatch, '_image_cleanup_deskew_test.deskew', 'deskew.py')
+
+    page = np.full((600, 800), 255, np.uint8)
+    for y in range(200, 400, 30):
+        cv2.rectangle(page, (250, y), (550, y + 12), 20, -1)
+    page = cv2.warpAffine(
+        page, cv2.getRotationMatrix2D((400, 300), 20.0, 1.0), (800, 600), borderMode=cv2.BORDER_REPLICATE
+    )
+
+    out = module.deskew_image(cv2.imencode('.png', page)[1].tobytes())
+
+    assert np.array_equal(cv2.imdecode(np.frombuffer(out, np.uint8), cv2.IMREAD_GRAYSCALE), page)

@@ -1,0 +1,1 @@
+- **ocr**: the `documents` lane can now be wired to a next node on the canvas, which gets the OCR text as documents that keep the source document's metadata except the file name, which gets a `.txt` extension, and to a node on the `table` lane, which gets the tables found in those images. The node wrote both but declared neither as an output of that lane (#4325)

@@ -1,0 +1,1 @@
+- **detect**: when RF-DETR fails to load, the engine log now says so, with the error and the model that runs instead (RT-DETR, `PekingU/rtdetr_r50vd`). The fallback was silent, so a pipeline on the RF-DETR profile could run RT-DETR with nothing to show it. `rfdetr` is now held to `>=1.4,<2`: 2.0 drops `RFDETRBase`, and before 1.4 `RFDETRLarge` is an older 560 px model (#4310)
