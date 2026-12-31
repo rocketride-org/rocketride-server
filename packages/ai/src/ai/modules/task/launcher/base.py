@@ -630,9 +630,9 @@ class Leftovers:
                 continue
             del self._held[name]
             debug(f'{name} is gone')
-            if gone is not None:
-                gone()
-            for then in self._followers.pop(name, ()):
+            for then in (gone, *self._followers.pop(name, ())):
+                if then is None:
+                    continue
                 try:
                     then()
                 except Exception as e:  # the pass goes on to what else is held

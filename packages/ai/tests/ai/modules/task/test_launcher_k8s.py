@@ -1853,16 +1853,35 @@ async def test_a_forward_that_ends_while_the_pod_runs_is_started_again_on_its_po
     assert len(cli.forwards) == 2 and cli.forwards[1].killed
 
 
-async def test_a_forward_that_ends_as_soon_as_it_was_started_again_waits_before_the_next():
+async def test_a_forward_that_ends_as_soon_as_it_was_started_again_waits_before_the_next(monkeypatch):
     """A box is dialled every few milliseconds before it listens: each dial does not start a kubectl."""
     cli = FakeKubectl()
     launch = await _launcher(cli).start(_spec())
+    waits, go_on, wait = [], asyncio.Event(), asyncio.sleep
+
+    async def sleep(delay):
+        """The wait between two forwards ends when the test says so; any other wait of the module is as it was."""
+        if delay != k8.CONST_FORWARD_RETRY:
+            return await wait(delay)
+        waits.append(delay)
+        await go_on.wait()
+
+    patch_module_sleep(monkeypatch, k8, sleep)
     cli.forwards[0].exit(1)
-    while len(cli.forwards) < 2:
+    for _ in range(1000):
+        if len(cli.forwards) == 2:
+            break
         await asyncio.sleep(0)
     cli.forwards[1].exit(1)
     await _settle()
-    assert len(cli.forwards) == 2 and not launch._forwarding.done()
+    # The second came at once; the third waits, however soon the second ended
+    assert len(cli.forwards) == 2 and waits == [k8.CONST_FORWARD_RETRY] and not launch._forwarding.done()
+    go_on.set()
+    for _ in range(1000):
+        if len(cli.forwards) == 3:
+            break
+        await asyncio.sleep(0)
+    assert len(cli.forwards) == 3 and not launch._forwarding.done()
     await launch.cleanup()
 
 
@@ -4415,23 +4434,64 @@ async def test_the_key_service_runs_the_sweep_of_this_engines_abandoned_starts(k
     assert f'{" ".join(deleting)}\n' in log.read_text()
 
 
-async def test_a_sweep_one_delete_of_which_the_key_service_refuses_goes_on_to_the_others(monkeypatch):
-    """A pod that ran or went meanwhile is none the service deletes: the pods named in the other commands still go."""
+@pytest.mark.parametrize(
+    ('error', 'asked'),
+    [
+        (PermissionError('the key service refused: pod rr-late-1 is not a pending pod of this engine'), 2),
+        (ConnectionError('the key service cannot be used: no answer to the command'), 1),
+    ],
+    ids=['refused', 'unanswered'],
+)
+async def test_a_sweep_one_delete_of_which_the_key_service_does_not_run_goes_on_to_the_others(
+    monkeypatch, error, asked
+):
+    """A pod the service refuses, or a command it does not answer in time: the pods named in the other commands still go."""
     monkeypatch.setattr(k8, 'CONST_ABANDONED_PER_DELETE', 1)
     late = [_pending_pod(name, annotations={'rocketride.start-timeout': '60'}) for name in ('rr-late-1', 'rr-late-2')]
 
     def delete(args, stdin):
         if 'rr-late-1' in args:
-            raise PermissionError('the key service refused: pod rr-late-1 is not a pending pod of this engine')
+            raise error
         return CliResult(0, '', '')
 
     fake = FakeKubectl(**{'get pods': CliResult(0, json.dumps(late), ''), 'delete': delete})
     launcher = _launcher(fake)
     await launcher._sweep_abandoned()
     launcher._pending = {uid: seen - 3600 for uid, seen in launcher._pending.items()}
-    with pytest.raises(K8sError, match='not a pending pod of this engine'):
+    with pytest.raises(K8sError, match=str(error)):
         await launcher._sweep_abandoned()
-    assert [call[2] for call in fake.deletes('pod')] == ['rr-late-1', 'rr-late-2']
+    # A refusal is asked for once more while the cluster still lists the pod as Pending; no answer is not
+    assert [call[2] for call in fake.deletes('pod')] == ['rr-late-1'] * asked + ['rr-late-2']
+
+
+async def test_pods_the_key_service_refused_with_one_that_left_are_asked_for_again_without_it(monkeypatch):
+    """One pod that ran or went since the list was read refuses its whole command: the others of it go in this sweep."""
+    monkeypatch.setattr(k8, 'CONST_ABANDONED_PER_DELETE', 3)
+    said = {'rocketride.start-timeout': '60'}
+    pods = [_pending_pod(f'rr-late-{i}', annotations=said) for i in range(1, 5)]
+
+    def delete(args, stdin):
+        if 'rr-late-2' in args:
+            # It was scheduled after the launcher listed it: the service, which looks again, runs none of them
+            pods[:] = [pod for pod in pods if pod['name'] != 'rr-late-2']
+            raise PermissionError('the key service refused: pod rr-late-2 is not a pending pod of this engine')
+        return CliResult(0, '', '')
+
+    fake = FakeKubectl(**{'get pods': lambda args, stdin: CliResult(0, json.dumps(pods), ''), 'delete': delete})
+    fake.own_only = True
+    launcher = _launcher(fake)
+    await launcher._sweep_abandoned()
+    launcher._pending = {uid: seen - 3600 for uid, seen in launcher._pending.items()}
+    await launcher._sweep_abandoned()
+    assert [call[2:-2] for call in fake.deletes('pod')] == [
+        ['rr-late-1', 'rr-late-2', 'rr-late-3'],
+        ['rr-late-1', 'rr-late-3'],
+        ['rr-late-4'],
+    ]
+    # Asked of this instance's pods alone, as the first list was
+    assert [call.args for call in fake.calls if call.args[:2] == ['get', 'pods']] == [
+        k8.pending_pods_command(launcher._selector)
+    ] * 3
 
 
 async def test_the_key_service_carries_a_commands_streams_and_its_end(key_service):

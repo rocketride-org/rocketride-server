@@ -332,11 +332,20 @@ async def _in_a_box(
             await asyncio.wait({ending}, timeout=_END_SECONDS)
             for reader in readers:
                 reader.cancel()
-            await launch.cleanup()
+            try:
+                await launch.cleanup()
+            except Exception as e:  # the runtime keeps it among its leftovers and tries again
+                warning(f'[custom-node] build box {box_id} could not be removed: {e}')
             await asyncio.wait({working})  # its connection is closed, so its thread ends
             working.exception()
 
+        # The end takes every cancel that comes meanwhile, so that the box is never left behind. One that came
+        # is raised once it is over: a caller that gave up, or the build's time limit, is not answered
+        task = asyncio.current_task()
+        cancels = task.cancelling()
         await finish_through_cancels(end())
+        if task.cancelling() > cancels:
+            raise asyncio.CancelledError
 
 
 async def _read_log(stream: asyncio.StreamReader, said: bytearray) -> None:

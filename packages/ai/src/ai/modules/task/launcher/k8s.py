@@ -1616,7 +1616,7 @@ class K8sMetricsSampler:
 
     min_interval = PodMetrics.min_interval
     #: Seconds between two readings of a pod's own counter, which is not averaged: each is a CLI process, and a
-    #: box that ends by itself is billed in full for the time since its last one
+    #: box that ends by itself is counted in full for the time since its last one
     count_interval = 5.0
 
     def __init__(self, metrics: PodMetrics, pod: str, cli: KubectlCli, cpus: str = '') -> None:
@@ -2221,13 +2221,22 @@ class K8sLauncher(Launcher):
             if limit is not None and now - self._pending[uid] > limit + CONST_ABANDONED_GRACE:
                 abandoned.append(pod['name'])
         refused = []
-        # A delete that is refused or does not end in time ends none of the others: the pods the cluster keeps must not
-        # stand before them in every sweep
+        # A delete that is refused, is not answered or does not end in time ends none of the others: the pods the
+        # cluster keeps must not stand before them in every sweep
         for i in range(0, len(abandoned), CONST_ABANDONED_PER_DELETE):
             names = abandoned[i : i + CONST_ABANDONED_PER_DELETE]
             try:
-                await self._cli.run(['delete', 'pod', *names, '--ignore-not-found', '--wait=false'])
-            except (K8sError, PermissionError) as e:  # the cluster's refusal, or the key service's
+                try:
+                    await self._cli.run(['delete', 'pod', *names, '--ignore-not-found', '--wait=false'])
+                except PermissionError:
+                    # The key service refuses all of them when one is no longer Pending, a pod that has gone
+                    # since the list too: the ones that still are get asked for again, once
+                    again = await self._cli.run(pending_pods_command(self._selector if own_only else LABEL_TASK))
+                    still = {pod['name'] for pod in json.loads(again.stdout) if not pod.get('deletionTimestamp')}
+                    names = [name for name in names if name in still]
+                    if names:
+                        await self._cli.run(['delete', 'pod', *names, '--ignore-not-found', '--wait=false'])
+            except (K8sError, OSError) as e:  # the cluster's refusal, or the key service's, or no answer from it
                 refused.append(str(e))
             else:
                 debug(f'[k8s] deleted {len(names)} pod(s) that no start waited for any more: {", ".join(names)}')

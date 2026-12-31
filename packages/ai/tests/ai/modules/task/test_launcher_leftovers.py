@@ -169,6 +169,24 @@ async def test_who_follows_what_is_held_is_told_once_it_is_gone_and_not_for_what
     assert not leftovers.follow('a', lambda: told.append('never'))
 
 
+async def test_a_port_that_cannot_be_given_back_keeps_nobody_from_being_told(said):
+    """What gives the port back fails: who follows the thing hears of its end all the same, and the pass goes on."""
+    leftovers, things, told = Leftovers(), _Things(), []
+
+    async def remove():
+        """The runtime removes it."""
+
+    def port_back():
+        raise RuntimeError('no such port')
+
+    leftovers.hold('a', remove, RuntimeError('refused'), port_back)
+    things.hold(leftovers, 'b')
+    assert leftovers.follow('a', lambda: told.append('a'))
+    await _pass(leftovers)
+    assert told == ['a'] and things.gone == ['b']
+    assert leftovers.names() == [] and not leftovers._followers and leftovers._pass.exception() is None
+
+
 async def test_what_is_held_twice_is_let_go_once(said):
     """A second failed removal of the same thing, as by a second cleanup(), adds nothing."""
     leftovers, things = Leftovers(), _Things()

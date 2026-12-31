@@ -299,6 +299,41 @@ async def test_a_box_that_ends_or_answers_wrongly_adds_no_version(launcher, host
 
 
 @pytest.mark.asyncio
+async def test_a_build_whose_box_cannot_be_removed_is_kept(launcher, monkeypatch):
+    """The runtime goes on trying to remove the container: the upload is answered as built, not as failed."""
+
+    async def refused(self):
+        self.ended = True
+        raise RuntimeError('the daemon did not remove the container')
+
+    monkeypatch.setattr(_Box, 'cleanup', refused)
+    answer = (await _add(_uploading(launcher), _package()))['body']
+    assert answer['box']['route'] == 'light' and len(await _versions()) == 1
+
+
+@pytest.mark.asyncio
+async def test_an_upload_given_up_while_its_box_ends_adds_no_version(launcher, monkeypatch):
+    """The box is seen to its end all the same; the caller that gave up is then not answered as if it had not."""
+    ending, go_on = asyncio.Event(), asyncio.Event()
+
+    async def slow(self):
+        ending.set()
+        await go_on.wait()
+        self.ended = True
+
+    monkeypatch.setattr(_Box, 'cleanup', slow)
+    adding = asyncio.ensure_future(_add(_uploading(launcher), _package()))
+    await asyncio.wait_for(ending.wait(), 120)
+    adding.cancel()
+    await asyncio.sleep(0)
+    assert not adding.done()
+    go_on.set()
+    with pytest.raises(asyncio.CancelledError):
+        await adding
+    assert await _versions() == [] and not node_bundle._building
+
+
+@pytest.mark.asyncio
 async def test_an_upload_that_gets_no_temporary_file_leaves_its_organization_free_to_upload(launcher, monkeypatch):
     def no_room(**_):
         raise OSError(28, 'No space left on device')
