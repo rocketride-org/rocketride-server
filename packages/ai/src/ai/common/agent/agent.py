@@ -81,8 +81,9 @@ _MEDIA_ITEMS = {'image': ImageItem, 'audio': AudioItem, 'video': VideoItem}
 class AgentAnswerError(ExplainedError):
     """The run finished, but its final reply cannot be the answer asked for.
 
-    A JSON question's reply is not JSON, or a list of items is broken, and it still is after the model
-    was asked again (``JSON_ATTEMPTS`` replies in all), or the reply was cut short, which asking again cannot mend.
+    A JSON question's reply is not JSON and still is not after the model was asked again
+    (``JSON_ATTEMPTS`` replies in all); or the reply, a JSON one or a broken list of items, was cut
+    short, which asking again cannot mend.
 
     An ``ExplainedError`` (a ``provider_error``): its sentence is our own, and the Answer carries it as written.
     """
@@ -584,8 +585,9 @@ class AgentBase(ABC):
           model call.
 
         A reply that cannot be read (a JSON question's reply that is not JSON, a
-        list of items that is broken) is never the answer: the model is asked
-        again with the reason (``_read``).
+        list of items that is broken) is sent back: the model is asked again with
+        the reason (``_read``). A list still broken after that is the answer as
+        written, one text item; a JSON reply still not JSON fails the run.
 
         ``stopReason`` is mapped once here, for every driver: finished is
         ``end_turn``, a step limit ``max_tokens``.
@@ -602,7 +604,8 @@ class AgentBase(ABC):
             this agent's tool result (the reply as written, or the listed text).
 
         Raises:
-            AgentAnswerError: The reply cannot be read, and neither can the replies it was asked again for.
+            AgentAnswerError: A JSON question's reply is not JSON, and neither are the replies it was
+                asked again for; or a reply that cannot be read was cut short.
         """
         reason = raw.get('stop_reason') if isinstance(raw, dict) else None
         if reason == 'error':
@@ -615,7 +618,7 @@ class AgentBase(ABC):
         answer.stopReason = _STOP_REASONS.get(reason, 'end_turn') if isinstance(reason, str) else 'end_turn'
 
         if expect_json:
-            value, content = self._read(context, question, content, reason, json_reply, _JSON_AGAIN)
+            value, content = self._read(context, question, content, reason, json_reply, _JSON_AGAIN, _FAILS)
             answer.setItems([JsonItem(value=value)])
             return answer, content
 
@@ -626,7 +629,7 @@ class AgentBase(ABC):
                 said = f"the agent's final reply is not a valid list of items: {exc}"
                 raise Refused(said, exc.unknown_file) from exc
 
-        items, content = self._read(context, question, content, reason, listed, _ITEMS_AGAIN)
+        items, content = self._read(context, question, content, reason, listed, _ITEMS_AGAIN, _AS_WRITTEN)
         if items is None:
             # Prose: the answer as written
             answer.setItems([TextItem(value=content)])
@@ -643,6 +646,7 @@ class AgentBase(ABC):
         reason: Any,
         read: Callable[[str], Any],
         again: str,
+        at_last: str,
     ) -> Tuple[Any, str]:
         """
         Read the final reply, asking the model again for one that cannot be read: ``JSON_ATTEMPTS`` replies in all.
@@ -653,8 +657,13 @@ class AgentBase(ABC):
         files it may list as well), through ``call_llm``: no tools, and
         none of the framework's own conversation, so what comes back is the answer and nothing else. A
         reply that was cut short (the run's step limit, the model's output limit) is not asked again:
-        the same budget would cut it again, so it fails at once with that sentence. The last reply that
-        still cannot be read is a failure our own code explains; the sentence quotes nothing of the reply.
+        the same budget would cut it again, so it fails at once with that sentence.
+
+        What becomes of a last reply that still cannot be read is the caller's (``at_last``). A JSON
+        question fails, with a sentence of our own that quotes nothing of the reply: a caller that asked
+        for JSON must not get text. A list of items is shown as it was written, as one text item, with a
+        warning in the log: a reply that only resembles a list is an answer all the same, and a reply
+        shown as written is better than a failed run.
 
         Args:
             context: The run's context.
@@ -663,12 +672,14 @@ class AgentBase(ABC):
             reason: The driver's ``stop_reason``, or None.
             read: Reads one reply, raising ``ValueError`` with the reason for one it refuses.
             again: How the model is to reply this time (``_JSON_AGAIN``, ``_ITEMS_AGAIN``).
+            at_last: ``_FAILS`` or ``_AS_WRITTEN``: what becomes of a last reply that cannot be read.
 
         Returns:
-            ``(value, reply)``: what ``read`` made of the first reply it accepted, and that reply.
+            ``(value, reply)``: what ``read`` made of the first reply it accepted, and that reply;
+            ``(None, reply)`` for a last reply taken as written.
 
         Raises:
-            AgentAnswerError: The reply was cut short, or the last reply still cannot be read.
+            AgentAnswerError: The reply was cut short, or the last reply still cannot be read (``_FAILS``).
             AgentCancelled: The request was cancelled while the model was asked again.
         """
         attempt = 1
@@ -681,6 +692,12 @@ class AgentBase(ABC):
                 if cut:
                     raise AgentAnswerError(f'{cut}: {why}') from exc
                 if attempt == JSON_ATTEMPTS:
+                    if at_last == _AS_WRITTEN:
+                        warning(
+                            f'agent base run_id={context.run_id}: final reply {attempt} refused ({why}); '
+                            'it is the answer as written'
+                        )
+                        return None, content
                     raise AgentAnswerError(f'{why} (asked {JSON_ATTEMPTS} times)') from exc
                 warning(f'agent base run_id={context.run_id}: final reply {attempt} refused ({why}); asking again')
                 # The files the answer may list are for the model alone: they are the run's data,
@@ -1338,6 +1355,10 @@ def _cut_short(reason: Any, context: AgentContext, content: str) -> Optional[str
         return "the model's reply was cut off at its output limit, so it is incomplete"
     return None
 
+
+#: What becomes of a final reply that still cannot be read after ``JSON_ATTEMPTS`` (``AgentBase._read``).
+_FAILS = 'fails'
+_AS_WRITTEN = 'as written'
 
 #: How the model is to reply when a JSON question's final reply could not be read as JSON.
 _JSON_AGAIN = 'Reply with one JSON object or array and nothing else: no words before or after it.'

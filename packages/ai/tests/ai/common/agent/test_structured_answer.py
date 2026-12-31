@@ -626,8 +626,22 @@ PROSE = [
     # A list of text items with words around it is not the whole reply: no list is read out of it
     'Final Answer: [{"type": "text", "text": "Hi."}] Done.',
     'Sure.\n```json\n[{"type": "text", "text": "Hi."}]\n```',
-    # ... and neither is a broken one, which has no file to lose
     'Final Answer: [{"type": "text", "text": "Hi."} {"type": "text", "text": "Bye."}]',
+    '[{"type": "text", "text": "Hi."}]\nEnjoy!',
+    # ... whatever it holds: a file item among words is words too, a sample of one included
+    'Here is my answer:\n[{"type": "text", "text": "Hi."}, {"type": "image", "path": ".tmp/a.png"}]',
+    'Sure.\n```json\n[{"type": "text", "text": "Hi."}, {"type": "image", "path": ".tmp/a.png"}]\n```',
+    'Final Answer: [{{"type": "text", "text": "Hi."}}, {{"type": "image", "path": ".tmp/a.png"}}]',
+    'Data: [{"company": "Acme"}]\nFinal: [{"type": "image", "path": ".tmp/a.png"}',
+    'A file is listed like this: {"type": "image", "path": "<the path>"}',
+    # A whole reply that is JSON and not a list of our items is data: types of the model's own, one
+    # item outside a list, an empty array
+    '[{"type": "file", "path": "/docs/a.md"}, {"type": "dir", "path": "/docs/img"}]',
+    '[{"type": "picture", "path": ".tmp/a.png"}]',
+    '[{"kind": "video", "title": "Cats", "views": 10}]',
+    '{"type": "text", "lang": "en", "words": 120}',
+    '{"type": "text", "text": "Hi."}',
+    '[]',
     # An ordinary answer that shows some JSON
     'Here is the config you asked for:\n```json\n{"retries": 3}\n```\nSet it in settings.',
     'The rows:\n```json\n[{"name": "a"}, {"name": "b"}]\n```',
@@ -652,54 +666,7 @@ def test_prose_is_one_text_item_as_written_and_costs_no_model_call(reply):
 
 
 # ---------------------------------------------------------------------------
-# A file item among other words: no list is read out of a reply, and no file entry is shown as text
-# ---------------------------------------------------------------------------
-
-LIST_ALONE = 'it gives a file inside other words: an answer that gives a file is the JSON array alone'
-
-AMONG_WORDS = [
-    'Here is my answer:\n[{"type": "text", "text": "Hi."}, {"type": "image", "path": ".tmp/a.png"}]',
-    'Final Answer: [{"type": "text", "text": "Hi."}, {"type": "image", "path": ".tmp/a.png"}] Done.',
-    'Sure.\n```json\n[{"type": "text", "text": "Hi."}, {"type": "image", "path": ".tmp/a.png"}]\n```',
-    # The type not the first key, CrewAI's doubled braces, data or brackets before it
-    'Sure.\n```json\n   [{"text": "Hi.", "type": "text"}, {"path": ".tmp/a.png", "type": "image"}]\n```',
-    'Final Answer: [{{"type": "text", "text": "Hi."}}, {{"type": "image", "path": ".tmp/a.png"}}]',
-    'Steps [{draw: tiger}] are done.\n[{"type": "text", "text": "Hi."}, {"type": "image", "path": ".tmp/a.png"}]',
-    'Data: [{"company": "Acme"}]\nFinal: [{"type": "text", "text": "Hi."}, {"type": "image", "path": ".tmp/a.png"}]',
-    # A list that is broken or cut off, among words: the same refusal, nothing of it is read
-    'Final Answer: [{"type": "text", "text": "Hi."} {"type": "image", "path": ".tmp/a.png"}]',
-    'Final: [{"type": "json", "value": [{"type": "image", "path": ".tmp/a.png"}]}',
-    'Data: [{"company": "Acme"}]\nFinal: [{"type": "image", "path": ".tmp/a.png"}',
-    'Sure.\n```json\n["Hi", {"type": "image", "path": ".tmp/a.png"}]\n```',
-    'Here it is: {"type": "image", "path": ".tmp/a.png"}',
-]
-
-
-@pytest.mark.parametrize('reply', AMONG_WORDS)
-def test_a_file_item_among_other_words_is_sent_back_for_the_list_alone(reply):
-    """The list is not read out of the words, and the file's entry is not shown as text: the model is asked again."""
-    model = _Model(GOOD)
-    payload, answer, _ = _run(_generate_then_reply(1, reply), results=[_image_result(A)], model=model)
-
-    assert answer.error is None
-    assert [item.type for item in answer.items()] == ['text', 'image']
-    assert payload['content'] == 'Here it is.'
-    assert len(model.asked) == 1
-    assert LIST_ALONE in model.asked[0].getPrompt()
-
-
-def test_a_file_item_kept_among_words_is_a_failure_and_never_text():
-    reply = AMONG_WORDS[0]
-    model = _Model(reply)
-    _, answer, _ = _run(_generate_then_reply(1, reply), results=[_image_result(A)], model=model)
-
-    assert answer.items() == [] and answer.error is not None
-    assert LIST_ALONE in answer.error.message and '(asked 3 times)' in answer.error.message
-    assert len(model.asked) == 2
-
-
-# ---------------------------------------------------------------------------
-# A broken list is sent back, never shown
+# A broken list is sent back; one that stays broken is the answer as written
 # ---------------------------------------------------------------------------
 
 GOOD = json.dumps([{'type': 'text', 'text': 'Here it is.'}, {'type': 'image', 'path': A}])
@@ -724,10 +691,8 @@ BROKEN = [
         '<think>plan</think>\n[{"type": "text", "text": "Hi."} {"type": "image", "path": ".tmp/a.png"}]',
         'is not valid JSON',
     ),
-    ('{"type": "text", "text": "Hi."}', 'it is one item, not a list'),
-    ('[]', 'the list is empty'),
     ('[{"type": "text", "text": "Hi."}, {"text": "no type"}]', 'entry 1 has no type'),
-    ('[{"type": "picture", "path": ".tmp/a.png"}]', 'entry 0 has an unknown type'),
+    ('[{"type": "text", "text": "Hi."}, {"type": "picture", "path": ".tmp/a.png"}]', 'entry 1 has an unknown type'),
     ('[{"type": "text", "text": ""}]', 'entry 0 is a text entry with no text'),
     ('[{"type": "text", "text": "Hi."}, {"type": "json", "value": 5}]', 'entry 1 is a json entry'),
     ('[{"type": "text", "text": "Hi."}, {"type": "image"}]', 'entry 1 names no path'),
@@ -762,34 +727,31 @@ def test_a_broken_list_is_sent_back_with_its_reason_and_the_next_reply_is_the_an
     assert 'JSON array of items' in said
 
 
-def test_a_reply_that_is_still_broken_after_three_is_a_failure_our_code_explains():
-    """Never the raw JSON, and never an Answer with no items marked finished: an error that says what was wrong."""
-    model = _Model(NOT_JSON)
-    payload, answer, ii = _run(_generate_then_reply(1, NOT_JSON), results=[_image_result(A)], model=model)
+@pytest.mark.parametrize('reply', [NOT_JSON, ALL_FORGED])
+def test_a_list_still_broken_after_three_is_the_answer_as_written_and_never_fails_the_run(reply, monkeypatch):
+    """
+    The reader never ends a run: a reply that only resembles a list is an answer too.
+
+    The model is asked again twice. A third reply that still cannot be read is the answer, one text
+    item as written: never an Answer with no items, and never an error. The log says it was refused.
+    """
+    logged: List[str] = []
+    monkeypatch.setattr(agent_module, 'warning', lambda message, *args, **kwargs: logged.append(str(message)))
+    model = _Model(reply)
+    payload, answer, _ = _run(_generate_then_reply(1, reply), results=[_image_result(A)], model=model)
 
     # Three replies in all: the run's own, and two asked again
     assert len(model.asked) == 2
-    assert answer.items() == [] and answer.stopReason is None
-    assert answer.error is not None and answer.error.code == 'provider_error'
-    assert "the agent's final reply is not a valid list of items" in answer.error.message
-    assert '(asked 3 times)' in answer.error.message
-    # Nothing of the reply is quoted
-    assert 'Here it is' not in answer.error.message
-    assert payload['meta']['stop_reason'] == 'error'
-
-
-def test_a_list_whose_every_entry_is_refused_is_never_an_empty_answer():
-    """Every entry names a file no tool made: the answer is not an empty one marked finished."""
-    model = _Model(ALL_FORGED)
-    _, answer, _ = _run(_generate_then_reply(1, ALL_FORGED), results=[_image_result(A)], model=model)
-
-    assert answer.error is not None and answer.stopReason is None
-    assert 'names a file no tool of this run returned' in answer.error.message
-    assert len(model.asked) == 2
+    assert answer.error is None and answer.stopReason == 'end_turn'
+    assert [item.type for item in answer.items()] == ['text']
+    assert answer.getText() == reply and payload['content'] == reply
+    assert 'stop_reason' not in payload['meta']
+    assert sum('refused' in line for line in logged) == 3
+    assert 'it is the answer as written' in logged[-1]
 
 
 def test_the_files_a_run_made_are_told_to_the_model_and_to_nothing_else(monkeypatch):
-    """A file's name is the run's data: the model needs it to mend its list; the engine log and the error do not hold it."""
+    """A file's name is the run's data: the model needs it to mend its list; the engine log does not hold it."""
     logged: List[str] = []
     for level in ('debug', 'warning', 'error'):
         monkeypatch.setattr(agent_module, level, lambda message, *args, **kwargs: logged.append(str(message)))
@@ -799,10 +761,10 @@ def test_the_files_a_run_made_are_told_to_the_model_and_to_nothing_else(monkeypa
 
     # The model was told, each time it was asked again
     assert all(f'The files the tools of this run returned: {A}' in asked.getPrompt() for asked in model.asked)
-    # The refusals were logged, and the failure; none of it names the file
+    # The refusals were logged; none of them names the file
     assert any('refused' in line and 'names a file no tool of this run returned' in line for line in logged)
     assert all(A not in line for line in logged)
-    assert A not in answer.error.message and A not in payload['content']
+    assert answer.error is None and A not in payload['content']
 
 
 def test_the_second_reply_asked_again_can_be_the_answer_and_prose_is_accepted_there():

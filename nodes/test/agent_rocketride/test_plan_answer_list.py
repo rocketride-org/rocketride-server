@@ -41,18 +41,14 @@ def check(wave):
 
 
 BROKEN = [
-    ([], 'the list is empty'),
-    ({'type': 'text', 'text': 'Hi.'}, 'it is one item, not a list'),
     ([{'type': 'text', 'text': 'Hi.'}, {'text': 'no type'}], 'entry 1 has no type'),
-    ([{'type': 'picture', 'path': MADE}], 'entry 0 has an unknown type'),
+    ([{'type': 'text', 'text': 'Hi.'}, {'type': 'picture', 'path': MADE}], 'entry 1 has an unknown type'),
     ([{'type': 'text', 'text': ''}], 'entry 0 is a text entry with no text'),
     ([{'type': 'text', 'text': 'Look'}, {'type': 'image', 'path': '.tmp/forged.png'}], 'entry 1 names a file no tool'),
     ([{'type': 'image', 'path': 'https://example.com/cat.png'}], 'entry 0 gives a web address as a file'),
     # The list written as text, as a model does that puts its JSON in a string
     ('[{"type": "text", "text": "Hi."} {"type": "image", "path": ".tmp/gen1.png"}]', 'is not valid JSON'),
     ('[{"type": "image", "path": ".tmp/forged.png"}]', 'entry 0 names a file no tool'),
-    # A file item among the words of a text answer: not read out of them, and not left to be shown as text
-    ('Here it is: [{"type": "image", "path": ".tmp/gen1.png"}]', 'it gives a file inside other words'),
 ]
 
 
@@ -77,8 +73,14 @@ def test_a_finished_plan_with_a_broken_list_is_not_done_and_says_why(check, answ
         [{'company': 'Acme', 'type': 'supplier'}],
         [1, 2, 3],
         'The rows:\n```json\n[{"name": "a"}]\n```',
-        # A list of text items with words around it is text, as written
+        # A list with words around it is text, as written, whatever it holds
         'Final: [{"type": "text", "text": "Hi."}]',
+        'Here it is: [{"type": "image", "path": ".tmp/gen1.png"}]',
+        # JSON that is not a list of our items: types of the model's own, one item outside a list, an empty array
+        [{'type': 'file', 'path': '/docs/a.md'}],
+        [{'type': 'picture', 'path': MADE}],
+        {'type': 'text', 'text': 'Hi.'},
+        [],
     ],
 )
 def test_text_data_and_a_valid_list_are_answers(check, answer):
@@ -178,14 +180,13 @@ def test_the_files_a_run_made_are_told_to_the_model_and_not_to_the_engine_log(wa
 
 def test_a_list_still_broken_on_the_retry_is_no_plan_and_its_reason_is_kept(wave):
     """The driver then falls back to its synthesis, whose reply the base reads like any driver's."""
-    model = _Replies({'done': True, 'answer': []}, {'done': True, 'answer': []})
+    unusable = [{'type': 'text', 'text': ''}]
+    model = _Replies({'done': True, 'answer': unusable}, {'done': True, 'answer': unusable})
 
     result = _plan(wave, model)
 
     assert 'done' not in result and 'answer' not in result
-    assert result['problems'] == [
-        'its answer is not a valid list of items (the list is empty: answer in plain text, or list at least one item)'
-    ]
+    assert result['problems'] == ['its answer is not a valid list of items (entry 0 is a text entry with no text)']
     assert len(model.prompts) == 2
 
 

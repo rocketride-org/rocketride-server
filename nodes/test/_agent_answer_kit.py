@@ -564,18 +564,17 @@ class AgentAnswerContract:
         assert run.answer.getText() == 'Here.'
         assert any('is not valid JSON' in str(prompt) for prompt in run.prompts)
 
-    def test_a_list_that_is_never_mended_is_a_failure_and_never_an_empty_answer(self) -> None:
-        """Every entry names a file no tool made, however often the model is asked: an error that says so."""
+    def test_a_list_that_is_never_mended_is_the_answer_as_written_and_never_an_empty_one(self) -> None:
+        """Every entry names a file no tool made, however often the model is asked: the reply is the answer, as text."""
         forged = items_json(image(FORGED))
 
         run = self.run([self.call('a tiger'), self.final(forged), *self.never_mended(forged)])
 
-        assert run.answer.error is not None
-        assert run.answer.error.code == 'provider_error'
-        assert 'names a file no tool of this run returned' in run.answer.error.message
-        assert run.answer.items() == []
-        assert run.answer.stopReason is None
-        assert run.payload['meta']['stop_reason'] == 'error'
+        # The run does not fail on its answer's form, and the answer is not an empty one
+        assert run.answer.error is None
+        assert run.types == ['text']
+        assert run.answer.getText() == forged
+        assert run.answer.stopReason == 'end_turn'
 
     def test_a_reply_that_is_not_a_list_is_one_text_item(self) -> None:
         """Plain text is an answer: one text item, as written, and the model is asked nothing more for it."""
