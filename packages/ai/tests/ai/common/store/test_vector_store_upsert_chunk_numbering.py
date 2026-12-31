@@ -43,6 +43,14 @@ def test_a_single_document_without_a_number_is_chunk_zero_as_before():
     assert _written(store) == [('a', 0, 'only')]
 
 
+def test_ids_differing_by_a_space_start_separate_chunk_sequences():
+    store = make_store()
+
+    Tools(store).upsert({'documents': [_doc('a', 'first'), _doc('a ', 'second')]})
+
+    assert _written(store) == [('a', 0, 'first'), ('a ', 0, 'second')]
+
+
 def test_explicit_numbers_are_kept_and_the_rest_fill_the_gaps():
     store = make_store()
 

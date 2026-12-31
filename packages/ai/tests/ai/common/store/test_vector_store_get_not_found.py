@@ -77,6 +77,16 @@ def test_a_found_document_reads_as_before():
     assert (result['total'], result['has_more'], result['truncated']) == (2, False, False)
 
 
+def test_get_keeps_the_exact_id_for_both_the_lookup_and_the_trash_probe():
+    store = make_store()
+    store.get.return_value = []
+
+    result = Tools(store).get({'object_id': 'obj-1 '})
+
+    assert result['object_id'] == 'obj-1 '
+    assert [call.args[0].objectIds for call in store.get.call_args_list] == [['obj-1 '], ['obj-1 ']]
+
+
 def test_the_control_row_cannot_be_read():
     store = make_store()
 

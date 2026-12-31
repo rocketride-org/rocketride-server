@@ -39,6 +39,21 @@ object ID the store does not hold. Pagination values go through
 booleans and floats rejected, caps applied silently (100 chunks for `get`, 1000
 documents for `list_documents`, 1000 paths for `objdir`).
 
+## Exact object IDs
+
+Pass each nonblank object ID to the driver with its leading and trailing
+spaces intact. For example, `"x"` and `"x "` can name different documents.
+Callers that relied on automatic trimming must now send `"x"` explicitly
+to target the unpadded ID.
+
+- `get` rejects a blank ID and uses the same exact ID for the active and
+  trash lookups.
+- `upsert` skips entries with blank IDs and numbers chunks separately for
+  each distinct ID. A batch with no valid documents fails.
+- `delete`, `soft_delete` and `restore` skip blank IDs and keep only the first
+  occurrence of each exact ID, in request order. If none remain, the call
+  fails without writing.
+
 ## The reserved object ID
 
 `DocumentStoreBase.createCollection` writes one control row per collection

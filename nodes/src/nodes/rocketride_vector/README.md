@@ -61,6 +61,13 @@ the repository is a chat agent wired to this node's tools.
 | `soft_delete` | Moves the documents of a non-empty `object_ids` array to the trash: their chunks stay stored but leave `search`, `objdir`, `list_documents`, and `get` until restored. The reply echoes the distinct IDs and `matched_chunks`, the number of chunk rows the table held for them (0 when none exists). Offered only while writes are allowed. |
 | `restore` | Takes the documents of a non-empty `object_ids` array out of the trash, with the same reply as `soft_delete`. A document removed with `delete` cannot be restored. Offered only while writes are allowed. |
 
+Copy the `object_id` from `list_documents` exactly. Leading and trailing
+spaces count, so deleting `"x "` no longer deletes `"x"`. If you relied on
+automatic trimming, pass `"x"` explicitly to read or update that document.
+`get` rejects blank IDs. `upsert` skips documents with blank IDs.
+`delete`, `soft_delete` and `restore` skip blank IDs and keep the first
+occurrence of each exact ID. A write with no valid entries fails.
+
 The functions return `{"success": false, "error": "..."}` for a missing or
 invalid input, a missing embedding provider, a refused write, or an object ID
 `get` does not find. `upsert` reports database errors the same way. `search`

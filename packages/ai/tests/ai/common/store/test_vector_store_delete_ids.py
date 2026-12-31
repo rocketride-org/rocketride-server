@@ -1,8 +1,7 @@
 """delete on VectorStoreToolMixin: ID clean-up shared with the trash tools (#2587).
 
-delete now cleans its object IDs the way soft_delete and restore do: stripped,
-de-duplicated in order, the store's control row refused, and the distinct IDs
-echoed in the reply beside deleted_count.
+Delete skips blank IDs and de-duplicates exact matches in order. The reply
+echoes the distinct IDs beside deleted_count.
 """
 
 import pytest
@@ -13,10 +12,10 @@ from ._vectordb_tool_harness import Tools, make_store
 def test_the_reply_echoes_the_distinct_ids_and_counts_them():
     store = make_store()
 
-    result = Tools(store).delete({'object_ids': [' a ', 'a', 'b', '']})
+    result = Tools(store).delete({'object_ids': ['a ', 'a', 'a ', '']})
 
-    assert result == {'success': True, 'deleted_count': 2, 'object_ids': ['a', 'b']}
-    store.remove.assert_called_once_with(['a', 'b'])
+    assert result == {'success': True, 'deleted_count': 2, 'object_ids': ['a ', 'a']}
+    store.remove.assert_called_once_with(['a ', 'a'])
 
 
 def test_the_control_row_cannot_be_deleted():
