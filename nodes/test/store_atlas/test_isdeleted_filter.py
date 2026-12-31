@@ -305,7 +305,7 @@ def test_the_vector_index_is_a_vector_search_index_with_every_filter_field(store
     store._createCollection(vectorSize=5)
 
     (model,) = models
-    assert model['type'] == 'vectorSearch'
+    assert (model['type'], model['name']) == ('vectorSearch', store.vector_index_name)
     fields = model['definition']['fields']
     assert {'type': 'vector', 'path': 'embedding', 'numDimensions': 5, 'similarity': store.similarity} in fields
     filtered = {field['path'] for field in fields if field['type'] == 'filter'}
