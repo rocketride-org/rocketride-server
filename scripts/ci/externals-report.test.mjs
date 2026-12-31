@@ -69,6 +69,11 @@ describe('renderSummary', () => {
 		assert.ok(renderSummary(parse('[FAIL] a ``` b')).includes('\n````text\n[FAIL] a ``` b\n````\n'));
 	});
 
+	it('takes rows with more runs of backticks than a call takes arguments', () => {
+		const row = `[FAIL] t/node/pkg: ${'` '.repeat(480)}`;
+		assert.ok(renderSummary(parse(...Array(900).fill(row))).includes('\n```text\n'));
+	});
+
 	it('says how many rows the size limit left out', () => {
 		const summary = renderSummary(parse(...fails(3)), { limit: 2 * (fail(1).length + 1) });
 		assert.ok(summary.includes(fail(2)));

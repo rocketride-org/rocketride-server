@@ -11,7 +11,7 @@
  * The checker (tools/contract_checks) writes each `[FAIL]` and
  * `[install-failed]` row as one line to the file CHECK_EXTERNALS_ROWS_FILE
  * names. This script prints a `::warning` command for each row, and writes
- * every row to $GITHUB_STEP_SUMMARY when it is set. GitHub keeps only the
+ * the rows to $GITHUB_STEP_SUMMARY when it is set, up to its size limit. GitHub keeps only the
  * first 10 warnings of a step, so with more rows the last warning says how
  * many are in the job summary alone.
  *
@@ -67,7 +67,7 @@ export function renderWarnings(rows) {
 	return lines.join('');
 }
 
-/** Every row as Markdown of at most `limit` bytes. */
+/** The rows as Markdown, up to `limit` bytes of them; a note counts the others. */
 export function renderSummary(rows, { limit = SUMMARY_LIMIT } = {}) {
 	const lines = rows.map(({ row }) => (row.length > MAX_ROW_LENGTH ? `${row.slice(0, MAX_ROW_LENGTH)}...` : row));
 	const kept = [];
@@ -79,7 +79,8 @@ export function renderSummary(rows, { limit = SUMMARY_LIMIT } = {}) {
 	}
 	const body = kept.join('\n');
 	// A code fence longer than any run of backticks in the rows
-	const marks = '`'.repeat(Math.max(2, ...(body.match(/`+/g) ?? []).map((run) => run.length)) + 1);
+	const longest = (body.match(/`+/g) ?? []).reduce((length, run) => Math.max(length, run.length), 2);
+	const marks = '`'.repeat(longest + 1);
 	const omitted = rows.length - kept.length;
 	const note = omitted
 		? `\n_${omitted} row(s) left out to stay under the summary size limit; see the job log._\n`
