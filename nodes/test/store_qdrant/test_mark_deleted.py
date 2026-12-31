@@ -21,6 +21,8 @@ import importlib.util
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+from ..render_memory import render_with_peak
+
 
 # ---------------------------------------------------------------------------
 # Bootstrap mocks so qdrant.py can be imported without real dependencies
@@ -353,6 +355,22 @@ def test_paths_page_by_offset_on_uuid_point_ids():
         assert store.getPaths(offset=5, limit=2) == {}
     finally:
         client.close()
+
+
+def test_render_holds_only_the_chunks_it_read():
+    """A three-chunk render at the real renderChunkSize holds memory for three chunks, not 32M slots."""
+    store = _make_store()
+    store.renderChunkSize = Store.renderChunkSize
+    records = [
+        MagicMock(payload={**_chunk('a', chunk_id), 'content': content})
+        for chunk_id, content in ((2, 'three'), (0, 'one '), (1, 'two '))
+    ]
+    store.client.scroll.return_value = (records, None)
+
+    out, peak = render_with_peak(store, 'a')
+
+    assert out == ['one two three']
+    assert peak < 1024 * 1024
 
 
 def _tool_carrier():
