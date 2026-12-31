@@ -61,6 +61,9 @@ _ATTACH_PROPS = {
 #: collections accept — asking for more is rejected rather than clamped.
 _FILES_MAX_LIMIT = 100
 
+#: Largest file file_download returns; the read stops there and a larger one raises.
+_MAX_DOWNLOAD = 10 * 1024 * 1024
+
 
 class FilesMixin(PipedriveToolsBase):
     """Tools for the ``files`` group."""
@@ -178,15 +181,21 @@ class FilesMixin(PipedriveToolsBase):
             file_id=INT('File id to download.'),
             as_text=STR('Set to "1" to decode the file as UTF-8 text instead of returning base64.'),
         ),
-        description='Download a file. Returns base64 content by default, or decoded text with as_text="1".',
+        description=(
+            'Download a file. Returns base64 content by default, or decoded text with as_text="1". '
+            'Capped at 10 MiB; a larger file raises.'
+        ),
     )
     def file_download(self, args):
         args = args_of(args)
         file_id = require_id(args, 'file_id', 'file_download')
-        content = self._call('GET', f'/files/{file_id}/download', raw=True)
+        as_text = '' if args.get('as_text') is None else str(args['as_text'])
+        if as_text not in ('', '0', '1'):
+            raise ValueError(f'file_download: "as_text" must be "1" (text) or "0" (base64), not {args["as_text"]!r}')
+        content = self._call('GET', f'/files/{file_id}/download', raw=True, max_bytes=_MAX_DOWNLOAD)
         if not isinstance(content, (bytes, bytearray)):
             return {'file_id': file_id, 'content': content}
-        if str(args.get('as_text', '')) == '1':
+        if as_text == '1':
             return {'file_id': file_id, 'text': content.decode('utf-8', errors='replace')}
         return {
             'file_id': file_id,

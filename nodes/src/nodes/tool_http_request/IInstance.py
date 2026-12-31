@@ -148,6 +148,8 @@ class IInstance(IInstanceBase):
             'For basic auth, pass "basic_auth": {"username": "...", "password": "..."}. '
             'If the node is configured with authentication it is applied automatically; do not pass auth then. '
             'Non-public network destinations are blocked, and redirects are returned without being followed. '
+            'The response body is capped (1 MiB unless the node sets another size); a longer one is cut, '
+            'with truncated: true and json: null. '
             'Optional: "headers", "query_params", "path_params", "timeout" (seconds, default 30, max 300).'
         ),
     )
@@ -192,6 +194,8 @@ class IInstance(IInstanceBase):
                 origin=guardrails.origin,
                 ca_bundle=guardrails.ca_bundle,
                 ca_pem=guardrails.ca_pem,
+                max_body_bytes=guardrails.max_body_bytes,
+                process=self.process,
             )
         finally:
             if rate_limiter is not None:

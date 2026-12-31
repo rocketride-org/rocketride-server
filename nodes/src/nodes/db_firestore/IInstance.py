@@ -82,7 +82,12 @@ class IInstance(IInstanceBase):
         args = _as_dict(args)
         collection = str(args.get('collection') or '')
         document_id = str(args.get('document_id') or '')
-        data = args.get('data') if isinstance(args.get('data'), dict) else {}
+        data = args.get('data')
+        if not isinstance(data, dict):
+            # A string or list would otherwise be written as an empty document
+            return (
+                f'Error: data is required and must be a JSON object of the fields to store (got {type(data).__name__}).'
+            )
 
         client = self.IGlobal.client
         if not client:

@@ -9,6 +9,7 @@ env-gated live suite.
 
 from __future__ import annotations
 
+import io
 import json
 import sys
 import traceback
@@ -23,6 +24,7 @@ import requests
 
 from test.zone_audit import audit_time_fields
 
+from .._real_utils import real_utils
 from .._redirect import real_no_cookie_session, redirect_server
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'src' / 'nodes'))
@@ -97,6 +99,8 @@ def _install_stubs() -> None:
     # keep no cookie between calls and carry one through a redirect, which is the defect the node
     # moved off, so the redirect test would pass on a session that still has it
     mod_utils.no_cookie_session = real_no_cookie_session()
+    # The real capped read: the download tests check where it stops and what a broken read raises
+    mod_utils.read_capped = real_utils('pinned_http').read_capped
     sys.modules['ai.common.utils'] = mod_utils
 
 
@@ -160,6 +164,7 @@ def _resp(status=200, *, json_data=None, headers=None, text='', content=b'{}', o
     resp.headers = headers or {}
     resp.text = text
     resp.content = content
+    resp.raw = io.BytesIO(content)
     resp.reason = 'reason'
     if json_data is None:
         resp.json.side_effect = ValueError('no json')
@@ -779,6 +784,86 @@ class TestRawRequest:
             _instance().request({'method': 'POST', 'path': '/deals', 'body': 'oops'})
 
 
+class TestFileDownloadCap:
+    @patch.object(requests.Session, 'request')
+    def test_file_download_over_10mib_raises_instead_of_returning_it(self, mock_request):
+        mock_request.return_value = _resp(content=b'x' * (10 * 1024 * 1024 + 1))
+        with pytest.raises(ValueError, match='over the 10485760-byte cap'):
+            _instance().file_download({'file_id': 7})
+
+    @patch.object(requests.Session, 'request')
+    def test_file_download_stops_reading_past_the_cap(self, mock_request):
+        """The body is streamed and the read stops one byte past 10 MiB; the rest never reaches memory."""
+        read = []
+
+        class Endless:
+            def read(self, amt):
+                read.append(amt)
+                return b'x' * amt
+
+        resp = _resp()
+        resp.raw = Endless()
+        mock_request.return_value = resp
+        with pytest.raises(ValueError, match='over the 10485760-byte cap'):
+            _instance().file_download({'file_id': 7})
+        assert mock_request.call_args[1]['stream'] is True
+        assert read == [64 * 1024] * 160 + [1]
+        resp.close.assert_called_once()
+
+    @patch.object(requests.Session, 'request')
+    def test_a_download_cut_one_byte_past_the_cap_reports_the_size(self, mock_request):
+        """A body that breaks off right after the byte past the cap is not read again: the size error, not the break."""
+
+        class CutAfterCap(io.BytesIO):
+            def read(self, amt):
+                chunk = super().read(amt)
+                if not chunk:
+                    raise requests.exceptions.ChunkedEncodingError('incomplete chunk')
+                return chunk
+
+        resp = _resp()
+        resp.raw = CutAfterCap(b'x' * (10 * 1024 * 1024 + 1))
+        mock_request.return_value = resp
+        with pytest.raises(ValueError, match=r'^Pipedrive GET /files/7/download: the response is over'):
+            _instance().file_download({'file_id': 7})
+
+    @patch.object(requests.Session, 'request')
+    def test_a_download_that_breaks_off_names_the_call(self, mock_request):
+        """A body that fails mid-read gets the same message as a request that failed, not requests' own error."""
+        resp = _resp()
+        resp.raw = Mock(read=Mock(side_effect=requests.ConnectionError('Read timed out')))
+        mock_request.return_value = resp
+        with pytest.raises(ValueError, match=r'^Pipedrive request failed: ConnectionError on GET /files/7/download$'):
+            _instance().file_download({'file_id': 7})
+
+    @patch.object(requests.Session, 'request')
+    def test_a_body_over_the_cap_raises_instead_of_coming_back_with_an_added_byte(self, mock_request):
+        """The capped read returns the bytes Pipedrive sent or raises; it never pads the body for a later check."""
+        mock_request.return_value = _resp(content=b'x' * 11)
+        with pytest.raises(ValueError, match='over the 10-byte cap'):
+            call_envelope(TEST_TOKEN, 'GET', '/files/7/download', raw=True, max_bytes=10, session=_SESSION)
+
+    @patch.object(requests.Session, 'request')
+    def test_a_refused_download_whose_body_breaks_off_names_the_call(self, mock_request):
+        """A streamed error body is read inside the request's error handling, so requests' own error never surfaces."""
+        resp = _resp(403)
+        type(resp).content = property(Mock(side_effect=requests.exceptions.ChunkedEncodingError('incomplete chunk')))
+        mock_request.return_value = resp
+        with pytest.raises(
+            ValueError, match=r'^Pipedrive request failed: ChunkedEncodingError on GET /files/7/download$'
+        ):
+            _instance().file_download({'file_id': 7})
+
+    @patch('time.sleep')
+    @patch.object(requests.Session, 'request')
+    def test_a_rate_limited_download_is_closed_before_the_retry(self, mock_request, mock_sleep):
+        """A streamed 429 holds its connection until closed; it is closed before the wait, its body kept for the message."""
+        limited = _resp(429, headers={'Retry-After': '1'}, text='rate limit')
+        mock_request.side_effect = [limited, _resp(content=b'file')]
+        assert _instance().file_download({'file_id': 7})
+        limited.close.assert_called_once()
+
+
 # ---------------------------------------------------------------------------
 # A few representative request shapes
 # ---------------------------------------------------------------------------
@@ -852,10 +937,47 @@ class TestRequestShapes:
         assert result['size'] == 5
 
     @patch.object(requests.Session, 'request')
+    def test_file_download_decodes_on_1_and_refuses_any_other_as_text(self, mock_request):
+        """An as_text of true or "true" used to return base64, not the text asked for."""
+        mock_request.return_value = _resp(200, json_data={'success': True}, content=b'hello')
+        assert _instance(tool_groups=ALL_GROUPS).file_download({'file_id': 1, 'as_text': '1'})['text'] == 'hello'
+
+        for as_text in (True, 'true', 'yes'):
+            with pytest.raises(ValueError, match='"as_text" must be "1" \\(text\\) or "0" \\(base64\\)'):
+                _instance(tool_groups=ALL_GROUPS).file_download({'file_id': 1, 'as_text': as_text})
+        assert mock_request.call_count == 1
+
+    @patch.object(requests.Session, 'request')
+    def test_file_download_reads_an_as_text_of_none_as_not_given(self, mock_request):
+        """LangChain and Deep Agent pass None for an optional argument the model left out."""
+        mock_request.return_value = _resp(200, json_data={'success': True}, content=b'hello')
+        result = _instance(tool_groups=ALL_GROUPS).file_download({'file_id': 1, 'as_text': None})
+        assert result['content_base64'] == 'aGVsbG8='
+
+    @patch.object(requests.Session, 'request')
     def test_file_create_rejects_bad_base64(self, mock_request):
         with pytest.raises(ValueError, match='not valid base64'):
             _instance(tool_groups=ALL_GROUPS).file_create({'file_name': 'a.txt', 'content_base64': 'not base64!!'})
         mock_request.assert_not_called()
+
+    @patch.object(requests.Session, 'request')
+    def test_activity_mark_done_reopens_on_0_and_refuses_any_other_done(self, mock_request):
+        """A done of false, "false" or 0.0 used to mark the activity done, the opposite of the request."""
+        mock_request.return_value = _ok({'id': 7, 'done': False})
+        _instance(tool_groups=ALL_GROUPS).activity_mark_done({'activity_id': 7, 'done': '0'})
+        assert mock_request.call_args[1]['json'] == {'done': 0}
+
+        for done in (False, 'false', 0.0):
+            with pytest.raises(ValueError, match='"done" must be "0" \\(reopen\\) or "1" \\(done\\)'):
+                _instance(tool_groups=ALL_GROUPS).activity_mark_done({'activity_id': 7, 'done': done})
+        assert mock_request.call_count == 1
+
+    @patch.object(requests.Session, 'request')
+    def test_activity_mark_done_reads_a_done_of_none_as_not_given(self, mock_request):
+        """LangChain and Deep Agent pass None for an optional argument the model left out: the activity is marked done."""
+        mock_request.return_value = _ok({'id': 7, 'done': True})
+        _instance(tool_groups=ALL_GROUPS).activity_mark_done({'activity_id': 7, 'done': None})
+        assert mock_request.call_args[1]['json'] == {'done': 1}
 
 
 class TestNonDictPayloads:

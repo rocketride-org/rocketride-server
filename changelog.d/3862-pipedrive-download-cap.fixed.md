@@ -1,0 +1,1 @@
+- **tool_pipedrive**: `file_download` raises for a file over 10 MiB, and stops reading it there. It returned a file of any size base64-encoded, read into memory and sent back whole; the cap bounds that memory and the size of the response (#3862)

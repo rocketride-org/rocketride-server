@@ -25,6 +25,7 @@ from pathlib import Path
 
 import pytest
 from rocketlib.config import ConfigError, NodeInfo, resolveConfig
+from rocketlib.process import ProcessApi
 
 from test_config_auth import _capture_transport, _control, _instance
 
@@ -306,7 +307,7 @@ def test_a_url_off_the_connections_origin_is_refused_before_anything_is_sent(nod
 
     # The red half: the same request without the origin, as the sender ran before the check, carries the
     # connection's token to that URL (plain http included: the key of an https connection would travel unencrypted)
-    http_client.execute_request(url=url, method='GET', auth=control.config_auth)
+    http_client.execute_request(url=url, method='GET', auth=control.config_auth, process=ProcessApi())
     assert sent and sent['headers']['Authorization'] == 'Bearer conn-token-1234'
 
 
@@ -618,7 +619,7 @@ def test_a_server_not_signed_by_the_connections_ca_is_refused_in_words(node_modu
     _outbound_stand_in(monkeypatch)
     monkeypatch.setattr(http_client, '_validate_public_url', lambda url: ())
 
-    def untrusted(req_kwargs, addresses, context=None):
+    def untrusted(req_kwargs, addresses, max_body_bytes, process, context=None):
         raise requests.exceptions.SSLError('certificate verify failed: unable to get local issuer certificate')
 
     monkeypatch.setattr(http_client, '_request_with_validated_addresses', untrusted)

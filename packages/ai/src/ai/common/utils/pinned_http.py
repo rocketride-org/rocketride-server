@@ -50,10 +50,12 @@ import ssl
 import sys
 import threading
 import time
-from typing import Callable, Optional, Tuple
+from contextlib import contextmanager
+from typing import Any, Callable, Iterator, Optional, Tuple
 from urllib.parse import urlsplit
 
 import requests
+import urllib3
 from requests.adapters import HTTPAdapter
 from requests.exceptions import ProxyError
 from requests.utils import select_proxy
@@ -484,3 +486,59 @@ def pinned_session(
     if not addresses:
         raise ValueError('pinned_session needs at least one validated address')
     return PinnedSession(PinnedAddressAdapter(addresses, ssl_context))
+
+
+@contextmanager
+def abort_after(session: PinnedSession, seconds: float, *, process: Any) -> Iterator[threading.Event]:
+    """Call ``session.abort()`` once ``seconds`` have passed inside the block; yields the event set when it fired.
+
+    A socket timeout restarts with every byte, so a server that sends its body a byte at a time holds a read open
+    far past it. ``process`` (the node's ``self.process``) starts the timer thread; leaving the block cancels it.
+    """
+    timed_out = threading.Event()
+    cancelled = threading.Event()
+
+    def fire() -> None:
+        if not cancelled.wait(seconds):
+            timed_out.set()
+            session.abort()
+
+    process.thread(fire, daemon=True)
+    try:
+        yield timed_out
+    finally:
+        cancelled.set()
+
+
+def read_capped(resp: requests.Response, max_bytes: int) -> Tuple[bytes, bool]:
+    """Read a streamed body up to ``max_bytes``, then close the response; returns the bytes and whether more was left.
+
+    The read stops one byte past the cap, so a larger body is never held whole.
+    """
+    body = bytearray()
+    try:
+        # Each read asks for at most the room left plus one byte: a server that stalls past the cap is not waited on
+        while len(body) <= max_bytes:
+            chunk = _read_raw(resp, min(64 * 1024, max_bytes + 1 - len(body)))
+            if not chunk:
+                break
+            body += chunk
+    finally:
+        resp.close()
+    return bytes(body[:max_bytes]), len(body) > max_bytes
+
+
+def _read_raw(resp: requests.Response, amt: int) -> bytes:
+    """Read up to ``amt`` decoded bytes, raising what ``iter_content`` raises for the same failure."""
+    if not hasattr(resp.raw, 'stream'):
+        return resp.raw.read(amt)
+    try:
+        return resp.raw.read(amt, decode_content=True)
+    except urllib3.exceptions.ProtocolError as error:
+        raise requests.exceptions.ChunkedEncodingError(error)
+    except urllib3.exceptions.DecodeError as error:
+        raise requests.exceptions.ContentDecodingError(error)
+    except urllib3.exceptions.ReadTimeoutError as error:
+        raise requests.ConnectionError(error)
+    except urllib3.exceptions.SSLError as error:
+        raise requests.exceptions.SSLError(error)

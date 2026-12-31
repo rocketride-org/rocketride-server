@@ -32,6 +32,7 @@ from rocketlib import IGlobalBase
 
 from ai.common.utils import ConnectionOrigin, ConnectionOriginError
 
+from .http_client import MAX_BODY_BYTES
 from .rate_limiter import DEFAULT_MAX_CONCURRENT, DEFAULT_MAX_PER_MINUTE, DEFAULT_MAX_PER_SECOND, RateLimits
 
 
@@ -58,6 +59,8 @@ _KEY_HEADERS = frozenset({'x-api-key', 'api-key', 'x-auth-token'})
 # Body-derived headers: a default would win over multipart/json boundaries.
 _BODY_HEADERS = frozenset({'content-type', 'content-length', 'transfer-encoding'})
 _RESERVED_DEFAULT_HEADERS = _CREDENTIAL_HEADERS | _KEY_HEADERS | _BODY_HEADERS
+# The schema's maximum for maxResponseKB (100 MiB)
+_MAX_RESPONSE_KB = 100 * 1024
 # The authentication types the schema offers; ``none`` sends no configured credential.
 _AUTH_TYPES = ('none', 'connection')
 
@@ -235,6 +238,20 @@ def _limit(cfg: Mapping, key: str, default: int) -> int:
     return value
 
 
+def _max_body_bytes(cfg: Mapping) -> int:
+    """The largest response body a call returns, from ``maxResponseKB``; absent or None is 1 MiB.
+
+    Raises:
+        ValueError: The value is not a whole number from 1 to 102400.
+    """
+    value = cfg.get('maxResponseKB')
+    if value is None:
+        return MAX_BODY_BYTES
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= _MAX_RESPONSE_KB:
+        raise ValueError(f'maxResponseKB must be a whole number from 1 to {_MAX_RESPONSE_KB}')
+    return value * 1024
+
+
 def _check_wire_value(label: str, value: str, setting: str) -> None:
     """Reject config values that must never be sent as-is.
 
@@ -304,6 +321,8 @@ class Guardrails(NamedTuple):
     ca_pem: str = ''
     #: The connection's secret header names, lower-cased: a call may not set one. Their values are in default_headers
     secret_header_names: frozenset = frozenset()
+    #: The largest response body a call returns (the node's maxResponseKB)
+    max_body_bytes: int = MAX_BODY_BYTES
 
 
 class IGlobal(IGlobalBase):
@@ -320,6 +339,8 @@ class IGlobal(IGlobalBase):
     enabled_methods: frozenset = frozenset()
     #: The rate limits every call of the control is counted against (the node's setting); None when limiting is off
     limits: Optional[RateLimits] = RateLimits(DEFAULT_MAX_PER_SECOND, DEFAULT_MAX_PER_MINUTE, DEFAULT_MAX_CONCURRENT)
+    #: The largest response body every call of the control returns (the node's setting)
+    max_body_bytes: int = MAX_BODY_BYTES
     #: The connection's origin, in the connection mode only (set on the instance then); None in every other mode
     origin: Optional[ConnectionOrigin] = None
     #: A connection's own CA, pinned: the file requests verifies against, and its text (set on the instance then)
@@ -362,6 +383,7 @@ class IGlobal(IGlobalBase):
             # DELETE default to on; HEAD and OPTIONS to off), as does an absent or None limit
             self.enabled_methods = frozenset(self._build_methods(config))
             self.limits = self._build_rate_limits(config)
+            self.max_body_bytes = _max_body_bytes(config)
         except BaseException:
             # The node's own part of endGlobal only: the base's teardown is for a start that finished
             self._let_connection_go()
@@ -484,6 +506,7 @@ class IGlobal(IGlobalBase):
             self.ca_bundle,
             self.ca_pem,
             names,
+            self.max_body_bytes,
         )
 
     @staticmethod

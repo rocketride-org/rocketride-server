@@ -66,6 +66,8 @@ def node_modules(monkeypatch: pytest.MonkeyPatch):
     pinned_http = load_shared_util('pinned_http')
     utils_module.HostResolutionError = pinned_http.HostResolutionError
     utils_module.pinned_session = pinned_http.pinned_session
+    utils_module.abort_after = pinned_http.abort_after
+    utils_module.read_capped = pinned_http.read_capped
     utils_module.resolve_public_addresses = pinned_http.resolve_public_addresses
     connection_origin = load_shared_util('connection_origin')
     utils_module.ConnectionOrigin = connection_origin.ConnectionOrigin

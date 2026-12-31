@@ -237,6 +237,15 @@
 			"description": "Maximum number of HTTP requests that can be in-flight simultaneously. 0 keeps the default; all three limits at 0 disable rate limiting.",
 			"default": 5,
 			"minimum": 0
+		},
+		"http_request.maxResponseKB": {
+			"advanced": true,
+			"type": "integer",
+			"title": "Max response size (KB)",
+			"description": "The largest response body a call returns. A longer body is cut here and not read further; the result says truncated: true and json is null.",
+			"default": 1024,
+			"minimum": 1,
+			"maximum": 102400
 		}
 	},
 	"properties": [
@@ -268,7 +277,8 @@
 		"http_request.defaultHeaders",
 		"http_request.rateLimitPerSecond",
 		"http_request.rateLimitPerMinute",
-		"http_request.maxConcurrentRequests"
+		"http_request.maxConcurrentRequests",
+		"http_request.maxResponseKB"
 	],
 	//
 	// Optional:

@@ -13,20 +13,27 @@ request goes through the validated addresses.
 
 from __future__ import annotations
 
+import contextlib
+import io
 import socket
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
+from rocketlib.process import ProcessApi
 
 pytest.importorskip('requests')
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / 'src' / 'nodes' / 'tool_http_request'))
 
 import http_client  # noqa: E402
+
+# What the node's self.process is: starts the timer that ends a request at its timeout
+PROCESS = ProcessApi()
 
 
 def _dns_result(address: str) -> tuple:
@@ -199,6 +206,7 @@ def test_execute_plain_http_request_through_pinned_transport(monkeypatch):
             url=f'http://service.example:{port}/data',
             method='GET',
             timeout=2,
+            process=PROCESS,
         )
     finally:
         server.shutdown()
@@ -210,6 +218,129 @@ def test_execute_plain_http_request_through_pinned_transport(monkeypatch):
     assert server.received_host == f'service.example:{port}'
 
 
+def test_execute_request_caps_a_large_body_and_says_so(monkeypatch):
+    """A body over 1 MiB comes back cut at the cap, flagged truncated and not parsed."""
+    resp = http_client.requests.Response()
+    resp.status_code = 200
+    resp.headers['Content-Type'] = 'application/json'
+    resp.raw = io.BytesIO(b'1' * (1024 * 1024 + 1))
+    session = Mock(request=Mock(return_value=resp))
+    monkeypatch.setattr(http_client, 'pinned_session', lambda addresses, context=None: contextlib.nullcontext(session))
+    monkeypatch.setattr(http_client, '_validate_public_url', lambda url: ())
+
+    result = http_client.execute_request(url='https://service.example/data', method='GET', process=PROCESS)
+
+    assert len(result['body']) == 1024 * 1024
+    assert result['truncated'] is True and result['json'] is None
+
+
+def _serve(monkeypatch, handler_class):
+    """Start a local server for ``handler_class``, pin http_client to it; returns (server, url)."""
+    server = ThreadingHTTPServer(('127.0.0.1', 0), handler_class)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_address[1]
+    addresses = ((socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, ('127.0.0.1', port)),)
+    monkeypatch.setattr(http_client, '_validate_public_url', Mock(return_value=addresses))
+    return server, f'http://service.example:{port}/data'
+
+
+@pytest.mark.full
+@pytest.mark.parametrize('content_length', [True, False])
+def test_execute_request_ends_a_slow_body_at_the_timeout(monkeypatch, content_length):
+    """A server sending one byte every 0.2 s restarts the socket timeout each time; the whole request still ends at timeout."""
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = 'HTTP/1.1' if content_length else 'HTTP/1.0'
+
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/plain')
+            if content_length:
+                self.send_header('Content-Length', '40')
+            self.end_headers()
+            try:
+                for _ in range(40):
+                    self.wfile.write(b'x')
+                    self.wfile.flush()
+                    time.sleep(0.2)
+            except OSError:
+                pass
+
+        def log_message(self, _format, *_args):
+            pass
+
+    server, url = _serve(monkeypatch, Handler)
+    started = time.monotonic()
+    try:
+        with pytest.raises(http_client.requests.Timeout, match='timed out after 0.6s'):
+            http_client.execute_request(url=url, method='GET', timeout=0.6, process=PROCESS)
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert time.monotonic() - started < 3
+
+
+def test_execute_request_cuts_the_body_at_the_given_size(monkeypatch):
+    """The node's maxResponseKB reaches the read as max_body_bytes."""
+    resp = http_client.requests.Response()
+    resp.status_code = 200
+    resp.headers['Content-Type'] = 'text/plain'
+    closed_at = []
+
+    class Raw(io.BytesIO):
+        def close(self):
+            closed_at.append(self.tell())
+            super().close()
+
+    resp.raw = Raw(b'a' * (2 * 1024 * 1024))
+    session = Mock(request=Mock(return_value=resp))
+    monkeypatch.setattr(http_client, 'pinned_session', lambda addresses, context=None: contextlib.nullcontext(session))
+    monkeypatch.setattr(http_client, '_validate_public_url', lambda url: ())
+
+    result = http_client.execute_request(
+        url='https://service.example/data', method='GET', max_body_bytes=1024, process=PROCESS
+    )
+
+    assert result['body'] == 'a' * 1024 and result['truncated'] is True
+    # The cap plus one byte read, not the rest
+    assert closed_at == [1025]
+
+
+def test_build_response_detects_a_byte_order_mark_when_no_charset_is_named():
+    """application/problem+json names no charset: the BOM is detected, as resp.text and resp.json() did, and json parses."""
+    resp = Mock(
+        status_code=400, reason='Bad Request', headers={'Content-Type': 'application/problem+json'}, encoding=None
+    )
+
+    result = http_client._build_response(resp, b'\xef\xbb\xbf{"x":1}', False, 1)
+
+    assert result['json'] == {'x': 1} and result['body'] == '{"x":1}'
+
+
+def test_build_response_keeps_utf_8_when_the_cap_splits_the_last_character():
+    """No charset and a body cut inside its last character: still read as UTF-8, not as what the detector guesses."""
+    resp = Mock(status_code=200, reason='OK', headers={'Content-Type': 'application/xml'}, encoding=None)
+    text = "<p>L'été dernier, à Orléans, nous avons visité la cathédrale.</p>\n" * 40
+    body = text.encode('utf-8')
+    # Cut after the first byte of the last 'é'
+    cut = body[: body.rindex('é'.encode('utf-8')) + 1]
+
+    result = http_client._build_response(resp, cut, True, 1)
+
+    assert result['body'].startswith("<p>L'été dernier, à Orléans") and result['truncated'] is True
+
+
+def test_build_response_leaves_out_headers_past_64_kib():
+    """90 headers of 60,000 bytes each would hand the model 5.4 MB; only the first fits, and truncated says so."""
+    headers = {f'X-Big-{i}': 'v' * 60000 for i in range(90)}
+    resp = Mock(status_code=200, reason='OK', headers={'Content-Type': 'text/plain', **headers}, encoding='utf-8')
+
+    result = http_client._build_response(resp, b'ok', False, 1)
+
+    assert list(result['headers']) == ['Content-Type', 'X-Big-0']
+    assert result['truncated'] is True and result['body'] == 'ok'
+
+
 def test_execute_request_blocks_private_destination_before_network(monkeypatch):
     """A direct request to an unsafe destination never reaches requests."""
     _mock_dns(monkeypatch, '169.254.169.254')
@@ -217,7 +348,7 @@ def test_execute_request_blocks_private_destination_before_network(monkeypatch):
     monkeypatch.setattr(http_client, '_request_with_validated_addresses', request)
 
     with pytest.raises(ValueError, match='non-public'):
-        http_client.execute_request(url='http://169.254.169.254/latest/meta-data/', method='GET')
+        http_client.execute_request(url='http://169.254.169.254/latest/meta-data/', method='GET', process=PROCESS)
 
     request.assert_not_called()
 
@@ -237,7 +368,7 @@ def test_execute_request_rejects_userinfo_before_dns_or_transport(monkeypatch, u
     monkeypatch.setattr(http_client, '_request_with_validated_addresses', request)
 
     with pytest.raises(ValueError, match='userinfo'):
-        http_client.execute_request(url=url, method='GET')
+        http_client.execute_request(url=url, method='GET', process=PROCESS)
 
     resolver.assert_not_called()
     request.assert_not_called()
@@ -263,6 +394,7 @@ def test_execute_request_rejects_host_header_override(monkeypatch, headers, auth
             method='GET',
             headers=headers,
             auth=auth,
+            process=PROCESS,
         )
 
     request.assert_not_called()
@@ -278,10 +410,10 @@ def test_execute_request_disables_automatic_redirects(monkeypatch, status_code):
         headers={'Location': 'http://127.0.0.1/admin', 'Content-Type': 'text/plain'},
         text='',
     )
-    request = Mock(return_value=response)
+    request = Mock(return_value=(response, b'', False))
     monkeypatch.setattr(http_client, '_request_with_validated_addresses', request)
 
-    result = http_client.execute_request(url='https://service.example/redirect', method='GET')
+    result = http_client.execute_request(url='https://service.example/redirect', method='GET', process=PROCESS)
 
     assert result['status_code'] == status_code
     assert request.call_args.args[0]['allow_redirects'] is False
@@ -291,13 +423,14 @@ def test_execute_request_validates_path_resolved_url(monkeypatch):
     """URL safety validation runs after path parameters are inserted."""
     _mock_dns(monkeypatch, '93.184.216.34')
     response = Mock(status_code=200, reason='OK', headers={'Content-Type': 'text/plain'}, text='ok')
-    request = Mock(return_value=response)
+    request = Mock(return_value=(response, b'', False))
     monkeypatch.setattr(http_client, '_request_with_validated_addresses', request)
 
     http_client.execute_request(
         url='https://service.example/users/:id',
         method='GET',
         path_params={'id': 'team/admin'},
+        process=PROCESS,
     )
 
     assert request.call_args.args[0]['url'] == 'https://service.example/users/team%2Fadmin'
@@ -314,6 +447,7 @@ def test_execute_request_rejects_encoded_path_param_traversal(monkeypatch):
             url='https://service.example/users/:id/profile',
             method='GET',
             path_params={'id': '../admin'},
+            process=PROCESS,
         )
 
     request.assert_not_called()
@@ -327,7 +461,9 @@ def test_execute_request_rejects_port_zero_before_requests_drops_it(monkeypatch,
     monkeypatch.setattr(http_client, '_request_with_validated_addresses', request)
 
     with pytest.raises(ValueError, match='port'):
-        http_client.execute_request(url='https://service.example:0/data', method='GET', query_params=query_params)
+        http_client.execute_request(
+            url='https://service.example:0/data', method='GET', query_params=query_params, process=PROCESS
+        )
 
     resolver.assert_not_called()
     request.assert_not_called()
@@ -337,13 +473,14 @@ def test_execute_request_query_value_cannot_change_destination(monkeypatch):
     """An internal URL inside a query value is data, not the request destination."""
     resolver = _mock_dns(monkeypatch, '93.184.216.34')
     response = Mock(status_code=200, reason='OK', headers={'Content-Type': 'text/plain'}, text='ok')
-    request = Mock(return_value=response)
+    request = Mock(return_value=(response, b'', False))
     monkeypatch.setattr(http_client, '_request_with_validated_addresses', request)
 
     http_client.execute_request(
         url='https://service.example/fetch',
         method='GET',
         query_params={'target': 'http://127.0.0.1/admin'},
+        process=PROCESS,
     )
 
     assert resolver.call_args.args[0] == 'service.example'
@@ -373,7 +510,7 @@ def test_execute_request_passes_final_query_url_to_transport(monkeypatch, query_
     """The transport receives the one canonical URL that guardrails check."""
     _mock_dns(monkeypatch, '93.184.216.34')
     response = Mock(status_code=200, reason='OK', headers={'Content-Type': 'text/plain'}, text='ok')
-    request = Mock(return_value=response)
+    request = Mock(return_value=(response, b'', False))
     monkeypatch.setattr(http_client, '_request_with_validated_addresses', request)
 
     http_client.execute_request(
@@ -381,6 +518,7 @@ def test_execute_request_passes_final_query_url_to_transport(monkeypatch, query_
         method='GET',
         query_params=query_params,
         auth=auth,
+        process=PROCESS,
     )
 
     assert request.call_args.args[0]['url'] == expected_url
@@ -411,6 +549,7 @@ def test_execute_request_redacts_query_api_key_from_transport_error(monkeypatch)
                 'type': 'api_key',
                 'api_key': {'key': 'api_key', 'value': secret, 'add_to': 'query_param'},
             },
+            process=PROCESS,
         )
 
     error = exc_info.value
@@ -425,7 +564,7 @@ def test_execute_request_preserves_existing_request_options(monkeypatch):
     """The SSRF guard changes redirect behavior without dropping normal request options."""
     _mock_dns(monkeypatch, '93.184.216.34')
     response = Mock(status_code=200, reason='OK', headers={'Content-Type': 'text/plain'}, text='ok')
-    request = Mock(return_value=response)
+    request = Mock(return_value=(response, b'', False))
     monkeypatch.setattr(http_client, '_request_with_validated_addresses', request)
 
     http_client.execute_request(
@@ -435,6 +574,7 @@ def test_execute_request_preserves_existing_request_options(monkeypatch):
         auth={'type': 'bearer', 'bearer': {'token': 'secret'}},
         body={'type': 'raw', 'raw': {'content': '{}', 'content_type': 'application/json'}},
         timeout=12,
+        process=PROCESS,
     )
 
     kwargs = request.call_args.args[0]

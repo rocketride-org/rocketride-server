@@ -19,6 +19,7 @@ import types
 from unittest.mock import Mock
 
 import pytest
+from rocketlib.process import ProcessApi
 
 GITHUB = r'^https://api\.github\.com(?:/|$)'
 # A pinned https host outside the configured whitelist: where a call would like the credential to go
@@ -75,13 +76,13 @@ def _capture_transport(monkeypatch, http_client):
     """Stub DNS validation and the socket send; return the captured request kwargs (and ``context``, when given one)."""
     sent: dict = {}
     monkeypatch.setattr(http_client, '_validate_public_url', lambda url: ())
-    monkeypatch.setattr(http_client, '_build_response', lambda resp, elapsed_ms: {'status_code': 200})
+    monkeypatch.setattr(http_client, '_build_response', lambda *_: {'status_code': 200})
 
-    def fake_send(req_kwargs, addresses, context=None):
-        sent.update(req_kwargs)
+    def fake_send(req_kwargs, addresses, max_body_bytes, process, context=None):
+        sent.update(req_kwargs, max_body_bytes=max_body_bytes)
         if context is not None:
             sent['context'] = context
-        return Mock()
+        return Mock(), b'', False
 
     monkeypatch.setattr(http_client, '_request_with_validated_addresses', fake_send)
     return sent
@@ -92,6 +93,8 @@ def _instance(iinstance, guardrails):
     # The binding's guardrails, and no limiter (the limits are counted in state; see test_rate_limiter)
     instance._http_guardrails = guardrails
     instance._http_limiter = None
+    # The node's self.process: starts the timer that ends a request at its timeout
+    instance.process = ProcessApi()
     return instance
 
 
@@ -535,6 +538,7 @@ def test_a_call_cannot_send_the_credential_outside_the_configured_whitelist(node
     tool = object.__new__(iinstance.IInstance)
     tool.IGlobal = control
     tool._http_limiter = None
+    tool.process = ProcessApi()
     # A call's settings that say otherwise (the stub base has no settings property, so the instance holds them)
     tool.settings = {**control.config.overlay(None), **override}
 
@@ -622,6 +626,7 @@ def _bound(iinstance, control, settings):
     tool = object.__new__(iinstance.IInstance)
     tool.IGlobal = control
     tool._http_limiter = None
+    tool.process = ProcessApi()
     tool.settings = settings
     return tool
 
@@ -692,6 +697,29 @@ def test_absent_method_switches_are_off_and_absent_limits_keep_their_defaults(no
     )
     assert control.enabled_methods == frozenset()
     assert tuple(control.limits) == (10, 100, 5)
+
+
+def test_the_response_size_setting_reaches_every_calls_read(node_modules, monkeypatch):
+    """The control holds maxResponseKB: 1 MiB when absent, its KiB as bytes when set, and the read is capped at it."""
+    http_client, iglobal, iinstance = node_modules
+    sent = _capture_transport(monkeypatch, http_client)
+
+    assert _control(iglobal, {}).max_body_bytes == 1024 * 1024
+    control = _control(iglobal, {'maxResponseKB': 64})
+    assert control.max_body_bytes == 64 * 1024
+
+    _bound(iinstance, control, control.config.overlay(None)).http_request(
+        {'url': 'https://api.example.com/x', 'method': 'GET'}
+    )
+    assert sent['max_body_bytes'] == 64 * 1024
+
+
+@pytest.mark.parametrize('value', [0, 102401, 1.5, True, '64'])
+def test_a_response_size_out_of_range_is_refused_naming_the_setting(node_modules, value):
+    _http_client, iglobal, _iinstance = node_modules
+
+    with pytest.raises(ValueError, match='maxResponseKB must be a whole number from 1 to 102400'):
+        iglobal._max_body_bytes({'maxResponseKB': value})
 
 
 def test_explicit_zero_limits_in_the_config_turn_limiting_off(node_modules):

@@ -31,7 +31,8 @@ Public surface:
   node code may not perform itself (plan 4.3: no ``sys.modules`` of another package).
 - ``resolve_public_addresses``, ``pinned_session`` — DNS-pinned HTTP to
   public hosts only (no rebinding gap); ``HostResolutionError`` marks a host
-  that did not resolve.
+  that did not resolve; ``abort_after`` ends a pinned request still running at its deadline;
+  ``read_capped`` reads a streamed body up to a cap.
 - ``clients_ignore_the_environment`` — hold the httpx clients a driver builds
   for itself to the node's connection: no proxy and no trust root from the
   engine's environment.
@@ -86,7 +87,7 @@ from .image_utils import (
 )
 from .no_env_http import clients_ignore_the_environment, cookies_refused, no_cookie_session, no_cookies
 from .no_env_openai import openai_ignores_the_environment
-from .pinned_http import HostResolutionError, pinned_session, resolve_public_addresses
+from .pinned_http import HostResolutionError, abort_after, pinned_session, read_capped, resolve_public_addresses
 from .process_hooks import register_debugger_thread, stub_matplotlib_pyplot
 from .string_utils import allocate_keys, safe_str
 from .tool_args import (
@@ -110,6 +111,7 @@ __all__ = [
     'ConnectionOrigin',
     'ConnectionOriginError',
     'HostResolutionError',
+    'abort_after',
     'allocate_keys',
     'canonicalize_url',
     'check_allow_pattern',
@@ -148,6 +150,7 @@ __all__ = [
     'pick_torch_device',
     'pick_torch_dtype',
     'pinned_session',
+    'read_capped',
     'register_debugger_thread',
     'require_bool',
     'require_dict',

@@ -44,6 +44,8 @@ from typing import Any
 import requests
 from tenacity import RetryCallState, Retrying, retry_if_exception_type, stop_after_attempt, wait_exponential
 
+from ai.common.utils import read_capped
+
 BASE_URL = 'https://api.pipedrive.com/api/v1'
 
 #: Pipedrive retired the v1 search routes: ``/persons/search`` and its siblings
@@ -261,6 +263,7 @@ def call_envelope(
     files: dict | None = None,
     form: dict | None = None,
     raw: bool = False,
+    max_bytes: int | None = None,
     timeout: int = DEFAULT_TIMEOUT,
 ) -> Any:
     """Make an authenticated Pipedrive API call and return the full response envelope.
@@ -268,7 +271,8 @@ def call_envelope(
     The request goes through session, the HTTP session the node's IGlobal
     opened at start.
     Returns the parsed ``{"success": ..., "data": ..., "additional_data": ...}`` dict.
-    With ``raw=True`` the undecoded response body is returned instead (file downloads).
+    With ``raw=True`` the undecoded response body is returned instead (file downloads); with ``max_bytes`` too,
+    the body is streamed and the read stops one byte past ``max_bytes``: a larger body raises ``ValueError``.
     Raises :class:`PipedriveAPIError` with a human-readable message on HTTP errors.
     """
     auth_headers, auth_params = _auth(token)
@@ -290,7 +294,20 @@ def call_envelope(
                 data=form,
                 files=files,
                 timeout=timeout,
+                stream=max_bytes is not None,
             )
+            if resp.ok and raw and max_bytes is not None:
+                # Read here, so a body that breaks off gets the same message as a failed request
+                content, more = read_capped(resp, max_bytes)
+                if more:
+                    raise ValueError(
+                        f'Pipedrive {method.upper()} {path}: the response is over the {max_bytes}-byte cap; '
+                        'the rest was not read. Retrieve it out of band.'
+                    )
+                return content
+            if not resp.ok:
+                # Read here, so a refused answer whose body breaks off gets the same message; the 429 retry needs it too
+                _ = resp.content
         except requests.RequestException as exc:
             # Never let this exception near the message. On the personal-token path
             # _auth() puts the credential in the query string, so requests bakes it
@@ -302,9 +319,13 @@ def call_envelope(
             raise ValueError(f'Pipedrive request failed: {type(exc).__name__} on {method.upper()} {path}') from None
 
         if not resp.ok:
-            if _is_rate_limited(resp):
-                raise RateLimitError(resp)
-            _raise_pipedrive_error(resp)
+            # Closed once read: a streamed answer would hold its connection through the retry's wait
+            try:
+                if _is_rate_limited(resp):
+                    raise RateLimitError(resp)
+                _raise_pipedrive_error(resp)
+            finally:
+                resp.close()
 
         if raw:
             return resp.content
