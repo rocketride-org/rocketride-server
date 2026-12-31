@@ -977,8 +977,11 @@ the first has stopped.
   space), two paths that differ only in case, a requirements or `overrides.txt`
   file below the node's top folder, a requirement line that names an index, a
   URL, a direct reference (`name @ ...`) or a local path, or that holds an
-  environment variable (`${NAME}`, which the installer would expand), or an
-  icon that is not a plain SVG drawing. It is also refused when the node could never load:
+  environment variable (`${NAME}`, which the installer would expand), services files over
+  128 KiB together, or an icon that is not a plain SVG drawing. On Linux and
+  Windows a run never installs `onnxruntime`: name `onnxruntime-gpu`, which
+  also runs without a GPU. (A node in a container of its own, below, gets the
+  packages it names, `onnxruntime` included; `onnxruntime-gpu` works in both.) The upload is also refused when the node could never load:
   no `services.json`, more than one services file (each would define the
   node's one type), no `IInstance.py` (or an `IInstance/` package with its
   `__init__.py`) at the node's top folder, or a module the engine imports by
@@ -1018,6 +1021,61 @@ the first has stopped.
   cookie; a helper past that, with a line over 16 KiB, or that Python cannot
   tokenize (an unclosed bracket or string) is not read for imports, and is
   not refused.
+- **Packages.** A server that gives published nodes containers of their own
+  (`RR_CUSTOM_NODE_RUNTIME`, without `--runtime=docker` or `k8s`) prepares the
+  node's packages during the upload, which then answers after a few seconds or
+  some minutes (7 at most). They are ready-made wheels for Linux x86-64 on
+  Python 3.12 from PyPI, locked with their hashes: a package without such a
+  wheel refuses the upload, and so does a version other than the one the node's
+  container already holds (the message names both). The answer's `box` says how
+  the node runs: `light`, in a container of its own beside the pipeline, or
+  `whole`, in a container that runs its whole pipeline, with the `reasons`: an
+  `IEndpoint`, storage or GPU work, a pipe of its own (`getPipe`, `putPipe`), a
+  `writeTag` or `validateConfig` hook, `currentObject.response`,
+  `self.instance.isRequestCancelled()`, the engine's own `self.instance.open`
+  and the like, a model's token counter (`GetTokenCounter`), an import that
+  fails there, compiled packages on a server that is not x86-64, or packages
+  over 500 MB, 60,000 files or 150 packages. In a pipeline with one `whole` node its
+  other published nodes run in that container too. After a server upgrade that
+  changes the packages its containers hold, a `light` node with packages runs
+  `whole` until it is uploaded again. A node with an `IEndpoint` is not
+  prepared: the upload only checks its requirements against the versions the
+  engine holds, and its packages install when its run starts. Any other server,
+  one started with `--runtime=docker` or `k8s` included, skips all this and
+  installs as described under **Run**, where a package that cannot be
+  installed fails the run and not the upload.
+- **In a container of its own.** A `light` node has what a node in the engine
+  has, but for this:
+  - Every package it imports is in its `requirements.txt`. The container holds
+    the engine's baseline and the packages of `ai`, `ai.common` and `ai.web`,
+    not what other nodes install (`torch`, `cv2`, `boto3`, `jinja2`, `scipy`).
+    `nodes.core` is not there: a node that imports it at the top runs `whole`.
+    Nor are the server's programs, `ffmpeg` among them: take one from a
+    package, such as `imageio-ffmpeg`.
+  - What crosses between the node and the pipeline is `None`, `bool`, `int`,
+    `float`, `str`, `bytes`, `list`, `dict`, `tuple`, `set`, `date`, `time`,
+    `Decimal`, the engine's own types and numpy values (as Python numbers and
+    lists). A kind of `dict`, `list` or `tuple` (an `OrderedDict`, a named
+    tuple) arrives as the plain one, and so does a kind of date or time (a
+    pandas `Timestamp`; `NaT` as `None`), an enum that is also a `str` or an
+    `int` as its value. A `UUID`, any other enum or a dataclass of the node's own,
+    a `timedelta`, a `bytearray` or a `deque` is refused: send `str(value)`
+    or its fields. One call carries one `bytes` value.
+  - `self.IEndpoint.endpoint` has `jobConfig['nodeId']` and a `bag` that only
+    this node fills, and nothing else. `self.logger()` sends its events while
+    the request's call runs, not after it.
+  - One request takes 32 MB out of the node, in one message or many, counted
+    again from each object it opens. Past that the request fails and the node
+    goes on. The server's operator may set another size.
+  - `self.instance.currentObject.metadata` is not carried,
+    `engLib.getVersion()` raises, and `engLib.isCancelled()` always answers
+    `False`.
+  - One request's calls on the engine go one after another: threads of the
+    node that call tools at the same time get their answers in turn.
+  - `endGlobal` has two minutes.
+  - It can write to `/tmp`, `/var/tmp` and its home folder, and nowhere
+    else. They are one folder, which is empty in each new container.
+  - What the node prints reaches the run's log, 256 KB of it.
 - **Publish.** `--deploy-to @me` or a team on the upload, or
   `rocketride deploy` later, points a rung at a version, as for a pipe.
   `@public` takes a version only once its review is approved (on a server

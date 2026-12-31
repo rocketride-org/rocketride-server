@@ -49,7 +49,7 @@ from rocketride import TASK_STATE
 
 from ai.constants import CONST_LAUNCH_LINE_MAX_BYTES
 from ai.modules.task import credential_scrub, task_engine
-from ai.modules.task.launcher import LaunchSpec, create_launcher
+from ai.modules.task.launcher import BoxSpec, LaunchSpec, create_launcher
 from ai.modules.task.launcher import base
 from ai.modules.task.launcher import docker as dk
 from ai.modules.task.launcher import subprocess as spawn
@@ -577,6 +577,31 @@ async def test_cli_kills_a_command_that_does_not_answer():
         await asyncio.wait_for(cli.run(['-c', 'import time; time.sleep(60)'], timeout=0.5), 5)
 
 
+async def test_the_cli_gets_only_the_variables_it_needs(monkeypatch):
+    """What the CLI reads itself reaches it; nothing else of the engine's environment does."""
+    monkeypatch.setenv('RR_ENCRYPTION_KEY', 'canary')
+    monkeypatch.setenv('DOCKER_HOST', 'unix:///run/test.sock')
+    script = 'import json, os; print(json.dumps(dict(os.environ)))'
+    cli = dk.DockerCli(sys.executable)
+    ran = (await cli.run(['-c', script])).stdout
+    attached = (await (await cli.attach(['-c', script])).communicate())[0].decode()
+    for said in (ran, attached):
+        assert 'canary' not in said
+        assert json.loads(said)['DOCKER_HOST'] == 'unix:///run/test.sock'
+
+
+@pytest.mark.parametrize(
+    'memory, heap', [('1g', '-Xmx460m'), ('512M', '-Xmx230m'), ('16g', None), ('', '-Xmx460m'), ('lots', None)]
+)
+def test_the_document_parsers_java_fits_the_tasks_memory(memory, heap):
+    """With custom nodes only, below the engine's own 5000 MB; a value the operator passes the task stays."""
+    launcher = _launcher(memory=memory)
+    assert launcher.container_env(_spec(custom_nodes=True), {}).get('_JAVA_OPTIONS') == heap
+    own = _spec(custom_nodes=True, env={'_JAVA_OPTIONS': '-Xmx1g'})
+    assert launcher.container_env(own, {})['_JAVA_OPTIONS'] == '-Xmx1g'
+    assert not {'_JAVA_OPTIONS', 'RR_CUSTOM_NODES'} & set(launcher.container_env(_spec(), {}))
+
+
 async def test_only_docker_wait_runs_without_a_time_limit():
     """Every command but docker wait has the CLI timeout; docker wait lasts as long as the task."""
     cli = FakeCli()
@@ -644,6 +669,24 @@ async def test_create_carries_the_isolation_and_limits():
     assert pairs['--add-host'] == 'host.docker.internal:host-gateway'
     labels = [args[i + 1] for i, a in enumerate(args) if a == '--label']
     assert labels == ['rocketride.task=proj.src', 'rocketride.eas=host-a:5565']
+
+
+@pytest.mark.parametrize(
+    'settings, memory, command',
+    [
+        ({}, '1g', ['timeout', '--signal=KILL', '86400', './engine']),
+        ({'memory': '3g', 'max_lifetime': '0'}, '3g', ['./engine', 'ai/node.py']),
+    ],
+    ids=['defaults', 'set-by-the-operator'],
+)
+async def test_a_container_with_custom_nodes_has_limits_of_its_own(settings, memory, command):
+    """Less memory and a longest lifetime, unless the operator set them; 0 is for one that is always on."""
+    cli = FakeCli()
+    await _launcher(cli, **settings).start(_spec(custom_nodes=True))
+    args = cli.call('create').args
+    assert args[args.index('--memory') + 1] == memory
+    image_at = args.index('rocketride/node:3.4.0')
+    assert args[image_at + 1 : image_at + 1 + len(command)] == command
 
 
 async def test_command_line_inside_the_container():
@@ -1067,6 +1110,27 @@ async def test_published_mode_dials_loopback_and_gives_the_port_back():
     assert not any('{{json .NetworkSettings.Networks}}' in c.args for c in cli.calls)
     await launch.cleanup()
     server.release_port.assert_called_once_with(20009)
+
+
+async def test_a_port_the_daemon_cannot_bind_stays_out_of_the_pool_and_the_start_is_tried_on_the_next(monkeypatch):
+    """The pool probes where the server runs and the daemon binds where it runs: the next start must not get it again."""
+    monkeypatch.setattr(dk.asyncio, 'sleep', lambda _s, real=asyncio.sleep: real(0))
+    server, cli = _server(), FakeCli(info=DOCKER_DESKTOP)
+    server.assign_port.side_effect = [20009, 20010]
+    cli.states = ['created']
+    said = b'Error response from daemon: failed to bind host port 127.0.0.1:20009/tcp: address already in use\n'
+    cli.start_cli = {'returncode': 1, 'stderr': said}
+    attach = cli.attach
+
+    async def refused_once(args):
+        if cli.attached:
+            cli.states, cli.start_cli = ['running'], {}
+        return await attach(args)
+
+    cli.attach = refused_once
+    launch = await _launcher(cli, server=server).start(_spec())
+    assert launch.address == '127.0.0.1:20010'
+    server.release_port.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
@@ -1743,6 +1807,30 @@ async def test_a_container_that_was_not_removed_is_removed_by_a_later_pass(rm, r
     assert len(said) == 1
 
 
+async def test_a_launch_says_when_its_container_is_gone_at_once_or_once_a_later_pass_removed_it(monkeypatch):
+    """Who counts the container (a box's place) is told when it can no longer run, not when its removal was tried."""
+    monkeypatch.setattr(base, 'warning', lambda text: None, raising=False)
+    cli = FakeCli()
+    launcher = _launcher(cli)
+    removed = await launcher.start(_spec())
+    await removed.cleanup()
+    gone = []
+    removed.when_removed(lambda: gone.append('removed'))
+    assert gone == ['removed']
+
+    cli.responses['rm'] = CliResult(1, '', 'Error response from daemon: could not kill')
+    refused = await launcher.start(_spec())
+    with pytest.raises(DockerError):
+        await refused.cleanup()
+    refused.when_removed(lambda: gone.append('refused'))
+    await _cleanup_pass(launcher)
+    assert gone == ['removed'] and len(launcher.leftovers) == 1
+    cli.responses['rm'] = CliResult(0, 'c0ffee\n', '')
+    await _cleanup_pass(launcher)
+    await _cleanup_pass(launcher)
+    assert gone == ['removed', 'refused'] and launcher.leftovers == []
+
+
 @pytest.mark.parametrize('ending', ['cleanup', 'rollback'])
 @pytest.mark.parametrize('publish, held', [('true', True), ('false', False)], ids=['with a port', 'without'])
 async def test_past_the_cap_only_a_container_that_keeps_a_port_is_held(publish, held, ending, monkeypatch):
@@ -1887,6 +1975,7 @@ async def test_a_cancelled_command_is_killed_and_reaped(monkeypatch):
     ('image', 'fix'),
     [
         ('rocketride/node:3.4.0', 'run ./builder container:build'),
+        ('rocketride/nodebox:3.4.0', 'run ./builder container:build-box'),
         # container:build makes only the default image
         ('registry.example/team/node:dev', 'pull or load it'),
     ],
@@ -2551,6 +2640,19 @@ async def test_the_launch_line_reaches_the_attached_stdin_and_nothing_else(monke
     assert _secrets_in(commands.encode('utf-8') + copied + '\n'.join(said + [kept]).encode('utf-8')) == []
 
 
+async def test_a_container_the_daemon_did_not_remove_is_kept_count_of_and_removed_later():
+    """The task has ended for the server, but its container still runs: it is noted until a later try removes it."""
+    launcher = _launcher(cli := FakeCli())
+    launch = await launcher.start(_spec())
+    cli.responses['rm'] = CliResult(1, '', 'Cannot connect to the Docker daemon')
+    with pytest.raises(DockerError):
+        await launch.cleanup()
+    for left in (1, 0):
+        await _cleanup_pass(launcher)
+        assert len(launcher.leftovers) == left
+        cli.responses['rm'] = CliResult(0, 'c0ffee\n', '')
+
+
 async def test_cleanup_stops_a_launch_line_write_the_engine_never_took():
     """The container goes before its engine read the line: the waiting write is cancelled, nothing is raised."""
     cli = FakeCli()
@@ -3012,3 +3114,89 @@ def test_create_launcher_builds_the_docker_runtime(monkeypatch, _no_docker_envir
     launcher = create_launcher('docker', _server())
     assert isinstance(launcher, DockerLauncher)
     assert launcher.config['image'] == 'rocketride/node:3.4.0'
+
+
+# ---------------------------------------------------------------------------
+# A box: the container of one custom node
+# ---------------------------------------------------------------------------
+
+BOX_ID = 'rr-box-0123456789ab'
+BOX_LINK = b'{"certificate": "c", "key": "s3cr3t", "pipeline": "p"}\n'
+
+
+def _box_launcher(cli, server=None, **environ):
+    """A launcher whose environment names a box image, so no engine version is needed."""
+    config = {'publish': 'true', 'log_driver': 'json-file'}
+    return _launcher(cli, {'PATH': '/usr/bin', 'RR_NODE_BOX_IMAGE': 'nodebox:1', **environ}, server, **config)
+
+
+@pytest.mark.parametrize(
+    'kind, environ, memory, scratch, command',
+    [
+        ('node', {}, '2048m', '1024m', ['14400', '600']),
+        ('node', {'RR_NODE_BOX_MEMORY': '1.5Gi', 'RR_NODE_BOX_SCRATCH': '512m'}, '2048m', '512m', ['14400', '600']),
+        # A build has its own, whatever the nodes get
+        ('build', {'RR_NODE_BOX_MEMORY': '512m', 'RR_NODE_BOX_MAX_LIFETIME': '60'}, '6144m', '4096m', ['420']),
+    ],
+    ids=['defaults', 'set-by-the-operator', 'build'],
+)
+async def test_a_box_is_closed_in_and_its_scratch_counts_as_memory(kind, environ, memory, scratch, command):
+    cli = FakeCli()
+    launch = await _box_launcher(cli, **environ).start_box(BoxSpec(BOX_ID, BOX_LINK, kind))
+    args = cli.call('create').args
+    pairs = {args[i]: args[i + 1] for i in range(len(args) - 1) if args[i].startswith('-')}
+    assert pairs['--name'] == BOX_ID
+    assert pairs['--cap-drop'] == 'ALL'
+    assert pairs['--security-opt'] == 'no-new-privileges'
+    # Never the engine's own user, as a task has: nothing is mounted for it to read
+    assert pairs['--user'] == '1000:1000'
+    assert '--read-only' in args
+    assert pairs['--tmpfs'] == f'/scratch:rw,exec,nosuid,nodev,size={scratch},mode=1777'
+    assert pairs['--memory'] == pairs['--memory-swap'] == memory
+    assert (pairs['--cpus'], pairs['--pids-limit']) == ('1', '1024')
+    assert not {'-e', '-v', '--add-host'} & set(args)
+    # Whatever the tasks' log driver: a node may print the key it was given
+    assert pairs['--log-driver'] == 'none'
+    # The sweep of the next start finds it by the label
+    assert 'rocketride.eas=host-a:5565' in args
+    lifetime = str(sum(map(int, command)))
+    assert args[args.index('nodebox:1') + 1 :] == ['timeout', '--signal=KILL', lifetime, 'python', '/w/nodehost.py']
+    assert (pairs['-p'], launch.address) == ('127.0.0.1:20009:9000', '127.0.0.1:20009')
+
+
+async def test_a_boxs_link_goes_to_its_stdin_and_nowhere_else():
+    cli = FakeCli()
+    spec = BoxSpec(BOX_ID, BOX_LINK)
+    launch = await _box_launcher(cli).start_box(spec)
+    await launch._delivery
+    assert cli.stdin.written == [BOX_LINK]
+    assert 'cp' not in cli.order
+    said = repr(spec) + ''.join(f'{call.args} {call.env} {call.stdin}' for call in cli.calls)
+    assert 's3cr3t' not in said
+
+
+@pytest.mark.parametrize(
+    'name, value',
+    [('MEMORY', 'lots'), ('SCRATCH', '0'), ('CPUS', '500m'), ('PIDS', '-1'), ('START_TIMEOUT', '0'), ('FARGATE', 'x')],
+)
+async def test_a_box_setting_that_cannot_be_used_refuses_boxes_and_not_tasks(name, value):
+    cli = FakeCli()
+    launcher = _box_launcher(cli, **{f'RR_NODE_BOX_{name}': value})
+    with pytest.raises(ValueError, match=f'RR_NODE_BOX_{name} must be'):
+        await launcher.start_box(BoxSpec(BOX_ID, BOX_LINK))
+    assert cli.calls == []
+    assert await launcher.start(_spec())
+
+
+@pytest.mark.parametrize(
+    'box',
+    [
+        (BOX_ID + ' --privileged', BOX_LINK),
+        (BOX_ID, BOX_LINK, 'other'),
+        (BOX_ID, b'no line'),
+        (BOX_ID, b'two\nlines\n'),
+    ],
+)
+def test_a_box_no_runtime_could_start_is_refused(box):
+    with pytest.raises(ValueError):
+        BoxSpec(*box)

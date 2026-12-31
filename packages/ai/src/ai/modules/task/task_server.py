@@ -113,11 +113,18 @@ from ai.constants import (
     CONST_TEARDOWN_WAIT_TIMEOUT,
     CONST_DEFAULT_MAX_THREADS,
     CONST_DEFAULT_TTL,
+    CONST_CUSTOM_NODE_IDLE_TTL,
+    CONST_CUSTOM_NODE_MAX,
+    CONST_CUSTOM_NODE_RESERVED,
+    CONST_CUSTOM_NODE_RETRY_REASONS,
+    CONST_CUSTOM_NODE_RETRY_SECONDS,
     CONST_CUT_PIPE_SECONDS,
     CONST_CUT_PIPES_KEPT,
     CONST_ENGINE_IDLE_TTL,
     CONST_ENGINE_RESTART_BACKOFF,
     CONST_ENGINE_RESTART_MAX_PER_HOUR,
+    CONST_NODE_BOX_FREE_MAX,
+    CONST_NODE_BOX_MAX,
     CONST_SHUTDOWN_REASON,
     CONST_TTL_CHECK,
     CONST_DATA_PIPE_TIMEOUT,
@@ -225,7 +232,9 @@ from .task_engine import (
 )
 from .commands.cmd_deploy import _canonical_json
 from .launcher import Launcher, create_launcher
+from .custom_node_control import CustomNodeControl, CustomNodePolicy, NodeBox, PolicyKey, parse_policy
 from .types import LAUNCH_TYPE, EngineState, NotAControlId, TaskError, TaskPermissionDenied
+from .node_boxes import NodeBoxes
 from .task_consent import Revoked, require_consent, rests_on
 from .task_credentials import (
     PUBLISHER_LEFT,
@@ -760,6 +769,28 @@ CONST_DELETED_REASON = 'deleted'
 #: on active controls allows (``AccountBase.concurrency_limit``).
 CONST_CONCURRENCY_REASON = 'concurrency_limit'
 
+#: The ``reason`` a start's ``TASK_ENGINE_UNAVAILABLE`` carries when its
+#: pipeline names a published node and this server has no container runtime
+#: for one (``TaskServer.custom_node_launcher``).
+CONST_CUSTOM_NODES_REASON = 'custom_nodes_unavailable'
+
+#: The ``reason`` a start's ``TASK_ENGINE_UNAVAILABLE`` carries when every
+#: place for a pipeline with published custom nodes is taken
+#: (``TaskServer._require_custom_node_slot``).
+CONST_CUSTOM_NODE_SLOTS_REASON = 'custom_node_slots'
+
+#: ``reason`` on TASK_ENGINE_UNAVAILABLE when the account does not let the paying org run published custom nodes,
+#: or its answer could not be read (``TaskServer._require_custom_nodes_allowed``); ``limit`` names which of the
+#: org's own limits refused, where one did (``TaskServer._require_custom_node_room``).
+CONST_CUSTOM_NODE_POLICY_REASON = 'custom_node_policy'
+
+#: Seconds the cleanup pass waits for one answer of the account on custom nodes
+#: (``TaskServer._enforce_custom_node_policy``): a third of a pass, so the stops that follow have the rest
+CONST_CUSTOM_NODE_POLICY_READ_SECONDS = CONST_CLEANUP_SLEEP_TIME / 3
+
+#: Seconds a stopping server waits for the containers of custom nodes to be removed
+CONST_CONTAINER_REMOVE_WAIT = 10.0
+
 #: How long a process keeps a run that another process released and this one
 #: never heard of (a lost or unsent bus message): its control goes when its
 #: run completes (the cleanup pass), when it is stopped, or when the control
@@ -1204,6 +1235,43 @@ def _rungs_after(plan: RungPlan, rung: str, team_id: str) -> RungPlan:
 CONST_NAME_LOOKS = 3
 
 
+def _custom_node_reserved() -> int:
+    """How many of those places only an org with priority takes: ``RR_CUSTOM_NODE_RESERVED``, where that is a number."""
+    try:
+        return max(0, int(os.environ.get('RR_CUSTOM_NODE_RESERVED', '')))
+    except ValueError:
+        return CONST_CUSTOM_NODE_RESERVED
+
+
+def _custom_node_limit() -> int:
+    """How many engines with published custom nodes run at once: ``RR_CUSTOM_NODE_MAX``, where that is a number."""
+    try:
+        return max(0, int(os.environ.get('RR_CUSTOM_NODE_MAX', '')))
+    except ValueError:
+        return CONST_CUSTOM_NODE_MAX
+
+
+def _node_box_limit() -> int:
+    """How many boxes (one custom node, one caller) run at once: ``RR_NODE_BOX_MAX``, where that is a number."""
+    try:
+        return max(0, int(os.environ.get('RR_NODE_BOX_MAX', '')))
+    except ValueError:
+        return CONST_NODE_BOX_MAX
+
+
+def _node_box_free_limit() -> int:
+    """How many of those the orgs without priority share: ``RR_NODE_BOX_FREE_MAX``, where that is a number."""
+    try:
+        return max(0, int(os.environ.get('RR_NODE_BOX_FREE_MAX', '')))
+    except ValueError:
+        return CONST_NODE_BOX_FREE_MAX
+
+
+def _published_nodes(control: TaskControl) -> Dict[str, Dict[str, Any]]:
+    """The published nodes ``control``'s pipeline names: those its engine runs, and those that run in boxes."""
+    return {**control.nodes, **(getattr(control, 'box_nodes', None) or {})}
+
+
 def _engine_failure(error: BaseException, engine: Optional[TaskEngine]) -> bool:
     """
     Whether a start's error is its engine failing to start, so every call waiting on that start gets it.
@@ -1551,6 +1619,10 @@ class TaskServer(DAPBase):
         # The runtime every TaskEngine of this process starts with (see launcher()); its
         # one-time work (docker: info and the startup sweep) runs now, before the first task
         self._launcher: Optional[Launcher] = None
+        # The container runtime of the runs that name a published node, where it is another (see custom_node_launcher())
+        self._custom_node_launcher: Optional[Launcher] = None
+        # The containers that each run one custom node for a pipeline whose engine runs elsewhere
+        self.node_boxes = NodeBoxes(self)
         self._bg_tasks.append(asyncio.create_task(self._prepare_launcher()))
 
         # Initialize DAP base class with server identification
@@ -1572,9 +1644,87 @@ class TaskServer(DAPBase):
             self._launcher = create_launcher(self._config.get('runtime') or '', self)
         return self._launcher
 
+    def custom_node_launcher(self) -> Launcher:
+        """
+        The launcher of a run that names a published node: a container, or on a self-hosted engine what it runs all with.
+
+        ``--runtime`` itself where it is a container runtime; else the one
+        ``RR_CUSTOM_NODE_RUNTIME`` names, built once. A self-hosted engine
+        that names none uses ``launcher()``. Any other case is refused: an
+        uploaded node's code never falls back to a child process of a hosted server.
+
+        Returns:
+            Launcher: The shared launcher for these runs.
+
+        Raises:
+            TaskError: TASK_ENGINE_UNAVAILABLE with ``reason`` ``CONST_CUSTOM_NODES_REASON``.
+        """
+        # Step 1: every task of this server is isolated already
+        launcher = self.launcher()
+        if launcher.isolated:
+            return launcher
+
+        # Step 2: the operator's own machine, with nothing else asked for
+        runtime = os.environ.get('RR_CUSTOM_NODE_RUNTIME', '').strip()
+        if not runtime and not _is_saas_engine():
+            return launcher
+
+        # Step 3: the container runtime named for them, or a refusal
+        if self._custom_node_launcher is None:
+            try:
+                launcher = create_launcher(runtime, self)
+                if not launcher.isolated:
+                    raise ValueError(f'RR_CUSTOM_NODE_RUNTIME is {runtime!r}; expected docker or k8s')
+            except Exception as e:
+                raise TaskError(
+                    TaskError.ENGINE_UNAVAILABLE,
+                    "Custom nodes aren't available on this server. Pipelines without custom nodes still work.",
+                    reason=CONST_CUSTOM_NODES_REASON,
+                ) from e
+            self._custom_node_launcher = launcher
+        return self._custom_node_launcher
+
+    @property
+    def _custom_nodes(self) -> CustomNodeControl:
+        """Who may run published nodes and what each org used (see ``_require_custom_nodes_allowed``); made at first use."""
+        held = self.__dict__.get('_custom_node_control')
+        if held is None:
+            held = self.__dict__['_custom_node_control'] = CustomNodeControl()
+        return held
+
+    @property
+    def _node_boxes_kept(self) -> Dict[str, bool]:
+        """
+        The boxes that ended and whose container the runtime could not remove yet: box id -> whether it had priority.
+
+        Each keeps its place on the server (``_require_node_box_room``), as its container may still run, until
+        ``node_box_removed``. Made at first use.
+        """
+        return self.__dict__.setdefault('_node_boxes_kept_by_id', {})
+
+    def _starts_boxes(self) -> bool:
+        """
+        Whether published nodes run in boxes of their own here: a container runtime is named for them alone.
+
+        Where every task is in a container already (``--runtime docker`` or ``k8s``), a node runs in its task's: the
+        stand-in would be in that container, and may not reach a box at the address the server dials.
+        """
+        try:
+            return not self.launcher().isolated and self.custom_node_launcher().isolated is True
+        except TaskError:
+            return False
+
+    def custom_nodes_available(self) -> bool:
+        """Whether this server is set up to run published nodes; not whether their runtime answers right now."""
+        try:
+            self.custom_node_launcher()
+        except Exception:
+            return False
+        return True
+
     async def _prepare_launcher(self) -> None:
         """
-        Run the launcher's one-time preparation at startup.
+        Run the one-time preparation of both launchers at startup, the published nodes' one after the other's.
 
         A failure (no docker daemon) is logged here and raised again by each
         task start, which retries it.
@@ -1584,6 +1734,12 @@ class TaskServer(DAPBase):
         except Exception as e:
             runtime = self._launcher.name if self._launcher else self._config.get('runtime')
             warning(f'Task runtime {runtime!r} is not ready: {e}')
+        try:
+            launcher = self.custom_node_launcher()
+            if launcher is not self._launcher:
+                await launcher.prepare()
+        except Exception as e:
+            warning(f'The runtime for custom nodes is not ready: {e.__cause__ or e}')
 
     @property
     def store(self) -> Store:
@@ -1629,9 +1785,10 @@ class TaskServer(DAPBase):
             current_time = time.time()
 
             try:
-                # What the runtime could not remove. First: a task whose cleanup fails below ends the pass there
-                if self._launcher is not None:
-                    self._launcher.cleanup_leftovers()
+                # What the runtimes could not remove. First: a task whose cleanup fails below ends the pass there
+                for launcher in (self._launcher, self._custom_node_launcher):
+                    if launcher is not None:
+                        launcher.cleanup_leftovers()
 
                 # Create snapshot of task tokens to avoid modification during iteration
                 task_keys = list(self._task_control.keys())
@@ -1675,6 +1832,20 @@ class TaskServer(DAPBase):
                 # Log cleanup errors but continue operation to maintain system stability
                 self.debug_message(f'Error during task cleanup cycle: {e}')
 
+            # Each on its own, whatever failed above: a task whose cleanup fails every pass keeps neither the
+            # boxes from being ended nor the account from being asked
+            try:
+                # The boxes first, and the account for no longer than a pass: one that does not answer holds up
+                # neither them nor the next pass, which asks again
+                self.node_boxes.cleanup()
+            except Exception as e:
+                self.debug_message(f'Error during the cleanup of the custom node containers: {e}')
+            try:
+                # The account's say on every run with published nodes, read again: one switched off stops now
+                await asyncio.wait_for(self._enforce_custom_node_policy(), CONST_CLEANUP_SLEEP_TIME)
+            except Exception as e:
+                self.debug_message(f'Error during the check of the runs with custom nodes: {e}')
+
             # Wait before next cleanup cycle
             await asyncio.sleep(CONST_CLEANUP_SLEEP_TIME)
 
@@ -1697,7 +1868,8 @@ class TaskServer(DAPBase):
           control with ttl 0 never expires by idle, and an isolated control
           its caller watches (``_watched``) is kept one ttl at a time;
         - stops every engine whose own inactivity reached
-          ``CONST_ENGINE_IDLE_TTL`` (plan 7.2), even while controls hold it:
+          ``CONST_ENGINE_IDLE_TTL`` (plan 7.2; ``CONST_CUSTOM_NODE_IDLE_TTL``
+          with published custom nodes), even while controls hold it:
           they stay, dormant, and their next request starts the engine again
           (``ensure_engine``). An engine with a hold that does not age (a
           ttl-0 holder, a deploy-rail run: ``TaskEngine.ages``) does not age,
@@ -1797,6 +1969,11 @@ class TaskServer(DAPBase):
         if self._ttl_wake is not None and self._control_expiry[0][1] == control.expiry_gen:
             self._ttl_wake.set()
 
+    @staticmethod
+    def _engine_idle_ttl(engine: TaskEngine) -> float:
+        """Seconds ``engine`` may be inactive before it stops: fewer when it runs published custom nodes on the hosted engine."""
+        return CONST_CUSTOM_NODE_IDLE_TTL if engine.limited else CONST_ENGINE_IDLE_TTL
+
     def _schedule_engine(self, engine: TaskEngine) -> None:
         """
         Schedule a running engine's inactivity stop: O(log n), once per start.
@@ -1823,7 +2000,8 @@ class TaskServer(DAPBase):
             self._engine_expiry_compact_at = max(256, 2 * len(self._engine_expiry))
         engine._expiry_gen = self._next_expiry_gen()
         heapq.heappush(
-            self._engine_expiry, (engine.idle_since + CONST_ENGINE_IDLE_TTL, engine._expiry_gen, weakref.ref(engine))
+            self._engine_expiry,
+            (engine.idle_since + self._engine_idle_ttl(engine), engine._expiry_gen, weakref.ref(engine)),
         )
 
         # The earliest deadline of the heap may come before the monitor's
@@ -1934,7 +2112,7 @@ class TaskServer(DAPBase):
             # does an open profile session: looked at again one timer later,
             # in case that holder has gone or the session ended
             if not engine.ages or engine.profiling is not None:
-                heapq.heappush(self._engine_expiry, (now + CONST_ENGINE_IDLE_TTL, gen, engine_ref))
+                heapq.heappush(self._engine_expiry, (now + self._engine_idle_ttl(engine), gen, engine_ref))
                 continue
 
             # Work running on THIS engine keeps it running: a call longer than
@@ -1950,13 +2128,13 @@ class TaskServer(DAPBase):
             if engine.requests_in_flight or any(
                 holder is not None and holder.inflight and not holder.finishing_on(engine) for holder in holders
             ):
-                heapq.heappush(self._engine_expiry, (now + CONST_ENGINE_IDLE_TTL, gen, engine_ref))
+                heapq.heappush(self._engine_expiry, (now + self._engine_idle_ttl(engine), gen, engine_ref))
                 continue
 
             # Activity since it was scheduled: back in at its real deadline, when that
             # lies after this pass (in floating point it can round to now)
             idle = engine.idle_seconds(now)
-            deadline = now - idle + CONST_ENGINE_IDLE_TTL
+            deadline = now - idle + self._engine_idle_ttl(engine)
             if deadline > now:
                 heapq.heappush(self._engine_expiry, (deadline, gen, engine_ref))
                 continue
@@ -2135,12 +2313,33 @@ class TaskServer(DAPBase):
             + list(getattr(self, '_restart_tasks', ()))
             + list(getattr(self, '_release_tasks', ()))
             + list(getattr(self, '_ttl_stops', ()))
+            + list(getattr(self, '_custom_node_stops', ()))
         )
         for task in bg_tasks:
             if not task.done():
                 task.cancel()
         await asyncio.gather(*bg_tasks, return_exceptions=True)
+        if getattr(self, 'node_boxes', None) is not None:
+            await self.node_boxes.stop()
+        await self._remove_custom_node_tasks()
+        # What ended just now is counted before the state store closes
+        await self._custom_nodes.flush()
         await self._stop_doors()
+
+    async def _remove_custom_node_tasks(self) -> None:
+        """
+        Remove the containers of the runs with published nodes as the server stops, for ``CONST_CONTAINER_REMOVE_WAIT`` at most.
+
+        A task ends by itself when the server goes, but a node can keep it from noticing, and the server that comes
+        next may have another name and remove only its own.
+        """
+        launcher = getattr(self, '_custom_node_launcher', None)
+        if launcher is None:
+            return
+        try:
+            await asyncio.wait_for(launcher.remove_all(), CONST_CONTAINER_REMOVE_WAIT)
+        except Exception as e:
+            warning(f'The containers of custom nodes could not all be removed: {e!r}')
 
     def release_unauthed_slot(self, ip: str) -> None:
         """
@@ -4084,7 +4283,7 @@ class TaskServer(DAPBase):
                 was_self_driven = self._drives_itself(
                     (superseded.pipeline or {}).get('components') or [],
                     source,
-                    {**superseded.platform_nodes, **superseded.nodes},
+                    {**superseded.platform_nodes, **superseded.box_nodes, **superseded.nodes},
                 )
                 if not self_driven and not was_self_driven:
                     repointed = await self._repoint_superseded(
@@ -5565,7 +5764,7 @@ class TaskServer(DAPBase):
 
         Args:
             engine: The engine to stop.
-            reason: Why ('user', 'ttl', 'ops', 'unpublished', 'shutdown').
+            reason: Why ('user', 'ttl', 'timeout', 'ops', 'unpublished', 'shutdown').
         """
         if engine.state is EngineState.STARTING:
             # A server stop meanwhile waits until the start is undone and its run log closed (stop_starts)
@@ -5847,9 +6046,7 @@ class TaskServer(DAPBase):
             }
         delay = min(claimed.values())
         self.debug_message(f'Engine "{engine.engine_key}" is a listener; restarting it in {delay:g}s')
-        task = asyncio.ensure_future(self._restart_listener(engine, delay, frozenset(claimed)))
-        self._restart_tasks.add(task)
-        task.add_done_callback(self._restart_tasks.discard)
+        self._start_restart(engine, delay, frozenset(claimed))
         owner_message = (
             f'Automatic restart failed; retrying in {delay:g}s'
             if after_failure
@@ -5860,6 +6057,12 @@ class TaskServer(DAPBase):
             'delay': delay,
             'owner_message': owner_message,
         }
+
+    def _start_restart(self, engine: TaskEngine, delay: float, claimed: FrozenSet[str]) -> None:
+        """Run ``_restart_listener`` on its own, until the server stops (``stop_listener_restarts``)."""
+        task = asyncio.ensure_future(self._restart_listener(engine, delay, claimed))
+        self._restart_tasks.add(task)
+        task.add_done_callback(self._restart_tasks.discard)
 
     def _dormant_listener_holders(self, engine: TaskEngine) -> List[TaskControl]:
         """Return controls still dormant and unmoved on ``engine``."""
@@ -5883,7 +6086,9 @@ class TaskServer(DAPBase):
         capped ones) stay dormant. Nothing happens when the holders went (a
         scheduled run's window closed meanwhile releases its hold), a request
         already restarted it, or no non-aging listener in ``claimed`` is left.
-        A restart that fails claims the next backoff (within the cap).
+        A restart that fails claims the next backoff (within the cap); one
+        refused for want of a custom node slot or container claims none and
+        tries again every ``CONST_CUSTOM_NODE_RETRY_SECONDS``.
 
         Args:
             engine: The crashed engine.
@@ -5917,6 +6122,15 @@ class TaskServer(DAPBase):
             # Re-check whether any dormant, non-aging holder still remains on this engine:
             # if the listener was stopped/removed/moved mid-restart, do not consume a slot or emit notices
             if not self._dormant_listener_holders(engine) or engine.ages:
+                return
+            # No place, or no container right now: no failure of the pipeline, so it keeps its tries and waits. A
+            # start that may have run in part is a try like any other, and counts against the hour's
+            if getattr(e, 'reason', None) in CONST_CUSTOM_NODE_RETRY_REASONS and not getattr(e, 'mayHaveRun', False):
+                retry = CONST_CUSTOM_NODE_RETRY_SECONDS
+                self._start_restart(engine, retry, claimed)
+                if delay != retry:
+                    said = f'Automatic restart is waiting, and tries again every {retry:g}s: {e}'
+                    await engine._emit_listener_restart_notice({'capped': False, 'delay': retry, 'owner_message': said})
                 return
             notice = self._schedule_listener_restart(engine, after_failure=True)
             if isinstance(notice, dict):
@@ -8635,7 +8849,7 @@ class TaskServer(DAPBase):
                 ``owner_account``: a restart by another person of the same
                 pipeline (``restart_task``). None resolves them.
             nodes: The run's published and seeded nodes (``TaskControl.nodes``,
-                ``TaskControl.platform_nodes``) as its person was served them,
+                ``box_nodes`` with them, and ``TaskControl.platform_nodes``) as its person was served them,
                 kept instead of resolved through ``owner_account``'s rungs: a
                 restart by another person of the same pipeline. None resolves
                 them.
@@ -8682,10 +8896,23 @@ class TaskServer(DAPBase):
             control.nodes, control.platform_nodes = await node_store.resolve_kinds(owner_account, control.pipeline)
         node_store.use({**control.platform_nodes, **control.nodes})
 
+        # A run that names a published node asks the account whether its paying org may run it, at every start
+        # and restart; a pipeline without one asks nothing
+        if _published_nodes(control):
+            await self._require_custom_nodes_allowed(control)
+
+        # Which of them run in boxes of their own, where this server starts boxes: they leave ``nodes``, and the
+        # run's engine is an ordinary one that gets a stand-in for each
+        # Imported here: the account layer imports the task package
+        from ai.account.node_bundle import split
+
+        control.nodes, control.box_nodes = split(control.nodes, bool(control.nodes) and self._starts_boxes())
+
         # The requirement files of exactly those versions, by the node's folder name: the run's task file
         # carries them, so the run installs before it has downloaded a node. Gathered from the rows the
         # control now holds, so a restart that kept its nodes keeps their requirement files with them.
-        # A node the server's node sources define runs from the sources, so its files are the sources'
+        # A node the server's node sources define runs from the sources, so its files are the sources'. A node in a
+        # box has its packages there: the run installs none of them
         control.node_requirements = await node_store.run_requirements(
             control.pipeline, [*control.platform_nodes.values(), *control.nodes.values()]
         )
@@ -8800,6 +9027,7 @@ class TaskServer(DAPBase):
             self_driven=content.self_driven,
             nodes=control.nodes,
             platform_nodes=control.platform_nodes,
+            box_nodes=control.box_nodes,
             node_requirements=control.node_requirements,
         )
 
@@ -9316,7 +9544,7 @@ class TaskServer(DAPBase):
         # itself (one control's engine)
         nodes = {
             provider: str(node.get('sha256') or '')
-            for provider, node in {**control.platform_nodes, **control.nodes}.items()
+            for provider, node in {**control.platform_nodes, **control.box_nodes, **control.nodes}.items()
         }
         key = content.key(
             owner_id=owner_id,
@@ -9351,6 +9579,479 @@ class TaskServer(DAPBase):
                 reason='stopping',
             )
 
+    def _require_custom_node_slot(self, control: TaskControl, self_driven: bool = False) -> None:
+        """
+        Refuse to build one more engine with published custom nodes when its places on the hosted engine are taken.
+
+        Every such engine counts until it has ended, a stopping one too: its
+        container still exists. A stopping engine leaves the pool as its stop
+        begins, so those are read from ``_stopping_engines``, and a container
+        its runtime could not remove from ``Launcher.leftovers``. Joining an
+        engine that runs builds none, so it is never refused. Called with no
+        await before the engine is registered, so two starts cannot both take
+        the last place.
+
+        Args:
+            control: The control the engine would be started for.
+            self_driven: Whether the engine's source drives itself.
+
+        Raises:
+            TaskError: TASK_ENGINE_UNAVAILABLE with ``reason`` ``CONST_CUSTOM_NODE_SLOTS_REASON``, ``limit`` and
+                ``address``, or from ``_require_custom_node_room``; nothing is built.
+        """
+        taken = len(self._custom_node_engines())
+        launcher = self._custom_node_launcher or self._launcher
+        if launcher is not None:
+            taken += len(launcher.leftovers)
+        # The paying org's own limits first: they say what the caller can do about it
+        policy = self._require_custom_node_room(control, self_driven)
+        # An org without priority leaves the places kept back to those with it
+        limit = _custom_node_limit()
+        if not policy.priority:
+            limit = max(0, limit - _custom_node_reserved())
+        if taken < limit:
+            return
+        self._custom_nodes.log('refused', reason='slots', org=control.billing.org_id, slots=f'{taken}/{limit}')
+        # Now, not at the next cleanup pass: a place that only a leftover takes is free for the next try
+        if launcher is not None and launcher.leftovers:
+            launcher.cleanup_leftovers()
+        raise TaskError(
+            TaskError.ENGINE_UNAVAILABLE,
+            'All custom node slots are busy. Nothing ran. Try again in a few minutes.',
+            address=control.address,
+            engineKey='',
+            reason=CONST_CUSTOM_NODE_SLOTS_REASON,
+            limit=limit,
+        )
+
+    def _require_node_box_room(
+        self, control: TaskControl, box_id: str, stop: Optional[Callable[[str], Awaitable[Any]]] = None
+    ) -> None:
+        """
+        Take a place for one box, or refuse it; a place taken is given back by ``node_box_ended``, however the box ended.
+
+        A box counts from here, before its container starts, and nothing is
+        awaited, so two callers cannot both take the last place. It is asked
+        for a box handed over from the ready list and for one started new; a
+        ready one that nobody has claimed takes no place. A box that ended
+        counts on while its runtime has not removed its container
+        (``_node_boxes_kept``), as an engine's does in ``_require_custom_node_slot``.
+
+        Args:
+            control: The control the box works for.
+            box_id: The box's id.
+            stop: Ends the box, given why. The cleanup pass calls it when the account no longer allows the box.
+
+        Raises:
+            TaskError: TASK_ENGINE_UNAVAILABLE with ``reason`` ``CONST_CUSTOM_NODE_SLOTS_REASON`` and ``limit``, or
+                from ``_require_custom_node_room``; no place is taken.
+        """
+        # The paying org's own limits first: they say what the caller can do about it
+        policy = self._require_custom_node_room(control, bool(getattr(control.task, 'self_driven', False)))
+        boxes, kept = self._custom_nodes.boxes, self._node_boxes_kept
+        taken, limit = len(boxes) + len(kept), _node_box_limit()
+        if taken < limit and not policy.priority:
+            taken = sum(1 for box in boxes.values() if not box.priority) + sum(1 for had in kept.values() if not had)
+            limit = _node_box_free_limit()
+        if taken >= limit:
+            self._custom_nodes.log(
+                'refused', reason='box_slots', org=control.billing.org_id, box=box_id, slots=f'{taken}/{limit}'
+            )
+            # Now, not at the next cleanup pass: a place that only a container not yet removed takes is free for
+            # the next try
+            launcher = self._custom_node_launcher or self._launcher
+            if kept and launcher is not None:
+                launcher.cleanup_leftovers()
+            raise TaskError(
+                TaskError.ENGINE_UNAVAILABLE,
+                'All custom node slots are busy. Try again in a few minutes.',
+                address=control.address,
+                engineKey='',
+                reason=CONST_CUSTOM_NODE_SLOTS_REASON,
+                limit=limit,
+            )
+        box = NodeBox(box_id, self._custom_node_key(control), policy.priority, stop)
+        boxes[box_id] = box
+        self._custom_nodes.note_start(box.org_id)
+        self._custom_nodes.log(
+            'box_started',
+            org=box.org_id,
+            user=control.billing.user_id,
+            box=box_id,
+            nodes=','.join(sorted(_published_nodes(control))),
+            slots=f'{len(boxes) + len(kept)}/{_node_box_limit()}',
+        )
+
+    def node_box_ending(self, box_id: str) -> None:
+        """
+        Note that a box was told to end: until its container is gone it keeps its place on the server, not in its org.
+
+        An org at its ``maxRunning`` whose boxes have just been given up is otherwise refused its next request.
+        """
+        box = self._custom_nodes.boxes.get(box_id)
+        if box is not None:
+            box.ending = True
+
+    def node_box_ended(
+        self,
+        control: Optional[TaskControl],
+        box_id: str,
+        seconds: float,
+        why: str,
+        link_bytes: Optional[int] = None,
+        kept: bool = False,
+    ) -> None:
+        """
+        Give back a box's place, and count and log its end. A second call for the same box does nothing.
+
+        With ``kept`` the place on the server stays taken until ``node_box_removed``: the box has ended for its
+        org and its caller, and its container may still be there.
+
+        Args:
+            control: The control it worked for; None for a ready box that nobody had claimed, which is only logged.
+            box_id: The box's id.
+            seconds: How long it ran for that control.
+            why: ``idle``, ``ended``, ``stuck``, ``oom``, ``exit:<n>``, ``lifetime``, ``start_failed``,
+                ``engine_gone``, ``policy``, ``hours``, ``server_stop`` or ``lost``.
+            link_bytes: What crossed its link, both ways, where that was counted.
+            kept: Whether its container is not known to be removed yet; ``node_box_removed`` follows.
+        """
+        box = self._custom_nodes.boxes.pop(box_id, None)
+        if box is None and control is not None:
+            return
+        if box is not None:
+            self._custom_nodes.note_end(box.org_id, seconds)
+            if kept:
+                self._node_boxes_kept[box_id] = box.priority
+        self._custom_nodes.log(
+            'box_ended',
+            reason=why,
+            org=box.org_id if box else None,
+            box=box_id,
+            seconds=int(seconds),
+            link_bytes=link_bytes,
+        )
+
+    def node_box_removed(self, box_id: str) -> None:
+        """
+        Give back the place of a box that ended once its container is gone. Safe to call twice, and for any box.
+
+        Args:
+            box_id: The box's id.
+        """
+        self._node_boxes_kept.pop(box_id, None)
+
+    def _custom_node_engines(self) -> List[TaskEngine]:
+        """The engines with published nodes that have not ended, a stopping one too: its container still exists."""
+        pooled = {*self._engines.values(), *self._stopping_engines()}
+        return [engine for engine in pooled if engine.nodes and not engine.is_task_complete()]
+
+    def _custom_node_engines_of(self, org_id: str) -> List[TaskEngine]:
+        """Those of them that ``org_id`` pays for."""
+        return [
+            engine
+            for engine in self._custom_node_engines()
+            if getattr(engine, 'custom_node_org', engine.org_id) == org_id
+        ]
+
+    def _custom_node_hours(self, org_id: str) -> float:
+        """The hours custom nodes ran for ``org_id`` this day, those that run now included."""
+        in_day = self._custom_nodes.in_day
+        running = sum(in_day(self._custom_node_seconds(engine)) for engine in self._custom_node_engines_of(org_id))
+        return self._custom_nodes.hours_in_day(org_id, running)
+
+    def _custom_node_key(self, control: TaskControl) -> PolicyKey:
+        """What the account's answer for ``control`` is kept under: its paying org, its ledger user and its nodes."""
+        return CustomNodeControl.key(control.billing.org_id, control.billing.user_id, _published_nodes(control))
+
+    async def _read_custom_node_policy(self, key: PolicyKey) -> CustomNodePolicy:
+        """Ask the account what the org of ``key`` may do with those nodes, and keep the answer for the start gates."""
+        from ai.account import account
+
+        org_id, user_id, nodes = key
+        policy = parse_policy(await account.custom_node_policy(org_id, user_id, list(nodes)))
+        self._custom_nodes.remember(key, policy)
+        # What the org used, as every replica counted it, is read with it: the gates await nothing. Not for a
+        # refusal, which no figure changes: it holds at once, however slow that read would be
+        if not policy.refusal and (policy.starts_per_hour is not None or policy.hours_per_day is not None):
+            await self._custom_nodes.read_usage(org_id)
+        return policy
+
+    def _custom_node_refusal(self, control: TaskControl, said: str, why: str, **named: Any) -> TaskError:
+        """The refusal of a start for the account's policy, logged once: ``said`` to the caller, ``why`` in the log."""
+        named_nodes = ','.join(sorted(_published_nodes(control)))
+        self._custom_nodes.log('refused', reason=why, org=control.billing.org_id, nodes=named_nodes)
+        return TaskError(
+            TaskError.ENGINE_UNAVAILABLE,
+            said,
+            address=control.address,
+            engineKey='',
+            reason=CONST_CUSTOM_NODE_POLICY_REASON,
+            **named,
+        )
+
+    async def _require_custom_nodes_allowed(self, control: TaskControl) -> None:
+        """
+        Refuse a spec that names a published node when the account does not let its paying org run it.
+
+        The account is asked now, never an answer kept from before, so a
+        switch thrown since the last start holds for this one. An answer that
+        cannot be read or is malformed refuses too. A self-hosted server's
+        account sets no policy, so nothing is refused there.
+
+        Args:
+            control: The control whose spec is being checked; it names at least one published node.
+
+        Raises:
+            TaskError: TASK_ENGINE_UNAVAILABLE with ``reason`` ``CONST_CUSTOM_NODE_POLICY_REASON``.
+        """
+        try:
+            policy = await self._read_custom_node_policy(self._custom_node_key(control))
+        except Exception as e:
+            raise self._custom_node_refusal(
+                control,
+                "Custom nodes can't be started right now. Nothing ran. Pipelines without custom nodes still work. "
+                'Try again in a few minutes.',
+                'policy_unreadable',
+            ) from e
+        if policy.refusal:
+            raise self._custom_node_refusal(control, policy.refusal, 'not_allowed')
+
+    def _require_custom_node_room(self, control: TaskControl, self_driven: bool) -> CustomNodePolicy:
+        """
+        Refuse to start one more box, or engine with published custom nodes, past the paying org's own limits.
+
+        The limits count boxes and those engines together.
+
+        The policy is the account's answer as last read (``_require_custom_nodes_allowed`` at the start, the
+        cleanup pass since): this is called with no await under the start gate. With no answer, or one
+        too old, nothing is built.
+
+        Args:
+            control: The control it would be started for.
+            self_driven: Whether the source of the control's engine drives itself.
+
+        Returns:
+            The org's policy.
+
+        Raises:
+            TaskError: TASK_ENGINE_UNAVAILABLE with ``reason`` ``CONST_CUSTOM_NODE_POLICY_REASON`` and, for a
+                limit, ``limit`` naming it.
+        """
+        policy = self._custom_nodes.recall(self._custom_node_key(control))
+        if policy is None:
+            raise self._custom_node_refusal(
+                control,
+                "Custom nodes can't be started right now. Pipelines without custom nodes still work. "
+                'Try again in a few minutes.',
+                'policy_unreadable',
+            )
+        if policy.refusal:
+            raise self._custom_node_refusal(control, policy.refusal, 'not_allowed')
+        org_id = control.billing.org_id
+        boxes = sum(1 for box in self._custom_nodes.boxes_of(org_id) if not box.ending)
+        running = len(self._custom_node_engines_of(org_id)) + boxes
+        if self_driven and not policy.always_on:
+            raise self._custom_node_refusal(
+                control,
+                "This account doesn't run custom nodes in a pipeline that stays on, such as a bot or a listener. "
+                'Run it on request.',
+                'always_on',
+                limit='alwaysOn',
+            )
+        if policy.max_running is not None and running >= policy.max_running:
+            raise self._custom_node_refusal(
+                control,
+                f'This account runs {policy.max_running} custom node{"" if policy.max_running == 1 else "s"} at a time, '
+                f'and {running} {"is" if running == 1 else "are"} running. '
+                'Each one ends by itself soon after its last request: try again in a minute.',
+                'max_running',
+                limit='maxRunning',
+            )
+        if policy.starts_per_hour is not None and self._custom_nodes.starts_in_hour(org_id) >= policy.starts_per_hour:
+            raise self._custom_node_refusal(
+                control,
+                f'This account starts custom nodes {policy.starts_per_hour} times an hour, and that is used up. '
+                'Try again later.',
+                'starts_per_hour',
+                limit='startsPerHour',
+            )
+        if policy.hours_per_day is not None and self._custom_node_hours(org_id) >= policy.hours_per_day:
+            raise self._custom_node_refusal(
+                control,
+                f'This account runs custom nodes for {policy.hours_per_day:g} hours a day, and that is used up. '
+                'Try again tomorrow.',
+                'hours_per_day',
+                limit='hoursPerDay',
+            )
+        return policy
+
+    @staticmethod
+    def _custom_node_seconds(engine: TaskEngine) -> float:
+        """How long ``engine`` has run since its launch began; 0 before it."""
+        started = getattr(getattr(engine, '_status', None), 'startTime', None) or 0
+        return max(0.0, time.time() - started) if started else 0.0
+
+    def _note_custom_node_start(self, control: TaskControl, engine: TaskEngine) -> None:
+        """Count and log an engine with published nodes just built for ``control``'s paying org."""
+        engine.custom_node_org = control.billing.org_id
+        self._custom_nodes.note_start(engine.custom_node_org)
+        taken = 1 + len(self._custom_node_engines())
+        self._custom_nodes.log(
+            'started',
+            org=engine.custom_node_org,
+            user=control.billing.user_id,
+            # The version with each node: the same code run by many orgs reads as one value
+            nodes=','.join(f'{name}@{str(row.get("sha256") or "")[:12]}' for name, row in sorted(engine.nodes.items())),
+            always_on=engine.self_driven or None,
+            slots=f'{taken}/{_custom_node_limit()}',
+        )
+
+    def custom_node_ended(self, engine: TaskEngine, why: str) -> None:
+        """
+        Count and log the end of an engine with published nodes (``TaskEngine`` calls it once, as its run ends).
+
+        Args:
+            engine: The engine.
+            why: ``out_of_memory``, ``start_failed``, ``crash``, the reason of the stop asked for (``ttl``,
+                ``timeout``, ``user``, ``ops``, ``custom_nodes_off`` ...), or ``ended``.
+        """
+        org_id = getattr(engine, 'custom_node_org', engine.org_id)
+        seconds = self._custom_node_seconds(engine)
+        self._custom_nodes.note_end(org_id, seconds)
+        self._custom_nodes.log(
+            'ended', reason=why, org=org_id, seconds=int(seconds), nodes=','.join(sorted(engine.nodes))
+        )
+
+    async def _enforce_custom_node_policy(self) -> None:
+        """
+        Ask the account again about every live control with published nodes, and stop the engines and boxes it refuses.
+
+        Called by each cleanup pass. A switch thrown for a node, an org or
+        everyone therefore reaches a run already up within one pass, and the
+        answers the start gates read stay fresh. Engines and boxes also stop
+        when their org's hours for the day are used up. An answer that cannot
+        be read stops nothing that runs: the kept answer ages out and new
+        starts are refused until one is read.
+
+        An engine that controls of several orgs hold stops for a refusal of
+        the org it counts for (``custom_node_org``), or when no holder is left
+        that the account allows. Else only the refused control is removed
+        (``remove_task``): its run ends with the reason, and the engine goes
+        on for the others.
+        """
+        asked: Dict[PolicyKey, Optional[CustomNodePolicy]] = {}
+
+        async def _ask(key: PolicyKey) -> None:
+            """Read the account's answer for ``key``; one that does not come in time counts as unread."""
+            try:
+                asked[key] = await asyncio.wait_for(
+                    self._read_custom_node_policy(key), CONST_CUSTOM_NODE_POLICY_READ_SECONDS
+                )
+            except Exception as e:
+                asked[key] = None
+                self._custom_nodes.log('policy_unreadable', org=key[0], error=type(e).__name__)
+
+        # Every answer is read before the first stop, all at once: no read waits for another, nor for a stop
+        keys = {box.key for box in self._custom_nodes.boxes.values()}
+        keys.update(
+            self._custom_node_key(control)
+            for control in self._task_control.values()
+            if _published_nodes(control) and control.live
+        )
+        await asyncio.gather(*(_ask(key) for key in keys))
+
+        def _why(key: PolicyKey, org_id: str) -> Optional[str]:
+            """Why what runs on ``key`` must stop, or None; None too for a key that was not asked for in this pass."""
+            policy = asked.get(key)
+            if policy is None:
+                return None
+            if policy.refusal:
+                return 'custom_nodes_off'
+            if _is_saas_engine() and policy.hours_per_day is not None:
+                return 'custom_node_hours' if self._custom_node_hours(org_id) >= policy.hours_per_day else None
+            return None
+
+        # The boxes first, by their own record: one may outlive its control for a moment
+        for box in list(self._custom_nodes.boxes.values()):
+            why = _why(box.key, box.org_id)
+            # One that was told to end already is neither stopped nor recorded again while its container goes
+            if why is None or box.stop is None or box.ending or box.box_id not in self._custom_nodes.boxes:
+                continue
+            ends = 'hours' if why == 'custom_node_hours' else 'policy'
+            await self._custom_node_stop(box.key, why, box.stop(ends), boxId=box.box_id)
+
+        for control in list(self._task_control.values()):
+            if not _published_nodes(control) or not control.live:
+                continue
+            # The key and the engine are read together, with no await between: a control restarted with other
+            # nodes during an earlier stop has a key of its own, which the next pass asks for
+            key = self._custom_node_key(control)
+            why, engine = _why(key, control.billing.org_id), control.task
+            if why is None or engine is None or not engine.nodes or engine.is_task_complete():
+                continue
+            if self._task_control.get(control.key) is not control:
+                continue  # an earlier stop of this pass took it away
+            # An engine may be held by controls of several organizations. One that still serves a holder the
+            # account allows goes on for it, and only the refused control leaves; the organization the engine
+            # counts for is not among those it can go on without
+            if control.billing.org_id != getattr(engine, 'custom_node_org', engine.org_id) and any(
+                _why(self._custom_node_key(other), other.billing.org_id) is None
+                for other in self._holders_of(engine)
+                if other is not control
+            ):
+                stop = self.remove_task(control.key, reason=why)
+            else:
+                stop = self.stop_engine(engine.engine_key, why)
+            await self._custom_node_stop(key, why, stop, engineKey=engine.engine_key)
+
+    async def _custom_node_stop(self, key: PolicyKey, why: str, stop: Awaitable[Any], **what: str) -> None:
+        """
+        Run one stop of the cleanup pass as a task of its own, and wait for it.
+
+        The pass has a time limit. A stop it would cut part way goes on to its
+        end and is recorded all the same; only the wait for it is given up.
+
+        Args:
+            key: Whose policy it ran on.
+            why: ``custom_nodes_off`` or ``custom_node_hours``.
+            stop: The stop.
+            **what: What is stopped: ``engineKey`` or ``boxId``.
+        """
+        stops: Set[asyncio.Task] = self.__dict__.setdefault('_custom_node_stops', set())
+        task = asyncio.ensure_future(self._stop_custom_node(key, why, stop, **what))
+        stops.add(task)
+        task.add_done_callback(stops.discard)
+        await asyncio.shield(task)
+
+    def _holders_of(self, engine: TaskEngine) -> List[TaskControl]:
+        """The registered controls whose spec runs on ``engine``: not one that only finishes requests there."""
+        held = (self._task_control.get(control_key) for control_key in engine.holds)
+        return [control for control in held if control is not None and not control.finishing_on(engine)]
+
+    async def _stop_custom_node(self, key: PolicyKey, why: str, stop: Awaitable[Any], **what: str) -> None:
+        """
+        Run one stop of the cleanup pass, and log and audit it; one that fails is tried again by the next pass.
+
+        Args:
+            key: Whose policy it ran on.
+            why: ``custom_nodes_off`` or ``custom_node_hours``.
+            stop: The stop.
+            **what: What is stopped: ``engineKey`` or ``boxId``.
+        """
+        self._custom_nodes.log('stopped', reason=why, org=key[0], box=what.get('boxId'), nodes=','.join(key[2]))
+        try:
+            await stop
+        except Exception as e:
+            self.debug_message(f'A run with custom nodes could not be stopped ({why}): {e}')
+            return
+        try:
+            from ai.account import account
+
+            await account.audit(None, 'custom_nodes', why, {**what, 'nodes': list(key[2])}, org_id=key[0])
+        except Exception as e:
+            self.debug_message(f'The stop of a run with custom nodes was not recorded: {e}')
+
     def _new_engine(
         self,
         control: TaskControl,
@@ -9381,7 +10082,14 @@ class TaskServer(DAPBase):
 
         Returns:
             The new, not yet started engine.
+
+        Raises:
+            TaskError: From ``_require_custom_node_slot``, for a shape with published custom nodes on the hosted engine.
         """
+        # Step 0: a place for one more engine with published custom nodes
+        if shape.nodes and _is_saas_engine():
+            self._require_custom_node_slot(control, shape.self_driven)
+
         # Step 1: who a private engine names: an isolated one its caller, a self-driven one its owning user
         if shape.shared:
             client_id = ''
@@ -9415,10 +10123,13 @@ class TaskServer(DAPBase):
             app_id=control.app_id if shape.self_driven else '',
             nodes=shape.nodes,
             platform_nodes=shape.platform_nodes,
+            box_nodes=shape.box_nodes,
             node_requirements=shape.node_requirements,
             prechecked_hosted=prechecked_hosted,
             prechecked_args=prechecked_args,
         )
+        if shape.nodes and _is_saas_engine():
+            self._note_custom_node_start(control, engine)
         return engine
 
     @staticmethod
@@ -9442,6 +10153,7 @@ class TaskServer(DAPBase):
             self_driven=engine.self_driven,
             nodes=engine.nodes,
             platform_nodes=engine.platform_nodes,
+            box_nodes=engine.box_nodes,
             node_requirements=engine.node_requirements,
         )
 
@@ -9632,7 +10344,7 @@ class TaskServer(DAPBase):
         # definitions, whether it is hosted), not when the control was first admitted. No await since the wait
         # above, so the spec checked is the one captured below. The node definitions are the ones the control
         # resolved at its start: this request resolved none
-        node_store.use({**control.platform_nodes, **control.nodes})
+        node_store.use({**control.platform_nodes, **control.box_nodes, **control.nodes})
         refusal = hosted_refusal(control.pipeline)
         if refusal:
             raise ValueError(refusal)
@@ -10196,7 +10908,7 @@ class TaskServer(DAPBase):
             owner_account=account_info,
             told=account_info,
             roots=control.roots,
-            nodes=(control.nodes, control.platform_nodes),
+            nodes=({**control.box_nodes, **control.nodes}, control.platform_nodes),
         )
 
         def _unchanged() -> None:
@@ -10455,7 +11167,7 @@ class TaskServer(DAPBase):
                 # The nodes too stay as the run's person was served them: resolved through the restarter's
                 # rungs, the run could be handed another version (the restarter's own @me one) of a node
                 # that runs on the person's connections
-                kept_nodes = (control.nodes, control.platform_nodes)
+                kept_nodes = ({**control.box_nodes, **control.nodes}, control.platform_nodes)
                 ignored = [name for name in CONST_RESTART_KEPT_FIELDS if name in args]
             elif control.isolated:
                 # An isolated run stays on its own settings where its person's restart sends none: its engine's
@@ -10493,7 +11205,7 @@ class TaskServer(DAPBase):
                 if (
                     _canonical_pipeline(control.pipeline) != compared
                     or control.roots != kept_roots
-                    or (control.nodes, control.platform_nodes) != kept_nodes
+                    or ({**control.box_nodes, **control.nodes}, control.platform_nodes) != kept_nodes
                     or self._spec_launch_args(control) != launch_args
                 ):
                     raise TaskPermissionDenied(CONST_RESTART_OTHERS_MOVED)

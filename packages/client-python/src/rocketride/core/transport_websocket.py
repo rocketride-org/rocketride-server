@@ -244,6 +244,8 @@ class TransportWebSocket(TransportBase):
         uri: str = CONST_DEFAULT_SERVICE,
         *,
         headers: Optional[Dict[str, str]] = None,
+        max_size: int = CONST_WS_MAX_SIZE,
+        max_queue: Optional[int] = None,
         **kwargs,
     ) -> None:
         """
@@ -252,6 +254,8 @@ class TransportWebSocket(TransportBase):
         Args:
             uri: WebSocket URI for client connections (e.g., "http://localhost:8080")
             headers: Extra HTTP headers sent on the client handshake, e.g. ``Authorization``
+            max_size: Largest message a client connection receives, in bytes; a larger one closes it (code 1009)
+            max_queue: Messages a client connection holds before they are read; None for the websockets library's own
             **kwargs: Additional configuration including authentication
         """
         super().__init__()
@@ -260,6 +264,8 @@ class TransportWebSocket(TransportBase):
         self._receive_task = None
         self._uri = uri
         self._headers = headers
+        self._max_size = max_size
+        self._max_queue = max_queue
         self._message_tasks: set = set()
         self._draining: bool = False
         self._disconnect_reason: Optional[str] = None
@@ -562,12 +568,16 @@ class TransportWebSocket(TransportBase):
                 self._message_tasks.add(task)
                 task.add_done_callback(self._on_message_task_done)
                 task = None
+                await self._before_next_message()
         finally:
             message = None
             data = None
             task = None
             # Before the caller drains in-flight handlers, which can take as long as they run
             await self._transport_closing()
+
+    async def _before_next_message(self) -> None:
+        """Hold the next message back, for a transport that bounds what its peer sends; by default nothing waits."""
 
     async def _run_receive_task(self) -> None:
         """
@@ -643,6 +653,8 @@ class TransportWebSocket(TransportBase):
 
             # Only callers that set headers pass the keyword
             header_kwargs = {_headers_keyword(): self._headers} if self._headers else {}
+            # None would mean no limit to the library, so its own default is left alone
+            queue_kwargs = {} if self._max_queue is None else {'max_queue': self._max_queue}
 
             # Auth rides the first DAP message unless the caller set handshake headers
             self._websocket = await websockets.connect(
@@ -651,8 +663,9 @@ class TransportWebSocket(TransportBase):
                 ping_timeout=CONST_WS_PING_TIMEOUT,
                 close_timeout=CONST_WS_CLOSE_TIMEOUT,
                 open_timeout=effective_open_timeout,
-                max_size=CONST_WS_MAX_SIZE,  # the server's own limit, so no answer it may send is refused
+                max_size=self._max_size,  # by default the server's own limit, so no answer it may send is refused
                 compression=None,
+                **queue_kwargs,
                 **header_kwargs,
             )
 

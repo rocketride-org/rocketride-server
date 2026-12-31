@@ -344,7 +344,8 @@ def _identified(control: 'TaskControl', uses: List[Dict[str, Any]]) -> List[Dict
     Returns:
         New entries, in order.
     """
-    served = {str(name).lower(): row for name, row in {**control.platform_nodes, **control.nodes}.items()}
+    resolved = {**control.platform_nodes, **control.box_nodes, **control.nodes}
+    served = {str(name).lower(): row for name, row in resolved.items()}
     return [
         dict(use)
         if use.get('platformNode')

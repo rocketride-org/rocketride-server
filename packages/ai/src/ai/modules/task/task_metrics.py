@@ -1129,6 +1129,50 @@ class MetricsSampler(Protocol):
         ...
 
 
+@dataclass
+class BoxMeter:
+    """
+    The CPU of one box: a custom node's own container, which works for one control of this engine.
+
+    Attributes:
+        sampler: The box's CPU and memory, read from outside it.
+        usage: Who the control is, as the server knew it when the box began to work for it.
+        since: The end of the time read so far (``time.time``).
+        began: When the box began to work for the control.
+        cpu_ms: Read and not billed yet.
+        reading: The task that reads the sampler; None once the box has ended.
+        counted: The seconds of the container's own CPU counter read so far; 0 while none was read. A box
+            is one caller's from its start to its end, so the whole count is that caller's.
+        by_counter: Whether the box is read by that counter, settled by its first reading; never both ways.
+        retried: Whether a first count that was empty has been asked for once more before a percentage is taken.
+        unread_billed: The time up to the box's own end is billed (``bill_box_unread``); a reading asked
+            for before that and answered after it adds nothing.
+        cpus: The cores its container may use at most; None when nothing says, and nothing is held to it.
+        started: When its container began at the earliest (``time.time``): its counter read zero then.
+        read_at: When the newest reading that counted began; ``started`` before the first.
+        asked: How many readings asked for at once (``read_box``) are under way. An ended box is kept until
+            they are over, so what they read is counted.
+        ended: When the box ended (``end_box``); None while it is read. No reading counts time after it.
+    """
+
+    sampler: MetricsSampler
+    usage: Optional[TraceUsage]
+    # The clock is looked up at each call, as everywhere else in this module
+    since: float = field(default_factory=lambda: time.time())
+    began: float = field(default_factory=lambda: time.time())
+    cpu_ms: float = 0.0
+    reading: Optional['asyncio.Task[None]'] = None
+    counted: float = 0.0
+    by_counter: Optional[bool] = None
+    retried: bool = False
+    unread_billed: bool = False
+    cpus: Optional[float] = None
+    started: float = field(default_factory=lambda: time.time())
+    read_at: float = field(default_factory=lambda: time.time())
+    asked: int = 0
+    ended: Optional[float] = None
+
+
 class TaskMetrics:
     """
     Real-time metrics collector for task resource utilization.
@@ -1433,6 +1477,11 @@ class TaskMetrics:
         # The busy CPU the node engine counted while it held no pipe for a
         # request (a running total in its engine block), as the last report read it
         self._seen_unheld_ms: float = 0.0
+
+        # The boxes of this engine's custom nodes, by id. One that ended stays until its CPU is billed
+        self._boxes: Dict[str, BoxMeter] = {}
+        # By control key: who it is, and the CPU (ms) its ended boxes read while no rate was usable
+        self._boxes_unposted: Dict[str, Tuple[TraceUsage, float]] = {}
 
         # Process handle, or the runtime's sampler
         self._sampler = sampler
@@ -2722,7 +2771,267 @@ class TaskMetrics:
         if fields or custom:
             self._dirty_controls.add(control.attribution.control_key)
 
-    def _post_cpu_share(self, control: ControlUsage, ms: float, rate: float, requests: int = 0) -> None:
+    def add_box(
+        self,
+        box_id: str,
+        sampler: Optional[MetricsSampler],
+        control_key: str,
+        cpus: Optional[float] = None,
+        age: float = 0.0,
+    ) -> None:
+        """
+        Bill a box's CPU to the control it works for, from now until ``end_box``.
+
+        A box runs one custom node for one caller, so all of its CPU is that
+        caller's: whether a request was in flight decides nothing, and it is
+        never split. It is read from outside the box, as a container's is, and
+        joins the engine's own CPU: on a shared engine in the control's
+        usage, on a private one in the owner's line.
+
+        What is read is held to the cores the box may use (``_read_box_once``):
+        the sampler's own ``cpu_limit`` where it has one, else ``cpus``.
+
+        Args:
+            box_id: The box's id. One that is metered already stays as it is.
+            sampler: The box's sampler (``Launch.metrics()``); None when its runtime has none.
+            control_key: The registry key of the control the box works for.
+            cpus: The cores a box may use at most, where the sampler does not say; None or 0 when nothing does.
+            age: Seconds since the box's container was asked for: its counter began no earlier.
+        """
+        if box_id in self._boxes:
+            return
+        if sampler is None:
+            warning(f'[TaskMetrics] box {box_id} has no sampler: its CPU is not billed')
+            return
+        # Asked now: the control may be gone when the box ends
+        usage = self._attribute_control(control_key) if self._attribute_control is not None else None
+        if usage is None and not self.debit_remainder:
+            warning(f'[TaskMetrics] box {box_id} works for the unknown control {control_key}: its CPU is not billed')
+        meter = self._boxes[box_id] = BoxMeter(sampler, usage)
+        meter.cpus = getattr(sampler, 'cpu_limit', None) or cpus or None
+        meter.started = meter.read_at = meter.began - max(0.0, age)
+        meter.reading = asyncio.create_task(self._read_box(meter))
+
+    def end_box(self, box_id: str) -> None:
+        """
+        Stop reading a box that ended or stopped working for its control, and bill what was read.
+
+        The time since its last reading is not counted: ``read_box`` takes one
+        more while the container is there. A reading asked for that way and
+        still under way keeps the box here until it is over, and what it reads
+        is counted then, once. Safe to call twice, and for a box that was never
+        added.
+
+        Args:
+            box_id: The box's id.
+        """
+        meter = self._boxes.get(box_id)
+        if meter is None or meter.reading is None:
+            return
+        meter.reading.cancel()
+        meter.reading, meter.ended = None, time.time()
+        try:
+            self._bill_boxes()
+        except Exception as e:
+            # Kept, and billed by the next report
+            debug(f'[TaskMetrics] The CPU of box {box_id} waits for the next report: {e}')
+
+    async def read_box(self, box_id: str, unread_cpus: Optional[float] = None) -> bool:
+        """
+        Read a box once, now. Called before a box is told to end: its container, and its count, go with it.
+
+        A last reading that does not come would leave the time since the one
+        before it unread for good. With ``unread_cpus`` that time is counted as
+        ``bill_box_unread`` counts it, also when this call is given up while
+        it waits: no more than the box could have used, and never nothing.
+
+        Args:
+            box_id: The box's id; one that is not metered is not read.
+            unread_cpus: For the last reading of a box: the CPUs it may use. None counts nothing for a reading
+                that does not come, and leaves its time to the next.
+
+        Returns:
+            Whether the box was read up to now.
+        """
+        meter = self._boxes.get(box_id)
+        if meter is None or meter.reading is None:
+            return False
+        read = False
+        meter.asked += 1
+        try:
+            read = await self._read_box_once(meter, last=unread_cpus is not None)
+        finally:
+            if not read and unread_cpus is not None:
+                self._count_unread(meter, unread_cpus)
+            meter.asked -= 1
+            if meter.reading is None and not meter.asked:
+                # The box ended while it was read: it was kept for this, and goes with what was read
+                try:
+                    self._bill_boxes()
+                except Exception as e:
+                    debug(f'[TaskMetrics] The CPU of box {box_id} waits for the next report: {e}')
+        return read
+
+    def bill_box_unread(self, box_id: str, cpus: float) -> None:
+        """
+        Bill a box that ended by itself for the time since its last reading, as if it had used all the CPU it may.
+
+        Nothing can read a container that is gone, and a node that ends itself just before each reading would
+        otherwise run for nothing.
+
+        Args:
+            box_id: The box's id; one that is not metered is not billed.
+            cpus: The CPUs a box may use.
+        """
+        meter = self._boxes.get(box_id)
+        if meter is not None and meter.reading is not None:
+            self._count_unread(meter, cpus)
+
+    @staticmethod
+    def _count_unread(meter: BoxMeter, cpus: float) -> None:
+        """
+        Count the time since a box's last reading as if it had used all of ``cpus``; no reading adds after it.
+
+        Args:
+            meter: The box's meter.
+            cpus: The CPUs a box may use.
+        """
+        now = TaskMetrics._box_now(meter)
+        meter.cpu_ms += max(0.0, now - meter.since) * max(0.0, cpus) * 1000.0
+        meter.since = max(meter.since, now)
+        # A reading still under way covers the same time: it adds nothing when it is answered
+        meter.unread_billed = True
+
+    @staticmethod
+    def _box_now(meter: BoxMeter) -> float:
+        """Up to when a reading of a box answered now counts: now, or the box's end when it has ended."""
+        now = time.time()
+        return now if meter.ended is None else min(now, meter.ended)
+
+    async def _read_box(self, meter: BoxMeter) -> None:
+        """
+        Read a box's sampler until ``end_box`` cancels this.
+
+        Args:
+            meter: The box's meter.
+        """
+        # Its own counter may be read sooner than an average is made anew
+        often = getattr(meter.sampler, 'count_interval', None) or meter.sampler.min_interval
+        interval = max(self.sample_interval, often)
+        while True:
+            await asyncio.sleep(interval)
+            await self._read_box_once(meter)
+
+    async def _read_box_once(self, meter: BoxMeter, last: bool = False) -> bool:
+        """
+        One reading of a box.
+
+        The container's own count of the CPU it has used, where its sampler
+        reads one: what was added since the last reading is what is billed,
+        whatever the time between the two. Else as for an engine in a
+        container: a percentage is taken for the whole time since the last
+        one, a missing one leaves its time to the next, and one averaged over
+        a window that ended before the box was the control's bills nothing.
+
+        Neither adds more than the box's cores could do (``BoxMeter.cpus``), as
+        an engine's total does not (``_add_total``): a count at most what they
+        could do from the start of the last reading to the end of this one,
+        and all the counts together at most what they could do since the
+        container began. What a count has over that stays in it for the next
+        reading; no real count is over it. A percentage is at most all of
+        the cores.
+
+        A first count that is empty is asked for once more at the next
+        reading before the box is read by percentage for good: a counter
+        that was only late is not given up for the box's whole life.
+
+        Args:
+            meter: The box's meter.
+            last: Whether no reading follows this one: an empty first count is then not waited for.
+
+        Returns:
+            Whether the time up to now is read, or counted already (``unread_billed``): False for a reading that
+            did not come, whose time waits for the next.
+        """
+        count = getattr(meter.sampler, 'cpu_seconds', None)
+        try:
+            if count is not None and meter.by_counter is not False:
+                asked = time.time()
+                counted = await count()
+                if counted is not None and not meter.unread_billed:
+                    now = self._box_now(meter)
+                    if meter.cpus:
+                        most = min(
+                            meter.counted + (now - meter.read_at) * meter.cpus, (now - meter.started) * meter.cpus
+                        )
+                        counted = min(counted, max(meter.counted, most))
+                    meter.by_counter = True
+                    meter.cpu_ms += max(0.0, counted - meter.counted) * 1000.0
+                    meter.counted, meter.since = max(meter.counted, counted), max(meter.since, now)
+                    # Two readings may overlap: one asked for first and answered last sets nothing back
+                    meter.read_at = max(meter.read_at, asked)
+                if meter.by_counter:
+                    return counted is not None or meter.unread_billed
+                if counted is None and not last and not meter.retried and not meter.unread_billed:
+                    # Its time waits for the next reading, which counts it whichever way it reads
+                    meter.retried = True
+                    return False
+            reading = await meter.sampler.sample()
+        except Exception as e:
+            debug(f'[TaskMetrics] A box could not be read: {e}')
+            return False
+        if meter.unread_billed:
+            return True
+        if reading is None or (len(reading) > 2 and reading[2] is not None and reading[2] <= meter.began):
+            return False
+        now = self._box_now(meter)
+        # Percent of one core over these seconds, in milliseconds of CPU
+        meter.by_counter = False
+        percent = max(0.0, reading[0])
+        if meter.cpus:
+            percent = min(percent, meter.cpus * 100.0)
+        meter.cpu_ms += percent * max(0.0, now - meter.since) * 10.0
+        meter.since = max(meter.since, now)
+        return True
+
+    def _bill_boxes(self) -> None:
+        """
+        Count what was read of each box since the last time, once, and forget the boxes that ended and are read no more.
+
+        A shared engine posts it to the box's control beside that control's
+        share of the engine's CPU, and outside the bound on that share: it is
+        not the engine's CPU. A private engine adds it to its owner's. With no
+        usable rate nothing is taken, and the next report charges it: what an
+        ended box leaves is kept by its control (``_boxes_unposted``), not
+        with the box, so no box that has ended stays here.
+        """
+        from ai.account import account
+
+        unposted = self._boxes_unposted
+        rate = _usable_rate(account.get_billing_rates().get('cpu_compute')) if self._boxes or unposted else None
+        if rate is not None:
+            for control_key, (usage, ms) in list(unposted.items()):
+                del unposted[control_key]
+                self._post_cpu_share(self._control(usage), ms, rate, of_engine=False)
+        for box_id, meter in list(self._boxes.items()):
+            ended = meter.reading is None and not meter.asked
+            if meter.cpu_ms > 0 and self.debit_remainder:
+                self._owner_cpu_ms += meter.cpu_ms
+            elif meter.cpu_ms > 0 and meter.usage is not None:
+                if rate is not None:
+                    self._post_cpu_share(self._control(meter.usage), meter.cpu_ms, rate, of_engine=False)
+                elif not ended:
+                    continue
+                else:
+                    kept = unposted.get(meter.usage.control_key)
+                    unposted[meter.usage.control_key] = (meter.usage, meter.cpu_ms + (kept[1] if kept else 0.0))
+            meter.cpu_ms = 0.0
+            if ended:
+                del self._boxes[box_id]
+
+    def _post_cpu_share(
+        self, control: ControlUsage, ms: float, rate: float, requests: int = 0, of_engine: bool = True
+    ) -> None:
         """
         Post a control's share of a shared engine's CPU, and count it where the task and the control show it.
 
@@ -2737,11 +3046,12 @@ class TaskMetrics:
             rate: The ``cpu_compute`` rate, tokens per ms.
             requests: The bindings the server admitted for the control since
                 the last report, counted with the share.
+            of_engine: Whether the CPU is the engine's; a box's is not, and leaves that bound as it is.
         """
         tokens = _tokens(ms, rate)
         self.usage_sink.post(control.attribution, {'tokens': tokens}, requests=requests)
         record = self._in_flight.get(control.attribution.control_key)
-        if record is not None:
+        if record is not None and of_engine:
             record.charged_ms += ms
         if has_payer(control.attribution):
             self._shared_cpu_tokens += tokens
@@ -3315,6 +3625,7 @@ class TaskMetrics:
             # A tree the server ended whose wait for the engine's last copy is
             # over is final first: its GPU is posted, its figures its control's
             self._settle_trees()
+            self._bill_boxes()
             if bill_cpu:
                 self._bill_cpu()
             # Every report forgets a control that released the engine with
@@ -4480,6 +4791,10 @@ class TaskMetrics:
                     await self._monitoring_task
                 except asyncio.CancelledError:
                     pass
+
+        # The final report below bills what was read of the boxes: none is read after it
+        for box_id in list(self._boxes):
+            self.end_box(box_id)
 
         # A periodic report's writes still out finish first: the final
         # report's cumulative debit lines are the last ones written, and the

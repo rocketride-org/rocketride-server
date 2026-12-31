@@ -86,6 +86,17 @@ async def test_on_rrext_public_probe_returns_server_info_without_authenticating(
     account.get_public_apps.assert_awaited_once()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('available, features', [(True, ['submit', 'custom_nodes']), (False, ['submit'])])
+async def test_probe_names_custom_nodes_only_where_the_server_runs_them(available, features):
+    server = MagicMock(custom_nodes_available=lambda: available)
+    server._server = SimpleNamespace(
+        account=SimpleNamespace(capabilities=[], get_public_apps=AsyncMock(return_value=[]))
+    )
+    result = await PublicCommands.on_rrext_public_probe(_make_conn(server=server), {})
+    assert result['body']['features'] == features
+
+
 def _probe_over(answers, monkeypatch):
     """``(probe, account)``: each registry read takes the next of ``answers``; probe() returns the app list."""
     monkeypatch.setattr(cmd_public, 'getVersion', lambda: '9.9.9')

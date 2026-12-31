@@ -1251,6 +1251,7 @@ async def test_ensure_engine_rechecks_profiler_crash_veto_under_start_gate():
         owner_id='user-1',
         pipeline={'components': []},
         platform_nodes={},
+        box_nodes={},
         nodes={},
         task=old_engine,
         profile_engine=old_engine,

@@ -56,11 +56,14 @@ from urllib.parse import urlsplit, urlunsplit
 
 from rocketlib import debug, nodesSourceDir, warning
 
+from ai import constants
 from ai.common.utils.outbound import CA_FILE_VARIABLE
-from ai.constants import CONST_SUBPROCESS_BUFFER_LIMIT
+from ai.constants import CONST_CUSTOM_NODE_MAX_LIFETIME, CONST_SUBPROCESS_BUFFER_LIMIT
 
-from .base import CONST_ENV_DIR_ENV, CONST_ENV_NODES_DIR
+from .base import CONST_BOX_COMMAND, CONST_BOX_PORT, CONST_BOX_SCRATCH
+from .base import CONST_CUSTOM_NODES_ENV, CONST_ENV_DIR_ENV, CONST_ENV_NODES_DIR
 from .base import (
+    BoxSpec,
     Launch,
     Launcher,
     LaunchSpec,
@@ -84,6 +87,10 @@ CONST_TASK_DATA_PORT_CONTAINER = 5570
 # Seconds a short docker command may take: a daemon that takes the connection and
 # never answers would otherwise hang every task start
 CONST_CLI_TIMEOUT = 60.0
+
+# What the daemon says of a published port it could not bind, and the seconds such a port stays out of the pool
+CONST_PORT_TAKEN = re.compile(r'address already in use|port is already allocated|ports are not available')
+CONST_PORT_TAKEN_SECONDS = 60.0
 
 # Seconds the daemon may take for a container's CPU total: a reading is made while a task ends, and the end
 # waits for it. And the bytes of its answer, a few thousand on a machine with many cores
@@ -317,7 +324,9 @@ CLI_ENV_NAMES = (
 DEFAULT_CONFIG: Dict[str, str] = {
     'image': '',
     'publish': 'auto',
-    'memory': '2g',
+    'memory': '',
+    # Seconds a container may live; 0 for no limit
+    'max_lifetime': '',
     'cpus': '1',
     # Threads count too: room for a model's thread pools, not for a fork bomb
     'pids_limit': '4096',
@@ -331,6 +340,13 @@ DEFAULT_CONFIG: Dict[str, str] = {
     # with UV_OFFLINE=1 and installs from the cache alone; a step the cache cannot serve is run again with the
     # network (depends.py), and fails if there is none
     'uv_offline': 'false',
+}
+
+# What a setting left empty is for one task, by whether it runs published custom nodes. 1g holds the heaviest ones
+# measured: some 400 MB with pandas, scikit-learn and spacy, and 400 to 530 MB for a pipeline that reads documents
+TASK_DEFAULTS: Dict[bool, Dict[str, str]] = {
+    False: {'memory': '2g', 'max_lifetime': '0'},
+    True: {'memory': '1g', 'max_lifetime': str(CONST_CUSTOM_NODE_MAX_LIFETIME)},
 }
 
 # Names that put another package index in PyPI's place. With uv_offline true, uv reads only the cache of the index
@@ -370,6 +386,36 @@ def refuse_an_index_offline(environ: Mapping[str, str], runtime: str, configured
             "place: a task installs offline from the node image's wheel cache, filled from PyPI, and would find "
             f'nothing. Set {setting} to have tasks download from that index, or unset {named}'
         )
+
+
+def check_max_lifetime(config: Mapping[str, str], runtime: str) -> None:
+    """
+    Refuse a ``max_lifetime`` that is no number of seconds.
+
+    Args:
+        config: The runtime's settings.
+        runtime: ``docker`` or ``k8s``, for the message.
+
+    Raises:
+        ValueError: If it is neither empty nor a whole number.
+    """
+    value = config['max_lifetime']
+    if value and not (value.isascii() and value.isdigit()):
+        raise ValueError(f'{runtime}.max_lifetime must be a number of seconds, or 0 for no limit, not {value!r}')
+
+
+def with_defaults(config: Mapping[str, str], defaults: Mapping[str, str]) -> Dict[str, str]:
+    """
+    The settings one task runs with.
+
+    Args:
+        config: The runtime's settings.
+        defaults: What an empty one is for this task (``TASK_DEFAULTS``).
+
+    Returns:
+        The settings, those filled in.
+    """
+    return {**config, **{key: value for key, value in defaults.items() if not config[key]}}
 
 
 class DockerError(RuntimeError):
@@ -527,7 +573,8 @@ def docker_config(config: Mapping[str, Any], environ: Mapping[str, str]) -> Dict
 
     Raises:
         ValueError: If ``network`` is not the task's own, ``publish`` is not auto, true or false, or
-            ``uv_offline`` is not true or false, or is true with a package index in PyPI's place.
+            ``uv_offline`` is not true or false, or is true with a package index in PyPI's place, or
+            ``max_lifetime`` is no number.
     """
     merged = dict(DEFAULT_CONFIG)
     for key in DEFAULT_CONFIG:
@@ -551,6 +598,7 @@ def docker_config(config: Mapping[str, Any], environ: Mapping[str, str]) -> Dict
         raise ValueError(f'docker.uv_offline must be true or false, not {merged["uv_offline"]!r}')
     if merged['uv_offline'] == 'true':
         refuse_an_index_offline(environ, 'docker', (config.get('docker') or {}).get('uv_offline') not in (None, ''))
+    check_max_lifetime(merged, 'docker')
     if not merged['image']:
         merged['image'] = f'rocketride/node:{engine_version()}'
     # Stable across restarts, or the startup sweep finds nothing to remove
@@ -619,6 +667,46 @@ def is_cli_name(name: str) -> bool:
     return name.upper() in CLI_ENV_NAMES
 
 
+def cli_names(environ: Mapping[str, str]) -> Dict[str, str]:
+    """
+    Only the variables the docker CLI itself needs.
+
+    Args:
+        environ: The engine's environment.
+
+    Returns:
+        The variables the CLI gets.
+    """
+    return {name: environ[name] for name in CLI_ENV_NAMES if name in environ}
+
+
+def java_heap(memory: Optional[float]) -> Dict[str, str]:
+    """
+    The variable that fits the document parser's Java into a task's memory limit.
+
+    The engine gives it a heap of 5000 MB, which suits a machine. In a smaller container Java would not clean up
+    before the kernel ends the task. ``_JAVA_OPTIONS`` is read last, so it wins.
+
+    Args:
+        memory: The task's memory limit in bytes; None or 0 for none.
+
+    Returns:
+        The variable, with some 45% of the limit: the rest is Python's and Java's own. Empty where the engine's
+        heap fits.
+    """
+    heap = int((memory or 0) * 0.45) // 2**20
+    return {'_JAVA_OPTIONS': f'-Xmx{heap}m'} if 0 < heap < 5000 else {}
+
+
+def memory_bytes(text: str) -> Optional[float]:
+    """A docker memory limit such as ``2g`` or ``512m`` in bytes, or None when it cannot be read."""
+    match = re.fullmatch(r'([0-9.]+) ?([kmgt]?)(?:i?b)?', text.strip().lower())
+    try:
+        return float(match[1]) * 1024 ** ' kmgt'.index(match[2] or ' ') if match else None
+    except ValueError:
+        return None
+
+
 # Variables carrying a host directory path unless explicitly mounted via docker.mounts or k8s.mounts.
 # Kept outside is_host_only so mount validation still accepts them.
 _UNMOUNTED_HOST_PATH_ENV_NAMES = frozenset({'RR_MOCK'})
@@ -639,6 +727,95 @@ def filter_isolated_task_env(env: Mapping[str, str], *, drop_cli_names: bool = F
         and name.upper() not in _UNMOUNTED_HOST_PATH_ENV_NAMES
         and not (drop_cli_names and is_cli_name(name))
     }
+
+
+# RR_NODE_BOX_* settings of a box, a container that holds one custom node and its light Python host, and their
+# defaults ('' = derived). docker and k8s take the same ones
+BOX_DEFAULTS: Dict[str, str] = {
+    'image': '',
+    'memory': constants.CONST_NODE_BOX_MEMORY,
+    'cpus': constants.CONST_NODE_BOX_CPUS,
+    'pids': str(constants.CONST_NODE_BOX_PIDS),
+    # The size of /scratch, the one folder of its disk a box can write to: its node's files, packages, temporary files
+    'scratch': constants.CONST_NODE_BOX_SCRATCH,
+    'max_lifetime': str(constants.CONST_NODE_BOX_MAX_LIFETIME),
+    'ready_seconds': str(constants.CONST_NODE_BOX_READY_SECONDS),
+    'start_timeout': str(constants.CONST_NODE_BOX_START_TIMEOUT),
+    'fargate': '',
+}
+
+# What the box that builds a node's packages at publish has instead, whatever the operator set for nodes
+BUILD_BOX: Dict[str, str] = {'memory': '2g', 'scratch': '4g', 'max_lifetime': '420', 'ready_seconds': '0'}
+
+
+@dataclass(frozen=True)
+class BoxSettings:
+    """What one box is started with; memory and scratch in MiB."""
+
+    image: str
+    memory: int
+    scratch: int
+    cpus: str
+    pids: str
+    # Seconds after which its runtime ends it whatever it does, even with no server left
+    lifetime: int
+    # Seconds its pod may take to run: a machine may have to start, and pull the image
+    start_timeout: int
+    # Every pod gets a machine of its own, sized by its requests (AWS Fargate)
+    fargate: bool
+
+
+def box_settings(environ: Mapping[str, str], kind: str) -> BoxSettings:
+    """
+    The settings of a box: ``RR_NODE_BOX_*``, then ``BOX_DEFAULTS``; a build box's own on top.
+
+    Read at each start, not with the runtime's own settings, so a wrong one refuses custom nodes and no
+    other pipeline.
+
+    Args:
+        environ: The engine's environment.
+        kind: ``node`` or ``build``.
+
+    Returns:
+        The settings.
+
+    Raises:
+        ValueError: If one cannot be used; the message names it.
+    """
+    values = {key: environ.get(f'RR_NODE_BOX_{key.upper()}', '').strip() or BOX_DEFAULTS[key] for key in BOX_DEFAULTS}
+    if kind == 'build':
+        values.update(BUILD_BOX)
+
+    def refused(key: str, wanted: str) -> ValueError:
+        return ValueError(f'RR_NODE_BOX_{key.upper()} must be {wanted}, not {values[key]!r}')
+
+    def mebibytes(key: str) -> int:
+        # As docker writes a size (1g), or as Kubernetes does (1Gi)
+        size = memory_bytes(values[key].lower().removesuffix('i'))
+        if not size or size < 2**20:
+            raise refused(key, 'a size such as 512m or 1g')
+        return int(size) // 2**20
+
+    for key in ('pids', 'max_lifetime', 'ready_seconds', 'start_timeout'):
+        if not (values[key].isascii() and values[key].isdigit()):
+            raise refused(key, 'a whole number')
+        if int(values[key]) == 0 and key != 'ready_seconds':
+            raise refused(key, 'above zero')
+    if not re.fullmatch(r'[0-9]+(\.[0-9]+)?', values['cpus']) or float(values['cpus']) == 0:
+        raise refused('cpus', 'a number of CPUs such as 1 or 0.5')
+    if values['fargate'].lower() not in ('', '0', 'false', '1', 'true'):
+        raise refused('fargate', '1 or 0')
+    return BoxSettings(
+        image=values['image'] or f'rocketride/nodebox:{engine_version()}',
+        memory=mebibytes('memory'),
+        scratch=mebibytes('scratch'),
+        cpus=values['cpus'],
+        pids=values['pids'],
+        # The keeper ends a node's box sooner; it may have waited in the ready list first
+        lifetime=int(values['max_lifetime']) + int(values['ready_seconds']),
+        start_timeout=int(values['start_timeout']),
+        fargate=values['fargate'].lower() in ('1', 'true'),
+    )
 
 
 def rootless_daemon(info: Mapping[str, Any]) -> bool:
@@ -981,7 +1158,7 @@ class DockerCli:
         Args:
             args: The arguments after ``docker``.
             stdin: Bytes to feed it, if any.
-            env: The CLI's environment; None inherits the engine's.
+            env: The CLI's environment; by default only what the CLI itself needs (``cli_names``).
             check: Raise on a non-zero exit code.
             timeout: Seconds before the command is killed; None for one that lasts as long as a task.
             output_limit: Bytes of stdout and of stderr taken before the command is killed; None takes all.
@@ -999,7 +1176,7 @@ class DockerCli:
             stdin=asyncio.subprocess.PIPE if stdin is not None else asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            env=dict(env) if env is not None else None,
+            env=dict(env) if env is not None else cli_names(os.environ),
         )
         try:
             output = (
@@ -1043,6 +1220,7 @@ class DockerCli:
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            env=cli_names(os.environ),
             limit=CONST_SUBPROCESS_BUFFER_LIMIT,
         )
 
@@ -1355,13 +1533,28 @@ class DockerLaunch(Launch):
                 # A cancel too: the CLI was killed, and what the daemon does with the request is not known
                 self._kept = True
                 self._leftovers.hold(
-                    f'[docker] container {self.container_id[:12]}',
+                    self._held_as,
                     lambda: remove_container(self._cli, self.container_id, again=True),
                     e,
                     self._container_gone if self._port else None,
                 )
                 raise
         self._container_gone()
+
+    @property
+    def _held_as(self) -> str:
+        """What the leftovers call the container."""
+        return f'[docker] container {self.container_id[:12]}'
+
+    def when_removed(self, then: Callable[[], None]) -> None:
+        """
+        Have ``then`` called once the container is gone: now, or when the leftovers have removed it.
+
+        Args:
+            then: Called once.
+        """
+        if self._removed or not self._leftovers.follow(self._held_as, then):
+            then()
 
     def _container_gone(self) -> None:
         """The container is gone: nothing is left to signal or remove, and its port goes back, once."""
@@ -1396,6 +1589,7 @@ class DockerLauncher(Launcher):
             cli: The docker CLI; tests pass a fake.
             environ: The engine's environment; by default ``os.environ``.
         """
+        super().__init__()
         self._server = server
         self._environ = environ if environ is not None else os.environ
         self.config = dict(config) if config is not None else docker_config(server._config, self._environ)
@@ -1633,7 +1827,7 @@ class DockerLauncher(Launcher):
             debug(f'[docker] removed {len(removed)} abandoned task container(s) that did not run')
 
     @staticmethod
-    def task_args(spec: LaunchSpec, modelserver: Optional[str]) -> List[str]:
+    def task_args(spec: LaunchSpec, modelserver: Optional[str], max_lifetime: str) -> List[str]:
         """
         The command line inside the container: the task's argv with the container's paths.
 
@@ -1644,9 +1838,14 @@ class DockerLauncher(Launcher):
         folder (``<env dir>/nodes``), which the task makes. A server started with node sources passes no
         folder, as before: a container cannot see the server's.
 
+        A task with a longest lifetime is run by ``timeout``, inside the container, so it ends even when no
+        server is left. It is killed, not asked to stop: that reads as a crash, after which a listener is started
+        again and a shared engine starts with its next request.
+
         Args:
             spec: What to launch.
             modelserver: The model server address as the container dials it, if any.
+            max_lifetime: Seconds the task may run; 0 for no limit.
 
         Returns:
             The argv after the image name.
@@ -1654,7 +1853,9 @@ class DockerLauncher(Launcher):
         nodes_source = None
         if spec.env_dir and not nodesSourceDir():
             nodes_source = f'{spec.env_dir}/{CONST_ENV_NODES_DIR}'
+        limit = ['timeout', '--signal=KILL', max_lifetime] if int(max_lifetime) else []
         return [
+            *limit,
             CONST_CONTAINER_ENGINE,
             *task_argv(
                 spec,
@@ -1685,6 +1886,9 @@ class DockerLauncher(Launcher):
         # docker create gives the CLI's own value to a name it needs itself: none goes in, in any spelling.
         # Unmounted RR_MOCK carries a host directory path; when mounted via docker.mounts it is added by overrides below.
         env = filter_isolated_task_env(spec.env, drop_cli_names=True)
+        if spec.custom_nodes:
+            memory = with_defaults(self.config, TASK_DEFAULTS[True])['memory']
+            env = {**java_heap(memory_bytes(memory)), **env, CONST_CUSTOM_NODES_ENV: '1'}
         if self.config['models']:
             env['HF_HOME'] = '/models'
         # Only where the operator turned it on; by default the task keeps the engine's own UV_OFFLINE, if it passes
@@ -1711,7 +1915,7 @@ class DockerLauncher(Launcher):
         env = dict(container_env)
         # Looked up under these exact names: the CLI reads DOCKER_HOST, not docker_host, so a value
         # written under another spelling is not the CLI's to use (is_cli_name's docstring)
-        env.update({name: self._environ[name] for name in CLI_ENV_NAMES if name in self._environ})
+        env.update(cli_names(self._environ))
         return env
 
     def create_args(
@@ -1742,7 +1946,7 @@ class DockerLauncher(Launcher):
         Raises:
             DockerError: If ``docker.models`` names no directory on this host that a mount can take.
         """
-        cfg = self.config
+        cfg = with_defaults(self.config, TASK_DEFAULTS[spec.custom_nodes])
         args = [
             'create',
             '-i',
@@ -1796,15 +2000,16 @@ class DockerLauncher(Launcher):
         for name in sorted(container_env):
             args += ['-e', name]
         args.append(cfg['image'])
-        args += self.task_args(spec, spec.modelserver and rewrite_loopback(spec.modelserver))
+        args += self.task_args(spec, spec.modelserver and rewrite_loopback(spec.modelserver), cfg['max_lifetime'])
         return args
 
-    def image_missing(self, said: str) -> Optional[DockerError]:
+    def image_missing(self, said: str, image: str) -> Optional[DockerError]:
         """
         The error for an image the daemon does not have, saying how to get it.
 
         Args:
             said: What docker said when a command that needs the image failed.
+            image: The image.
 
         Returns:
             The error, or None when ``said`` is about something else.
@@ -1812,10 +2017,11 @@ class DockerLauncher(Launcher):
         # Only the image: a network or a path that is not found is a fault of its own
         if not re.search(r'no such image|unable to find image', said, flags=re.IGNORECASE):
             return None
-        image = self.config['image']
-        # container:build makes the default image only
-        default = image == f'rocketride/node:{engine_version()}'
-        fix = 'run ./builder container:build' if default else 'pull or load it'
+        # The builder makes the default images only
+        fix = 'pull or load it'
+        for name, task in (('node', 'container:build'), ('nodebox', 'container:build-box')):
+            if image == f'rocketride/{name}:{engine_version()}':
+                fix = f'run ./builder {task}'
         return DockerError(f'Image {image} not found; {fix} (the runtime never pulls while a task starts)')
 
     def staged_files(self, spec: LaunchSpec, overrides: Dict[str, str]) -> Dict[str, bytes]:
@@ -1944,7 +2150,7 @@ class DockerLauncher(Launcher):
         raise DockerError(f'Container {container_id[:12]} did not start{last_inspect.suffix()}')
 
     async def _container_address(
-        self, container_id: str, process: asyncio.subprocess.Process, last_inspect: _LastInspect
+        self, container_id: str, process: asyncio.subprocess.Process, last_inspect: _LastInspect, listens: int
     ) -> str:
         """
         The container's IP on its network, polled until the daemon has started it.
@@ -1953,9 +2159,10 @@ class DockerLauncher(Launcher):
             container_id: The container.
             process: The attached CLI, to stop polling if it already died.
             last_inspect: Keeps why the last inspect failed, for a caller whose timeout cancels the polling.
+            listens: The port it listens on.
 
         Returns:
-            ``ip:5570``.
+            ``ip:port``.
 
         Raises:
             DockerError: If no address appears.
@@ -1968,7 +2175,7 @@ class DockerLauncher(Launcher):
             last_inspect.note(result)
             ip = _network_ip(result.stdout, self.config['network']) if result.returncode == 0 else ''
             if ip:
-                return f'{ip}:{CONST_TASK_DATA_PORT_CONTAINER}'
+                return f'{ip}:{listens}'
             if process.returncode is not None:
                 break
             await asyncio.sleep(0.05)
@@ -2006,16 +2213,162 @@ class DockerLauncher(Launcher):
         mounts, overrides = self.mounted_directories(spec)
         staged = self.staged_files(spec, overrides)
 
-        port: Optional[int] = None
         name = container_name(spec.task_id)
+        env = self.container_env(spec, overrides)
+        owner = self.user or (CONST_IMAGE_UID, CONST_IMAGE_GID)
+        launch = await self._run(
+            name,
+            lambda port: self.create_args(spec, env, mounts, port, name),
+            image=self.config['image'],
+            listens=CONST_TASK_DATA_PORT_CONTAINER,
+            task_id=spec.task_id,
+            scrub=spec.scrub,
+            env=self.cli_env(env),
+            files=task_tar(spec.task_file, *owner, files=staged),
+            hand_over=spec.hand_over,
+        )
+        if spec.launch_line is not None:
+            launch.deliver(spec.launch_line)
+        return launch
+
+    def box_args(self, spec: BoxSpec, box: BoxSettings, port: Optional[int]) -> List[str]:
+        """
+        The ``docker create`` argv of a box.
+
+        Stricter than a task's: always the image's own user, a root nothing can write to, no name for the
+        host, no variable and no mount. ``/scratch`` is memory (docker limits the size of no other folder), so the
+        memory limit rises by its size, and no swap stretches it.
+
+        Args:
+            spec: Which box.
+            box: Its settings.
+            port: The published port, or None to dial the container IP.
+
+        Returns:
+            The arguments after ``docker``.
+        """
+        memory = f'{box.memory + box.scratch}m'
+        args = [
+            'create',
+            '-i',
+            '--name',
+            spec.box_id,
+            '--rm',
+            '--pull',
+            'never',
+            '--cap-drop',
+            'ALL',
+            '--security-opt',
+            'no-new-privileges',
+            '--user',
+            f'{CONST_IMAGE_UID}:{CONST_IMAGE_GID}',
+            '--read-only',
+            # exec: a package's compiled part is loaded from here
+            '--tmpfs',
+            f'{CONST_BOX_SCRATCH}:rw,exec,nosuid,nodev,size={box.scratch}m,mode=1777',
+            '--memory',
+            memory,
+            '--memory-swap',
+            memory,
+            '--cpus',
+            box.cpus,
+            '--pids-limit',
+            box.pids,
+            '--network',
+            self.config['network'],
+            # Whatever the tasks' is: nothing a box writes is kept on this host
+            '--log-driver',
+            'none',
+            '--label',
+            f'{LABEL_TASK}={spec.box_id}',
+            '--label',
+            f'{LABEL_EAS}={self.config["instance"]}',
+        ]
+        if port:
+            args += ['-p', f'127.0.0.1:{port}:{CONST_BOX_PORT}']
+        return [*args, box.image, 'timeout', '--signal=KILL', str(box.lifetime), *CONST_BOX_COMMAND]
+
+    async def start_box(self, spec: BoxSpec) -> DockerLaunch:
+        """
+        Start a box as a task's container is started, with nothing copied in, and write its link to its stdin.
+
+        Args:
+            spec: Which box.
+
+        Returns:
+            The running box (``Launcher.start_box``).
+
+        Raises:
+            DockerError: If the daemon or the image cannot be used.
+            ValueError: If an ``RR_NODE_BOX_*`` setting cannot be used.
+        """
+        box = box_settings(self._environ, spec.kind)
+        await self.prepare()
+        launch = await self._run(
+            spec.box_id,
+            lambda port: self.box_args(spec, box, port),
+            image=box.image,
+            listens=CONST_BOX_PORT,
+            task_id=spec.box_id,
+            scrub=spec.scrub,
+        )
+        launch.deliver(spec.link)
+        return launch
+
+    async def _run(self, name: str, create_args: Callable[[Optional[int]], List[str]], **how: Any) -> DockerLaunch:
+        """
+        ``_run_once``, and once more on the pool's next port when the daemon could not bind the one it was given.
+
+        The pool probes a port where the server runs, and the daemon binds it where it runs, which may be another
+        machine: a port that is free here and taken there would otherwise be handed to every start that follows.
+        """
+        try:
+            return await self._run_once(name, create_args, **how)
+        except DockerError as e:
+            if not (self.published and CONST_PORT_TAKEN.search(str(e))):
+                raise
+        return await self._run_once(name, create_args, **how)
+
+    async def _run_once(
+        self,
+        name: str,
+        create_args: Callable[[Optional[int]], List[str]],
+        *,
+        image: str,
+        listens: int,
+        task_id: str,
+        scrub: Callable[[str], str],
+        env: Optional[Mapping[str, str]] = None,
+        files: Optional[bytes] = None,
+        hand_over: Optional[Callable[[], None]] = None,
+    ) -> DockerLaunch:
+        """
+        Create a container, start it and find its address; on any failure undo what was made and raise.
+
+        Args:
+            name: The container's name.
+            create_args: Its ``docker create`` argv, given the published port or None.
+            image: Its image, for the error that it is missing.
+            listens: The port it listens on.
+            task_id: The task's id, for the log.
+            scrub: Masks what the CLI said (``LaunchSpec.scrub``).
+            env: The CLI's environment for the create; None is only what the CLI itself needs.
+            files: What goes into the data directory before the start, as a tar stream.
+            hand_over: Told right before the container starts (``LaunchSpec.hand_over``); a box has none.
+
+        Returns:
+            The running container.
+
+        Raises:
+            DockerError: If the daemon or the image cannot be used.
+        """
+        port: Optional[int] = None
         container_id = ''
         process: Optional[asyncio.subprocess.Process] = None
         try:
             if self.published:
                 port = self._server.assign_port()
-            env = self.container_env(spec, overrides)
-            args = self.create_args(spec, env, mounts, port, name)
-            cli_env = self.cli_env(env)
+            args = create_args(port)
             # Until the daemon answers, the container may be made: a create the CLI's timeout cut short gives
             # no id, and the rollback looks for it by its name
             container_id = name
@@ -2024,7 +2377,7 @@ class DockerLauncher(Launcher):
                 """The create to its answer, which says what the rollback removes, a stop come meanwhile or not."""
                 nonlocal container_id
                 try:
-                    answer = await self._cli.run(args, env=cli_env, check=False)
+                    answer = await self._cli.run(args, env=env, check=False)
                 except OSError:
                     # The CLI did not start: no create reached the daemon
                     container_id = ''
@@ -2038,44 +2391,45 @@ class DockerLauncher(Launcher):
             if created.returncode != 0:
                 detail = created.stderr.strip() or created.stdout.strip()
                 failed = DockerError(f'docker create failed (exit {created.returncode}): {detail}')
-                raise self.image_missing(str(failed)) or failed
-            owner = self.user or (CONST_IMAGE_UID, CONST_IMAGE_GID)
-            await self._cli.run(
-                ['cp', '-', f'{container_id}:{CONST_CONTAINER_DATA_PATH}'],
-                stdin=task_tar(spec.task_file, *owner, files=staged),
-            )
-            spec.hand_over()
+                raise self.image_missing(str(failed), image) or failed
+            if files is not None:
+                await self._cli.run(['cp', '-', f'{container_id}:{CONST_CONTAINER_DATA_PATH}'], stdin=files)
+            if hand_over is not None:
+                hand_over()
             process = await self._cli.attach(['start', '-a', '-i', container_id])
             # Why the last inspect failed, if it did: kept here so a timeout can still say
             last_inspect = _LastInspect()
             try:
                 # Counted looks that each answer slowly would stretch a start without end
                 await asyncio.wait_for(
-                    self._wait_started(container_id, process, spec.scrub, last_inspect), CONST_CLI_TIMEOUT
+                    self._wait_started(container_id, process, scrub, last_inspect), CONST_CLI_TIMEOUT
                 )
                 address = (
                     f'127.0.0.1:{port}'
                     if port
                     else await asyncio.wait_for(
-                        self._container_address(container_id, process, last_inspect), CONST_CLI_TIMEOUT
+                        self._container_address(container_id, process, last_inspect, listens), CONST_CLI_TIMEOUT
                     )
                 )
             except asyncio.TimeoutError:
                 raise DockerError(
                     f'Container {container_id[:12]} did not start within {CONST_CLI_TIMEOUT:g} s{last_inspect.suffix()}'
                 ) from None
-        except BaseException:
+        except BaseException as e:
             # A stop that comes while a failed start rolls back cancels it: the rollback runs to its end all the same,
             # or the container and its port stay with no launch to give them back
             rollback = self._roll_back(
-                spec.task_id, process, container_id, port, unanswered=container_id == name, scrub=spec.scrub
+                task_id,
+                process,
+                container_id,
+                port,
+                unanswered=container_id == name,
+                scrub=scrub,
+                taken=isinstance(e, DockerError) and bool(CONST_PORT_TAKEN.search(str(e))),
             )
             await finish_through_cancels(rollback)
             raise
-        launch = DockerLaunch(process, address, self._cli, container_id, port, self._server, self._leftovers)
-        if spec.launch_line is not None:
-            launch.deliver(spec.launch_line)
-        return launch
+        return DockerLaunch(process, address, self._cli, container_id, port, self._server, self._leftovers)
 
     async def _roll_back(
         self,
@@ -2086,6 +2440,7 @@ class DockerLauncher(Launcher):
         unanswered: bool = False,
         *,
         scrub: Callable[[str], str],
+        taken: bool = False,
     ) -> None:
         """
         Undo a start that failed or was stopped: reap the attached CLI, remove the container, then give the port back.
@@ -2101,6 +2456,7 @@ class DockerLauncher(Launcher):
             port: The published port, or None.
             unanswered: The create never answered (its CLI's timeout): the daemon may make the container later.
             scrub: Masks what the task wrote (``LaunchSpec.scrub``).
+            taken: The daemon could not bind the port: it goes back to the pool only after a while.
         """
         # The attached CLI goes with the container: left alone, its pipes stay open
         if process is not None:
@@ -2117,7 +2473,9 @@ class DockerLauncher(Launcher):
 
         def give_port_back() -> None:
             """The port is free; called once, by the rollback or by the leftovers."""
-            if port:
+            if port and taken:
+                asyncio.get_running_loop().call_later(CONST_PORT_TAKEN_SECONDS, self._server.release_port, port)
+            elif port:
                 self._server.release_port(port)
 
         # A container docker start ran keeps its published port until it is gone, as in cleanup()
@@ -2162,6 +2520,10 @@ class DockerLauncher(Launcher):
         if removed_without_us(result.stderr, again=again):
             return True
         raise DockerError(f'docker rm failed (exit {result.returncode}): {result.stderr.strip()}')
+
+    async def remove_all(self) -> None:
+        """Remove every container of this engine instance; one that stays is held, as at the start."""
+        await self._sweep()
 
 
 async def _start_refusal(process: asyncio.subprocess.Process, scrub: Callable[[str], str]) -> str:

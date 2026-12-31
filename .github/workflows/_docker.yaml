@@ -248,3 +248,25 @@ jobs:
           DIGEST: ${{ steps.node.outputs.digest }}
           IMAGE: ghcr.io/${{ github.repository_owner }}/rocketride-node
         run: cosign sign --yes "${IMAGE}@${DIGEST}"
+
+      # The light image one custom node runs in: Python alone, from the sources. Tagged as
+      # the node image is, and for the same reason: its protocol with the engine is not
+      # versioned. Its own build checks that the host loads and refuses to run unlinked.
+      - name: Build and push nodebox image
+        id: nodebox
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: docker/Dockerfile.nodebox
+          push: true
+          platforms: linux/amd64
+          tags: |
+            ghcr.io/${{ github.repository_owner }}/rocketride-nodebox:${{ inputs.server_version }}${{ inputs.tag_suffix != '' && format('-{0}', inputs.tag_suffix) || (inputs.prerelease && '-prerelease' || '') }}
+          labels: |
+            org.opencontainers.image.revision=${{ steps.revision.outputs.sha }}
+
+      - name: Sign nodebox image with cosign
+        env:
+          DIGEST: ${{ steps.nodebox.outputs.digest }}
+          IMAGE: ghcr.io/${{ github.repository_owner }}/rocketride-nodebox
+        run: cosign sign --yes "${IMAGE}@${DIGEST}"

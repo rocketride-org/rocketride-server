@@ -1,0 +1,14 @@
+# Context filter for Dockerfile.nodebox: the public Python sources it copies, and nothing else of the tree.
+*
+!packages/ai/src/ai
+!packages/client-common/operations.yaml
+!packages/client-python/src/rocketride
+!packages/rocketlib/lib
+!packages/rocketlib/requirements.txt
+packages/ai/src/ai/modules/mcp/apps
+packages/rocketlib/lib/depends.py
+packages/rocketlib/lib/site-packages
+**/.env*
+**/__pycache__
+**/node_modules
+**/tests

@@ -1868,9 +1868,9 @@ def _engine_metrics(fake_psutil, owners, shared=True, start=True, seeded=True):
     tm.usage_sink.post = lambda usage, tokens, requests=0: posts.append((usage.control_key, dict(tokens), requests))
     post_share = tm._post_cpu_share
 
-    def share(control, ms, rate, requests=0):
+    def share(control, ms, rate, requests=0, **of):
         posts.shares.append((control.attribution.control_key, ms * rate))
-        post_share(control, ms, rate, requests)
+        post_share(control, ms, rate, requests, **of)
 
     tm._post_cpu_share = share
     if start:
@@ -6007,6 +6007,386 @@ class _Sampler:
         """The next canned reading, or None once they run out."""
         self.calls += 1
         return self._readings.pop(0) if self._readings else None
+
+
+class _BoxClock:
+    """``time.time()`` in task_metrics, moved by the test alone: what a box is counted for is then exact."""
+
+    def __init__(self, monkeypatch, now=1_700_000_000.0):
+        """Stand still at ``now`` until ``advance``."""
+        self.now = now
+        monkeypatch.setattr(task_metrics.time, 'time', lambda: self.now)
+
+    def advance(self, seconds):
+        """Let ``seconds`` pass."""
+        self.now += seconds
+
+
+@pytest.mark.parametrize('shared', [True, False])
+async def test_a_boxs_cpu_is_billed_once_to_the_control_it_works_for(fake_psutil, monkeypatch, shared):
+    """With no request in flight on the engine; a missing reading's time is billed by the next one."""
+    clock = _BoxClock(monkeypatch)
+    tm, status, posts = _engine_metrics(fake_psutil, {}, shared=shared)
+    tm.sample_interval = 3600
+    tm._attribute_control = _owned_by
+    sampler = _Sampler([(100.0, 1), None, (100.0, 1)])
+    tm.add_box('rr-box-1', sampler, 'ctl-a')
+    # A pod's reading of a time before the box was the control's
+    tm.add_box('rr-box-2', _Sampler([(100.0, 1, clock.now - 5)]), 'ctl-b')
+    read = []
+    for _ in range(4):
+        clock.advance(1)
+        read.append((await tm.read_box('rr-box-1'), await tm.read_box('rr-box-2')))
+    assert read == [(True, False), (False, False), (True, False), (False, False)]
+
+    tm._prepare_report()
+    tm.end_box('rr-box-1')
+    tm.end_box('rr-box-1')
+    tm.end_box('rr-box-2')
+    tm._prepare_report()
+
+    # One core for the three seconds up to its last reading: 0.001 tokens a millisecond
+    assert sampler.calls == 4 and not tm._boxes
+    if shared:
+        assert posts.shares == [('ctl-a', pytest.approx(3.0))]
+        assert tm._owner_cpu_ms == 0
+    else:
+        assert posts.shares == []
+        assert tm._owner_cpu_ms == pytest.approx(3000)
+
+
+async def test_an_ended_box_is_not_kept_while_no_rate_can_be_read(fake_psutil, monkeypatch):
+    """What it read waits with its control, however many of its boxes end meanwhile, and is posted once."""
+    clock = _BoxClock(monkeypatch)
+    tm, _status, posts = _engine_metrics(fake_psutil, {}, shared=True)
+    tm.sample_interval = 3600
+    tm._attribute_control = _owned_by
+    rates = sys.modules['ai.account'].account.get_billing_rates
+    monkeypatch.setattr(rates, 'return_value', {})
+    for box_id in ('rr-box-1', 'rr-box-2'):
+        tm.add_box(box_id, _Sampler([(100.0, 1)]), 'ctl-a')
+    tm.add_box('rr-box-3', _Sampler([(100.0, 1)]), 'ctl-a')
+    clock.advance(1)
+    for box_id in ('rr-box-1', 'rr-box-2', 'rr-box-3'):
+        assert await tm.read_box(box_id) is True
+    tm.end_box('rr-box-1')
+    tm.end_box('rr-box-2')
+    tm._prepare_report()
+
+    # The two that ended are gone; the one that runs keeps what it read
+    assert list(tm._boxes) == ['rr-box-3'] and tm._boxes['rr-box-3'].cpu_ms == pytest.approx(1000)
+    assert posts.shares == [] and [ms for _usage, ms in tm._boxes_unposted.values()] == [pytest.approx(2000)]
+
+    monkeypatch.setattr(rates, 'return_value', _TEST_BILLING_RATES)
+    tm._prepare_report()
+    tm._prepare_report()
+    assert sorted(posts.shares) == [('ctl-a', pytest.approx(1.0)), ('ctl-a', pytest.approx(2.0))]
+    assert not tm._boxes_unposted
+    tm.end_box('rr-box-3')
+
+
+async def test_a_box_whose_container_counts_its_cpu_is_billed_that_count_up_to_its_last_reading(
+    fake_psutil, monkeypatch
+):
+    """Not a percentage times the time between two readings, and nothing is lost after the last periodic one."""
+    clock = _BoxClock(monkeypatch)
+    tm, _status, _posts = _engine_metrics(fake_psutil, {}, shared=False)
+    tm.sample_interval = 3600
+    tm._attribute_control = _owned_by
+    sampler, counts = _Sampler([(100.0, 1)]), [0.4, None, 1.5]
+
+    async def cpu_seconds():
+        return counts.pop(0)
+
+    sampler.cpu_seconds = cpu_seconds
+    tm.add_box('rr-box-1', sampler, 'ctl-a')
+    for _ in range(3):  # the last as the box is told to end
+        await tm.read_box('rr-box-1')
+    # It ends by itself 2 s after that reading: nothing can read it any more, and that time is billed in full
+    clock.advance(2)
+    tm.bill_box_unread('rr-box-1', 0.5)
+    tm.end_box('rr-box-1')
+    tm._prepare_report()
+    assert tm._owner_cpu_ms == pytest.approx(2500) and sampler.calls == 0
+
+
+@pytest.mark.parametrize('by_counter', [True, False], ids=['counter', 'percentage'])
+async def test_a_reading_answered_after_a_box_ended_by_itself_adds_nothing_to_its_last_bill(
+    fake_psutil, monkeypatch, by_counter
+):
+    """The time up to its end is billed in full then: the reading that was under way covers the same time."""
+    clock = _BoxClock(monkeypatch)
+    tm, _status, _posts = _engine_metrics(fake_psutil, {}, shared=False)
+    tm.sample_interval = 3600
+    tm._attribute_control = _owned_by
+    sampler, asked, answer = _Sampler([(100.0, 1)]), asyncio.Event(), asyncio.Event()
+
+    async def late(value):
+        asked.set()
+        await answer.wait()
+        return value
+
+    if by_counter:
+        sampler.cpu_seconds = lambda: late(10.0)
+    else:
+        sampler.sample = lambda: late((100.0, 1))
+    tm.add_box('rr-box-1', sampler, 'ctl-a')
+    reading = asyncio.ensure_future(tm.read_box('rr-box-1'))
+    await asyncio.wait_for(asked.wait(), 5)
+
+    clock.advance(2)
+    tm.bill_box_unread('rr-box-1', 0.5)
+    answer.set()
+    await asyncio.wait_for(reading, 5)
+    tm.end_box('rr-box-1')
+    tm._prepare_report()
+    assert tm._owner_cpu_ms == pytest.approx(1000)
+
+
+async def test_a_box_that_counts_its_own_cpu_is_read_sooner_than_an_average_is_made_anew(fake_psutil, monkeypatch):
+    """Every ``count_interval``, not every ``min_interval``; never more often than the engine itself is sampled."""
+    tm, _status, _posts = _engine_metrics(fake_psutil, {}, shared=False)
+    tm._attribute_control = _owned_by
+    waits, yield_once = {}, asyncio.sleep
+
+    async def sleep(seconds):
+        # Two readings of each box come at once; after them its reader waits until the box ends
+        waited = waits.setdefault(asyncio.current_task(), [])
+        waited.append(seconds)
+        if len(waited) > 2:
+            await asyncio.Event().wait()
+        await yield_once(0)
+
+    monkeypatch.setattr(task_metrics.asyncio, 'sleep', sleep)
+    read = {}
+    for box_id, sample_interval in (('rr-box-1', 2.0), ('rr-box-2', 30.0)):
+        sampler, twice = _Sampler([], min_interval=3600), asyncio.Event()
+
+        async def cpu_seconds(box_id=box_id, twice=twice):
+            read[box_id] = read.get(box_id, 0) + 1
+            if read[box_id] == 2:
+                twice.set()
+            return 0.1
+
+        sampler.cpu_seconds, sampler.count_interval = cpu_seconds, 5.0
+        tm.sample_interval = sample_interval
+        tm.add_box(box_id, sampler, 'ctl-a')
+        reader = tm._boxes[box_id].reading
+        await asyncio.wait_for(twice.wait(), 5)
+        assert waits[reader][:2] == [max(sample_interval, 5.0)] * 2 and sampler.calls == 0
+        tm.end_box(box_id)
+    assert read == {'rr-box-1': 2, 'rr-box-2': 2}
+
+
+async def test_a_boxs_count_adds_no_more_than_its_cores_could_do_in_the_time(fake_psutil, monkeypatch):
+    """Since its container began and since the last reading; what a count has over that waits in it for the next."""
+    clock = _BoxClock(monkeypatch)
+    tm, _status, _posts = _engine_metrics(fake_psutil, {}, shared=False)
+    tm.sample_interval = 3600
+    tm._attribute_control = _owned_by
+    sampler, counts = _Sampler([]), [0.5, 1000.0, 1000.0]
+
+    async def cpu_seconds():
+        return counts.pop(0)
+
+    sampler.cpu_seconds = cpu_seconds
+    # Half a core, in a container asked for 4 s ago
+    tm.add_box('rr-box-1', sampler, 'ctl-a', 0.5, 4.0)
+    meter = tm._boxes['rr-box-1']
+    await tm.read_box('rr-box-1')
+    assert meter.cpu_ms == pytest.approx(500)  # a real count is counted as it is
+
+    # 2 s later the count has jumped: half a core did one second's work at most in them
+    clock.advance(2)
+    await tm.read_box('rr-box-1')
+    assert meter.cpu_ms == pytest.approx(1500)
+    # The rest is still in the count, and adds only as time passes
+    await tm.read_box('rr-box-1')
+    assert meter.cpu_ms == pytest.approx(1500)
+
+    # The first count of a box is held to its container's age, and the sampler's own limit comes first
+    first = _Sampler([])
+    first.cpu_seconds, first.cpu_limit = AsyncMock(return_value=1000.0), 0.25
+    tm.add_box('rr-box-2', first, 'ctl-a', 8.0, 4.0)
+    await tm.read_box('rr-box-2')
+    assert tm._boxes['rr-box-2'].cpu_ms == pytest.approx(1000)
+    tm.end_box('rr-box-1')
+    tm.end_box('rr-box-2')
+
+
+async def test_a_reading_asked_for_first_and_answered_last_widens_no_later_one(fake_psutil, monkeypatch):
+    """Two readings overlap: what the next may add is counted from the newer of the two, not the older again."""
+    clock = _BoxClock(monkeypatch)
+    tm, _status, _posts = _engine_metrics(fake_psutil, {}, shared=False)
+    tm.sample_interval = 3600
+    tm._attribute_control = _owned_by
+    sampler, asked, answer = _Sampler([]), asyncio.Event(), asyncio.Event()
+    counts = [2.0, 1000.0]
+
+    async def cpu_seconds():
+        if not asked.is_set():
+            asked.set()
+            await answer.wait()
+            return 1000.0
+        return counts.pop(0)
+
+    sampler.cpu_seconds = cpu_seconds
+    # One core, in a container old enough for its age to hold nothing back here
+    tm.add_box('rr-box-1', sampler, 'ctl-a', 1.0, 100.0)
+    meter = tm._boxes['rr-box-1']
+    clock.advance(1)
+    slow = asyncio.ensure_future(tm.read_box('rr-box-1'))
+    await asyncio.wait_for(asked.wait(), 5)
+    clock.advance(1)
+    await tm.read_box('rr-box-1')
+    assert meter.cpu_ms == pytest.approx(2000)
+    clock.advance(1)
+    answer.set()
+    await asyncio.wait_for(slow, 5)
+    assert meter.cpu_ms == pytest.approx(3000)
+
+    # The slow one began a second before the other: counted from there, this one would add two seconds, not one
+    await tm.read_box('rr-box-1')
+    assert meter.cpu_ms == pytest.approx(4000)
+    tm.end_box('rr-box-1')
+
+
+@pytest.mark.parametrize('later', [0.7, None], ids=['late', 'never'])
+async def test_a_first_count_that_is_empty_is_asked_for_once_more(fake_psutil, monkeypatch, later):
+    """A counter that was only late is used from then on; one that stays empty leaves the box to percentages."""
+    clock = _BoxClock(monkeypatch)
+    tm, _status, _posts = _engine_metrics(fake_psutil, {}, shared=False)
+    tm.sample_interval = 3600
+    tm._attribute_control = _owned_by
+    sampler, counts = _Sampler([(50.0, 1), (50.0, 1)]), [None, later, later]
+
+    async def cpu_seconds():
+        return counts.pop(0)
+
+    sampler.cpu_seconds = cpu_seconds
+    tm.add_box('rr-box-1', sampler, 'ctl-a', 1.0)
+    meter = tm._boxes['rr-box-1']
+    clock.advance(1)
+    assert await tm.read_box('rr-box-1') is False
+    assert (meter.cpu_ms, meter.by_counter, sampler.calls) == (0, None, 0)
+
+    # Nothing is lost by the wait: the next reading counts both seconds, whichever way it reads
+    clock.advance(1)
+    assert await tm.read_box('rr-box-1') is True
+    if later:
+        assert (meter.cpu_ms, meter.by_counter, sampler.calls) == (pytest.approx(700), True, 0)
+    else:
+        assert (meter.cpu_ms, meter.by_counter, sampler.calls) == (pytest.approx(1000), False, 1)
+        clock.advance(1)
+        assert await tm.read_box('rr-box-1') is True and counts == [None]
+        assert meter.cpu_ms == pytest.approx(1500)
+    tm.end_box('rr-box-1')
+
+    # A box's last reading has no next one to wait for: it is read by percentage at once
+    last = _Sampler([(50.0, 1)])
+    last.cpu_seconds = AsyncMock(return_value=None)
+    tm.add_box('rr-box-2', last, 'ctl-a', 1.0)
+    clock.advance(2)
+    assert await tm.read_box('rr-box-2', 1.0) is True
+    assert tm._boxes['rr-box-2'].cpu_ms == pytest.approx(1000)
+    tm.end_box('rr-box-2')
+
+
+@pytest.mark.parametrize('how', ['unread', 'error', 'given_up', 'percentage'])
+async def test_a_last_reading_that_does_not_come_is_counted_as_all_the_box_may_use(fake_psutil, monkeypatch, how):
+    """What it used after its last good reading is not lost; a reading in the middle leaves its time to the next."""
+    clock = _BoxClock(monkeypatch)
+    tm, _status, _posts = _engine_metrics(fake_psutil, {}, shared=False)
+    tm.sample_interval = 3600
+    tm._attribute_control = _owned_by
+    sampler, counts, waiting = _Sampler([(0.0, 1)]), [0.4, None], asyncio.Event()
+
+    async def cpu_seconds():
+        if counts:
+            return counts.pop(0)
+        if how == 'error':
+            raise RuntimeError('no answer')
+        if how == 'given_up':
+            waiting.set()
+            await asyncio.Event().wait()
+
+    if how != 'percentage':
+        sampler.cpu_seconds = cpu_seconds
+    tm.add_box('rr-box-1', sampler, 'ctl-a', 0.5, 10.0)
+    meter = tm._boxes['rr-box-1']
+    assert await tm.read_box('rr-box-1') is True
+    read_ms = meter.cpu_ms
+    assert read_ms == (0 if how == 'percentage' else 400)
+    assert await tm.read_box('rr-box-1') is False and meter.cpu_ms == read_ms
+
+    # The box is told to end 2 s after its last good reading, and the reading taken then does not come
+    clock.advance(2)
+    if how == 'given_up':
+        reading = asyncio.ensure_future(tm.read_box('rr-box-1', 0.5))
+        await asyncio.wait_for(waiting.wait(), 5)
+        reading.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await reading
+    else:
+        assert await tm.read_box('rr-box-1', 0.5) is False
+    assert meter.cpu_ms == pytest.approx(read_ms + 1000)
+    # No more than that: the time is counted, and a reading after it adds nothing
+    clock.advance(3)
+    counts.append(50.0)
+    await tm.read_box('rr-box-1', 0.5)
+    tm.end_box('rr-box-1')
+    tm._prepare_report()
+    assert tm._owner_cpu_ms == pytest.approx(read_ms + 1000)
+
+
+@pytest.mark.parametrize('answer', [1.5, None], ids=['read', 'unread'])
+async def test_a_reading_under_way_when_its_box_ends_is_counted_once_when_it_is_over(fake_psutil, monkeypatch, answer):
+    """The box is kept until then; a reading that does not come is counted up to the box's end and no further."""
+    clock = _BoxClock(monkeypatch)
+    tm, _status, _posts = _engine_metrics(fake_psutil, {}, shared=False)
+    tm.sample_interval = 3600
+    tm._attribute_control = _owned_by
+    sampler, counts, asked, answered = _Sampler([]), [0.4], asyncio.Event(), asyncio.Event()
+
+    async def cpu_seconds():
+        if counts:
+            return counts.pop(0)
+        asked.set()
+        await answered.wait()
+        return answer
+
+    sampler.cpu_seconds = cpu_seconds
+    tm.add_box('rr-box-1', sampler, 'ctl-a', 1.0, 10.0)
+    meter = tm._boxes['rr-box-1']
+    await tm.read_box('rr-box-1')
+    clock.advance(2)
+
+    # Told to end, it is read once more, and its container ends by itself before that reading is answered
+    reading = asyncio.ensure_future(tm.read_box('rr-box-1', 1.0))
+    await asyncio.wait_for(asked.wait(), 5)
+    tm.end_box('rr-box-1')
+    assert tm._boxes == {'rr-box-1': meter} and meter.cpu_ms == 0 and tm._owner_cpu_ms == 400
+    # The answer comes long after the box's end: none of that time is the box's
+    clock.advance(60)
+    answered.set()
+    await asyncio.wait_for(reading, 5)
+
+    assert not tm._boxes
+    assert tm._owner_cpu_ms == pytest.approx(1500 if answer else 2400)
+    assert await tm.read_box('rr-box-1', 1.0) is False
+
+
+async def test_a_boxs_percentage_is_at_most_all_of_its_cores(fake_psutil, monkeypatch):
+    clock = _BoxClock(monkeypatch)
+    tm, _status, _posts = _engine_metrics(fake_psutil, {}, shared=False)
+    tm.sample_interval = 3600
+    tm._attribute_control = _owned_by
+    tm.add_box('rr-box-1', _Sampler([(400.0, 1)]), 'ctl-a', 1.0)
+    meter = tm._boxes['rr-box-1']
+    clock.advance(2)
+    await tm.read_box('rr-box-1')
+    assert meter.cpu_ms == pytest.approx(2000)
+    tm.end_box('rr-box-1')
 
 
 def _make_sampled(fake_psutil, sampler, sample_interval=1.0):

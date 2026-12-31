@@ -452,6 +452,7 @@ class SubprocessLauncher(Launcher):
         Args:
             server: The task server.
         """
+        super().__init__()
         self._server = server
         self._leftover_taskfiles: Set[str] = set()
 

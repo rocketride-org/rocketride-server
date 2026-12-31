@@ -1,0 +1,3 @@
+- **server (a start that fails early)**: in a container for custom nodes, a task that fails before the engine takes it over, such as by an import that fails, ends as failed with its reason in the log. It ended as completed.
+- **server, app (how a run ended)**: a task container ended for lack of memory reads `Ran out of memory`, one whose nodes could not be installed says so, and on the canvas a run that was stopped or crashed has no green tick.
+- **nodes (OpenCV)**: a node whose packages ask for any OpenCV wheel gets `opencv-contrib-python`; without it the run had no `cv2`.

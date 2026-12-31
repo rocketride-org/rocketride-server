@@ -2723,6 +2723,7 @@ def _control(rung='dev', owner_id='user-1', address='acme.docBrain.chat', versio
         pipeline=ARTIFACT,
         nodes={},
         platform_nodes={},
+        box_nodes={},
         by_reference=None,
         run_kind='dev',
         version=version,

@@ -65,6 +65,7 @@ class _Control:
         # The nodes its spec resolved at its start: none from the rail
         self.nodes = {}
         self.platform_nodes = {}
+        self.box_nodes = {}
 
 
 def _catalog_reads(monkeypatch, control: _Control) -> list:

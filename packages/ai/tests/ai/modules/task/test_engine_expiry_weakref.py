@@ -105,6 +105,7 @@ async def test_expiry_heaps_compact_stale_entries_under_churn():
             self.idle_since = 0.0
             self.is_live = live
             self._expiry_gen = 0
+            self.limited = False
 
     live_eng = _DummyEngine(live=True)
     ts._schedule_engine(live_eng)

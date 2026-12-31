@@ -35,6 +35,7 @@ import asyncio
 import json
 import os
 import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -604,6 +605,28 @@ def test_run_refuses_when_the_task_could_not_be_made_private(monkeypatch):
     with pytest.raises(node.TaskNotPrivateError, match='could not make the task process private'):
         node.run()
     assert started == []
+
+
+def test_a_run_that_fails_before_the_engine_takes_over_exits_non_zero():
+    """
+    In a container for custom nodes, an import that fails at the start is a failed run, not a completed one.
+
+    Each run is a process of its own, as the engine starts it: a run changes its process for good (its import
+    path, its event loop, the trust store it checks certificates against).
+    """
+    script = (
+        'import runpy, sys\n'
+        "sys.argv = ['node.py']\n"
+        "sys.modules['ai.web.metrics'] = None\n"
+        f"runpy.run_path({node.__file__!r}, run_name='__main__')\n"
+    )
+
+    def code(environ):
+        return subprocess.run([sys.executable, '-c', script], env=environ, capture_output=True, timeout=300).returncode
+
+    environ = {name: value for name, value in os.environ.items() if name != 'RR_CUSTOM_NODES'}
+    assert code(environ) == 0  # any other run ends as before
+    assert code({**environ, 'RR_CUSTOM_NODES': '1'}) == 1
 
 
 # ---------------------------------------------------------------------------
@@ -1187,6 +1210,27 @@ def test_a_run_compiles_the_constraints_of_its_own_nodes_with_no_file_to_install
     # pipeline's folders and no other; the shared core is the engine's own
     assert calls == [((), {})]
     assert named == [[os.path.join(str(tmp_path), 'llm_x')]]
+
+
+def test_a_container_for_custom_nodes_installs_the_packages_of_the_nodes_it_fetched(monkeypatch, tmp_path):
+    import depends
+
+    installed = []
+    monkeypatch.setattr(depends, 'depends', installed.append)
+    monkeypatch.setattr(node, '_nodes_dir', lambda: str(tmp_path))
+    monkeypatch.setattr(node, '_env_dir', None)
+    monkeypatch.setattr(node, '_open_channel_and_install', lambda server, future: ['acme__echo'])
+    monkeypatch.setattr(node, '_compile_requirements', lambda modules: None)
+    monkeypatch.setenv('RR_CUSTOM_NODES', '1')
+    folder = tmp_path / 'acme__echo'
+    (folder / 'vendor').mkdir(parents=True)
+    for name in ('requirements.txt', 'requirements-extra.txt', 'overrides.txt', 'vendor/requirements.txt'):
+        (folder / name).write_text('')
+
+    # A node that runs in a container of its own never asks for its packages, and must load here too: every
+    # requirement file at its top, as in its bundle
+    node._install_and_resolve(None)
+    assert installed == [str(folder / 'requirements-extra.txt'), str(folder / 'requirements.txt')]
 
 
 def rocketlib_engine():

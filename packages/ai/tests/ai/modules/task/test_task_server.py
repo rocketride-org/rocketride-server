@@ -85,6 +85,7 @@ def _make_server(*, config=None, web_server=None):
     ts._store_instance = None
     ts._config = config if config is not None else {}
     ts._launcher = None
+    ts._custom_node_launcher = None
     ts._server = web_server or MagicMock()
     ts.debug_message = MagicMock()
     return ts

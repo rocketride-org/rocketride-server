@@ -254,9 +254,13 @@ no pipeline data request and no pipeline activity event (`apaevt_*`).
 The default is 15 minutes; `ttl: 0` disables the timeout. Status polling
 and raw stdout/debugger events do not reset the timer. The check runs when
 `ttl` runs out, so the stop begins within a fraction of a second after it,
-never before. A data request still in flight is never stopped, and the
+never before. A data request still in flight is not stopped by it, and the
 timer starts over when it ends, so `ttl` does not limit how long one
-request runs. A request that is still waiting for its engine to start
+request runs. On RocketRide Cloud, a pipeline with a custom node that runs
+with its whole pipeline sleeps after 5 idle minutes until its next request,
+and one request may run for an hour at most; a node in a container of its own
+ends 60 seconds after its last request.
+A request that is still waiting for its engine to start
 again is not in flight yet: when the remaining idle time runs out during
 that wait, the instance ends and the request fails. The token you kept no
 longer names a run then: call `use()` again and retry with the token it

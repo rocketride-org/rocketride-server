@@ -65,10 +65,12 @@ from urllib.parse import quote
 from rocketlib import debug, warning
 
 from ai.common.utils.outbound import CA_FILE_VARIABLE
-from ai.constants import CONST_SUBPROCESS_BUFFER_LIMIT
+from ai.constants import CONST_CUSTOM_NODE_MAX_LIFETIME, CONST_SUBPROCESS_BUFFER_LIMIT
 
+from .base import CONST_BOX_COMMAND, CONST_BOX_PORT, CONST_BOX_SCRATCH, CONST_CUSTOM_NODES_ENV
 from .base import (
     CONST_ENV_DIR_ENV,
+    BoxSpec,
     Launch,
     Launcher,
     LaunchSpec,
@@ -92,19 +94,54 @@ from .docker import (
     DockerLauncher,
     add_directory,
     answer_through_cancels,
+    box_settings,
+    check_max_lifetime,
     engine_version,
     filter_isolated_task_env,
     is_host_only,
+    java_heap,
     masked_said,
     refuse_an_index_offline,
     remove_made_late,
     rewrite_loopback,
     tar_member,
+    with_defaults,
 )
 from .subprocess import write_launch_line
 
 if TYPE_CHECKING:
     from ..task_server import TaskServer
+
+# Where the key service listens; set, every kubectl command goes to it and none runs here (key_service.py)
+CONST_KEY_URL_ENV = 'RR_K8S_KEY_URL'
+
+# What kubectl itself needs from a hosted engine's environment, beside KUBERNETES_*: how to run, which cluster, and
+# the way to it. Its proxy names count in both spellings
+KUBECTL_ENV_NAMES = frozenset(
+    {
+        'PATH',
+        'HOME',
+        'KUBECONFIG',
+        'HTTP_PROXY',
+        'HTTPS_PROXY',
+        'NO_PROXY',
+        'http_proxy',
+        'https_proxy',
+        'no_proxy',
+        'SSL_CERT_FILE',
+        'SSL_CERT_DIR',
+    }
+)
+
+# The first user a task runs as when k8s.pids_limit is set, and how many follow it (see task_user)
+CONST_TASK_UID_BASE = 100000
+CONST_TASK_UID_RANGE = 2**30
+
+# Which kind of box a Job is (BoxSpec.kind); no label on a task's
+LABEL_BOX = 'rocketride.box'
+
+# The namespace of the boxes, where it is not the tasks'
+CONST_BOX_NAMESPACE_ENV = 'RR_NODE_BOX_NAMESPACE'
 
 # The one container of a task's pod
 CONST_CONTAINER_NAME = 'task'
@@ -126,6 +163,9 @@ CONST_TERMINATE_GRACE = 5
 
 # Seconds a port-forward may take to listen (measured: 0.15)
 CONST_FORWARD_TIMEOUT = 30.0
+
+# Seconds before a port-forward that could not be started again is tried once more
+CONST_FORWARD_RETRY = 0.5
 
 # A watch that ends sooner than this is not started again at once: the cluster cannot be reached
 CONST_WATCH_MIN_LIFE = 5.0
@@ -210,17 +250,27 @@ BOOTSTRAP = '\n'.join(
     ]
 ).format(data=CONST_CONTAINER_DATA_PATH, env=CONST_ENV_FILE)
 
+# The shell line that bounds the processes of one pod's user. Kubernetes has no such limit for one pod, only one for
+# every pod of a machine, the server's too. The soft and the hard one, so the task cannot raise it again (dash and
+# busybox call it -p; bash, which has another -p, calls it -u)
+PIDS_LIMIT = 'ulimit -p {limit} 2>/dev/null || ulimit -u {limit} || exit 1\n'
+
 # k8s.* settings, their RR_K8S_* variables and defaults ('' = derived, or not set)
 DEFAULT_CONFIG: Dict[str, str] = {
     'namespace': 'rocketride-tasks',
     'context': '',
     'image': '',
     'image_pull_policy': '',
-    'memory': '2Gi',
+    'memory': '',
+    # Seconds a task may run; 0 for no limit
+    'max_lifetime': '',
     'cpus': '1',
     'memory_request': '256Mi',
     'cpu_request': '100m',
     'ephemeral_storage': '',
+    # Processes and threads per task ('' = no limit of its own). The kernel counts them per user of the machine, so
+    # each task then also runs as a user of its own
+    'pids_limit': '',
     'reach': 'auto',
     'host_alias': '',
     'mounts': '',
@@ -239,13 +289,48 @@ DEFAULT_CONFIG: Dict[str, str] = {
     'uv_offline': 'false',
 }
 
+# What a setting left empty is for one task, by whether it runs published custom nodes (as docker.TASK_DEFAULTS).
+# The disk holds the packages a node installs and its temporary files; the image is not counted
+TASK_DEFAULTS: Dict[bool, Dict[str, str]] = {
+    False: {'memory': '2Gi', 'max_lifetime': '0'},
+    True: {'memory': '1Gi', 'max_lifetime': str(CONST_CUSTOM_NODE_MAX_LIFETIME), 'ephemeral_storage': '2Gi'},
+}
+
 IMAGE_PULL_POLICIES = {'always': 'Always', 'ifnotpresent': 'IfNotPresent', 'never': 'Never'}
-# The local node image's name, on no registry or Docker Hub's: published nowhere
-UNPUBLISHED_IMAGE = re.compile(r'((docker\.io|index\.docker\.io)/)?rocketride/node([:@].*)?')
+# The local node images' names, on no registry or Docker Hub's: published nowhere
+UNPUBLISHED_IMAGE = re.compile(r'((docker\.io|index\.docker\.io)/)?rocketride/node(box)?([:@].*)?')
 
 
 class K8sError(RuntimeError):
     """A kubectl command failed, or the cluster cannot run the task."""
+
+
+def kubectl_env(environ: Mapping[str, str]) -> Dict[str, str]:
+    """
+    The environment of a hosted engine's kubectl: only the variables it needs.
+
+    Args:
+        environ: The engine's environment.
+
+    Returns:
+        The variables kubectl gets.
+    """
+    return {
+        name: value for name, value in environ.items() if name in KUBECTL_ENV_NAMES or name.startswith('KUBERNETES_')
+    }
+
+
+def task_user(job: str) -> int:
+    """
+    The user number of one task, for a limit the kernel counts per user.
+
+    Args:
+        job: The Job's name, which ends in 12 random hex digits.
+
+    Returns:
+        The number: the same for the same Job, and no user of the image.
+    """
+    return CONST_TASK_UID_BASE + int(hashlib.sha256(job.encode()).hexdigest(), 16) % CONST_TASK_UID_RANGE
 
 
 def node_selector(text: str) -> Dict[str, str]:
@@ -331,6 +416,21 @@ def start_limit(metadata: Mapping[str, Any]) -> Optional[float]:
     """
     text = (metadata.get('annotations') or {}).get(ANNOTATION_START_TIMEOUT, '')
     return float(text) if re.fullmatch(r'[0-9]{1,9}', text) else None
+
+
+def pending_pods_command(selector: str, what: str = 'jsonpath-as-json={.items[*].metadata}') -> List[str]:
+    """
+    The kubectl arguments that list the Pending pods of a label selector, for the sweep of abandoned starts.
+
+    Args:
+        selector: The label selector.
+        what: What is printed of them. By default the metadata alone, not each pod's whole spec; as JSON, since
+            an annotation can hold any text, a newline too.
+
+    Returns:
+        The arguments.
+    """
+    return ['get', 'pods', '-l', selector, '--field-selector=status.phase=Pending', '-o', what]
 
 
 def label_value(text: str) -> str:
@@ -437,6 +537,10 @@ def k8s_config(config: Mapping[str, Any], environ: Mapping[str, str]) -> Dict[st
             raise ValueError(f'k8s.{key} must be a number of seconds above zero, not {merged[key]!r}')
         # Without leading zeros: the pod's annotation is read back by its length too (start_limit)
         merged[key] = str(int(merged[key]))
+    check_max_lifetime(merged, 'k8s')
+    pids = merged['pids_limit']
+    if pids and (not (pids.isascii() and pids.isdigit()) or int(pids) == 0):
+        raise ValueError(f'k8s.pids_limit must be a number of processes above zero, not {pids!r}')
     if not merged['namespace']:
         raise ValueError('k8s.namespace must name the namespace tasks run in')
     for name in filter(None, (n.strip() for n in merged['mounts'].split(','))):
@@ -703,18 +807,41 @@ async def _tail(stream: asyncio.StreamReader, limit: float, scrub: Callable[[str
 class KubectlCli:
     """Runs the kubectl CLI; tests replace it with a fake that records every argv."""
 
-    def __init__(self, executable: str = 'kubectl', context: str = '', namespace: str = '') -> None:
+    #: Whether it runs commands about this engine instance's Jobs and pods alone (the key service's does)
+    own_only = False
+
+    def __init__(
+        self,
+        executable: str = 'kubectl',
+        context: str = '',
+        namespace: str = '',
+        env: Optional[Mapping[str, str]] = None,
+    ) -> None:
         """
-        Remember which binary to run, and against what.
+        Remember which binary to run, against what, and with which environment.
 
         Args:
             executable: The kubectl CLI.
             context: The kubeconfig context; '' is the current one, or the cluster the engine runs in.
             namespace: The namespace of every command.
+            env: The CLI's environment (``kubectl_env``); None inherits the engine's.
         """
         self.executable = executable
         self.context = context
         self.namespace = namespace
+        self.env = env
+
+    def in_namespace(self, namespace: str) -> 'KubectlCli':
+        """
+        The same CLI for another namespace.
+
+        Args:
+            namespace: The namespace.
+
+        Returns:
+            The CLI.
+        """
+        return KubectlCli(self.executable, self.context, namespace, self.env)
 
     def argv(self, args: Sequence[str]) -> List[str]:
         """
@@ -728,6 +855,19 @@ class KubectlCli:
         """
         scope = ['--context', self.context] if self.context else []
         return [*scope, '-n', self.namespace, *args]
+
+    async def start(self, args: Sequence[str], **stdio: Any) -> asyncio.subprocess.Process:
+        """
+        Start one command: the one place a kubectl is made.
+
+        Args:
+            args: The command and its arguments.
+            stdio: ``stdin``, ``stdout``, ``stderr`` and ``limit``, as ``create_subprocess_exec`` takes them.
+
+        Returns:
+            The running process.
+        """
+        return await asyncio.create_subprocess_exec(self.executable, *self.argv(args), env=self.env, **stdio)
 
     async def run(
         self,
@@ -757,9 +897,8 @@ class KubectlCli:
             K8sError: If ``check`` and the command failed, or if it did not end within ``timeout`` or
                 ``output_limit``.
         """
-        process = await asyncio.create_subprocess_exec(
-            self.executable,
-            *self.argv(args),
+        process = await self.start(
+            args,
             stdin=asyncio.subprocess.PIPE if stdin is not None else asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
@@ -800,9 +939,8 @@ class KubectlCli:
         Returns:
             The running process, with its stdin, stdout and stderr piped.
         """
-        return await asyncio.create_subprocess_exec(
-            self.executable,
-            *self.argv(args),
+        return await self.start(
+            args,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
@@ -819,15 +957,16 @@ class KubectlCli:
         Returns:
             The running process; its stdout carries its stderr too, so one reader keeps both from filling.
         """
-        process = await asyncio.create_subprocess_exec(
-            self.executable,
-            *self.argv(args),
+        process = await self.start(
+            args,
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
         )
-        # Ended with the engine at the latest (see _end_helpers)
-        _helpers.add(process)
+        # Ended with the engine at the latest (see _end_helpers). One the key service runs has no pid here, and ends
+        # with the connection
+        if process.pid is not None:
+            _helpers.add(process)
         return process
 
 
@@ -1467,10 +1606,18 @@ class PodMetrics:
             self._listing = None
 
 
+def cgroup_cat_command(pod: Optional[str], path: str) -> List[Optional[str]]:
+    """The ``kubectl`` arguments that print one file of a pod's container: a task's or a box's (``CgroupCpuReader``)."""
+    return ['exec', pod, '-c', CONST_CONTAINER_NAME, '--', CGROUP_CAT, path]
+
+
 class K8sMetricsSampler:
     """CPU and memory of one pod, out of the list every task shares."""
 
     min_interval = PodMetrics.min_interval
+    #: Seconds between two readings of a pod's own counter, which is not averaged: each is a CLI process, and a
+    #: box that ends by itself is counted in full for the time since its last one
+    count_interval = 5.0
 
     def __init__(self, metrics: PodMetrics, pod: str, cli: KubectlCli, cpus: str = '') -> None:
         """
@@ -1506,7 +1653,7 @@ class K8sMetricsSampler:
             K8sError: If nothing was run in the container: the server may not exec, the pod is gone, no answer in time.
         """
         result = await self._cli.run(
-            ['exec', self._pod, '-c', CONST_CONTAINER_NAME, '--', CGROUP_CAT, path],
+            cgroup_cat_command(self._pod, path),
             check=False,
             timeout=CGROUP_READ_TIMEOUT,
             output_limit=CGROUP_READ_LIMIT,
@@ -1576,6 +1723,8 @@ class K8sLaunch(Launch):
         server: 'TaskServer',
         launcher: 'K8sLauncher',
         task_id: str,
+        listens: int = 0,
+        cpus: str = '',
     ) -> None:
         """
         Keep what the launch holds in the cluster and on this host.
@@ -1591,15 +1740,19 @@ class K8sLaunch(Launch):
             server: The server whose pool the port came from.
             launcher: The launcher, which deletes the Job.
             task_id: The task's id, for the log.
+            listens: The pod's port behind the forwarded one.
+            cpus: The CPU limit of its container, a Kubernetes quantity: a task's or a box's own.
         """
         super().__init__(process, address)
         self.job = job
+        self._cpus = cpus
         self._cli = cli
         self._pod = pod
         self._port = port
         self._forward = forward
         # A forward prints a line per connection, and nobody else reads them
         self._forward_output = asyncio.ensure_future(_discard(forward.stdout)) if forward else None
+        self._forwarding = asyncio.ensure_future(self._keep_forward(listens)) if forward else None
         self._server = server
         self._launcher = launcher
         self._task_id = task_id
@@ -1610,6 +1763,31 @@ class K8sLaunch(Launch):
         self._lost: Optional[str] = None
         # The write of the launch line, while it runs (a reference keeps the task alive)
         self._delivery: Optional[asyncio.Task] = None
+
+    async def _keep_forward(self, listens: int) -> None:
+        """
+        Start the port-forward again whenever it ends while the pod runs.
+
+        ``kubectl port-forward`` ends when it is dialled before the pod listens, as a box is, and its port then
+        refuses for as long as the pod lives. It is started at once, and then no sooner than
+        ``CONST_FORWARD_RETRY`` later, whether that start failed or the new one ended as soon as it was dialled.
+
+        Args:
+            listens: The pod's port.
+        """
+        while True:
+            await self._forward.wait()
+            if self._removed or self._pod.exit_code is not None or self._pod.vanished:
+                return
+            # The one that ended is let go of before another takes its place
+            await _stop(self._forward)
+            try:
+                self._forward = await self._launcher._forward(self._pod.name, self._port, listens)
+            except (K8sError, OSError):
+                pass
+            else:
+                self._forward_output = asyncio.ensure_future(_discard(self._forward.stdout))
+            await asyncio.sleep(CONST_FORWARD_RETRY)
 
     def deliver(self, line: bytes) -> None:
         """
@@ -1732,8 +1910,7 @@ class K8sLaunch(Launch):
 
     def metrics(self) -> Dict[str, Any]:
         """CPU and memory from the metrics API; no local PID, so the GPU half reads zero."""
-        cpus = str(self._launcher.config['cpus'])
-        return {'sampler': K8sMetricsSampler(self._launcher.pod_metrics, self._pod.name, self._cli, cpus)}
+        return {'sampler': K8sMetricsSampler(self._launcher.pod_metrics, self._pod.name, self._cli, self._cpus)}
 
     async def cleanup(self) -> None:
         """
@@ -1746,6 +1923,8 @@ class K8sLaunch(Launch):
         self._delivery = None
         if not self._removed:
             self._removed = self._deleting = True
+            if self._forwarding is not None:
+                self._forwarding.cancel()
             try:
                 await _stop(self._forward)
             finally:
@@ -1754,6 +1933,16 @@ class K8sLaunch(Launch):
                     self._server.release_port(self._port)
                     self._port = None
                 await self._launcher.remove(self.job)
+
+    def when_removed(self, then: Callable[[], None]) -> None:
+        """
+        Have ``then`` called once the cluster took the delete of the Job: now, or when the leftovers' delete is taken.
+
+        Args:
+            then: Called once.
+        """
+        if not self._launcher.follow_removal(self.job, then):
+            then()
 
 
 class K8sLauncher(Launcher):
@@ -1780,11 +1969,37 @@ class K8sLauncher(Launcher):
             config: The k8s settings; by default from ``k8s_config``.
             cli: The kubectl CLI; tests pass a fake.
             environ: The engine's environment; by default ``os.environ``.
+
+        Raises:
+            ValueError: If a setting cannot be used, or a hosted engine whose other tasks run beside it has no
+                key service.
         """
+        super().__init__()
         self._server = server
         self._environ = environ if environ is not None else os.environ
+        key_url = self._environ.get(CONST_KEY_URL_ENV, '').strip()
+        hosted = False
+        if not key_url:
+            from ..task_engine import _is_saas_engine
+
+            hosted = _is_saas_engine()
+        # This setup needs the key service
+        if hosted and server._config.get('runtime') != 'k8s':
+            raise ValueError(
+                f'A hosted engine that also runs tasks beside itself needs the key service: '
+                f'set {CONST_KEY_URL_ENV}, or run every task with --runtime=k8s'
+            )
         self.config = dict(config) if config is not None else k8s_config(server._config, self._environ)
-        self._cli = cli or KubectlCli(context=self.config['context'], namespace=self.config['namespace'])
+        if cli is None and key_url:
+            from .key_service import KeyCli
+
+            cli = KeyCli(self._environ)
+        self._cli = cli or KubectlCli(
+            context=self.config['context'],
+            namespace=self.config['namespace'],
+            # Elsewhere the environment is the operator's own, and a kubeconfig's sign-in plugin may read any of it
+            env=kubectl_env(self._environ) if hosted else None,
+        )
         # The Jobs a cleanup, a rollback or the startup sweep could not delete
         self._leftovers = Leftovers()
         # The task pods the last sweep saw Pending, by uid, and when this engine first did, by the loop's clock
@@ -1798,8 +2013,20 @@ class K8sLauncher(Launcher):
         self.pod_metrics = PodMetrics(self._cli, self.config['namespace'], self._selector)
         # The background metrics look of an engine that is not hosted, held so it is not collected mid-run
         self._metrics_look: Optional[asyncio.Future] = None
+        # The preparation of the boxes' own namespace, held for the same reason
+        self._boxes_look: Optional[asyncio.Future] = None
         # Dial a forwarded port (True) or the pod IP (False)
         self.forwarded = self.forward_mode()
+        # Who starts the boxes: this launcher, or one of their own namespace with its own watch, sweep and metrics
+        self._boxes = self
+        namespace = self._environ.get(CONST_BOX_NAMESPACE_ENV, '').strip()
+        if namespace and namespace != self.config['namespace']:
+            self._boxes = K8sLauncher(
+                server,
+                config={**self.config, 'namespace': namespace},
+                cli=self._cli.in_namespace(namespace),
+                environ={**self._environ, CONST_BOX_NAMESPACE_ENV: ''},
+            )
 
     @property
     def task_data_path(self) -> str:
@@ -1824,9 +2051,11 @@ class K8sLauncher(Launcher):
     def cleanup_leftovers(self) -> None:
         """
         Delete, in the background, the Jobs an earlier delete could not, and now and then the abandoned pods
-        (``_sweep_abandoned``).
+        (``_sweep_abandoned``); for the boxes of another namespace too.
         """
         self._leftovers.look(self._sweep_abandoned if self._ready else None)
+        if self._boxes is not self:
+            self._boxes.cleanup_leftovers()
 
     async def prepare(self) -> None:
         """
@@ -1863,6 +2092,16 @@ class K8sLauncher(Launcher):
             f'[k8s] namespace {self.config["namespace"]}, context {self.config["context"] or "(current)"}; '
             f'tasks dialled at {"a forwarded port" if self.forwarded else "the pod IP"}'
         )
+        if self._boxes is not self:
+            # Boxes an earlier life left go now, not with the first box; a failure is that box's to raise
+            self._boxes_look = asyncio.ensure_future(self._prepare_boxes())
+
+    async def _prepare_boxes(self) -> None:
+        """Prepare the boxes' own namespace; one that is not ready costs the tasks nothing."""
+        try:
+            await self._boxes.prepare()
+        except K8sError as e:
+            warning(f'[k8s] The namespace for custom nodes is not ready: {e}')
 
     async def _check_metrics(self) -> None:
         """
@@ -1960,6 +2199,9 @@ class K8sLauncher(Launcher):
         labelled with may never start again. A pod of it that runs ends by itself, as nobody sends it a task; one
         that waits for room stays Pending for good and holds its place in the namespace's quota.
 
+        A CLI that serves this instance alone (``KubectlCli.own_only``, the key service's) is asked for this
+        instance's pods only, and deletes no other: what another instance left stays to that instance.
+
         A pod is deleted by its own name, never the Job its labels name: who may create pods can write any Job there.
         Its Job, which makes no second pod, fails with it and goes after its TTL (measured on k3s 1.33). How long a pod
         has been Pending is counted from when this engine first saw it, so the cluster's clock does not matter.
@@ -1967,18 +2209,8 @@ class K8sLauncher(Launcher):
         Raises:
             K8sError: If the cluster refused any of it, or a kubectl did not end in time.
         """
-        # The metadata alone, not each pod's whole spec; as JSON, since an annotation can hold any text, a newline too
-        listed = await self._cli.run(
-            [
-                'get',
-                'pods',
-                '-l',
-                LABEL_TASK,
-                '--field-selector=status.phase=Pending',
-                '-o',
-                'jsonpath-as-json={.items[*].metadata}',
-            ]
-        )
+        own_only = getattr(self._cli, 'own_only', False)
+        listed = await self._cli.run(pending_pods_command(self._selector if own_only else LABEL_TASK))
         now = asyncio.get_running_loop().time()
         # One already being deleted stays Pending while a finalizer or a lost node holds it: it is asked for no more
         pods = {pod['uid']: pod for pod in json.loads(listed.stdout) if not pod.get('deletionTimestamp')}
@@ -1989,13 +2221,22 @@ class K8sLauncher(Launcher):
             if limit is not None and now - self._pending[uid] > limit + CONST_ABANDONED_GRACE:
                 abandoned.append(pod['name'])
         refused = []
-        # A delete that is refused or does not end in time ends none of the others: the pods the cluster keeps must not
-        # stand before them in every sweep
+        # A delete that is refused, is not answered or does not end in time ends none of the others: the pods the
+        # cluster keeps must not stand before them in every sweep
         for i in range(0, len(abandoned), CONST_ABANDONED_PER_DELETE):
             names = abandoned[i : i + CONST_ABANDONED_PER_DELETE]
             try:
-                await self._cli.run(['delete', 'pod', *names, '--ignore-not-found', '--wait=false'])
-            except K8sError as e:
+                try:
+                    await self._cli.run(['delete', 'pod', *names, '--ignore-not-found', '--wait=false'])
+                except PermissionError:
+                    # The key service refuses all of them when one is no longer Pending, a pod that has gone
+                    # since the list too: the ones that still are get asked for again, once
+                    again = await self._cli.run(pending_pods_command(self._selector if own_only else LABEL_TASK))
+                    still = {pod['name'] for pod in json.loads(again.stdout) if not pod.get('deletionTimestamp')}
+                    names = [name for name in names if name in still]
+                    if names:
+                        await self._cli.run(['delete', 'pod', *names, '--ignore-not-found', '--wait=false'])
+            except (K8sError, OSError) as e:  # the cluster's refusal, or the key service's, or no answer from it
                 refused.append(str(e))
             else:
                 debug(f'[k8s] deleted {len(names)} pod(s) that no start waited for any more: {", ".join(names)}')
@@ -2085,6 +2326,27 @@ class K8sLauncher(Launcher):
         """
         self._leftovers.hold(f'[k8s] job {job}', lambda: self._delete(job), why)
 
+    def follow_removal(self, job: str, then: Callable[[], None]) -> bool:
+        """
+        Have ``then`` called once a Job that ``remove`` left to the leftovers is deleted.
+
+        Args:
+            job: The Job's name.
+            then: Called once.
+
+        Returns:
+            False when the Job is not among the leftovers, and ``then`` is not kept.
+        """
+        return self._leftovers.follow(f'[k8s] job {job}', then)
+
+    async def remove_all(self) -> None:
+        """Delete every Job of this engine instance; one that stays is held, as at the start."""
+        try:
+            await self._sweep()
+        finally:
+            if self._boxes is not self:
+                await self._boxes.remove_all()
+
     def host_address(self, address: str, setting: str) -> str:
         """
         An address as a pod dials it: a loopback host becomes ``k8s.host_alias``.
@@ -2129,6 +2391,9 @@ class K8sLauncher(Launcher):
             The pod's environment.
         """
         env = filter_isolated_task_env(spec.env)
+        if spec.custom_nodes:
+            memory = with_defaults(self.config, TASK_DEFAULTS[True])['memory']
+            env = {**java_heap(parse_quantity(memory)), **env, CONST_CUSTOM_NODES_ENV: '1'}
         # Only where the operator turned it on; by default the task keeps the engine's own UV_OFFLINE, if it passes
         # one. Set here: a run that names a published node passes the task no UV_* name unless RR_SUBPROCESS_ENV
         # lists it
@@ -2192,78 +2457,180 @@ class K8sLauncher(Launcher):
         Returns:
             The manifest.
         """
-        cfg = self.config
-        labels = {LABEL_TASK: label_value(spec.task_id), LABEL_EAS: label_value(cfg['instance'])}
+        cfg = with_defaults(self.config, TASK_DEFAULTS[spec.custom_nodes])
         limits = {
             'memory': str(cfg['memory']),
             'cpu': str(cfg['cpus']),
         }
         if cfg['ephemeral_storage']:
             limits['ephemeral-storage'] = cfg['ephemeral_storage']
+        bootstrap, user = BOOTSTRAP, CONST_IMAGE_UID
+        if cfg['pids_limit']:
+            bootstrap = PIDS_LIMIT.format(limit=cfg['pids_limit']) + BOOTSTRAP
+            user = task_user(job)
         container = {
-            'name': CONST_CONTAINER_NAME,
             'image': cfg['image'],
             'imagePullPolicy': cfg['image_pull_policy'],
             # Run by the image's entrypoint (tini), as under docker: it reaps what the task leaves
             'args': double_dollars(
-                ['sh', '-c', BOOTSTRAP, 'rr-task', str(payload_size), cfg['start_timeout'], *task_args]
+                ['sh', '-c', bootstrap, 'rr-task', str(payload_size), cfg['start_timeout'], *task_args]
             ),
-            # Open and never a terminal: closing it is EOF for --autoterm, not a hangup
-            'stdin': True,
-            'stdinOnce': True,
-            'tty': False,
-            'securityContext': {'allowPrivilegeEscalation': False, 'capabilities': {'drop': ['ALL']}},
             'resources': {
                 'requests': {'memory': cfg['memory_request'], 'cpu': cfg['cpu_request']},
                 'limits': limits,
             },
         }
-        pod: Dict[str, Any] = {
-            'restartPolicy': 'Never',
-            'automountServiceAccountToken': False,
-            'enableServiceLinks': False,
-            'securityContext': {
-                'runAsNonRoot': True,
-                'runAsUser': CONST_IMAGE_UID,
-                'runAsGroup': CONST_IMAGE_GID,
-                'seccompProfile': {'type': 'RuntimeDefault'},
-            },
-            'containers': [container],
+        # The cluster's own limit, for a pod its `timeout` (task_args) did not end: later by a start's longest time
+        lifetime = int(cfg['max_lifetime']) and int(cfg['max_lifetime']) + int(cfg['start_timeout'])
+        return self._job(job, spec.task_id, {}, user, container, self._placement(), lifetime, cfg['start_timeout'])
+
+    def box_manifest(self, box_id: str, kind: str) -> Dict[str, Any]:
+        """
+        The Job for one box, made of nothing but its id, its kind and the operator's settings.
+
+        So the key service can write the same one, and a ready box's says nothing about who will use it. As a
+        task's Job, and with a root nothing can write to: ``/scratch`` is the pod's one folder on disk. A box
+        always gets a user of its own, which its limit of processes needs. On Fargate the pod names no
+        machine, for its namespace's profile places it, and requests what it is limited to, for that is
+        what sizes the machine.
+
+        Args:
+            box_id: The box's id, the Job's name.
+            kind: ``node`` or ``build``.
+
+        Returns:
+            The manifest.
+
+        Raises:
+            ValueError: If an ``RR_NODE_BOX_*`` setting cannot be used.
+        """
+        box = box_settings(self._environ, kind)
+        limits = {'memory': f'{box.memory}Mi', 'cpu': box.cpus, 'ephemeral-storage': f'{box.scratch}Mi'}
+        requests = dict(limits)
+        if not box.fargate:
+            # As a task's, but never more than the limit, which the cluster would refuse
+            for name, key in (('memory', 'memory_request'), ('cpu', 'cpu_request')):
+                if (parse_quantity(self.config[key]) or 0) <= parse_quantity(limits[name]):
+                    requests[name] = self.config[key]
+        container = {
+            'image': box.image,
+            'imagePullPolicy': 'Never' if UNPUBLISHED_IMAGE.fullmatch(box.image) else 'IfNotPresent',
+            'args': double_dollars(
+                ['sh', '-c', PIDS_LIMIT.format(limit=box.pids) + 'exec "$@"', 'rr-box', *CONST_BOX_COMMAND]
+            ),
+            'resources': {'requests': requests, 'limits': limits},
+            'volumeMounts': [{'name': 'scratch', 'mountPath': CONST_BOX_SCRATCH}],
         }
+        pod = {'volumes': [{'name': 'scratch', 'emptyDir': {'sizeLimit': f'{box.scratch}Mi'}}]}
+        if not box.fargate:
+            pod.update(self._placement())
+        job = self._job(
+            box_id,
+            box_id,
+            {LABEL_BOX: kind},
+            task_user(box_id),
+            container,
+            pod,
+            box.lifetime + box.start_timeout,
+            str(box.start_timeout),
+        )
+        container['securityContext']['readOnlyRootFilesystem'] = True
+        return job
+
+    def _placement(self) -> Dict[str, Any]:
+        """Where a pod may run, as the settings say: the members of its spec, none by default."""
+        cfg = self.config
+        placed: Dict[str, Any] = {}
         if cfg['node_selector']:
-            pod['nodeSelector'] = node_selector(cfg['node_selector'])
+            placed['nodeSelector'] = node_selector(cfg['node_selector'])
         if cfg['tolerations']:
-            pod['tolerations'] = tolerations(cfg['tolerations'])
+            placed['tolerations'] = tolerations(cfg['tolerations'])
         if cfg['node']:
-            pod['nodeName'] = cfg['node']
+            placed['nodeName'] = cfg['node']
         if cfg['runtime_class']:
-            pod['runtimeClassName'] = cfg['runtime_class']
+            placed['runtimeClassName'] = cfg['runtime_class']
+        return placed
+
+    def _job(
+        self,
+        job: str,
+        task_id: str,
+        labels: Mapping[str, str],
+        user: int,
+        container: Dict[str, Any],
+        pod: Mapping[str, Any],
+        lifetime: int,
+        start_timeout: str,
+    ) -> Dict[str, Any]:
+        """
+        A Job of one pod with one container: what a task's and a box's have in common.
+
+        Args:
+            job: The Job's name.
+            task_id: What it runs, for the label and the annotation.
+            labels: Its further labels.
+            user: The user number the pod runs as.
+            container: Its container's image, command and resources; the rest is filled in here.
+            pod: The pod's further members.
+            lifetime: Seconds after which the cluster ends it; 0 for no limit.
+            start_timeout: Seconds its start waits for the pod to run, written on the pod for the sweep of
+                abandoned starts (``start_limit``).
+
+        Returns:
+            The manifest.
+        """
+        cfg = self.config
+        labels = {LABEL_TASK: label_value(task_id), LABEL_EAS: label_value(cfg['instance']), **labels}
+        container.update(
+            {
+                'name': CONST_CONTAINER_NAME,
+                # Open and never a terminal: closing it is EOF for --autoterm, not a hangup
+                'stdin': True,
+                'stdinOnce': True,
+                'tty': False,
+                'securityContext': {'allowPrivilegeEscalation': False, 'capabilities': {'drop': ['ALL']}},
+            }
+        )
+        job_spec: Dict[str, Any] = {'backoffLimit': 0, 'ttlSecondsAfterFinished': int(cfg['ttl'])}
+        if lifetime:
+            job_spec['activeDeadlineSeconds'] = lifetime
         return {
             'apiVersion': 'batch/v1',
             'kind': 'Job',
             'metadata': {
                 'name': job,
                 'labels': labels,
-                'annotations': {ANNOTATION_TASK: spec.task_id, ANNOTATION_EAS: cfg['instance']},
+                'annotations': {ANNOTATION_TASK: task_id, ANNOTATION_EAS: cfg['instance']},
             },
             'spec': {
-                'backoffLimit': 0,
-                'ttlSecondsAfterFinished': int(cfg['ttl']),
+                **job_spec,
                 'template': {
                     'metadata': {
                         'labels': labels,
                         # Last, so no setting replaces it: the sweep of any engine reads it
                         'annotations': {
                             **pod_annotations(cfg['pod_annotations']),
-                            ANNOTATION_START_TIMEOUT: cfg['start_timeout'],
+                            ANNOTATION_START_TIMEOUT: start_timeout,
                         },
                     },
-                    'spec': pod,
+                    'spec': {
+                        'restartPolicy': 'Never',
+                        'automountServiceAccountToken': False,
+                        'enableServiceLinks': False,
+                        'securityContext': {
+                            'runAsNonRoot': True,
+                            'runAsUser': user,
+                            'runAsGroup': CONST_IMAGE_GID,
+                            'seccompProfile': {'type': 'RuntimeDefault'},
+                        },
+                        'containers': [container],
+                        **pod,
+                    },
                 },
             },
         }
 
-    async def _wait_running(self, pod: WatchedPod) -> None:
+    async def _wait_running(self, pod: WatchedPod, image: str, timeout: float) -> None:
         """
         Wait until the watch shows the pod running, with an IP when that is what is dialled.
 
@@ -2272,6 +2639,8 @@ class K8sLauncher(Launcher):
 
         Args:
             pod: The pod of the Job just created.
+            image: Its image, for the error that it cannot be had.
+            timeout: Seconds it may take.
 
         Raises:
             K8sError: If the pod cannot start, ended first, did not start in time or has no IPv4 address to dial.
@@ -2282,20 +2651,21 @@ class K8sLauncher(Launcher):
                 return True
             return pod.phase == 'Running' and bool(self.forwarded or pod.ip)
 
-        timeout = float(self.config['start_timeout'])
         try:
             await asyncio.wait_for(pod.wait(settled), timeout)
         except asyncio.TimeoutError:
             state = ', '.join(filter(None, (pod.phase, pod.waiting))) or 'no pod yet'
             raise K8sError(f'Job {pod.job} did not start within {timeout:g} s ({state})') from None
         if pod.waiting in START_FAILURES:
-            raise K8sError(START_FAILURES[pod.waiting].format(image=self.config['image'], pod=pod.name))
+            raise K8sError(START_FAILURES[pod.waiting].format(image=image, pod=pod.name))
         if pod.ended:
             raise K8sError(f'Pod {pod.name} ended before the task was given to it (exit code {pod.exit_code})')
         if not self.forwarded and ':' in pod.ip:
             raise K8sError(f'Pod {pod.name} has no IPv4 address (task pods need IPv4)')
 
-    async def _send(self, process: asyncio.subprocess.Process, payload: bytes, scrub: Callable[[str], str]) -> None:
+    async def _send(
+        self, process: asyncio.subprocess.Process, payload: bytes, scrub: Callable[[str], str], timeout: float
+    ) -> None:
         """
         Write the start stream to the attached CLI, and leave its stdin open.
 
@@ -2303,11 +2673,11 @@ class K8sLauncher(Launcher):
             process: The attached CLI.
             payload: The start stream.
             scrub: Masks what the CLI said (``LaunchSpec.scrub``).
+            timeout: Seconds it may take.
 
         Raises:
             K8sError: If the CLI does not take it in time, or ends before it has taken it; then with what it said.
         """
-        timeout = float(self.config['start_timeout'])
         process.stdin.write(payload)
         try:
             await asyncio.wait_for(process.stdin.drain(), timeout)
@@ -2319,13 +2689,14 @@ class K8sLauncher(Launcher):
             said = await _tail(process.stderr, CONST_LOOK_TIMEOUT, scrub)
             raise K8sError(f'kubectl attach ended before it took the task: {said or "no message"}') from None
 
-    async def _forward(self, pod: str, port: int) -> asyncio.subprocess.Process:
+    async def _forward(self, pod: str, port: int, listens: int) -> asyncio.subprocess.Process:
         """
-        ``kubectl port-forward`` from a loopback port of this host to the pod's data port.
+        ``kubectl port-forward`` from a loopback port of this host to the port the pod listens on.
 
         Args:
             pod: The pod.
             port: The port on this host.
+            listens: The pod's port.
 
         Returns:
             The running process, once it listens.
@@ -2333,9 +2704,7 @@ class K8sLauncher(Launcher):
         Raises:
             K8sError: If it does not come to listen.
         """
-        process = await self._cli.spawn(
-            ['port-forward', f'pod/{pod}', f'{port}:{CONST_TASK_DATA_PORT_CONTAINER}', '--address', '127.0.0.1']
-        )
+        process = await self._cli.spawn(['port-forward', f'pod/{pod}', f'{port}:{listens}', '--address', '127.0.0.1'])
         said = ''
         try:
             while True:
@@ -2382,7 +2751,9 @@ class K8sLauncher(Launcher):
         await self.prepare()
         # The docker runtime's command line, with this host by the name pods reach it by
         task_args = DockerLauncher.task_args(
-            spec, spec.modelserver and self.host_address(spec.modelserver, '--modelserver')
+            spec,
+            spec.modelserver and self.host_address(spec.modelserver, '--modelserver'),
+            with_defaults(self.config, TASK_DEFAULTS[spec.custom_nodes])['max_lifetime'],
         )
         directories, overrides = self.mounted_directories(spec)
         # The operator's CA file, when the task is given its variable: it travels in the start stream as the
@@ -2397,6 +2768,88 @@ class K8sLauncher(Launcher):
         )
 
         job = job_name(spec.task_id)
+        launch = await self._run(
+            job,
+            self.manifest(spec, job, len(payload), task_args),
+            payload,
+            image=self.config['image'],
+            timeout=float(self.config['start_timeout']),
+            listens=CONST_TASK_DATA_PORT_CONTAINER,
+            task_id=spec.task_id,
+            scrub=spec.scrub,
+            cpus=str(self.config['cpus']),
+            hand_over=spec.hand_over,
+        )
+        if spec.launch_line is not None:
+            launch.deliver(spec.launch_line)
+        return launch
+
+    async def start_box(self, spec: BoxSpec) -> K8sLaunch:
+        """
+        Start a box as a task is started; its link is all that is sent to its stdin.
+
+        Args:
+            spec: Which box.
+
+        Returns:
+            The running box (``Launcher.start_box``).
+
+        Raises:
+            K8sError: If the cluster or the image cannot be used.
+            ValueError: If an ``RR_NODE_BOX_*`` setting cannot be used.
+        """
+        if self._boxes is not self:
+            return await self._boxes.start_box(spec)
+        box = box_settings(self._environ, spec.kind)
+        manifest = self.box_manifest(spec.box_id, spec.kind)
+        await self.prepare()
+        return await self._run(
+            spec.box_id,
+            manifest,
+            spec.link,
+            image=box.image,
+            timeout=float(box.start_timeout),
+            listens=CONST_BOX_PORT,
+            task_id=spec.box_id,
+            scrub=spec.scrub,
+            cpus=box.cpus,
+        )
+
+    async def _run(
+        self,
+        job: str,
+        manifest: Mapping[str, Any],
+        payload: bytes,
+        *,
+        image: str,
+        timeout: float,
+        listens: int,
+        task_id: str,
+        scrub: Callable[[str], str],
+        cpus: str,
+        hand_over: Optional[Callable[[], None]] = None,
+    ) -> K8sLaunch:
+        """
+        Create a Job, attach to its pod once that runs and send it its input; on any failure undo it all and raise.
+
+        Args:
+            job: The Job's name.
+            manifest: The Job.
+            payload: What its container reads first on its stdin, which stays open.
+            image: Its image, for the error that it cannot be had.
+            timeout: Seconds the pod may take to run, and then to take the payload.
+            listens: The port it listens on.
+            task_id: The task's id, for the log.
+            scrub: Masks what the CLI said (``LaunchSpec.scrub``).
+            cpus: The CPU limit of its container, which its CPU total is held to.
+            hand_over: Told right before the payload is sent (``LaunchSpec.hand_over``); a box has none.
+
+        Returns:
+            The running Job.
+
+        Raises:
+            K8sError: If the cluster or the image cannot be used.
+        """
         # Followed before it exists, so no event of its pod is missed
         pod = self._watcher.track(job)
         port: Optional[int] = None
@@ -2407,14 +2860,14 @@ class K8sLauncher(Launcher):
         # one it may still make, when kubectl's timeout cut the create short
         create = 'not sent'
         try:
-            manifest = json.dumps(self.manifest(spec, job, len(payload), task_args)).encode('utf-8')
+            asked = json.dumps(manifest).encode('utf-8')
             create = 'unanswered'
 
             async def create_job() -> CliResult:
                 """The create to its answer, which says what the rollback deletes, a stop come meanwhile or not."""
                 nonlocal create
                 try:
-                    answer = await self._cli.run(['create', '-f', '-'], stdin=manifest, check=False)
+                    answer = await self._cli.run(['create', '-f', '-'], stdin=asked, check=False)
                 except OSError:
                     create = 'not sent'
                     raise
@@ -2427,26 +2880,27 @@ class K8sLauncher(Launcher):
             if created.returncode != 0:
                 detail = created.stderr.strip() or created.stdout.strip()
                 raise K8sError(f'kubectl create failed (exit {created.returncode}): {detail}')
-            await self._wait_running(pod)
+            await self._wait_running(pod, image, timeout)
             process = await self._cli.attach(['attach', '-i', '-q', '-c', CONST_CONTAINER_NAME, pod.name])
             # Until its start stream comes the pod only waits for it
-            spec.hand_over()
-            await self._send(process, payload, spec.scrub)
+            if hand_over is not None:
+                hand_over()
+            await self._send(process, payload, scrub, timeout)
             try:
                 if pod.vanished:
                     raise K8sError(f'Pod {pod.name} was removed before it took the task')
                 if self.forwarded:
                     port = self._server.assign_port()
-                    forward = await self._forward(pod.name, port)
+                    forward = await self._forward(pod.name, port, listens)
                     address = f'127.0.0.1:{port}'
                 else:
-                    address = f'{pod.ip}:{CONST_TASK_DATA_PORT_CONTAINER}'
+                    address = f'{pod.ip}:{listens}'
             except (RuntimeError, OSError) as e:
                 # A stream that fit in the pipe was "sent" before the attach was refused: it says why, whichever
                 # later step failed, a K8sError, the port pool used up or a port-forward that cannot run
                 if process.returncode is None:
                     raise
-                said = await _tail(process.stderr, CONST_LOOK_TIMEOUT, spec.scrub)
+                said = await _tail(process.stderr, CONST_LOOK_TIMEOUT, scrub)
                 if not said:
                     raise
                 raise K8sError(f'{e}; kubectl attach had ended: {said}') from None
@@ -2455,7 +2909,6 @@ class K8sLauncher(Launcher):
             # or the Job stays, watched by no one
             await finish_through_cancels(self._roll_back(job, port, process, create))
             raise
-        launch = K8sLaunch(process, address, self._cli, job, pod, port, forward, self._server, self, spec.task_id)
-        if spec.launch_line is not None:
-            launch.deliver(spec.launch_line)
-        return launch
+        return K8sLaunch(
+            process, address, self._cli, job, pod, port, forward, self._server, self, task_id, listens, cpus
+        )

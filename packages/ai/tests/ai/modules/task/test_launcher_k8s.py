@@ -46,6 +46,7 @@ import re
 import shlex
 import sys
 import tarfile
+import textwrap
 import time
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -56,10 +57,11 @@ import pytest
 from ai.constants import CONST_LAUNCH_LINE_MAX_BYTES
 from ai.modules.task import launcher as launcher_pkg
 from ai.modules.task import task_engine
-from ai.modules.task.launcher import LaunchSpec, create_launcher
+from ai.modules.task.launcher import BoxSpec, LaunchSpec, create_launcher
 from ai.modules.task.launcher import base as launcher_base
 from ai.modules.task.launcher import docker as docker_runtime
 from ai.modules.task.launcher import k8s as k8
+from ai.modules.task.launcher import key_service as ks
 from ai.modules.task.launcher import subprocess as spawn
 from ai.modules.task.launcher.base import CONST_LAUNCH_LINE_FLAG, LaunchLine
 from ai.modules.task.launcher.docker import UV_OFFLINE_INDEX_NAMES, CliResult
@@ -84,7 +86,7 @@ from tests.loop_sleep import instantly, patch_module_sleep
 
 from .test_launch_line import EGRESS, _secrets_in
 from .test_launcher_docker import _LAUNCH_HOME_NAMES, TASK_SECRET, _cleanup_pass, _cut_through_the_secret, _masked
-from .test_launcher_docker import _running_engine
+from .test_launcher_docker import BOX_ID, BOX_LINK, _running_engine
 from .test_task_engine import _console, _ending_task, _HeldCommand, _MadeLate, _stop_while_rolling_back
 from .test_task_engine import _fields_of_a_start_the_server_cut, _stop_while_starting
 
@@ -344,7 +346,7 @@ def _hosted_engine(monkeypatch):
 def _server():
     """A stand-in for TaskServer's pool and config."""
     return SimpleNamespace(
-        _config={'port': 5565},
+        _config={'port': 5565, 'runtime': 'k8s'},
         assign_port=MagicMock(return_value=20009),
         release_port=MagicMock(),
     )
@@ -471,11 +473,13 @@ def test_config_defaults(monkeypatch):
         'context': '',
         'image': 'rocketride/node:3.4.0',
         'image_pull_policy': 'Never',
-        'memory': '2Gi',
+        'memory': '',
+        'max_lifetime': '',
         'cpus': '1',
         'memory_request': '256Mi',
         'cpu_request': '100m',
         'ephemeral_storage': '',
+        'pids_limit': '',
         'reach': 'auto',
         'host_alias': '',
         'mounts': '',
@@ -520,6 +524,8 @@ def test_config_takes_the_pull_policy_in_any_case(monkeypatch):
         ({'RR_K8S_START_TIMEOUT': 'soon'}, 'start_timeout'),
         ({'RR_K8S_START_TIMEOUT': '0'}, 'start_timeout'),
         ({'RR_K8S_TTL': '-5'}, 'ttl'),
+        ({'RR_K8S_PIDS_LIMIT': 'unlimited'}, 'pids_limit'),
+        ({'RR_K8S_PIDS_LIMIT': '0'}, 'pids_limit'),
         ({'RR_K8S_NAMESPACE': ' '}, 'namespace'),
         ({'RR_K8S_MOUNTS': 'RR_MOCK,../etc'}, 'mounts'),
         ({'RR_K8S_NODE_SELECTOR': 'pool'}, 'node_selector'),
@@ -1086,6 +1092,27 @@ async def test_manifest_limits_the_disk_only_when_configured():
     cli = FakeKubectl()
     await _launcher(cli, ephemeral_storage='4Gi').start(_spec())
     assert cli.container()['resources']['limits'] == {'memory': '2Gi', 'cpu': '1', 'ephemeral-storage': '4Gi'}
+
+
+async def test_a_job_with_custom_nodes_has_limits_of_its_own():
+    """Memory, disk and a longest lifetime, unless the operator set them; 0 is for one that is always on."""
+    cli = FakeKubectl()
+    await _launcher(cli).start(_spec(custom_nodes=True))
+    assert cli.container()['resources']['limits'] == {'memory': '1Gi', 'cpu': '1', 'ephemeral-storage': '2Gi'}
+    assert cli.container()['args'][6:10] == ['timeout', '--signal=KILL', '86400', './engine']
+    # The cluster's own limit comes after the task's
+    assert cli.manifest()['spec']['activeDeadlineSeconds'] == 86400 + 120
+    environment = cli.task_environment()
+    assert (environment['_JAVA_OPTIONS'], environment['RR_CUSTOM_NODES']) == ('-Xmx460m', '1')
+
+    always_on = FakeKubectl()
+    await _launcher(always_on, max_lifetime='0').start(_spec(custom_nodes=True))
+    ordinary = FakeKubectl()
+    await _launcher(ordinary).start(_spec())
+    for unlimited in (always_on, ordinary):
+        assert unlimited.container()['args'][6] == './engine'
+        assert 'activeDeadlineSeconds' not in unlimited.manifest()['spec']
+    assert not {'_JAVA_OPTIONS', 'RR_CUSTOM_NODES'} & set(ordinary.task_environment())
 
 
 async def test_manifest_places_the_pod_only_when_configured():
@@ -1810,6 +1837,75 @@ async def test_forward_mode_dials_loopback_and_gives_the_port_back():
     server.release_port.assert_called_once_with(20009)
 
 
+async def test_a_forward_that_ends_while_the_pod_runs_is_started_again_on_its_port():
+    """One that is dialled before the pod listens ends, as a box's is, and the port would refuse for good."""
+    cli = FakeKubectl()
+    launch = await _launcher(cli).start(_spec())
+    k8._helpers.add(cli.forwards[0])  # as the CLI keeps each helper it starts, to end it with the engine
+    cli.forwards[0].exit(1)
+    while len(cli.forwards) < 2:
+        await asyncio.sleep(0)
+    assert cli.spawned[-1] == ['port-forward', f'pod/{cli.pod}', '20009:5570', '--address', '127.0.0.1']
+    assert cli.forwards[0] not in k8._helpers
+    await launch.cleanup()
+    cli.forwards[1].exit(1)
+    await _settle()
+    assert len(cli.forwards) == 2 and cli.forwards[1].killed
+
+
+async def test_a_forward_that_ends_as_soon_as_it_was_started_again_waits_before_the_next(monkeypatch):
+    """A box is dialled every few milliseconds before it listens: each dial does not start a kubectl."""
+    cli = FakeKubectl()
+    launch = await _launcher(cli).start(_spec())
+    waits, go_on, wait = [], asyncio.Event(), asyncio.sleep
+
+    async def sleep(delay):
+        """The wait between two forwards ends when the test says so; any other wait of the module is as it was."""
+        if delay != k8.CONST_FORWARD_RETRY:
+            return await wait(delay)
+        waits.append(delay)
+        await go_on.wait()
+
+    patch_module_sleep(monkeypatch, k8, sleep)
+    cli.forwards[0].exit(1)
+    for _ in range(1000):
+        if len(cli.forwards) == 2:
+            break
+        await asyncio.sleep(0)
+    cli.forwards[1].exit(1)
+    await _settle()
+    # The second came at once; the third waits, however soon the second ended
+    assert len(cli.forwards) == 2 and waits == [k8.CONST_FORWARD_RETRY] and not launch._forwarding.done()
+    go_on.set()
+    for _ in range(1000):
+        if len(cli.forwards) == 3:
+            break
+        await asyncio.sleep(0)
+    assert len(cli.forwards) == 3 and not launch._forwarding.done()
+    await launch.cleanup()
+
+
+async def test_a_forward_whose_kubectl_cannot_be_started_is_tried_again(monkeypatch):
+    """The pod still runs: the forward comes back once a kubectl can be started again."""
+    monkeypatch.setattr(k8, 'CONST_FORWARD_RETRY', 0)
+    cli = FakeKubectl()
+    launch = await _launcher(cli).start(_spec())
+    tried = len(cli.spawned)
+    cli.spawn_error = OSError(24, 'Too many open files')
+    cli.forwards[0].exit(1)
+    for _ in range(1000):
+        if len(cli.spawned) > tried:
+            break
+        await asyncio.sleep(0)
+    cli.spawn_error = None
+    for _ in range(1000):
+        if len(cli.forwards) == 2:
+            break
+        await asyncio.sleep(0)
+    assert len(cli.forwards) == 2 and not launch._forwarding.done()
+    await launch.cleanup()
+
+
 async def test_forward_mode_waits_until_the_forward_listens():
     cli = FakeKubectl()
     cli.forward_says = []
@@ -2219,21 +2315,25 @@ async def _end_with_a_late_watch(cli, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    'reason, crash',
+    'reason, status, crash',
     [
-        ('OOMKilled', "SIGKILL (code 9): the kernel's out-of-memory killer ended the task (OOMKilled)"),
-        ('Error', 'SIGKILL (code 9)'),
+        (
+            'OOMKilled',
+            'Ran out of memory',
+            "SIGKILL (code 9): the kernel's out-of-memory killer ended the task (OOMKilled)",
+        ),
+        ('Error', 'Stopped unexpectedly', 'SIGKILL (code 9)'),
     ],
     ids=['oom-killed', 'killed-from-outside'],
 )
-async def test_a_pod_the_kill_finds_ended_is_judged_by_its_own_code(reason, crash, monkeypatch):
+async def test_a_pod_the_kill_finds_ended_is_judged_by_its_own_code(reason, status, crash, monkeypatch):
     """The watch shows the end later than the engine's wait: the kill's look finds it, and the kill ended nothing.
 
     The 137 is the pod's own, so it reads as the SIGKILL it was, not as the engine's kill.
     """
     cli = FakeKubectl(get=CliResult(0, f'137|{reason}', ''))
     t = await _end_with_a_late_watch(cli, monkeypatch)
-    assert (t._status.status, t._status.exitCode) == ('Stopped unexpectedly', 137)
+    assert (t._status.status, t._status.exitCode) == (status, 137)
     assert _console(t) == [f'Unexpected termination: {crash}\n']
     assert cli.deletes('pod') == []
 
@@ -2502,6 +2602,30 @@ async def test_a_job_that_was_not_deleted_is_deleted_by_a_later_pass(ending, del
     await _cleanup_pass(launcher)
     assert cli.deletes('job') == [asked] * 3
     assert len(said) == 1
+
+
+async def test_a_launch_says_when_its_job_is_deleted_at_once_or_once_a_later_pass_deleted_it(monkeypatch):
+    """A cleanup raises nothing for a Job the cluster kept: who counts it (a box's place) is told when it is gone."""
+    monkeypatch.setattr(launcher_base, 'warning', lambda text: None, raising=False)
+    cli = FakeKubectl()
+    launcher = _launcher(cli)
+    deleted = await launcher.start(_spec())
+    await deleted.cleanup()
+    gone = []
+    deleted.when_removed(lambda: gone.append('deleted'))
+    assert gone == ['deleted']
+
+    refused = await launcher.start(_spec())
+    cli.responses['delete job'] = CliResult(1, '', 'Error from server (Forbidden): jobs.batch is forbidden')
+    await refused.cleanup()
+    refused.when_removed(lambda: gone.append('refused'))
+    cli.responses['get pods'] = CliResult(0, '[]', '')
+    await _cleanup_pass(launcher)
+    assert gone == ['deleted'] and len(launcher.leftovers) == 1
+    cli.responses['delete job'] = CliResult(0, '', '')
+    await _cleanup_pass(launcher)
+    await _cleanup_pass(launcher)
+    assert gone == ['deleted', 'refused'] and launcher.leftovers == []
 
 
 async def test_a_pod_the_cluster_refuses_to_delete_is_named_in_the_log(monkeypatch):
@@ -3900,10 +4024,11 @@ def test_every_command_names_its_namespace_and_the_context_when_set(context, exp
 
 
 async def test_the_cli_runs_kubectl_in_the_configured_scope(monkeypatch):
-    """run, attach and spawn all go through one place that adds the scope; kubectl keeps the engine's environment."""
+    """run, attach and spawn all go through one place that adds the scope; by default kubectl keeps the engine's environment."""
     started = []
 
     class Finished:
+        pid = 777
         returncode = 1
 
         async def communicate(self, _stdin=None):
@@ -3928,7 +4053,7 @@ async def test_the_cli_runs_kubectl_in_the_configured_scope(monkeypatch):
         [*scope, 'attach'],
         [*scope, 'port-forward'],
     ]
-    assert all('env' not in kwargs for _, kwargs in started)
+    assert all(kwargs['env'] is None for _, kwargs in started)
     # The attach carries the task's stdio; a helper's two outputs are one stream, read by one reader
     attach, spawn = started[2][1], started[3][1]
     assert attach['stdin'] == attach['stdout'] == attach['stderr'] == asyncio.subprocess.PIPE
@@ -4072,3 +4197,457 @@ def test_task_server_runs_k8s_when_told_to(monkeypatch, _no_k8s_environment):
     server._config = {'port': 5565, 'runtime': 'k8s'}
     server._launcher = None
     assert server.launcher().name == 'k8s'
+
+
+# ---------------------------------------------------------------------------
+# A box: the pod of one custom node
+# ---------------------------------------------------------------------------
+
+BOX_ENV = {'PATH': '/usr/bin', 'KUBERNETES_SERVICE_HOST': '10.96.0.1', 'RR_NODE_BOX_IMAGE': 'nodebox:1'}
+
+
+async def test_a_boxs_pod_is_closed_in_and_gets_only_its_link():
+    cli = FakeKubectl()
+    launch = await _launcher(cli, BOX_ENV, memory_request='4Gi').start_box(BoxSpec(BOX_ID, BOX_LINK))
+    job, container = cli.manifest(), cli.container()
+    pod = job['spec']['template']['spec']
+    assert job['metadata']['name'] == BOX_ID
+    assert job['metadata']['labels']['rocketride.eas'] == SELECTOR.partition('=')[2]
+    assert pod['automountServiceAccountToken'] is False
+    assert pod['securityContext']['runAsNonRoot'] is True
+    assert pod['securityContext']['seccompProfile'] == {'type': 'RuntimeDefault'}
+    assert container['securityContext'] == {
+        'allowPrivilegeEscalation': False,
+        'capabilities': {'drop': ['ALL']},
+        'readOnlyRootFilesystem': True,
+    }
+    assert pod['volumes'] == [{'name': 'scratch', 'emptyDir': {'sizeLimit': '1024Mi'}}]
+    assert container['volumeMounts'] == [{'name': 'scratch', 'mountPath': '/scratch'}]
+    limits = {'memory': '1024Mi', 'cpu': '1', 'ephemeral-storage': '1024Mi'}
+    # A request the tasks have is never above the limit of a box, which the cluster would refuse
+    assert container['resources'] == {'limits': limits, 'requests': {**limits, 'cpu': '100m'}}
+    # Its processes are counted under a user of its own
+    assert container['args'][2].startswith('ulimit -p 1024 ')
+    assert pod['securityContext']['runAsUser'] >= 100000
+    assert container['args'][4:] == ['python', '/w/nodehost.py']
+    assert job['spec']['activeDeadlineSeconds'] == 14400 + 600 + 180
+    assert launch.address == '10.1.0.7:9000'
+    assert cli.attach_process.stdin.written == BOX_LINK
+    assert 's3cr3t' not in str([call.args for call in cli.calls]) + json.dumps(job)
+    # Its CPU total is held to the box's own limit, not a task's
+    assert launch.metrics()['sampler'].cpu_limit == 1.0
+    task = await _launcher(FakeKubectl(), cpus='4').start(_spec(modelserver=None))
+    assert task.metrics()['sampler'].cpu_limit == 4.0
+
+
+async def test_a_box_on_fargate_requests_its_limits_and_names_no_machine():
+    """Its requests are what sizes the machine, and its namespace's profile is what places it."""
+    placed = dict(node_selector='pool=tasks', tolerations='[{"key": "a"}]', node='node-7', runtime_class='gvisor')
+    named = {'nodeSelector', 'tolerations', 'nodeName', 'runtimeClassName'}
+    for fargate in ('1', '0'):
+        cli = FakeKubectl()
+        launcher = _launcher(cli, {**BOX_ENV, 'RR_NODE_BOX_FARGATE': fargate}, **placed)
+        await launcher.start_box(BoxSpec(BOX_ID, BOX_LINK))
+        resources = cli.container()['resources']
+        assert (resources['requests'] == resources['limits']) is (fargate == '1')
+        assert named & set(cli.manifest()['spec']['template']['spec']) == (set() if fargate == '1' else named)
+
+
+async def test_a_box_that_does_not_start_in_its_own_time_goes():
+    cli = FakeKubectl()
+    cli.pod_events = [('Pending', '', '', '')]
+    with pytest.raises(K8sError, match='did not start within 1 s'):
+        await _launcher(cli, {**BOX_ENV, 'RR_NODE_BOX_START_TIMEOUT': '1'}).start_box(BoxSpec(BOX_ID, BOX_LINK))
+    assert [args[2] for args in cli.deletes('job')] == [BOX_ID]
+    # Its pod says how long its start waits, so the sweep of abandoned starts takes one left Pending
+    assert k8.start_limit(cli.manifest()['spec']['template']['metadata']) == 1.0
+
+
+async def test_boxes_of_another_namespace_have_a_kubectl_of_their_own():
+    """Tasks stay where they are and start even when that namespace is not ready; its leftovers are swept too."""
+    tasks, boxes = FakeKubectl(), FakeKubectl(metrics=CliResult(1, '', 'forbidden'))
+    asked = []
+    tasks.in_namespace = lambda namespace: asked.append(namespace) or boxes
+    launcher = _launcher(tasks, {**BOX_ENV, 'RR_NODE_BOX_NAMESPACE': 'boxes'})
+    _launchers.append(launcher._boxes)
+    await launcher.start(_spec(modelserver=None))
+    await launcher._boxes_look
+    assert asked == ['boxes']
+    assert boxes.deletes('jobs') and 'create' not in boxes.commands()
+    with pytest.raises(K8sError, match='in namespace boxes'):
+        await launcher.start_box(BoxSpec(BOX_ID, BOX_LINK))
+    boxes.responses['get --raw'] = tasks.responses['get --raw']
+    await launcher.start_box(BoxSpec(BOX_ID, BOX_LINK))
+    assert boxes.job == BOX_ID
+    assert tasks.commands().count('create') == 1
+    # One cleanup pass looks in both namespaces
+    tasks.responses['get pods'] = boxes.responses['get pods'] = CliResult(0, '[]', '')
+    await _cleanup_pass(launcher)
+    for cli in (tasks, boxes):
+        assert [call.args[:2] for call in cli.calls].count(['get', 'pods']) == 1
+
+
+# ---------------------------------------------------------------------------
+# A cluster key beside other tasks
+# ---------------------------------------------------------------------------
+
+KEY_ENV = {
+    'PATH': os.environ.get('PATH', ''),
+    'RR_K8S_KEY_URL': 'ws://127.0.0.1:1',
+    'RR_K8S_KEY_TOKEN': 'k' * 40,
+    'RR_K8S_INSTANCE': 'host-a:5565',
+    'RR_K8S_IMAGE': 'rocketride/node:3.4.0',
+    'RR_NODE_BOX_IMAGE': 'nodebox:1',
+    'RR_ENCRYPTION_KEY': 'canary',
+}
+
+# A kubectl for the service: every label is this engine's but that of rr-other, and an attach echoes its input
+KUBECTL = """\
+    #!/bin/sh
+    shift 2
+    echo "$*" >> {log}
+    env >> {log}
+    case "$*" in
+      "get pods "*--watch*) echo 'ADDED|x'; echo merged >&2; exec sleep 60 ;;
+      "get job rr-other "* | "get pod rr-other "*) printf other ;;
+      "get pods "*Pending*metadata.name*) printf 'rr-late-1 rr-late-2' ;;
+      "get "*metadata.labels*) printf %s {label} ;;
+      create*) cat > {log}.job; echo created ;;
+      attach*) echo oops >&2; cat; exit 3 ;;
+    esac
+"""
+
+
+@pytest.fixture
+async def key_service(tmp_path):
+    """The service over that kubectl on a free port: ``(service, engine's environment, kubectl's log)``."""
+    log, kubectl = tmp_path / 'log', tmp_path / 'kubectl'
+    kubectl.write_text(textwrap.dedent(KUBECTL).format(log=log, label=SELECTOR.partition('=')[2]))
+    kubectl.chmod(0o755)
+    cli = KubectlCli(str(kubectl), namespace='rocketride-tasks', env=k8.kubectl_env(KEY_ENV))
+    service = ks.KeyService(KEY_ENV, cli=cli)
+    service.port = 0
+    async with service.listen() as listening:
+        port = listening.sockets[0].getsockname()[1]
+        yield service, dict(KEY_ENV, RR_K8S_KEY_URL=f'ws://127.0.0.1:{port}'), log
+
+
+def test_a_pid_limit_gives_every_task_a_user_of_its_own():
+    """The kernel counts processes per user of the machine: two tasks must not share one."""
+    spec, launcher = _spec(), _launcher(pids_limit='1024')
+    pods = [launcher.manifest(spec, job, 10, [])['spec']['template']['spec'] for job in ('rr-a-1', 'rr-a-2', 'rr-a-1')]
+    users = [pod['securityContext']['runAsUser'] for pod in pods]
+    assert users[0] == users[2] != users[1]
+    assert min(users) >= 100000
+    assert pods[0]['securityContext']['runAsGroup'] == 1000
+    script = pods[0]['containers'][0]['args'][2].replace('$$', '$')
+    assert script.startswith('ulimit -p 1024 ')
+    assert script.endswith(BOOTSTRAP)
+
+
+async def test_a_hosted_engines_kubectl_gets_only_the_variables_it_needs(monkeypatch):
+    """By run, attach and spawn alike."""
+    environ = {'PATH': '/usr/bin', 'KUBERNETES_SERVICE_HOST': '10.0.0.1', 'RR_ENCRYPTION_KEY': 'canary'}
+    given = []
+
+    class Ended:
+        pid = None
+        returncode = 0
+
+        async def communicate(self, _stdin=None):
+            return b'', b''
+
+    async def fake_exec(*_argv, **kwargs):
+        given.append(kwargs['env'])
+        return Ended()
+
+    monkeypatch.setattr(k8.asyncio, 'create_subprocess_exec', fake_exec)
+    for hosted in (True, False):
+        monkeypatch.setattr(task_engine, '_is_saas_engine', lambda hosted=hosted: hosted)
+        cli = K8sLauncher(_server(), config=_config(), environ=environ)._cli
+        await cli.run(['get', 'pods'])
+        await cli.attach(['attach'])
+        await cli.spawn(['get'])
+    assert given == [{'PATH': '/usr/bin', 'KUBERNETES_SERVICE_HOST': '10.0.0.1'}] * 3 + [None] * 3
+
+
+def test_a_hosted_engine_with_tasks_beside_it_does_not_hold_the_clusters_key(monkeypatch):
+    """Without the key service such an engine gets no k8s runtime; a self-hosted one is its operator's."""
+    server = _server()
+    server._config['runtime'] = 'spawn'
+    with pytest.raises(ValueError, match='RR_K8S_KEY_URL'):
+        K8sLauncher(server, config=_config(), environ={})
+    assert isinstance(K8sLauncher(server, config=_config(), environ=KEY_ENV)._cli, ks.KeyCli)
+    for wrong in ({'RR_K8S_KEY_TOKEN': 'short'}, {'RR_K8S_KEY_URL': 'ws://10.0.0.1:5571'}):
+        with pytest.raises(ValueError, match=next(iter(wrong))):
+            K8sLauncher(server, config=_config(), environ={**KEY_ENV, **wrong})
+    monkeypatch.setattr(task_engine, '_is_saas_engine', lambda: False)
+    assert K8sLauncher(server, config=_config(), environ={}).name == 'k8s'
+
+
+async def test_the_key_service_runs_every_command_the_launcher_sends(key_service):
+    """A command the launcher changes and the service does not know would stop every task."""
+    service, environ, _ = key_service
+    fake = FakeKubectl(**{'delete jobs': CliResult(1, '', 'no'), 'get jobs': CliResult(0, 'job.batch/rr-old-1\n', '')})
+    launcher = K8sLauncher(
+        _server(), config=service._launcher.config, cli=fake, environ={'KUBERNETES_SERVICE_HOST': 'x'}
+    )
+    _launchers.append(launcher)
+    launch = await launcher.start(_spec(modelserver=None, args=['--cost=$(HOME)$5']))
+    await launch.metrics()['sampler'].cpu_seconds()
+    launch.terminate()
+    await _settle()
+    await launch._kill()
+    await launcher._watcher._resync()
+    await launch.cleanup()
+    await launcher._delete_if_made(launch.job, 5)
+    sent = [call.args for call in fake.calls] + fake.attached + fake.spawned
+    assert len(sent) >= 13 and k8.cgroup_cat_command(launch._pod.name, k8.CGROUP_CPU_FILES[0]) in sent
+    for args in sent:
+        assert await service._refusal(args) is None, args
+    created = await ks.KeyCli(environ).run(['create', '-f', '-'], stdin=fake.call('create').stdin)
+    assert created.stdout == 'created\n'
+
+
+async def test_the_key_service_runs_the_sweep_of_this_engines_abandoned_starts(key_service):
+    """Behind the service the sweep asks for this instance's Pending pods alone, and the service runs each command."""
+    service, environ, log = key_service
+    assert ks.KeyCli.own_only and not KubectlCli.own_only
+    late = [_pending_pod(name, annotations={'rocketride.start-timeout': '60'}) for name in ('rr-late-1', 'rr-late-2')]
+    fake = FakeKubectl(**{'get pods': CliResult(0, json.dumps(late), '')})
+    fake.own_only = True
+    launcher = K8sLauncher(
+        _server(), config=service._launcher.config, cli=fake, environ={'KUBERNETES_SERVICE_HOST': 'x'}
+    )
+    _launchers.append(launcher)
+    await launcher._sweep_abandoned()
+    # Pending for longer than their starts wait
+    launcher._pending = {uid: seen - 3600 for uid, seen in launcher._pending.items()}
+    await launcher._sweep_abandoned()
+
+    listing = k8.pending_pods_command(SELECTOR)
+    deleting = ['delete', 'pod', 'rr-late-1', 'rr-late-2', '--ignore-not-found', '--wait=false']
+    assert [call.args for call in fake.calls] == [listing, listing, deleting]
+    for args in (listing, deleting):
+        assert await service._refusal(args) is None, args
+    assert (await ks.KeyCli(environ).run(deleting)).returncode == 0
+    assert f'{" ".join(deleting)}\n' in log.read_text()
+
+
+@pytest.mark.parametrize(
+    ('error', 'asked'),
+    [
+        (PermissionError('the key service refused: pod rr-late-1 is not a pending pod of this engine'), 2),
+        (ConnectionError('the key service cannot be used: no answer to the command'), 1),
+    ],
+    ids=['refused', 'unanswered'],
+)
+async def test_a_sweep_one_delete_of_which_the_key_service_does_not_run_goes_on_to_the_others(
+    monkeypatch, error, asked
+):
+    """A pod the service refuses, or a command it does not answer in time: the pods named in the other commands still go."""
+    monkeypatch.setattr(k8, 'CONST_ABANDONED_PER_DELETE', 1)
+    late = [_pending_pod(name, annotations={'rocketride.start-timeout': '60'}) for name in ('rr-late-1', 'rr-late-2')]
+
+    def delete(args, stdin):
+        if 'rr-late-1' in args:
+            raise error
+        return CliResult(0, '', '')
+
+    fake = FakeKubectl(**{'get pods': CliResult(0, json.dumps(late), ''), 'delete': delete})
+    launcher = _launcher(fake)
+    await launcher._sweep_abandoned()
+    launcher._pending = {uid: seen - 3600 for uid, seen in launcher._pending.items()}
+    with pytest.raises(K8sError, match=str(error)):
+        await launcher._sweep_abandoned()
+    # A refusal is asked for once more while the cluster still lists the pod as Pending; no answer is not
+    assert [call[2] for call in fake.deletes('pod')] == ['rr-late-1'] * asked + ['rr-late-2']
+
+
+async def test_pods_the_key_service_refused_with_one_that_left_are_asked_for_again_without_it(monkeypatch):
+    """One pod that ran or went since the list was read refuses its whole command: the others of it go in this sweep."""
+    monkeypatch.setattr(k8, 'CONST_ABANDONED_PER_DELETE', 3)
+    said = {'rocketride.start-timeout': '60'}
+    pods = [_pending_pod(f'rr-late-{i}', annotations=said) for i in range(1, 5)]
+
+    def delete(args, stdin):
+        if 'rr-late-2' in args:
+            # It was scheduled after the launcher listed it: the service, which looks again, runs none of them
+            pods[:] = [pod for pod in pods if pod['name'] != 'rr-late-2']
+            raise PermissionError('the key service refused: pod rr-late-2 is not a pending pod of this engine')
+        return CliResult(0, '', '')
+
+    fake = FakeKubectl(**{'get pods': lambda args, stdin: CliResult(0, json.dumps(pods), ''), 'delete': delete})
+    fake.own_only = True
+    launcher = _launcher(fake)
+    await launcher._sweep_abandoned()
+    launcher._pending = {uid: seen - 3600 for uid, seen in launcher._pending.items()}
+    await launcher._sweep_abandoned()
+    assert [call[2:-2] for call in fake.deletes('pod')] == [
+        ['rr-late-1', 'rr-late-2', 'rr-late-3'],
+        ['rr-late-1', 'rr-late-3'],
+        ['rr-late-4'],
+    ]
+    # Asked of this instance's pods alone, as the first list was
+    assert [call.args for call in fake.calls if call.args[:2] == ['get', 'pods']] == [
+        k8.pending_pods_command(launcher._selector)
+    ] * 3
+
+
+async def test_the_key_service_carries_a_commands_streams_and_its_end(key_service):
+    """What goes in comes out whole; exit code, stderr, the watch's one stream and a kill."""
+    service, environ, log = key_service
+    cli = ks.KeyCli(environ)
+    attached = await cli.attach(['attach', '-i', '-q', '-c', 'task', 'rr-a-1'])
+    assert isinstance(attached, asyncio.subprocess.Process)
+    data = os.urandom(3_000_000)
+    assert await attached.communicate(data) == (data, b'oops\n')
+    assert attached.returncode == 3
+    watch = await cli.spawn(service._launcher._watcher.watch_args())
+    assert [await watch.stdout.readline(), await watch.stdout.readline()] == [b'ADDED|x\n', b'merged\n']
+    watch.kill()
+    assert await watch.wait() == -9
+    assert await watch.stdout.read() == b''
+    assert 'canary' not in log.read_text()
+
+
+@pytest.mark.full
+async def test_the_key_service_is_done_with_a_killed_command_whose_helper_keeps_its_output_open(tmp_path):
+    """A helper the kubectl started outlives it with its pipes: the command's end is not the helper's."""
+    kubectl = tmp_path / 'kubectl'
+    kubectl.write_text('#!/bin/sh\nsleep 6 &\necho started\nexec sleep 6\n')
+    kubectl.chmod(0o755)
+    cli = KubectlCli(str(kubectl), namespace='rocketride-tasks', env=k8.kubectl_env(KEY_ENV))
+    service, started = ks.KeyService(KEY_ENV, cli=cli), asyncio.Event()
+
+    class Closes:
+        """The engine's connection, which ends once the command has said a line."""
+
+        async def send(self, _message):
+            started.set()
+
+        async def wait_closed(self):
+            await started.wait()
+
+    await asyncio.wait_for(service._relay(Closes(), ['get', 'pods'], [1], None), 3)
+
+
+@pytest.mark.parametrize(
+    'args, reason',
+    [
+        (['get', 'secrets'], 'not a command'),
+        (['exec', 'rr-a-1', '--', 'sh'], 'not a command'),
+        (['port-forward', 'pod/rr-a-1', '20009:5570'], 'not a command'),
+        (['delete', 'jobs', '-l', 'rocketride.eas=other', '--ignore-not-found', '--wait=false'], 'not a command'),
+        (['delete', 'job', '--all', '--ignore-not-found', '--wait=false'], 'not a command'),
+        (['attach', '-i', '-q', '-c', 'task', 'rr-other'], 'not one of this engine'),
+        (['delete', 'job', 'rr-other', '--ignore-not-found', '--wait=false'], 'not one of this engine'),
+        # The sweep of abandoned starts: no pod of another instance, none that is not Pending, never all of them
+        (k8.pending_pods_command('rocketride.task'), 'not a command'),
+        (['delete', 'pod', 'rr-late-1', 'rr-other', '--ignore-not-found', '--wait=false'], 'not a pending pod'),
+        (['delete', 'pod', 'rr-a-1', '--ignore-not-found', '--wait=false'], 'not a pending pod of this engine'),
+        (['delete', 'pod', '--all', '--ignore-not-found', '--wait=false'], 'not a command'),
+        (['delete', 'pod', '--ignore-not-found', '--wait=false'], 'not a command'),
+        (['delete', 'pod', *['rr-late-1'] * 101, '--ignore-not-found', '--wait=false'], 'not a command'),
+        (['delete', 'pod', 'rr-late-1', '-l', 'rocketride.task', '--ignore-not-found', '--wait=false'], 'not a comm'),
+    ],
+)
+async def test_the_key_service_refuses_what_the_launcher_does_not_send(key_service, args, reason):
+    _, environ, _ = key_service
+    with pytest.raises(PermissionError, match=reason):
+        await ks.KeyCli(environ).run(args)
+
+
+@pytest.mark.parametrize(
+    'command', [{'args': ['get', 'pods']}, {'args': 'get', 'fds': [1]}, {'args': [1], 'fds': []}, []]
+)
+async def test_the_key_service_refuses_a_command_of_another_shape(key_service, command):
+    """With the proof of the password too: it is answered as an unknown command is, and nothing is run."""
+    service, environ, log = key_service
+    request = json.dumps(command)
+    async with ks.connect(environ['RR_K8S_KEY_URL'], proxy=None) as connection:
+        nonce = await connection.recv()
+        proof = ks._proof(service._token, 'engine', nonce, request)
+        await connection.send(json.dumps({'request': request, 'proof': proof}))
+        assert json.loads(await connection.recv()) == {'refused': 'not a command of the launcher'}
+    assert not log.exists()
+
+
+async def test_the_key_service_takes_a_job_only_as_the_launcher_writes_it(key_service):
+    service, environ, log = key_service
+    for change in (
+        lambda pod: pod.update(volumes=[{'name': 'host', 'hostPath': {'path': '/'}}]),
+        lambda pod: pod.update(serviceAccountName='admin'),
+        lambda pod: pod.update(hostNetwork=True),
+        lambda pod: pod.update(nodeName='elsewhere'),
+        lambda pod: pod['securityContext'].update(runAsUser=0),
+        lambda pod: pod['containers'][0].update(image='evil'),
+        lambda pod: pod['containers'][0].update(env=[{'name': 'A', 'value': 'b'}]),
+        lambda pod: pod['containers'].append({'name': 'second'}),
+        lambda pod: pod['containers'][0]['args'].__setitem__(2, 'sh'),
+        lambda pod: pod['containers'][0]['resources']['limits'].update(memory='64Gi'),
+    ):
+        # The settings a Job is written from are named: a box's has its own as well
+        for job, settings in (
+            (
+                service._launcher.manifest(_spec(custom_nodes=True), 'rr-a-1', 10, ['./engine']),
+                r'same RR_K8S_\* settings',
+            ),
+            (service._launcher.box_manifest(BOX_ID, 'node'), r'same RR_K8S_\* and RR_NODE_BOX_\* settings'),
+        ):
+            change(job['spec']['template']['spec'])
+            with pytest.raises(
+                K8sError, match=f'not a Job as this service makes them; both containers need the {settings}'
+            ):
+                await ks.KeyCli(environ).run(['create', '-f', '-'], stdin=json.dumps(job).encode())
+    assert not os.path.exists(f'{log}.job')
+    # A box of either kind, from its id and its kind alone
+    for kind in ('node', 'build'):
+        job = service._launcher.box_manifest(BOX_ID, kind)
+        await ks.KeyCli(environ).run(['create', '-f', '-'], stdin=json.dumps(job).encode())
+        with open(f'{log}.job', encoding='utf-8') as made:
+            assert json.load(made) == job
+
+
+async def test_the_key_service_bounds_what_a_stranger_can_make_it_hold(key_service, monkeypatch):
+    """A task beside the engine reaches the port: too many connections are dropped, and so is a large first message."""
+    monkeypatch.setattr(ks, 'CONST_MAX_CONNECTIONS', 2)
+    _, environ, _ = key_service
+    url = environ['RR_K8S_KEY_URL']
+    async with ks.connect(url, proxy=None) as first, ks.connect(url, proxy=None):
+        with pytest.raises(OSError):
+            await ks.KeyCli(environ).run(['get', 'pods'])
+        await first.recv()
+        await first.send('x' * (ks.CONST_HELLO_LIMIT + 1))
+        with pytest.raises(ks.ConnectionClosed):
+            await first.recv()
+    # Their places are free again
+    selector = ['delete', 'jobs', '-l', SELECTOR, '--ignore-not-found', '--wait=false']
+    assert (await ks.KeyCli(environ).run(selector)).returncode == 0
+
+
+async def test_only_a_side_that_knows_the_password_is_served_or_sent_anything(key_service):
+    """The wrong password is refused; another listener on its port gets neither the password nor input."""
+    _, environ, log = key_service
+    with pytest.raises(PermissionError, match='wrong password'):
+        await ks.KeyCli({**environ, 'RR_K8S_KEY_TOKEN': 'x' * 40}).run(['get', 'jobs'])
+    assert not log.exists()
+    heard = []
+
+    async def impostor(connection):
+        await connection.send('nonce')
+        heard.append(await connection.recv())
+        await connection.send('{"proof": "guess"}')
+        async for message in connection:
+            heard.append(message)
+
+    async with ks.serve(impostor, '127.0.0.1', 0) as listening:
+        port = listening.sockets[0].getsockname()[1]
+        with pytest.raises(PermissionError, match='does not know its password'):
+            await ks.KeyCli({**environ, 'RR_K8S_KEY_URL': f'ws://127.0.0.1:{port}'}).run(
+                ['create', '-f', '-'], stdin=b'{}'
+            )
+    assert len(heard) == 1 and environ['RR_K8S_KEY_TOKEN'] not in heard[0]
+    # Nobody listens: the command did not start, which is what the launcher takes an OSError for
+    with pytest.raises(OSError):
+        await ks.KeyCli({**environ, 'RR_K8S_KEY_URL': f'ws://127.0.0.1:{port}'}).run(['get', 'pods'])

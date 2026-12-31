@@ -265,6 +265,14 @@ class DeployFailure(TypedDict, total=False):
     data: DeployFailureData
 
 
+class NodeBox(TypedDict):
+    """How a published node runs: ``light`` in a container of its own, ``whole`` in one that runs its whole pipeline."""
+
+    route: Literal['light', 'whole']
+    # Why it is ``whole``, in words for the node's author
+    reasons: list[str]
+
+
 class PublishResult(TypedDict, total=False):
     """Body of ``deploy.add``."""
 
@@ -273,6 +281,8 @@ class PublishResult(TypedDict, total=False):
     deployment: Deployment
     # With deploy_to: the entries of the new version's ``uses`` the target's levels provide no connection for.
     unavailable: list[UnavailableUse]
+    # A node, on a server that runs published nodes in containers: how it runs, and why not in one of its own.
+    box: NodeBox
 
 
 class DeployListResult(TypedDict, total=False):

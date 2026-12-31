@@ -244,6 +244,7 @@ from .deploy import (
     Deployment,
     DeploymentSchedule,
     DeployVersionsResult,
+    NodeBox,
     PublishResult,
     SchedulePreview,
 )
@@ -499,6 +500,7 @@ __all__ = [
     'Deployment',
     'DeploymentSchedule',
     'DeployVersionsResult',
+    'NodeBox',
     'PublishResult',
     'SchedulePreview',
     # Run-log types

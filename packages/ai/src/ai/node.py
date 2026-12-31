@@ -1109,7 +1109,37 @@ def _install_and_resolve(server: Optional[Any], future: Optional[Any] = None) ->
         _discard_replaced()
     else:
         _compile_requirements(modules)
+    if os.environ.get('RR_CUSTOM_NODES'):
+        _install_requirements(modules)
     return modules
+
+
+def _install_requirements(modules: Optional[List[str]]) -> None:
+    """Install the requirement files of each node this run fetched, in a container for custom nodes.
+
+    A published node that runs in a container of its own gets its packages with its bundle and need not ask
+    for them (``load_depends``). The same node runs here when it cannot run there, and must find them
+    before its first import.
+
+    Args:
+        modules: The folder names of this run's nodes (``_install_nodes``); None for a run that fetched none.
+
+    Raises:
+        TaskRequirementsError: A node's packages could not be installed.
+    """
+    from depends import depends
+
+    for module in modules or []:
+        try:
+            # The files its bundle is made of (ai.nodebox.bundle): every requirement*.txt at the node's top
+            for path in sorted(
+                glob.glob(os.path.join(glob.escape(os.path.join(_nodes_dir(), module)), 'requirement*.txt'))
+            ):
+                depends(path)
+        except RuntimeError as e:
+            message = f'Refusing to run: {e}'
+            warning(message)
+            raise TaskRequirementsError(message) from e
 
 
 def run():
@@ -1271,6 +1301,11 @@ if __name__ == '__main__':
         sys.exit(1)
 
     except Exception as e:
+        if os.environ.get('RR_CUSTOM_NODES'):
+            # In a container for custom nodes, a run that failed before the engine took it over (an import that
+            # fails, say) is not a completed one
+            warning(f'Refusing to run: {type(e).__name__}: {e}')
+            sys.exit(1)
         debug(e)
 
     except (KeyboardInterrupt, SystemExit):

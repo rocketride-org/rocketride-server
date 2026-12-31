@@ -119,6 +119,38 @@ CONST_STATUS_HISTORY_LIMIT = 1000  # max error/warning messages retained per tas
 CONST_STATUS_MESSAGE_CHARS = 8 * 1024
 CONST_DEFAULT_TTL = 15 * 60  # default time-to-live for idle tasks in seconds (15 minutes)
 CONST_ENGINE_IDLE_TTL = 15 * 60  # seconds an engine runs with no activity before it stops (policy default, 15 minutes)
+# A hosted engine that runs published custom nodes (TaskEngine.limited): it holds a container of its own, so it is freed sooner
+CONST_CUSTOM_NODE_IDLE_TTL = 5 * 60  # seconds it runs with no activity before it stops (5 minutes)
+CONST_CUSTOM_NODE_REQUEST_TIMEOUT = 60 * 60  # seconds one request may run on it (1 hour, as its refusal says)
+# bytes of one message it may send the server, and of those being handled before the next is read (32MB)
+CONST_CUSTOM_NODE_WS_MAX_SIZE = 32 * 1024 * 1024
+CONST_CUSTOM_NODE_WS_MESSAGES_PER_SECOND = 1000  # messages the server takes from it, on average
+CONST_CUSTOM_NODE_WS_BURST_SECONDS = 2  # how many seconds' worth of them it may send at once
+CONST_CUSTOM_NODE_WS_MAX_WAITING = 64  # messages being handled before the next is read
+CONST_CUSTOM_NODE_WS_MAX_QUEUE = 1  # messages read from the socket ahead of the one being taken
+CONST_CUSTOM_NODE_MAX_LIFETIME = 24 * 60 * 60  # seconds its container may live, by default (24 hours)
+CONST_CUSTOM_NODE_MAX = 10  # how many run at once on the hosted engine; RR_CUSTOM_NODE_MAX
+CONST_CUSTOM_NODE_RESERVED = 3  # how many of those only an org with priority takes; RR_CUSTOM_NODE_RESERVED
+# A container of its own for one custom node and one caller (a box). Each number is a default: the variable named
+# beside it replaces it. docs: operate/self-hosting/task-containers.md
+CONST_NODE_BOX_MEMORY = '1g'  # RR_NODE_BOX_MEMORY
+CONST_NODE_BOX_CPUS = '1'  # RR_NODE_BOX_CPUS
+CONST_NODE_BOX_PIDS = 1024  # processes and threads; RR_NODE_BOX_PIDS
+CONST_NODE_BOX_SCRATCH = '1g'  # the one folder it may write to; RR_NODE_BOX_SCRATCH
+CONST_NODE_BOX_READY = 0  # empty ones kept waiting for a caller (hosted: 3); RR_NODE_BOX_READY
+CONST_NODE_BOX_READY_SECONDS = 600  # how long one waits before it ends; RR_NODE_BOX_READY_SECONDS
+CONST_NODE_BOX_IDLE = 60  # seconds one is kept after its last open request; RR_NODE_BOX_IDLE
+CONST_NODE_BOX_MAX_LIFETIME = 4 * 60 * 60  # seconds one may live; RR_NODE_BOX_MAX_LIFETIME
+CONST_NODE_BOX_START_TIMEOUT = 180  # seconds one may take to start; RR_NODE_BOX_START_TIMEOUT
+CONST_NODE_BOX_MAX = 20  # how many run for callers at once on this server; RR_NODE_BOX_MAX
+CONST_NODE_BOX_FREE_MAX = 5  # how many of those the orgs without priority share; RR_NODE_BOX_FREE_MAX
+CONST_NODE_BOX_MAX_OUTPUT = 32 * 1024 * 1024  # bytes of one message it may send the engine; RR_NODE_BOX_MAX_OUTPUT
+# bytes one request may take out of it, counted again from each object it opens; RR_NODE_BOX_MAX_REQUEST_OUTPUT
+CONST_NODE_BOX_MAX_REQUEST_OUTPUT = 32 * 1024 * 1024
+CONST_NODE_BOX_LOG_BYTES = 256 * 1024  # bytes of its output kept in the run's log; RR_NODE_BOX_LOG_BYTES
+# The refusals of a start that a later try may not meet, and the seconds until a schedule or a listener tries again
+CONST_CUSTOM_NODE_RETRY_REASONS = ('custom_node_slots', 'custom_node_start_failed')
+CONST_CUSTOM_NODE_RETRY_SECONDS = 60.0
 CONST_ENGINE_RESTART_BACKOFF = 5.0  # seconds before a crashed listener engine restarts; doubles per attempt
 CONST_ENGINE_RESTART_MAX_PER_HOUR = 5  # listener restarts per listener control per rolling hour, then it stays stopped
 CONST_TASK_CANCELLED_CODE = 'TASK_CANCELLED'  # DAP error code of a request the caller cancelled (pipe.cancel())

@@ -2329,6 +2329,10 @@ def _conflict(
 # ---------------------------------------------------------------------------
 
 
+#: The one opencv wheel the engine installs, in the place of the three it excludes
+_OPENCV = 'opencv-contrib-python'
+
+
 def _excludes_content() -> str:
     """Content of uv's resolution-excludes file for this platform.
 
@@ -2342,7 +2346,8 @@ def _excludes_content() -> str:
     wheel's binary under another's record. Packages name them as dependencies
     (easyocr, python-doctr, surya-ocr); with these excluded no resolve can bring one
     in, and `opencv-contrib-python`, the superset, is the only wheel that ever
-    writes `cv2`. `ai.common.opencv` installs it.
+    writes `cv2`. `ai.common.opencv` installs it, and so does a run whose nodes ask
+    for one of the three (`_missing_scope_pins`).
     """
     # uv itself: bootstrapped here, never installed through a resolve
     excludes = 'uv\n'
@@ -2940,6 +2945,11 @@ def _missing_scope_pins(scope_path: str, target: str) -> tuple[list[str], list[t
     excluded = {_distribution_name(name) for name in _excludes_content().split()}
 
     options, scope = _read_pins(scope_path)
+    # What asks for an excluded opencv wheel, a node's file or a package of its, gets the contrib one, at the
+    # run's version: without it the run would have no cv2
+    names = {name for name, _, _ in scope}
+    if _OPENCV not in names and any(name.startswith('opencv-') for name in names & excluded):
+        scope += [pin for pin in _read_pins(_get_constraints_path())[1] if pin[0] == _OPENCV]
     pins = [
         (name, line)
         for name, version, line in scope

@@ -67,6 +67,7 @@ from collections import deque
 from types import MappingProxyType
 from typing import (
     TYPE_CHECKING,
+    Awaitable,
     Callable,
     Deque,
     Dict,
@@ -80,6 +81,7 @@ from typing import (
     Optional,
     Set,
     Tuple,
+    Union,
 )
 from tenacity import retry, retry_if_exception, stop_after_attempt, wait_fixed
 
@@ -102,6 +104,13 @@ from ai.constants import (
     CONST_TASK_DATA_PATH,
     CONST_BILLING_UNAVAILABLE,
     CONST_CHANNEL_DATA_WAIT,
+    CONST_DATA_SHUTDOWN_TIMEOUT,
+    CONST_CUSTOM_NODE_REQUEST_TIMEOUT,
+    CONST_CUSTOM_NODE_WS_BURST_SECONDS,
+    CONST_CUSTOM_NODE_WS_MAX_QUEUE,
+    CONST_CUSTOM_NODE_WS_MAX_SIZE,
+    CONST_CUSTOM_NODE_WS_MAX_WAITING,
+    CONST_CUSTOM_NODE_WS_MESSAGES_PER_SECOND,
     CONST_SPEND_ALLOW_MAX_SECONDS,
     CONST_SPEND_ALLOW_SECONDS,
     CONST_SPEND_STOP_COMMAND,
@@ -226,6 +235,11 @@ _LOOK_UP: Any = object()
 SHARED_EXIT_STOPPED = 'The shared engine stopped'
 SHARED_EXIT_CRASHED = 'The shared engine stopped unexpectedly'
 SHARED_EXIT_START_FAILED = 'The shared engine failed to start'
+SHARED_EXIT_OUT_OF_MEMORY = 'The pipeline ran out of memory'
+SHARED_EXIT_NOT_INSTALLED = "The pipeline's nodes, or a package they need, could not be installed"
+
+# What a run that refuses itself warns before it exits: its nodes could not be fetched or installed (ai/node.py)
+REFUSED_RUN = 'Refusing to run:'
 
 
 def _serialize_trace_json(value: Any) -> Tuple[str, int]:
@@ -328,7 +342,7 @@ def abnormal_end_reason(errors: Any, warnings: Any) -> Optional[str]:
     Returns:
         The message as the status holds it, or None when the run said nothing.
     """
-    refusals = [w for w in warnings or [] if isinstance(w, str) and 'Refusing to run:' in w]
+    refusals = [w for w in warnings or [] if isinstance(w, str) and REFUSED_RUN in w]
     said = (refusals or errors or warnings or [None])[-1]
     return said or None
 
@@ -621,6 +635,8 @@ CONST_SUBPROCESS_ENV_NEVER = frozenset(
         'ROCKETRIDE_DB_BROKER_URL',
         'RR_APIKEY',
         'RR_MCP_ENGINE_AUTH',
+        # The password of the service that holds the cluster's key (launcher/key_service.py)
+        'RR_K8S_KEY_TOKEN',
         # The object store's URL (it may carry credentials) and its secret (ai.account.store)
         'RR_STORE_URL',
         'RR_STORE_SECRET_KEY',
@@ -2230,6 +2246,69 @@ def merge_status_notes(existing: List[Any], incoming: List[Any]) -> List[Any]:
     return merged
 
 
+class CustomNodeWebSocket(TransportWebSocket):
+    """
+    The server's connection to a task that runs published custom nodes: what the task may send is bounded.
+
+    One message at a time in size, and in how many the server reads: past the
+    rate, or while too many are being handled, the next stays in the socket,
+    which fills, so the task waits and the server's loop stays free for others.
+    """
+
+    def __init__(self, uri: str, *, headers: Dict[str, str]) -> None:
+        """
+        Set the limits up; the connection opens on ``connect``.
+
+        Args:
+            uri: The task's ``/task/data``.
+            headers: The handshake's headers.
+        """
+        super().__init__(
+            uri, headers=headers, max_size=CONST_CUSTOM_NODE_WS_MAX_SIZE, max_queue=CONST_CUSTOM_NODE_WS_MAX_QUEUE
+        )
+        # When the messages read so far are paid for, at the steady rate
+        self._paid_at = 0.0
+        # Whether the connection was closed on a message over the size limit
+        self.over_limit = False
+        # The bytes of each message still being handled, by the task that handles it
+        self._held: Dict[asyncio.Task, int] = {}
+
+    async def _receive_data(self, data: Union[str, bytes]) -> None:
+        """Handle one message, its size counted until it is handled."""
+        self._hold(asyncio.current_task(), len(data))
+        await super()._receive_data(data)
+
+    def _hold(self, task: asyncio.Task, size: int) -> None:
+        """Count ``size`` bytes until ``task`` ends."""
+        self._held[task] = size
+        task.add_done_callback(lambda done: self._held.pop(done, None))
+
+    def handled_by(self, handler: asyncio.Task) -> None:
+        """Count the message of the current task until ``handler``, which keeps it, has ended."""
+        self._hold(handler, self._held.get(asyncio.current_task(), 0))
+
+    async def _close_websocket(self) -> None:
+        """Note, before the socket goes, whether this side closed it on a message that was too large (code 1009)."""
+        sent = getattr(getattr(self._websocket, 'protocol', None), 'close_sent', None)
+        self.over_limit = self.over_limit or getattr(sent, 'code', None) == 1009
+        await super()._close_websocket()
+
+    async def _before_next_message(self) -> None:
+        """Wait while too many messages, or too many bytes, are being handled, then until the rate allows another."""
+        # The task of the message just read starts, so it is counted
+        await asyncio.sleep(0)
+        while (
+            len(self._message_tasks) >= CONST_CUSTOM_NODE_WS_MAX_WAITING
+            or sum(self._held.values()) >= CONST_CUSTOM_NODE_WS_MAX_SIZE
+        ):
+            await asyncio.wait({*self._message_tasks, *self._held}, return_when=asyncio.FIRST_COMPLETED)
+        now = time.monotonic()
+        self._paid_at = max(self._paid_at, now - CONST_CUSTOM_NODE_WS_BURST_SECONDS)
+        self._paid_at += 1 / CONST_CUSTOM_NODE_WS_MESSAGES_PER_SECOND
+        if self._paid_at > now:
+            await asyncio.sleep(self._paid_at - now)
+
+
 class TaskEngine(DAPBase):
     """
     Pipeline task execution and lifecycle management system.
@@ -2271,6 +2350,9 @@ class TaskEngine(DAPBase):
     # removed it (_terminated); on the class too, so an end that finds none set removes nothing
     _task_home: Optional[str] = None
 
+    # On the class too, for an engine without published nodes (__init__)
+    limited = False
+
     # The stop the teardown read (R219), as a 1-tuple, while it reports the exit line the transport
     # kept (_teardown): that line goes by it, not by a stop asked for since; None outside
     _settling_stop: Optional[Tuple[Optional[str]]] = None
@@ -2278,6 +2360,8 @@ class TaskEngine(DAPBase):
     nodes: Mapping[str, Dict[str, Any]] = MappingProxyType({})
     # The seeded nodes it runs, as its owner's rungs served them (``__init__`` sets them); read-only here likewise
     platform_nodes: Mapping[str, Dict[str, Any]] = MappingProxyType({})
+    # The published nodes it stands in for, each running in a box of its own (``__init__`` sets them); likewise
+    box_nodes: Mapping[str, Dict[str, Any]] = MappingProxyType({})
 
     # The stop the teardown settled for this launch's end, as a 1-tuple, from then until the next launch: how a
     # holder reads the end (holder_exit_text) goes by it, not by a stop asked for after the end; None before an end
@@ -2295,6 +2379,8 @@ class TaskEngine(DAPBase):
     _not_a_source: Optional[str] = None
     _node_no_source: Optional[str] = None
     _engine_said: Optional[str] = None
+    # Whether the run's crash (``_crash``) was the kernel's out-of-memory killer
+    _out_of_memory: bool = False
 
     class TaskDbgStdio(DbgStdio):
         """DAP client for stdio communication with subprocess."""
@@ -2428,6 +2514,8 @@ class TaskEngine(DAPBase):
             handler = asyncio.create_task(self._parent_task._on_channel_request(self, message))
             self._handlers.add(handler)
             handler.add_done_callback(self._handlers.discard)
+            if isinstance(self._transport, CustomNodeWebSocket):
+                self._transport.handled_by(handler)
 
         def cancel_handlers(self) -> None:
             """Cancel the handlers still answering the task and drop its streams."""
@@ -2479,6 +2567,7 @@ class TaskEngine(DAPBase):
         app_id: str = '',
         nodes: Optional[Dict[str, Dict[str, Any]]] = None,
         platform_nodes: Optional[Dict[str, Dict[str, Any]]] = None,
+        box_nodes: Optional[Dict[str, Dict[str, Any]]] = None,
         node_requirements: Optional[Dict[str, Dict[str, str]]] = None,
         prechecked_hosted: bool = False,
         prechecked_args: bool = False,
@@ -2532,6 +2621,7 @@ class TaskEngine(DAPBase):
                 it (``TaskServer._new_engine``)
             nodes: The published nodes it runs (``EngineShape.nodes``)
             platform_nodes: The seeded nodes it runs (``EngineShape.platform_nodes``)
+            box_nodes: The published nodes it stands in for (``EngineShape.box_nodes``)
             node_requirements: The requirement files of its nodes, by node folder
                 (``EngineShape.node_requirements``): its task file carries them
             **kwargs: Additional DAP configuration (forwarded to DAPBase)
@@ -2576,10 +2666,16 @@ class TaskEngine(DAPBase):
 
         # The published nodes it unpacks and runs; their definitions serve its start's lookups
         self.nodes = dict(nodes or {})
+        # Whether the limits for published nodes hold for it: on the hosted engine only
+        self.limited = bool(self.nodes) and _is_saas_engine()
 
         # The seeded nodes its pipeline names, as the rail serves its owner: what the run is handed when
         # it asks the server for its nodes (node_fetch); their definitions serve its start's lookups too
         self.platform_nodes = dict(platform_nodes or {})
+
+        # The published nodes that run in boxes of their own: it is handed a stand-in for each (node_fetch), never
+        # their code, so it is an ordinary engine on the server's ordinary runtime
+        self.box_nodes = dict(box_nodes or {})
 
         # The requirement and override files of those nodes, {node folder: {path: text}}: written into
         # the task file (``_build_task``), so the run installs before it has downloaded a node. They come
@@ -2670,9 +2766,10 @@ class TaskEngine(DAPBase):
         self._expiry_gen = 0
 
         # Why the engine is dormant, or None: 'ttl' once it stopped on its own
-        # inactivity timer, 'crash' once it exited abnormally after it had
-        # confirmed running. Its holds stay, and the next request through any
-        # of them starts a new engine under the same key (plan 7.2)
+        # inactivity timer, 'timeout' once a request ran past its limit,
+        # 'crash' once it exited abnormally after it had confirmed running.
+        # Its holds stay, and the next request through any of them starts a
+        # new engine under the same key (plan 7.2)
         self.dormant_reason: Optional[str] = None
 
         # The lifecycle state the engine owns (plan 7.2): NEW until start_task,
@@ -2707,9 +2804,9 @@ class TaskEngine(DAPBase):
         # handler ends the run): it never completes, whatever its exit code
         self._start_failed = False
 
-        # Server reference, and the runtime it starts tasks with
+        # Server reference, and the runtime it starts tasks with: a run that names a published node has its own rule
         self._server = server
-        self._launcher: Launcher = server.launcher()
+        self._launcher: Launcher = server.custom_node_launcher() if self.nodes else server.launcher()
 
         # Store configuration
         self._kwargs = kwargs
@@ -2729,7 +2826,9 @@ class TaskEngine(DAPBase):
 
         # Status tracking
         self._status = TASK_STATUS()
-        self._status_trace: List[str] = []
+        # The last ``Fatal:`` line of the task's console output, cut to 500 characters: why a task that exits
+        # without an event of its own ended (_last_output_reason). Nothing else of the output is kept
+        self._fatal_said: Optional[str] = None
         # The end of the node line the engine's output sink last cut, per stream, so its next piece is masked across
         # the cut (credential_scrub.mask_event): held in memory only, never logged or sent
         self._output_cuts: Dict[str, str] = {}
@@ -2767,7 +2866,7 @@ class TaskEngine(DAPBase):
         # one: it names only the engine's restart delay or count, so each holder of a shared engine reads it in its
         # status as well (TaskControl.project_status). A restart starts a new engine, which has none
         self.listener_restart_notice: Optional[Dict[str, Any]] = None
-        # WHY the stop was requested ('user' | 'ttl'); None until requested.
+        # WHY the stop was requested ('user' | 'ttl' | 'timeout'); None until requested.
         # A ttl-window expiry is SUCCESS (the run stayed up exactly as
         # configured), so the run-log outcome derives from this.
         self._stop_reason: 'str | None' = None
@@ -3493,7 +3592,7 @@ class TaskEngine(DAPBase):
             if self._launch and self._launch.returncode is not None:
                 raise RuntimeError(f'Subprocess exited with code {self._launch.returncode}')
             headers = {'Authorization': f'Bearer {self._data_token}', 'X-Channel-Id': channel_id}
-            transport = TransportWebSocket(uri, headers=headers)
+            transport = (CustomNodeWebSocket if self.limited else TransportWebSocket)(uri, headers=headers)
             name = f'DATA-{self.id}'
             client = TaskEngine.TaskData(parent_task=self, channel_id=channel_id, module=name, transport=transport)
             await client.connect()
@@ -3667,15 +3766,20 @@ class TaskEngine(DAPBase):
             # the originating chat forever.  dap_request() builds a fresh envelope via
             # build_request() which allocates a unique seq from _data_client._next_seq()
             # so each outbound message has its own correlation slot.
-            response = await client.dap_request(
-                command=data['command'],
-                arguments=args,
-                token=args.get('token'),
+            request = client.dap_request(command=data['command'], arguments=args, token=args.get('token'))
+            response = await (
+                self._within_time_limit(client, data['command'], args, request) if self.limited else request
             )
         except ConnectionError as error:
             # The connection closed under the request: the engine ended (a kill, a crash), or only the connection did
             if await self._has_ended(lost=client):
                 raise self._cut_by_end() from error
+            if getattr(client._transport, 'over_limit', False) is True:
+                raise RuntimeError(
+                    'This pipeline has a custom node and tried to send more than '
+                    f'{CONST_CUSTOM_NODE_WS_MAX_SIZE // 2**20} MB at once, which is a file of about '
+                    f'{CONST_CUSTOM_NODE_WS_MAX_SIZE * 3 // 4 // 2**20} MB. Return a smaller result.'
+                ) from error
             raise
 
         # Error text a caller receives can quote a credential a fetch handed out: masked before the caller sees it,
@@ -3757,6 +3861,69 @@ class TaskEngine(DAPBase):
         if isinstance(body, dict) and isinstance(body.get('traceId'), int) and not isinstance(body['traceId'], bool):
             body['traceId'] = f'{launch_prefix}{body["traceId"]}'
         return response
+
+    async def _within_time_limit(
+        self, client: 'TaskEngine.TaskData', command: str, args: Dict[str, Any], request: Awaitable[Dict[str, Any]]
+    ) -> Dict[str, Any]:
+        """
+        The answer to a request, or the refusal of one that ran past its time limit; its work is then ended.
+
+        Args:
+            client: The connection it went out on.
+            command: Its DAP command.
+            args: Its arguments.
+            request: The request.
+
+        Returns:
+            The answer.
+
+        Raises:
+            TaskError: TASK_STOPPED with ``mayHaveRun``, once the limit has passed.
+        """
+        running = asyncio.ensure_future(request)
+        try:
+            done, _ = await asyncio.wait({running}, timeout=CONST_CUSTOM_NODE_REQUEST_TIMEOUT)
+        except asyncio.CancelledError:
+            running.cancel()
+            raise
+        if done:
+            return running.result()
+        # On its own: the caller is answered at once
+        await self._server._ttl_stop(self._end_overrun(client, command, args, running))
+        raise TaskError(TaskError.STOPPED, 'This request ran for over an hour and was stopped.', mayHaveRun=True)
+
+    async def _end_overrun(
+        self, client: 'TaskEngine.TaskData', command: str, args: Dict[str, Any], running: asyncio.Future
+    ) -> None:
+        """
+        End the work of a request past its time limit: cancel it, and stop the engine only if that does not end it.
+
+        A cancel takes effect at the next node boundary and leaves the other callers' requests alone. A node stuck in
+        its own code never reaches one. The engine then stops, and its holders stay, dormant, as after an inactivity
+        stop: their next request starts it again.
+
+        Args:
+            client: The connection the request went out on.
+            command: Its DAP command.
+            args: Its arguments.
+            running: The request, still waiting for its answer.
+        """
+        cancel = {key: args[key] for key in ('pipeId', 'traceId', '_caller') if key in args}
+        try:
+            await client.dap_request(
+                command, {**cancel, 'subcommand': 'cancel'}, timeout=CONST_DATA_SHUTDOWN_TIMEOUT * 1000
+            )
+            await asyncio.wait({running}, timeout=CONST_DATA_SHUTDOWN_TIMEOUT)
+        except Exception as e:
+            self.debug_message(f'A request past its time limit could not be cancelled: {e}')
+        if running.done():
+            # Read, so a failure is not reported as one nobody looked at
+            running.cancelled() or running.exception()
+            return
+        running.cancel()
+        if self.is_live:
+            self.dormant_reason = 'timeout'
+            await self._server._stop_engine_now(self, 'timeout', graceful=True)
 
     async def _has_ended(self, lost: Optional['TaskEngine.TaskData'] = None) -> bool:
         """
@@ -4645,12 +4812,7 @@ class TaskEngine(DAPBase):
         said = abnormal_end_reason(self._status.errors, warnings)
         if said:
             return said
-        for chunk in reversed(getattr(self, '_status_trace', ())):
-            for part in reversed(str(chunk).splitlines()):
-                text = part.strip()
-                if text.startswith('Fatal:'):
-                    return text[:500]
-        return None
+        return getattr(self, '_fatal_said', None)
 
     async def _apply_process_exit_code(
         self, exit_code: Optional[int], stop_reason: Optional[str], *, was_running: bool = False
@@ -4719,6 +4881,7 @@ class TaskEngine(DAPBase):
                 self._crash = f'{name} (code {number})'
                 if name == 'SIGKILL' and self._launch and await self._launch.oom_killed():
                     self._crash += ": the kernel's out-of-memory killer ended the task (OOMKilled)"
+                    self._out_of_memory = True
 
     async def _terminated(self) -> None:
         """
@@ -4979,7 +5142,7 @@ class TaskEngine(DAPBase):
         else:
             if self._crash:
                 # The crash's detail is in the console
-                self._status.status = 'Stopped unexpectedly'
+                self._status.status = 'Ran out of memory' if self._out_of_memory else 'Stopped unexpectedly'
                 self._status.exitMessage = self._status.status
                 self.debug_task_message('crashed', reason=self._crash)
             elif start_failed:
@@ -4992,7 +5155,13 @@ class TaskEngine(DAPBase):
                 # could not be fetched or installed) warns why and exits, and without this the log
                 # holds only its exit code
                 said = self._last_output_reason()
-                reason = f': {named_by_node(str(said), {*self.platform_nodes, *self.nodes})}' if said else ''
+                said = named_by_node(str(said), {*self.platform_nodes, *self.box_nodes, *self.nodes}) if said else ''
+                reason = f': {said}' if said else ''
+                # The run's owner, and the team that published it, read why it refused itself, not just "Stopped":
+                # its words, out of the engine's form of a warning (``Warning*<words>*<file>:<line>``)
+                if not self._exit_event_seen and REFUSED_RUN in said:
+                    words = re.sub(r'^Warning\*(.*)\*[^*]*$', r'\1', said, flags=re.DOTALL)
+                    self._status.exitMessage = self.masked_log_line(words)
                 self.debug_task_message(f'terminated abnormally with exit code {exit_code}{reason}')
                 # On the server log at its default level as well, so a refused start is not silent there
                 warning(
@@ -5013,6 +5182,12 @@ class TaskEngine(DAPBase):
                     listener_restart = self._server.engine_crashed(self)
                 except Exception as e:
                     self.debug_message(f'Error reporting the engine crash: {e}')
+
+        # The boxes of its custom nodes end with it, now and not at the server's next cleanup pass
+        try:
+            self._server.node_boxes.cleanup()
+        except Exception as e:
+            self.debug_message(f'The boxes of the engine were not ended: {e}')
 
         if isinstance(listener_restart, dict):
             await self._emit_listener_restart_notice(listener_restart)
@@ -5132,6 +5307,19 @@ class TaskEngine(DAPBase):
             outcome = 'ok'
         else:
             outcome = 'error'
+        # An engine with published nodes says how it ended, for the counts and the log of those runs
+        if self.nodes:
+            why = stop_reason or 'ended'
+            if self._out_of_memory:
+                why = 'out_of_memory'
+            elif start_failed:
+                why = 'start_failed'
+            elif self._crash and stop_reason is None:
+                why = 'crash'
+            try:
+                self._server.custom_node_ended(self, why)
+            except Exception as e:
+                self.debug_message(f'The end of a run with custom nodes was not counted: {e}')
         # A shared engine's real exit text is platform signal: the ops stream has it, once, and its holders read
         # the fixed text (holder_exit_text), since what it did last may have been another holder's work
         if self.shared:
@@ -6457,11 +6645,11 @@ class TaskEngine(DAPBase):
         if stop_reason is not None or self._server.is_stopping() is True:
             return
         if self._crash:
-            kind, sentence = deployment_failures.KIND_STOPPED_UNEXPECTEDLY, SHARED_EXIT_CRASHED
+            kind = deployment_failures.KIND_STOPPED_UNEXPECTEDLY
         elif start_failed or self.state is EngineState.FAILED:
-            kind, sentence = deployment_failures.KIND_FAILED_TO_START, SHARED_EXIT_START_FAILED
+            kind = deployment_failures.KIND_FAILED_TO_START
         elif self._status.exitCode:
-            kind, sentence = deployment_failures.KIND_EXITED_WITH_ERROR, SHARED_EXIT_STOPPED
+            kind = deployment_failures.KIND_EXITED_WITH_ERROR
         else:
             return
         try:
@@ -6485,7 +6673,7 @@ class TaskEngine(DAPBase):
                 account,
                 controls,
                 kind,
-                sentence,
+                self.holder_exit_text(),
                 self._status.exitMessage or '',
                 starter,
                 **({'signal': crash_signal} if crash_signal else {}),
@@ -6543,8 +6731,11 @@ class TaskEngine(DAPBase):
         if stop_reason is not None:
             return SHARED_EXIT_STOPPED
         if self._crash:
-            return SHARED_EXIT_CRASHED
+            return SHARED_EXIT_OUT_OF_MEMORY if self._out_of_memory else SHARED_EXIT_CRASHED
         if self._start_failed or self.state is EngineState.FAILED:
+            said = self._status.exitMessage or ''
+            if REFUSED_RUN in said and ' be installed' in said:
+                return SHARED_EXIT_NOT_INSTALLED
             # A node that is no source is the same in every holder's pipeline; the component's id is each holder's own
             return self._node_no_source if self._engine_said and self._node_no_source else SHARED_EXIT_START_FAILED
         return SHARED_EXIT_STOPPED
@@ -7321,10 +7512,11 @@ class TaskEngine(DAPBase):
             output_message = body.get('output', '')
             debug(output_message)
 
-            self._status_trace.append(output_message)
-
-            if len(self._status_trace) > 5000:
-                self._status_trace = self._status_trace[-5000:]
+            for part in reversed(str(output_message).splitlines()):
+                text = part.strip()
+                if text.startswith('Fatal:'):
+                    self._fatal_said = text[:500]
+                    break
 
             safe_output = bool(masked_keys) and self._is_safe_masked_output(message, body)
             await self._forward_task_event(
@@ -7621,7 +7813,8 @@ class TaskEngine(DAPBase):
             ttl: The control's idle ttl in seconds (0 = no idle limit).
             ages: The control lets its engine age (``TaskControl.ages_engine``:
                 False on the deploy rail). A hold ages only when this is True
-                and its ttl is not 0.
+                and its ttl is not 0; on a ``limited`` engine
+                whose source does not drive itself, a ttl of 0 ages too.
 
         A NEW holder changes the holds the engine-level door handles ('')
         were decided on (``binding_control('')`` reads them), so those
@@ -7637,7 +7830,8 @@ class TaskEngine(DAPBase):
             self._first_holder = control_key
         elif added or (self._first_holder and control_key != self._first_holder):
             self._multi_holder = True
-        self._holds[control_key] = bool(ttl) and bool(ages)
+        requested_only = self.limited and not self.self_driven
+        self._holds[control_key] = bool(ages) and (bool(ttl) or requested_only)
         self._lingering_controls().discard(control_key)
         credential_scrub.pin(control_key, self.pin_ref())
 
@@ -7901,7 +8095,7 @@ class TaskEngine(DAPBase):
         self._an_idle_longest = 0.0
         self._an_idle_longest_at = 0.0
         self._an_idle_since = 0.0
-        self._status_trace = []
+        self._fatal_said = None
         self.info = {}
 
     def _metrics_identity(self) -> Dict[str, Any]:
@@ -7994,7 +8188,7 @@ class TaskEngine(DAPBase):
         self._handed_over = False
         # The lookups of this start see the definitions of the nodes its pipeline names, seeded and published,
         # as they were resolved for the run's owner when its control was built
-        node_store.use({**self.platform_nodes, **self.nodes})
+        node_store.use({**self.platform_nodes, **self.box_nodes, **self.nodes})
 
         # The failure this start ran into by itself, whatever stop or cancel came since (_failed_by_itself)
         own_failure: Optional[BaseException] = None
@@ -8014,6 +8208,7 @@ class TaskEngine(DAPBase):
             # the run they happened in: a relaunch that exits cleanly must read
             # Completed, and one that crashes must be classified on its own exit
             self._crash = None
+            self._out_of_memory = False
             self._process_killed = False
             self._start_failed = False
             self._failed_by_itself = False
@@ -8208,6 +8403,7 @@ class TaskEngine(DAPBase):
                     # Tell the task it runs under a hosted engine, and which guards apply (see CONST_HOSTED_CHILD_FLAG)
                     hosted=_is_saas_engine(),
                     shared_host=self._shares_host(),
+                    custom_nodes=bool(self.nodes),
                     debug_attach=debug_attach,
                     env_dir=env_dir,
                     scrub=self.masked_cut_text,
@@ -8234,6 +8430,21 @@ class TaskEngine(DAPBase):
                         self._process_killed = True
                         self._launch.kill()
                 raise
+            except Exception as e:
+                if not (self.nodes and self._launcher.isolated and _is_saas_engine()):
+                    raise
+                # On the hosted engine, what the runtime said is the operator's to read, not the caller's
+                warning(self.masked_log_line(f'Engine "{self.engine_key}" with a custom node failed to launch: {e}'))
+                # A source that runs by itself works from the hand-over on (_ended_by_the_servers_stop)
+                began = self.self_driven and self._handed_over
+                raise TaskError(
+                    TaskError.ENGINE_UNAVAILABLE,
+                    "This pipeline's custom node couldn't be started. "
+                    + ('It may have run in part.' if began else 'Nothing ran. Try again in a minute.'),
+                    engineKey=self.engine_key,
+                    reason='custom_node_start_failed',
+                    **({'mayHaveRun': True} if began else {}),
+                ) from e
             finally:
                 self._launching = None
             del task_file
@@ -8549,13 +8760,23 @@ class TaskEngine(DAPBase):
                 if engine is not None and engine.returncode is None:
                     self.debug_message('Initiating subprocess termination')
 
+                    # The boxes of its custom nodes end with it: their CPU is read while they are there. A cancel
+                    # cuts the read, never the signal: it is raised once the signal is sent
+                    cut_read: Optional[asyncio.CancelledError] = None
+                    try:
+                        await self._server.node_boxes.read(self)
+                    except asyncio.CancelledError as e:
+                        cut_read = e
+                    except Exception as e:  # never in the way of the stop
+                        self.debug_message(f'The boxes of the engine were not read: {e}')
+
                     # Graceful shutdown with timeout
                     try:
                         # Phase 1: Graceful termination
                         self.debug_message('Sending termination signal to subprocess')
                         # What the task used up to now is read first: once the signal is taken the
                         # process, container or pod may be gone before the next sample
-                        cut = await self._sample_before_signal(reason)
+                        cut = await self._sample_before_signal(reason) or cut_read
                         try:
                             engine.terminate()
                         finally:

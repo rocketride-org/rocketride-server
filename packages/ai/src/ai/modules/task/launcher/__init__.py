@@ -33,7 +33,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from .base import Launch, Launcher, LaunchSpec
+from .base import BoxSpec, Launch, Launcher, LaunchSpec
 from .subprocess import SubprocessLauncher
 
 if TYPE_CHECKING:
@@ -44,6 +44,7 @@ RUNTIMES = ('spawn', 'docker', 'k8s')
 
 __all__ = [
     'RUNTIMES',
+    'BoxSpec',
     'Launch',
     'LaunchSpec',
     'Launcher',

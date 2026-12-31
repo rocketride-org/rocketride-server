@@ -34,6 +34,7 @@ from __future__ import annotations
 import abc
 import asyncio
 import json
+import re
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple, TypeVar
 
@@ -79,6 +80,9 @@ CONST_NODES_SOURCE_FLAG = '--nodes='
 #: The variable every runtime sets for its task: the launch's own folder, as the task sees it
 #: (``LaunchSpec.env_dir``). Set by the runtime last, so no value from the engine's environment replaces it
 CONST_ENV_DIR_ENV = 'RR_ENV_DIR'
+
+#: The variable a container runtime sets for a task that runs published custom nodes (``LaunchSpec.custom_nodes``)
+CONST_CUSTOM_NODES_ENV = 'RR_CUSTOM_NODES'
 
 #: The folder under the engine's that holds one folder per launch: ``<engine dir>/envs/<engine id>/``
 CONST_ENVS_DIR = 'envs'
@@ -216,6 +220,8 @@ class LaunchSpec:
     hosted: bool = False
     # The guards for a shared host apply (TaskEngine._shares_host): the task gets --shared-host
     shared_host: bool = False
+    # The task runs published custom nodes: a container runtime gives it their limits (docker.TASK_DEFAULTS)
+    custom_nodes: bool = False
     # Attach the VS Code debugger to the task (subprocess runtime only)
     debug_attach: bool = False
     # The launch line (LaunchLine.encode), written to the task's stdin right
@@ -242,6 +248,49 @@ class LaunchSpec:
         """
         if self.on_hand_over is not None and self.launch_line is None:
             self.on_hand_over()
+
+
+#: Where a box's host listens, its one writable folder, and its command line under the image's entrypoint (tini)
+CONST_BOX_PORT = 9000
+CONST_BOX_SCRATCH = '/scratch'
+CONST_BOX_COMMAND = ('python', '/w/nodehost.py')
+
+#: A box's id, which is also its container's or its Job's name
+BOX_ID = re.compile(r'rr-box-[0-9a-f]{12}')
+
+
+@dataclass
+class BoxSpec:
+    """
+    One box: a container that holds the light Python host, for one custom node or for the build of one.
+
+    A box is started empty and the same for everyone: its memory, disk and image are the operator's settings
+    (``docker.box_settings``), and nothing of a caller or a node is in its container's or its Job's description.
+    """
+
+    # 'rr-box-<12 hex>'
+    box_id: str
+    # The one line the host reads on its stdin: its own key and the certificate of the one side that may dial it.
+    # It goes there and nowhere else; never logged
+    link: bytes = field(repr=False)
+    # 'node', or 'build' for the box that packs a node as it is published
+    kind: str = 'node'
+    # As LaunchSpec.scrub: masks what the box, or the runtime's CLI, wrote while it started
+    scrub: Callable[[str], str] = field(default=as_written, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        """
+        Refuse what no runtime could start.
+
+        Raises:
+            ValueError: The id is no box's, the kind is unknown, or the link is not one line.
+        """
+        if not BOX_ID.fullmatch(self.box_id):
+            raise ValueError(f'{self.box_id!r} is no box id (rr-box-<12 hex>)')
+        if self.kind not in ('node', 'build'):
+            raise ValueError(f'A box is of kind node or build, not {self.kind!r}')
+        if self.link.count(b'\n') != 1 or not self.link.endswith(b'\n'):
+            raise ValueError('The link of a box must be one line')
 
 
 def check_launch_line(launcher: 'Launcher', line: Optional[bytes]) -> None:
@@ -467,6 +516,8 @@ class Leftovers:
         """Hold nothing yet."""
         # By name: what removes it, and what follows once it is gone
         self._held: Dict[str, Tuple[Callable[[], Awaitable[Any]], Optional[Callable[[], None]]]] = {}
+        # By name: who else is told once it is gone (follow)
+        self._followers: Dict[str, List[Callable[[], None]]] = {}
         # The pass that runs, or the last one (a reference keeps it alive)
         self._pass: Optional[asyncio.Task] = None
         # When the next sweep of abandoned starts is due, by the loop's clock; None before the first
@@ -506,6 +557,26 @@ class Leftovers:
         warning(
             f'{name} was not removed ({reason}); it may still run, and the engine keeps trying, about once a minute'
         )
+
+    def names(self) -> List[str]:
+        """What is held now, by name."""
+        return list(self._held)
+
+    def follow(self, name: str, then: Callable[[], None]) -> bool:
+        """
+        Have ``then`` called once a thing that is held is gone.
+
+        Args:
+            name: What it is held as.
+            then: Called once, by the pass that removes it.
+
+        Returns:
+            False when nothing is held under ``name``: it is gone, or was never taken over, and ``then`` is not kept.
+        """
+        if name not in self._held:
+            return False
+        self._followers.setdefault(name, []).append(then)
+        return True
 
     def look(self, sweep: Optional[Callable[[], Awaitable[None]]] = None) -> None:
         """
@@ -559,8 +630,13 @@ class Leftovers:
                 continue
             del self._held[name]
             debug(f'{name} is gone')
-            if gone is not None:
-                gone()
+            for then in (gone, *self._followers.pop(name, ())):
+                if then is None:
+                    continue
+                try:
+                    then()
+                except Exception as e:  # the pass goes on to what else is held
+                    debug(f'{name} is gone, and what followed it failed: {e}')
 
 
 class Launch(abc.ABC):
@@ -637,6 +713,18 @@ class Launch(abc.ABC):
     async def cleanup(self) -> None:
         """Release what the launch holds; safe to call more than once."""
 
+    def when_removed(self, then: Callable[[], None]) -> None:
+        """
+        Have ``then`` called once nothing the launch made can still run. Asked after ``cleanup``.
+
+        A runtime whose ``cleanup`` leaves nothing behind calls it at once. One that hands what it could not
+        remove to its leftovers calls it when their removal has succeeded, which may be never.
+
+        Args:
+            then: Called once.
+        """
+        then()
+
 
 class Launcher(abc.ABC):
     """Starts tasks for one runtime; one instance serves every Task of a process."""
@@ -656,6 +744,14 @@ class Launcher(abc.ABC):
     # Its runtime reports a signal that ended the task, a Linux process, as 128 plus the signal's number
     isolated: bool = False
 
+    # What the runtime could not remove; a runtime that leaves nothing behind has none
+    _leftovers: Optional[Leftovers] = None
+
+    @property
+    def leftovers(self) -> List[str]:
+        """The containers or Jobs that may still run although their task ended: the runtime goes on removing them."""
+        return self._leftovers.names() if self._leftovers is not None else []
+
     async def prepare(self) -> None:
         """One-time work before the first task; ``TaskServer`` runs it at start."""
 
@@ -665,6 +761,9 @@ class Launcher(abc.ABC):
 
         A runtime that leaves nothing behind has nothing to do.
         """
+
+    async def remove_all(self) -> None:
+        """Remove every task this engine instance started, as its server stops."""
 
     @property
     @abc.abstractmethod
@@ -679,3 +778,22 @@ class Launcher(abc.ABC):
         A runtime calls ``spec.hand_over()`` right before the step after which the task can work: without it, a
         start cut short later tells the caller that nothing ran.
         """
+
+    async def start_box(self, spec: BoxSpec) -> Launch:
+        """
+        Start a box and give its host the link; on any failure release what was taken and raise.
+
+        It returns once the box runs, which is before its host listens: whoever dials ``address`` tries again
+        until the host answers. The box is labelled as a task is, so the sweep at the next start removes one
+        whose server went away.
+
+        Args:
+            spec: Which box.
+
+        Returns:
+            The running box. ``address`` is where to dial its host, and stdout and stderr are the host's own.
+
+        Raises:
+            RuntimeError: This runtime cannot start a box, or the start failed.
+        """
+        raise RuntimeError(f'The {self.name or type(self).__name__} runtime cannot start a container for a custom node')

@@ -61,6 +61,7 @@
 
 import asyncio
 import json
+import os
 import sys
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
@@ -995,7 +996,13 @@ class DeployCommands(_DeployBase):
         )
 
     async def _deploy_add_node(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
-        """Check an uploaded ``.rrnode`` and store it as the next version of ``<developerId>.<name>``."""
+        """
+        Check an uploaded ``.rrnode`` and store it as the next version of ``<developerId>.<name>``.
+
+        Where nodes run in containers of their own, the answer waits for the node's packages to be prepared
+        (``node_bundle.build_bundle``, some minutes at most), and its ``box`` says how the node will run.
+        """
+        from ai.account.node_bundle import build_bundle, has_endpoint, require_no_build, write_bundle
         from ai.account.node_deploy import (
             inspect_package,
             summary_record,
@@ -1032,6 +1039,18 @@ class DeployCommands(_DeployBase):
         from ai.account.seed_apps import SEED_COMMENT
         from ai.account.seed_nodes import seeded_node_ids
 
+        # Whether the account lets this org publish the node, asked as a run that names it asks. An answer
+        # that cannot be read raises, and nothing is added
+        from ..custom_node_control import parse_policy
+
+        policy = parse_policy(
+            await account.custom_node_policy(
+                self._org_id(), str(getattr(self._account_info, 'userId', '') or ''), [node['nodeId']]
+            )
+        )
+        if policy.refusal:
+            raise PermissionError(policy.refusal)
+
         seeded = await account.deployments_versions(self._org_id(), self._registry_id(node['nodeId']))
         # No await from here to the snapshot _add_version takes: it is the session that passed the check
         require_standing(
@@ -1052,15 +1071,72 @@ class DeployCommands(_DeployBase):
         stored_node['definition'] = def_name
         stored_node['uploaded'] = True
 
+        # The build runs the uploader's code in a container, so it is one of the org's starts this hour: uploads
+        # without end are not free of the limits a run has. A node with an IEndpoint has no build: nothing starts
+        # for it, so it is no start
+        launcher = self._node_launcher()
+        built = getattr(launcher, 'isolated', None) is True and not has_endpoint(node['module'], data)
+        settle_start = None
+        if policy.starts_per_hour is not None and built:
+            used = self._server._custom_nodes
+            await used.read_usage(self._org_id())
+            # The start is counted, and the build made, for the organization the policy was read for
+            require_standing(
+                self, standing, 'The session changed while the node was checked: nothing was added; upload it again'
+            )
+            if used.starts_in_hour(self._org_id()) >= policy.starts_per_hour:
+                raise PermissionError(
+                    f'This account starts custom nodes {policy.starts_per_hour} times an hour, uploads included, and '
+                    'that is used up. Nothing was added. Try again later.'
+                )
+            # An upload refused because another is being built starts nothing, and is not counted
+            require_no_build(self._org_id())
+            # Kept from here, so that nothing else takes its place, and counted as the build's container is asked
+            # for: a build that fails before that (no room for its files, no free place to build) started nothing
+            settle_start = used.hold_start(self._org_id())
+
+        # The node's packages, before the version exists: one whose packages cannot be prepared adds none
+        try:
+            box, bundle = await build_bundle(
+                launcher, self._org_id(), node['module'], data, settle_start and (lambda: settle_start(True))
+            )
+        finally:
+            if settle_start is not None:
+                settle_start(False)
+        if box is not None:
+            stored_node['box'] = box
+
         async def write_content(org_id: str, user_id: str, entry: Dict[str, Any]) -> None:
             await write_package(org_id, user_id, entry, data)
+            if bundle is not None:
+                await write_bundle(org_id, user_id, entry, bundle)
             # Its definition and requirement files apart from the package: read on demand without opening the zip
             await write_definition_file(entry, def_name, definition)
             await write_requirement_files(entry, node['module'], data)
 
-        return await self._add_version(
-            request, args, self._registry_id(node['nodeId']), artifact, {'node': stored_node}, write_content
-        )
+        try:
+            require_standing(
+                self, standing, "The session changed while the node's packages were prepared: nothing was added"
+            )
+            answer = await self._add_version(
+                request, args, self._registry_id(node['nodeId']), artifact, {'node': stored_node}, write_content
+            )
+        finally:
+            if bundle is not None:
+                os.remove(bundle)
+        if box is not None:
+            answer['body']['box'] = {'route': box['route'], 'reasons': box['reasons']}
+        return answer
+
+    def _node_launcher(self) -> Any:
+        """The runtime of the boxes of this server's custom nodes; None where it starts none, and an upload is only stored."""
+        from ..types import TaskError
+
+        try:
+            # Where every task runs in a container, a node runs in its task's: no bundle is ever used
+            return self._server.custom_node_launcher() if self._server._starts_boxes() else None
+        except TaskError:
+            return None
 
     async def _add_version(
         self,

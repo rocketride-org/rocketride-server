@@ -11,6 +11,7 @@
  *   - Running: "X done · Ys" + progress bar + "Status ↗" link
  *   - Running with errors: adds error count, orange progress bar
  *   - Completed (success): "✓ X done · Ys" + green accent bar — persists
+ *   - Stopped, asleep or crashed: the same without the tick, and what the server says of its end
  *   - Completed (errors): counts + orange accent bar + persists
  *   - Startup error: "✕ Failed to start" + error message inline + red accent bar
  *   - Waiting for its next request (a restart moved the control; nothing of
@@ -283,7 +284,7 @@ export default function NodeStatus({ componentProvider, isSourceNode, taskStatus
 				<div style={styles.footer}>
 					<div style={styles.sourceFooterMain}>
 						<span style={styles.footerText}>
-							{!hasErrors && <span style={{ color: 'var(--rr-color-success)' }}>✓ </span>}
+							{!hasErrors && taskStatus.state === ITaskState.COMPLETED && <span style={{ color: 'var(--rr-color-success)' }}>✓ </span>}
 							<span style={{ color: 'var(--rr-color-success)' }}>{completedCount} done</span>
 							{failedCount > 0 && (
 								<>
@@ -295,6 +296,11 @@ export default function NodeStatus({ componentProvider, isSourceNode, taskStatus
 						</span>
 						{statusLink}
 					</div>
+					{statusText && taskStatus.state !== ITaskState.COMPLETED && (
+						<span style={styles.statusMessage} title={statusText}>
+							{statusText}
+						</span>
+					)}
 					{startActions ?? pipelineActions}
 				</div>
 			);

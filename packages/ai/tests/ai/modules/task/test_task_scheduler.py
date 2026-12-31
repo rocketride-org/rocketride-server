@@ -35,6 +35,7 @@ cmd/task tests).
 
 import asyncio
 import time
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -447,6 +448,54 @@ class TestStartRun:
         dispatch.side_effect = RuntimeError('subprocess died')
         await scheduler._start_run(entry)
         account_stub.deployments_set_state.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_run_with_no_custom_node_slot_is_tried_again_in_a_minute(self, scheduler, account_stub, dispatch):
+        scheduler.sync('org-1', _dep(schedules={'src-1': {'cron': '0 0 1 1 *', 'paused': False}}))
+        entry = scheduler._entries[('=team/team-1', 'proj-1', 'src-1')]
+        account_stub.deployments_get.return_value = _dep(schedules={'src-1': {'cron': '0 0 1 1 *', 'paused': False}})
+        dispatch.side_effect = TaskError(TaskError.ENGINE_UNAVAILABLE, 'busy', reason='custom_node_slots')
+        await scheduler._start_run(entry)
+        again = scheduler._entries[entry.key]
+        assert again.retry and 0 < again.next_run - datetime.now().timestamp() <= 60
+        # It stands in for the next occurrence, which firing it queues again
+        assert [e for e in scheduler._schedule if not e.cancelled] == [again]
+
+    @pytest.mark.asyncio
+    async def test_a_run_that_may_have_run_in_part_is_not_fired_again_before_its_next_occurrence(
+        self, scheduler, account_stub, dispatch
+    ):
+        scheduler.sync('org-1', _dep(schedules={'src-1': {'cron': '0 0 1 1 *', 'paused': False}}))
+        entry = scheduler._entries[('=team/team-1', 'proj-1', 'src-1')]
+        account_stub.deployments_get.return_value = _dep(schedules={'src-1': {'cron': '0 0 1 1 *', 'paused': False}})
+        dispatch.side_effect = TaskError(
+            TaskError.ENGINE_UNAVAILABLE, 'in part', reason='custom_node_start_failed', mayHaveRun=True
+        )
+        await scheduler._start_run(entry)
+        following = scheduler._entries[entry.key]
+        assert not following.retry and following.next_run - datetime.now().timestamp() > 60
+        assert [e for e in scheduler._schedule if not e.cancelled] == [following]
+
+    @pytest.mark.asyncio
+    async def test_a_schedule_queued_anew_during_a_refused_dispatch_keeps_its_next_occurrence(
+        self, scheduler, account_stub, dispatch
+    ):
+        """A pause and resume while the run was refused queue another entry: the try does not take its place."""
+        dep = _dep(schedules={'src-1': {'cron': '0 0 1 1 *', 'paused': False}})
+        scheduler.sync('org-1', dep)
+        entry = scheduler._entries[('=team/team-1', 'proj-1', 'src-1')]
+        account_stub.deployments_get.return_value = dep
+
+        async def refused(*args, **kwargs):
+            scheduler.sync('org-1', dep)
+            raise TaskError(TaskError.ENGINE_UNAVAILABLE, 'busy', reason='custom_node_slots')
+
+        dispatch.side_effect = refused
+        await scheduler._start_run(entry)
+
+        fresh = scheduler._entries[entry.key]
+        assert fresh is not entry and not fresh.retry and not fresh.cancelled
+        assert [e for e in scheduler._schedule if not e.cancelled] == [fresh]
 
     @pytest.mark.asyncio
     async def test_deployment_gone_drops_entries(self, scheduler, account_stub, dispatch):

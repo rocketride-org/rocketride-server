@@ -420,6 +420,21 @@ async def test_an_upload_is_refused_when_the_session_changes_while_the_node_is_c
 
 
 @pytest.mark.asyncio
+async def test_an_org_the_account_does_not_let_run_custom_nodes_cannot_upload_one(rail, monkeypatch):
+    """The account's policy is asked before anything is stored; its refusal is the caller's answer."""
+
+    async def policy(org_id, user_id, nodes):
+        return {'refusal': f'Custom nodes are not on for {org_id}: {nodes}'}
+
+    monkeypatch.setattr(account, 'custom_node_policy', policy, raising=False)
+
+    with pytest.raises(PermissionError, match=r"not on for org-1: \['acme.echo'\]"):
+        await _add(_conn(), _package())
+
+    assert await _versions() == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('held', [['task.monitor'], ['task.control'], ['pipeline.publish', 'app.publish']])
 async def test_a_caller_without_node_publish_cannot_upload(rail, held):
     """Uploading a node needs node.publish on a team: running tasks, or publishing another kind, is not enough."""

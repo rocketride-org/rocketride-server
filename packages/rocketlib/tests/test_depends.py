@@ -2916,6 +2916,18 @@ class TestRunEnvironment:
         assert args[args.index('--link-mode') + 1] == 'copy'
         assert args[args.index('--index-strategy') + 1] == 'unsafe-best-match'
 
+    def test_a_package_that_needs_an_excluded_opencv_wheel_gets_the_contrib_one(self, run):
+        """At the version of the run's constraints, or the run would have no cv2."""
+        depends.use_environment(str(run.env))
+        node_requirements = self._node(run, 'llm_x')
+        run.base_pins = 'opencv-contrib-python==4.13.0\n'
+        run.file_pins = 'album==1.0\nopencv-python-headless==4.10.0\n'
+
+        depends.depends(str(node_requirements))
+
+        (install,) = run.installs
+        assert install.lines == ['album==1.0', 'opencv-contrib-python==4.13.0']
+
     def test_a_file_whose_packages_the_engine_holds_runs_no_install(self, run):
         """Every pin of the run's node closure is in the engine's site-packages at its version:
         neither a file closure compile nor uv pip install is run.

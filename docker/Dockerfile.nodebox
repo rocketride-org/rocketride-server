@@ -1,0 +1,86 @@
+# ---------------------------------------------------------------------------
+# Dockerfile.nodebox — the light container of one custom node (a box)
+#
+# MIT License
+# Copyright (c) 2026 RocketRide
+#
+# Plain Python, no C++ engine: the engine's own Python packages, the ai,
+# rocketlib and rocketride sources, and the host that runs a node for a pipeline
+# in another process (packages/ai/src/ai/nodebox). It holds no node: the server
+# sends a node and its packages over the link after a box has started. The box
+# that packs a node as it is published is this image too, so uv is in it. Tagged
+# with the engine version: the link's protocol is not versioned.
+#
+#   docker build -f docker/Dockerfile.nodebox -t rocketride/nodebox:<version> .
+#
+# packages/ai/src/ai/nodebox/base-freeze.txt is every package in it but uv. A
+# node cannot move one of them, so changing the list is a change for authors, and
+# the bundles made for the old one are refused. The build fails when the list no
+# longer meets the requirement files copied below; then write it again:
+#
+#   uv pip compile --python-version 3.12 --python-platform x86_64-manylinux_2_28 \
+#     --only-binary :all: --no-header --no-annotate <those files> \
+#     -o packages/ai/src/ai/nodebox/base-freeze.txt
+# ---------------------------------------------------------------------------
+
+ARG PYTHON=python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
+FROM ${PYTHON}
+
+ENV PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PIP_ROOT_USER_ACTION=ignore
+
+# tini: PID 1, which reaps what a node leaves and passes a stop on. uid 1000 as
+# in the engine's images; under Kubernetes each box runs as a number of its own.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends tini \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --uid 1000 --no-create-home --home-dir /scratch rocketride \
+    && install -d -m 1777 /scratch
+
+# What a node may assume in the engine: its baseline, and the packages that ai,
+# ai.common and ai.web install as they are imported. torch, opencv and the model
+# helpers are not here: a node that uses one names it in its requirements.txt.
+COPY packages/ai/src/ai/nodebox/base-freeze.txt /w/
+COPY packages/rocketlib/requirements.txt /w/reqs/baseline.txt
+COPY packages/rocketlib/lib/rocketlib/requirements.txt /w/reqs/rocketlib.txt
+COPY packages/ai/src/ai/requirements.txt /w/reqs/ai.txt
+COPY packages/ai/src/ai/common/requirements.txt /w/reqs/common.txt
+COPY packages/ai/src/ai/common/image/requirements.txt /w/reqs/image.txt
+COPY packages/ai/src/ai/web/requirements.txt /w/reqs/web.txt
+# uv at the version depends.py installs. --no-index has nothing to install from,
+# so the last pip fails when the list misses a package or holds a wrong version.
+RUN pip install -q --no-deps --only-binary :all: -r /w/base-freeze.txt uv==0.11.25 \
+    && pip install -q --no-index $(printf -- '-r %s ' /w/reqs/*.txt) \
+    && pip check
+
+# As the engine's dist/server lays them out. rocketlib's depends.py stays out
+# (Dockerfile.nodebox.dockerignore): the host has its own, which installs nothing.
+COPY packages/rocketlib/lib/ /w/lib/
+COPY packages/client-python/src/rocketride/ /w/lib/rocketride/
+COPY packages/ai/src/ai/ /w/lib/ai/
+COPY packages/client-common/operations.yaml /w/lib/ai/common/
+COPY packages/ai/src/ai/nodebox/host/ /w/
+
+# Compiled here, because a box's root is read-only: each start would compile again
+RUN chmod -R a+rX /w && python -m compileall -q /w
+
+# /scratch is the only folder a box can write to: the launchers mount it. /tmp
+# and /var/tmp are links to it, for a node that names one itself, as it may in
+# the engine.
+RUN rm -rf /tmp /var/tmp && ln -s /scratch /tmp && ln -s /scratch /var/tmp
+ENV PYTHONPATH=/w:/w/lib \
+    HOME=/scratch \
+    TMPDIR=/scratch
+WORKDIR /scratch
+USER 1000:1000
+
+# It loads as the user it runs as, and never listens without a link
+RUN uv --version \
+    && python -c 'import nodehost, bundled, rocketlib, ai.common.config, ai.web' \
+    && python /w/nodehost.py </dev/null 2>&1 | grep 'no link was given'
+
+EXPOSE 9000
+ENTRYPOINT ["/usr/bin/tini", "--"]
+CMD ["python", "/w/nodehost.py"]

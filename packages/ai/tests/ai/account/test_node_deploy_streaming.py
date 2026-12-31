@@ -89,6 +89,15 @@ def test_inspect_package_rejects_oversized_icon_before_xml_parse(monkeypatch):
         inspect_package(raw, 'acme')
 
 
+def test_inspect_package_rejects_oversized_definitions_before_parsing_them(monkeypatch):
+    """The parser that takes comments is slow: together the definitions have a limit."""
+    files = _minimal_node_files('demo')
+    files['services.more.json'] = b'{}' + b' ' * node_deploy.MAX_DEFINITION_BYTES
+    monkeypatch.setattr(node_deploy.json5, 'loads', lambda text: pytest.fail('parsed'))
+    with pytest.raises(NodePackageInvalid, match='128 KiB limit'):
+        inspect_package(pack('acme__demo', files), 'acme')
+
+
 @pytest.mark.asyncio
 async def test_write_requirement_files_only_reads_requirement_entries_off_loop(monkeypatch):
     """write_requirement_files reads only requirement/override entries and runs extraction via asyncio.to_thread."""

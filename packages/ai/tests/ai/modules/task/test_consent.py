@@ -346,8 +346,12 @@ def roles(deployments, monkeypatch):
             if tuple(key) in REGISTRY_TITLES
         }
 
+    async def no_policy(org_id, user_id, nodes):
+        return None
+
     monkeypatch.setattr(ai.account.account, 'platform_org_id', lambda: PLATFORM, raising=False)
     monkeypatch.setattr(ai.account.account, 'is_org_member', is_org_member, raising=False)
+    monkeypatch.setattr(ai.account.account, 'custom_node_policy', no_policy, raising=False)
     monkeypatch.setattr(ai.account.account, 'org_names', org_names, raising=False)
     monkeypatch.setattr(ai.account.account, 'deployments_version_entries', version_entries, raising=False)
 
