@@ -1,0 +1,1 @@
+- **nodes (`tool_mcp_client`)**: tool calls that one request makes at the same time through an MCP server on the SSE transport each get their own answer. Before, most of them could end with a time-out although the server had answered in time.

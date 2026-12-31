@@ -45,6 +45,7 @@ request wait), and a client of this module only borrows the pool.
 
 from __future__ import annotations
 
+import itertools
 import json
 import queue
 import socket
@@ -134,7 +135,7 @@ class McpSseClient:
         self._endpoint_url: str | None = None
         self._resp = None
 
-        self._next_id = 1
+        self._next_id = itertools.count(1)
         self._pending: Dict[int, dict] = {}
 
     # ------------------------------------------------------------------
@@ -228,8 +229,7 @@ class McpSseClient:
         self._post_json(msg)
 
     def _request(self, method: str, params: Any) -> Any:  # noqa: ANN401
-        req_id = self._next_id
-        self._next_id += 1
+        req_id = next(self._next_id)
         msg: Dict[str, Any] = {'jsonrpc': '2.0', 'id': req_id, 'method': method}
         if params is not None:
             msg['params'] = params
@@ -252,12 +252,12 @@ class McpSseClient:
     def _recv_response(self, *, req_id: int) -> Any:  # noqa: ANN401
         deadline = time.time() + self._timeout_s
 
-        # First, see if we already buffered it.
-        if req_id in self._pending:
-            msg = self._pending.pop(req_id)
-            return self._unwrap_result(req_id=req_id, msg=msg)
-
         while True:
+            # Every time round: another thread's wait can take this answer out of the queue and buffer it
+            msg = self._pending.pop(req_id, None)
+            if msg is not None:
+                return self._unwrap_result(req_id=req_id, msg=msg)
+
             if time.time() > deadline:
                 raise TimeoutError(f'MCP request {req_id} timed out waiting for response')
 
