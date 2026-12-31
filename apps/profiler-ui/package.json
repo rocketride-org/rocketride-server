@@ -32,18 +32,18 @@
 		"safari >= 13"
 	],
 	"dependencies": {
-		"d3": "~7.9.0",
+		"d3": "~7.9.2",
 		"react": "^18.2.0",
 		"react-dom": "^18.2.0",
 		"rocketride": "workspace:*",
 		"shell": "file:../../.rocketride/shell/shell.tgz"
 	},
 	"devDependencies": {
-		"@module-federation/rsbuild-plugin": "^2.5.1",
+		"@module-federation/rsbuild-plugin": "^2.9.7",
 		"@rsbuild/core": "~2.2.12",
 		"@rsbuild/plugin-react": "~2.0.1",
 		"@types/d3": "~7.4.3",
-		"typescript": "^5.3.0",
+		"typescript": "^5.9.3",
 		"@types/react": "~18.3.31",
 		"@types/react-dom": "~18.3.7"
 	}
