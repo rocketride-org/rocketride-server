@@ -396,17 +396,16 @@ const FETCH_LIMIT_HEAD = /^fetch\s+(?:first|next)(?![\w$])/i;
  * this function does not repeat it.
  *
  * The index is what lets the caller run {@link hashCommentPrecedesClause} on
- * it: CodeRabbit review 5253101335 (thread r4051099532) noted that on
- * `dialect: 'unknown'` — where the app lands when the dialect probe fails,
- * and a MySQL server is a live possibility behind that failure — an unmasked
- * `#` on the same line as the clause makes it ambiguous exactly the way it
- * already makes a trailing locking clause ambiguous: on MySQL that text is a
- * comment and the SELECT runs unbounded, so reporting `in-statement` would
- * claim a bound that does not exist. The two clause spellings get the same
- * ruling here for the same reason `hashCommentPrecedesClause` already gives
- * it to the locking-clause case, and the guard returns before the append
- * path, so the SQL sent is never changed by it — only the meta line is, from
- * `in-statement` to `none`.
+ * it: on `dialect: 'unknown'` — where the app lands when the dialect probe
+ * fails, and a MySQL server is a live possibility behind that failure — an
+ * unmasked `#` on the same line as the clause makes it ambiguous exactly the
+ * way it already makes a trailing locking clause ambiguous: on MySQL that
+ * text is a comment and the SELECT runs unbounded, so reporting
+ * `in-statement` would claim a bound that does not exist. The two clause
+ * spellings get the same ruling here for the same reason
+ * `hashCommentPrecedesClause` already gives it to the locking-clause case,
+ * and the guard returns before the append path, so the SQL sent is never
+ * changed by it — only the meta line is, from `in-statement` to `none`.
  *
  * This does NOT, on its own, tell a `FETCH` limit clause from a cursor's
  * `FETCH NEXT FROM <cursor>` statement — that also matches
