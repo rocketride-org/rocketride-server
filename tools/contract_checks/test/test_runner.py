@@ -12,7 +12,7 @@ import types
 
 import pytest
 
-from contract_checks.engine_env import normalize_dist_name
+from contract_checks.engine_env import ConstraintsUnavailable, normalize_dist_name
 from contract_checks.manifest import AnyOf, HeavyClass, ImportRequirement
 from contract_checks.runner import (
     verify_any_of,
@@ -901,3 +901,172 @@ def test_constraint_match_detects_drift_across_separator(monkeypatch):
     result = verify_constraint_match('langchain_core')
     assert result.ok is False
     assert 'constraints pin 0.3.1' in result.message
+
+
+def test_read_constraints_returns_empty_outside_engine_env(monkeypatch):
+    """Outside the engine env (no depends module), read_constraints still returns {}."""
+    from contract_checks import engine_env
+
+    monkeypatch.setattr(engine_env, '_constraints_of', None)
+    monkeypatch.setattr(engine_env, '_try_import_engine_depends', lambda: None)
+    engine_env.read_constraints.cache_clear()
+    try:
+        assert engine_env.read_constraints() == {}
+        assert engine_env.ensure_constraints() is None
+    finally:
+        engine_env.read_constraints.cache_clear()
+
+
+@pytest.mark.parametrize(
+    'failure, expected_text, ensure_is_none',
+    [
+        ('compile_error', 'PermissionError', True),
+        ('returns_none', 'returned no path', True),
+        ('missing_file', 'does not exist', True),
+        ('directory_path', 'is not a file', True),
+        ('stat_error', 'cannot access constraints file', True),
+        ('bad_encoding', 'cannot read constraints file', False),
+    ],
+)
+def test_read_constraints_raises_and_caches_failure_in_engine_env(
+    monkeypatch, tmp_path, failure, expected_text, ensure_is_none
+):
+    """When the engine env is present, failed compiles or reads raise ConstraintsUnavailable and are cached."""
+    from pathlib import Path
+
+    from contract_checks import engine_env
+
+    calls = 0
+    missing = tmp_path / 'missing-constraints.txt'
+    directory = tmp_path / 'constraints-dir'
+    directory.mkdir()
+    denied = tmp_path / 'denied-constraints.txt'
+    bad_utf8 = tmp_path / 'bad-constraints.txt'
+    bad_utf8.write_bytes(b'\xff\xfe')
+
+    if failure == 'stat_error':
+        real_stat = Path.stat
+
+        def _deny_stat(self, *args, **kwargs):
+            if self == denied:
+                raise PermissionError(13, 'parent dir denied')
+            return real_stat(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, 'stat', _deny_stat)
+
+    class _FakeDepends:
+        @staticmethod
+        def ensure_constraints():
+            nonlocal calls
+            calls += 1
+            if failure == 'compile_error':
+                raise PermissionError(13, 'install.lock permission denied')
+            if failure == 'returns_none':
+                return None
+            if failure == 'missing_file':
+                return str(missing)
+            if failure == 'directory_path':
+                return str(directory)
+            if failure == 'stat_error':
+                return str(denied)
+            return str(bad_utf8)
+
+    monkeypatch.setattr(engine_env, '_constraints_of', None)
+    monkeypatch.setattr(engine_env, '_try_import_engine_depends', lambda: _FakeDepends)
+    engine_env.read_constraints.cache_clear()
+    try:
+        with pytest.raises(ConstraintsUnavailable, match=expected_text) as first:
+            engine_env.read_constraints()
+        # Second call reuses the cached failure message without retrying or reusing a traceback object.
+        with pytest.raises(ConstraintsUnavailable, match=expected_text) as second:
+            engine_env.read_constraints()
+        assert first.value is not second.value
+        assert calls == 1
+        assert (engine_env.ensure_constraints() is None) is ensure_is_none
+    finally:
+        engine_env.read_constraints.cache_clear()
+
+
+def test_read_constraints_recovers_after_cache_clear(monkeypatch, tmp_path):
+    """Clearing the cache (or calling use_constraints_of) drops a cached failure."""
+    from contract_checks import engine_env
+
+    constraints = tmp_path / 'constraints.txt'
+    constraints.write_text('httpx==0.29.0\n', encoding='utf-8')
+    should_fail = True
+
+    class _FakeDepends:
+        @staticmethod
+        def ensure_constraints(_req=None):
+            if should_fail:
+                raise RuntimeError('transient compile failure')
+            return str(constraints)
+
+    monkeypatch.setattr(engine_env, '_constraints_of', None)
+    monkeypatch.setattr(engine_env, '_try_import_engine_depends', lambda: _FakeDepends)
+    engine_env.read_constraints.cache_clear()
+    try:
+        with pytest.raises(ConstraintsUnavailable, match='transient compile failure'):
+            engine_env.read_constraints()
+        should_fail = False
+        engine_env.use_constraints_of(str(tmp_path / 'requirements.txt'))
+        assert engine_env.read_constraints() == {'httpx': '0.29.0'}
+    finally:
+        engine_env.read_constraints.cache_clear()
+
+
+def test_constraint_match_fails_when_constraints_unavailable(monkeypatch):
+    """A failed constraints read fails the pin check instead of reporting 'not in constraints'."""
+
+    def _boom():
+        raise ConstraintsUnavailable('cannot compile constraints: PermissionError: install.lock')
+
+    monkeypatch.setattr('contract_checks.runner.read_constraints', _boom)
+    result = verify_constraint_match('requests')
+    assert result.ok is False
+    assert 'cannot verify pin for requests' in result.message
+    assert 'install.lock' in result.message
+    assert 'not in constraints' not in result.message
+
+
+def test_constraint_match_keeps_not_in_constraints_for_read_file(monkeypatch):
+    """A package absent from a successfully read constraints file still passes as unpinned."""
+    monkeypatch.setattr('contract_checks.runner.read_constraints', lambda: {'httpx': '0.29.0'})
+    result = verify_constraint_match('transitive_only_pkg')
+    assert result.ok is True
+    assert 'not in constraints' in result.message
+
+
+def test_cli_exits_nonzero_when_constraints_unavailable(monkeypatch, tmp_path, capsys):
+    """A failed constraints read causes cli.main() to emit [FAIL] and exit 1."""
+    from contract_checks import cli, engine_env
+    from contract_checks.trees import Tree
+
+    site = tmp_path / 'site'
+    (site / 'ccfailpinpkg').mkdir(parents=True)
+    (site / 'ccfailpinpkg' / '__init__.py').write_text('', encoding='utf-8')
+    monkeypatch.syspath_prepend(str(site))
+
+    root = tmp_path / 'tree'
+    root.mkdir(parents=True)
+    (root / 'node.py').write_text('import ccfailpinpkg\n', encoding='utf-8')
+
+    class _FakeDepends:
+        @staticmethod
+        def ensure_constraints():
+            raise PermissionError(13, 'install.lock denied')
+
+    monkeypatch.setattr(cli, 'SCANNED_TREES', [Tree(name='t', root=root, internal_packages=frozenset())])
+    monkeypatch.setattr(engine_env, '_constraints_of', None)
+    monkeypatch.setattr(engine_env, '_try_import_engine_depends', lambda: _FakeDepends)
+    engine_env.read_constraints.cache_clear()
+    try:
+        code = cli.main(['--no-install', '--pattern=t/'])
+    finally:
+        engine_env.read_constraints.cache_clear()
+
+    out = capsys.readouterr().out
+    assert code == 1
+    assert '[FAIL] t/tree/ccfailpinpkg: ccfailpinpkg: cannot verify pin' in out
+    assert 'install.lock denied' in out
+    assert '1 passed, 0 skipped, 1 failed (2 checks total)' in out
