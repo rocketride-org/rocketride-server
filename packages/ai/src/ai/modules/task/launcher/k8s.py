@@ -418,6 +418,21 @@ def start_limit(metadata: Mapping[str, Any]) -> Optional[float]:
     return float(text) if re.fullmatch(r'[0-9]{1,9}', text) else None
 
 
+def pending_pods_command(selector: str, what: str = 'jsonpath-as-json={.items[*].metadata}') -> List[str]:
+    """
+    The kubectl arguments that list the Pending pods of a label selector, for the sweep of abandoned starts.
+
+    Args:
+        selector: The label selector.
+        what: What is printed of them. By default the metadata alone, not each pod's whole spec; as JSON, since
+            an annotation can hold any text, a newline too.
+
+    Returns:
+        The arguments.
+    """
+    return ['get', 'pods', '-l', selector, '--field-selector=status.phase=Pending', '-o', what]
+
+
 def label_value(text: str) -> str:
     """
     A string as a label value: at most 63 of ``[A-Za-z0-9._-]``, a letter or digit at both ends.
@@ -791,6 +806,9 @@ async def _tail(stream: asyncio.StreamReader, limit: float, scrub: Callable[[str
 
 class KubectlCli:
     """Runs the kubectl CLI; tests replace it with a fake that records every argv."""
+
+    #: Whether it runs commands about this engine instance's Jobs and pods alone (the key service's does)
+    own_only = False
 
     def __init__(
         self,
@@ -2181,6 +2199,9 @@ class K8sLauncher(Launcher):
         labelled with may never start again. A pod of it that runs ends by itself, as nobody sends it a task; one
         that waits for room stays Pending for good and holds its place in the namespace's quota.
 
+        A CLI that serves this instance alone (``KubectlCli.own_only``, the key service's) is asked for this
+        instance's pods only, and deletes no other: what another instance left stays to that instance.
+
         A pod is deleted by its own name, never the Job its labels name: who may create pods can write any Job there.
         Its Job, which makes no second pod, fails with it and goes after its TTL (measured on k3s 1.33). How long a pod
         has been Pending is counted from when this engine first saw it, so the cluster's clock does not matter.
@@ -2188,18 +2209,8 @@ class K8sLauncher(Launcher):
         Raises:
             K8sError: If the cluster refused any of it, or a kubectl did not end in time.
         """
-        # The metadata alone, not each pod's whole spec; as JSON, since an annotation can hold any text, a newline too
-        listed = await self._cli.run(
-            [
-                'get',
-                'pods',
-                '-l',
-                LABEL_TASK,
-                '--field-selector=status.phase=Pending',
-                '-o',
-                'jsonpath-as-json={.items[*].metadata}',
-            ]
-        )
+        own_only = getattr(self._cli, 'own_only', False)
+        listed = await self._cli.run(pending_pods_command(self._selector if own_only else LABEL_TASK))
         now = asyncio.get_running_loop().time()
         # One already being deleted stays Pending while a finalizer or a lost node holds it: it is asked for no more
         pods = {pod['uid']: pod for pod in json.loads(listed.stdout) if not pod.get('deletionTimestamp')}
@@ -2216,7 +2227,7 @@ class K8sLauncher(Launcher):
             names = abandoned[i : i + CONST_ABANDONED_PER_DELETE]
             try:
                 await self._cli.run(['delete', 'pod', *names, '--ignore-not-found', '--wait=false'])
-            except K8sError as e:
+            except (K8sError, PermissionError) as e:  # the cluster's refusal, or the key service's
                 refused.append(str(e))
             else:
                 debug(f'[k8s] deleted {len(names)} pod(s) that no start waited for any more: {", ".join(names)}')

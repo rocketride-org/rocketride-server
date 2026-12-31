@@ -43,6 +43,8 @@ all.
 
 Only the commands the launcher sends are run, only on this engine instance's
 Jobs and pods, and a Job only as the launcher writes one from these settings.
+The sweep of abandoned starts therefore reaches this instance's Pending pods
+alone: what another instance left is not the service's to delete.
 """
 
 from __future__ import annotations
@@ -69,6 +71,7 @@ from .docker import LABEL_EAS
 from .k8s import (
     ANNOTATION_TASK,
     CGROUP_CPU_FILES,
+    CONST_ABANDONED_PER_DELETE,
     CGROUP_SELF,
     CONST_BOX_NAMESPACE_ENV,
     CONST_CONTAINER_NAME,
@@ -83,6 +86,7 @@ from .k8s import (
     cgroup_cat_command,
     k8s_config,
     kubectl_env,
+    pending_pods_command,
 )
 
 # The password both sides know
@@ -362,6 +366,9 @@ class _KeyCommand(asyncio.SubprocessTransport):
 class KeyCli(KubectlCli):
     """The kubectl CLI of an engine that does not hold the cluster's key: every command goes to the key service."""
 
+    # The service runs commands about this engine instance's Jobs and pods, and no other's
+    own_only = True
+
     def __init__(self, environ: Mapping[str, str]) -> None:
         """
         Remember where the service is. The cluster and the namespace are the service's to choose.
@@ -481,7 +488,11 @@ class KeyService:
             ['get', 'pods', '-l', selector, '-o', 'jsonpath={.items[*].metadata.name}'],
             ['get', '--raw', self._launcher.pod_metrics._path],
             self._launcher._watcher.watch_args(),
+            # The sweep of abandoned starts: this instance's Pending pods, as the launcher lists them
+            pending_pods_command(selector),
         ]
+        # The names of those pods: the sweep deletes none but them
+        self._pending_names = pending_pods_command(selector, 'jsonpath={.items[*].metadata.name}')
 
     async def run(self) -> None:
         """Listen on loopback until SIGTERM."""
@@ -570,6 +581,23 @@ class KeyService:
         """
         if args in self._commands:
             return None
+        # The sweep of abandoned starts deletes several pods at once: each a Pending pod of this instance, as the
+        # cluster says now, and not one more than the launcher names in one command
+        names = args[2 : -len(_REMOVE)]
+        if (
+            args[:2] == ['delete', 'pod']
+            and args[-len(_REMOVE) :] == _REMOVE
+            and 0 < len(names) <= CONST_ABANDONED_PER_DELETE
+            and all(JOB_NAME.fullmatch(name) for name in names)
+        ):
+            try:
+                look = await self._cli.run(self._pending_names, check=False)
+            except K8sError as e:
+                return f'cannot look at the pending pods: {e}'
+            if look.returncode != 0:
+                return f'cannot look at the pending pods: {look.stderr.strip()}'
+            others = sorted(set(names) - set(look.stdout.split()))
+            return f'pod {others[0]} is not a pending pod of this engine' if others else None
         # The sweep names a Job as `get jobs -o name` prints it
         if args[:1] == ['delete'] and len(args) > 1 and args[1].startswith('job.batch/'):
             args = ['delete', 'job', args[1].removeprefix('job.batch/'), *args[2:]]

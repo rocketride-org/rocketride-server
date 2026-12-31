@@ -4291,6 +4291,7 @@ KUBECTL = """\
     case "$*" in
       "get pods "*--watch*) echo 'ADDED|x'; echo merged >&2; exec sleep 60 ;;
       "get job rr-other "* | "get pod rr-other "*) printf other ;;
+      "get pods "*Pending*metadata.name*) printf 'rr-late-1 rr-late-2' ;;
       "get "*metadata.labels*) printf %s {label} ;;
       create*) cat > {log}.job; echo created ;;
       attach*) echo oops >&2; cat; exit 3 ;;
@@ -4389,6 +4390,50 @@ async def test_the_key_service_runs_every_command_the_launcher_sends(key_service
     assert created.stdout == 'created\n'
 
 
+async def test_the_key_service_runs_the_sweep_of_this_engines_abandoned_starts(key_service):
+    """Behind the service the sweep asks for this instance's Pending pods alone, and the service runs each command."""
+    service, environ, log = key_service
+    assert ks.KeyCli.own_only and not KubectlCli.own_only
+    late = [_pending_pod(name, annotations={'rocketride.start-timeout': '60'}) for name in ('rr-late-1', 'rr-late-2')]
+    fake = FakeKubectl(**{'get pods': CliResult(0, json.dumps(late), '')})
+    fake.own_only = True
+    launcher = K8sLauncher(
+        _server(), config=service._launcher.config, cli=fake, environ={'KUBERNETES_SERVICE_HOST': 'x'}
+    )
+    _launchers.append(launcher)
+    await launcher._sweep_abandoned()
+    # Pending for longer than their starts wait
+    launcher._pending = {uid: seen - 3600 for uid, seen in launcher._pending.items()}
+    await launcher._sweep_abandoned()
+
+    listing = k8.pending_pods_command(SELECTOR)
+    deleting = ['delete', 'pod', 'rr-late-1', 'rr-late-2', '--ignore-not-found', '--wait=false']
+    assert [call.args for call in fake.calls] == [listing, listing, deleting]
+    for args in (listing, deleting):
+        assert await service._refusal(args) is None, args
+    assert (await ks.KeyCli(environ).run(deleting)).returncode == 0
+    assert f'{" ".join(deleting)}\n' in log.read_text()
+
+
+async def test_a_sweep_one_delete_of_which_the_key_service_refuses_goes_on_to_the_others(monkeypatch):
+    """A pod that ran or went meanwhile is none the service deletes: the pods named in the other commands still go."""
+    monkeypatch.setattr(k8, 'CONST_ABANDONED_PER_DELETE', 1)
+    late = [_pending_pod(name, annotations={'rocketride.start-timeout': '60'}) for name in ('rr-late-1', 'rr-late-2')]
+
+    def delete(args, stdin):
+        if 'rr-late-1' in args:
+            raise PermissionError('the key service refused: pod rr-late-1 is not a pending pod of this engine')
+        return CliResult(0, '', '')
+
+    fake = FakeKubectl(**{'get pods': CliResult(0, json.dumps(late), ''), 'delete': delete})
+    launcher = _launcher(fake)
+    await launcher._sweep_abandoned()
+    launcher._pending = {uid: seen - 3600 for uid, seen in launcher._pending.items()}
+    with pytest.raises(K8sError, match='not a pending pod of this engine'):
+        await launcher._sweep_abandoned()
+    assert [call[2] for call in fake.deletes('pod')] == ['rr-late-1', 'rr-late-2']
+
+
 async def test_the_key_service_carries_a_commands_streams_and_its_end(key_service):
     """What goes in comes out whole; exit code, stderr, the watch's one stream and a kill."""
     service, environ, log = key_service
@@ -4437,6 +4482,14 @@ async def test_the_key_service_is_done_with_a_killed_command_whose_helper_keeps_
         (['delete', 'job', '--all', '--ignore-not-found', '--wait=false'], 'not a command'),
         (['attach', '-i', '-q', '-c', 'task', 'rr-other'], 'not one of this engine'),
         (['delete', 'job', 'rr-other', '--ignore-not-found', '--wait=false'], 'not one of this engine'),
+        # The sweep of abandoned starts: no pod of another instance, none that is not Pending, never all of them
+        (k8.pending_pods_command('rocketride.task'), 'not a command'),
+        (['delete', 'pod', 'rr-late-1', 'rr-other', '--ignore-not-found', '--wait=false'], 'not a pending pod'),
+        (['delete', 'pod', 'rr-a-1', '--ignore-not-found', '--wait=false'], 'not a pending pod of this engine'),
+        (['delete', 'pod', '--all', '--ignore-not-found', '--wait=false'], 'not a command'),
+        (['delete', 'pod', '--ignore-not-found', '--wait=false'], 'not a command'),
+        (['delete', 'pod', *['rr-late-1'] * 101, '--ignore-not-found', '--wait=false'], 'not a command'),
+        (['delete', 'pod', 'rr-late-1', '-l', 'rocketride.task', '--ignore-not-found', '--wait=false'], 'not a comm'),
     ],
 )
 async def test_the_key_service_refuses_what_the_launcher_does_not_send(key_service, args, reason):
