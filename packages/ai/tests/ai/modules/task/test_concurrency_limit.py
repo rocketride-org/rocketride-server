@@ -559,6 +559,57 @@ async def test_a_switch_thrown_stops_the_runs_that_are_up_at_the_next_cleanup_pa
         await _custom(ts, 'docA')
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('answer', [{'refusal': 'Switched off.'}, {'hoursPerDay': 0}], ids=['off', 'hours-used'])
+async def test_a_refusal_for_one_org_of_a_shared_engine_takes_only_its_control_away(
+    catalog, engines, custom_nodes, monkeypatch, answer
+):
+    """The engine goes on for the orgs the account allows; it stops with the org it counts for, or with its last."""
+    ts = _server()
+    answers = _policies(monkeypatch, {})
+    why = 'custom_node_hours' if 'hoursPerDay' in answer else 'custom_nodes_off'
+    first = await _custom(ts, 'docA')
+    joined = await _custom(ts, 'docA', org='org-2')
+    third = await _custom(ts, 'docA', org='org-3')
+    engine = first.task
+    assert joined.task is engine and third.task is engine and engine.custom_node_org == 'org-1'
+    ended = []
+    monkeypatch.setattr(ts, '_announce_ended', AsyncMock(side_effect=lambda control, reason: ended.append(reason)))
+
+    # An org that joined is refused: its control goes, told why, and the others keep the engine
+    answers['org-2'] = answer
+    await ts._enforce_custom_node_policy()
+    assert engines == [] and engine.is_live
+    assert ts._task_control.get(joined.key) is None and joined.key not in engine.holds and ended == [why]
+    assert ts._task_control.get(first.key) is first and ts._task_control.get(third.key) is third
+    assert {first.key, third.key} <= set(engine.holds)
+    assert ts._custom_nodes.counters[f'stopped:{why}'] == 1
+
+    # The org the engine counts for is refused: the engine stops, as one nobody else holds does
+    answers['org-1'] = answer
+    await ts._enforce_custom_node_policy()
+    assert engines == [(engine, why)]
+
+
+@pytest.mark.asyncio
+async def test_a_shared_engine_stops_when_no_org_that_holds_it_is_allowed(catalog, engines, custom_nodes, monkeypatch):
+    """Every other holder is refused in the same pass: nobody is left to run it for."""
+    ts = _server()
+    answers = _policies(monkeypatch, {})
+    first = await _custom(ts, 'docA')
+    await _custom(ts, 'docA', org='org-2')
+    await _custom(ts, 'docA', org='org-3')
+    engine = first.task
+    # The org it counts for no longer holds it
+    await ts.remove_task(first.key)
+    assert engine.is_live and engines == []
+
+    off = {'refusal': 'Switched off.'}
+    answers.update({'org-2': off, 'org-3': off})
+    await ts._enforce_custom_node_policy()
+    assert engines == [(engine, 'custom_nodes_off')]
+
+
 # =============================================================================
 # BOXES: ONE CUSTOM NODE, ONE CALLER
 # =============================================================================

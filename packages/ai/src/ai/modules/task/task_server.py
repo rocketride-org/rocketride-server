@@ -9888,6 +9888,12 @@ class TaskServer(DAPBase):
         when their org's hours for the day are used up. An answer that cannot
         be read stops nothing that runs: the kept answer ages out and new
         starts are refused until one is read.
+
+        An engine that controls of several orgs hold stops for a refusal of
+        the org it counts for (``custom_node_org``), or when no holder is left
+        that the account allows. Else only the refused control is removed
+        (``remove_task``): its run ends with the reason, and the engine goes
+        on for the others.
         """
         asked: Dict[PolicyKey, Optional[CustomNodePolicy]] = {}
 
@@ -9938,9 +9944,25 @@ class TaskServer(DAPBase):
             why, engine = _why(key, control.billing.org_id), control.task
             if why is None or engine is None or not engine.nodes or engine.is_task_complete():
                 continue
-            await self._stop_custom_node(
-                key, why, self.stop_engine(engine.engine_key, why), engineKey=engine.engine_key
-            )
+            if self._task_control.get(control.key) is not control:
+                continue  # an earlier stop of this pass took it away
+            # An engine may be held by controls of several organizations. One that still serves a holder the
+            # account allows goes on for it, and only the refused control leaves; the organization the engine
+            # counts for is not among those it can go on without
+            if control.billing.org_id != getattr(engine, 'custom_node_org', engine.org_id) and any(
+                _why(self._custom_node_key(other), other.billing.org_id) is None
+                for other in self._holders_of(engine)
+                if other is not control
+            ):
+                stop = self.remove_task(control.key, reason=why)
+            else:
+                stop = self.stop_engine(engine.engine_key, why)
+            await self._stop_custom_node(key, why, stop, engineKey=engine.engine_key)
+
+    def _holders_of(self, engine: TaskEngine) -> List[TaskControl]:
+        """The registered controls whose spec runs on ``engine``: not one that only finishes requests there."""
+        held = (self._task_control.get(control_key) for control_key in engine.holds)
+        return [control for control in held if control is not None and not control.finishing_on(engine)]
 
     async def _stop_custom_node(self, key: PolicyKey, why: str, stop: Awaitable[Any], **what: str) -> None:
         """
