@@ -191,7 +191,7 @@ async def test_a_box_gets_the_whole_bundle_and_only_its_own_engine_hears_of_it(k
 async def test_a_box_is_read_once_more_before_it_is_ended(keeper):
     engine, read = Engine(), []
 
-    async def read_box(box_id):
+    async def read_box(box_id, unread_cpus=None):
         read.append(keeper.runtime.boxes[box_id].killed)
 
     engine._task_metrics = SimpleNamespace(add_box=lambda *_: None, end_box=lambda _: None, read_box=read_box)
@@ -201,6 +201,25 @@ async def test_a_box_is_read_once_more_before_it_is_ended(keeper):
     await keeper.drop(engine, {'box': name, 'why': 'idle'})
     assert read == [0, 0]  # before the answer: the stand-in closes the connection then, and the box ends by itself
     await until(lambda: keeper.runtime.boxes[name].killed)
+
+
+async def test_a_last_reading_is_asked_with_what_the_box_may_use_unless_its_engine_stops(keeper, monkeypatch):
+    """The reading may not come: the time since the one before is then billed in full, as for a box that ended itself."""
+    monkeypatch.setenv('RR_NODE_BOX_CPUS', '0.5')
+    engine, asked = Engine(), []
+
+    async def read_box(box_id, unread_cpus=None):
+        asked.append(unread_cpus)
+
+    engine._task_metrics = SimpleNamespace(add_box=lambda *_: None, end_box=lambda _: None, read_box=read_box)
+    name, _ = await taken(keeper, engine)
+    await keeper.drop(engine, {'box': name, 'why': 'idle'})
+    assert asked == [0.5]
+    # The boxes of an engine that stops were read as it was told to
+    name, _ = await taken(keeper, engine)
+    engine.over = True
+    await keeper.drop(engine, {'box': name, 'why': 'ended'})
+    assert asked == [0.5, None]
 
 
 async def test_a_ready_box_is_lent_once_and_replaced(keeper, monkeypatch):
@@ -271,7 +290,7 @@ async def test_the_stand_in_is_told_what_ended_a_box_it_lost(keeper):
 async def test_a_box_that_ends_by_itself_is_billed_to_its_end_whatever_code_it_chose(keeper):
     engine, billed = Engine(), []
 
-    async def read_box(box_id):
+    async def read_box(box_id, unread_cpus=None):
         pass
 
     engine._task_metrics = SimpleNamespace(

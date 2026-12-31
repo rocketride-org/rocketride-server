@@ -504,8 +504,11 @@ class NodeBoxes:
 
     async def _read_and_kill(self, box: NodeBox, metrics: Any) -> None:
         """End a box after one last reading of its CPU: the bill ends where the container does."""
+        # A last reading that does not come leaves the time since the one before unread: it is billed in full then,
+        # as for a box that ended by itself. Not as its engine stops: its boxes were read as it was told to
+        unread = _cpus() if box.engine.is_live else None
         try:
-            await asyncio.wait_for(metrics.read_box(box.box_id), CONST_LAST_READING_SECONDS)
+            await asyncio.wait_for(metrics.read_box(box.box_id, unread), CONST_LAST_READING_SECONDS)
         except Exception as e:
             debug(f'[custom-node] box {box.box_id} was not read as it ended: {type(e).__name__}')
         finally:

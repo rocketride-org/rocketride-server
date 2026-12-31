@@ -6146,6 +6146,47 @@ async def test_a_boxs_count_adds_no_more_than_its_cores_could_do_in_the_time(fak
     tm.end_box('rr-box-2')
 
 
+@pytest.mark.parametrize('how', ['unread', 'error', 'given_up', 'percentage'])
+async def test_a_last_reading_that_does_not_come_is_billed_as_all_the_box_may_use(fake_psutil, how):
+    """What it used after its last good reading is not lost; a reading in the middle leaves its time to the next."""
+    tm, _status, _posts = _engine_metrics(fake_psutil, {}, shared=False)
+    tm.sample_interval = 3600
+    tm._attribute_control = _owned_by
+    sampler, counts = _Sampler([(0.0, 1)]), [0.4, None]
+
+    async def cpu_seconds():
+        if counts:
+            return counts.pop(0)
+        if how == 'error':
+            raise RuntimeError('no answer')
+        if how == 'given_up':
+            await asyncio.Event().wait()
+
+    if how != 'percentage':
+        sampler.cpu_seconds = cpu_seconds
+    tm.add_box('rr-box-1', sampler, 'ctl-a', 0.5, 10.0)
+    meter = tm._boxes['rr-box-1']
+    assert await tm.read_box('rr-box-1') is True
+    read_ms = meter.cpu_ms
+    assert read_ms == (0 if how == 'percentage' else 400)
+    assert await tm.read_box('rr-box-1') is False and meter.cpu_ms == read_ms
+
+    # The box is told to end 2 s after its last good reading, and the reading taken then does not come
+    meter.since -= 2
+    if how == 'given_up':
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(tm.read_box('rr-box-1', 0.5), 0.05)
+    else:
+        assert await tm.read_box('rr-box-1', 0.5) is False
+    assert meter.cpu_ms == pytest.approx(read_ms + 1000, abs=100)
+    # No more than that: the time is billed, and a reading after it adds nothing
+    counts.append(50.0)
+    await tm.read_box('rr-box-1', 0.5)
+    tm.end_box('rr-box-1')
+    tm._prepare_report()
+    assert tm._owner_cpu_ms == pytest.approx(read_ms + 1000, abs=100)
+
+
 async def test_a_boxs_percentage_is_at_most_all_of_its_cores(fake_psutil):
     tm, _status, _posts = _engine_metrics(fake_psutil, {}, shared=False)
     tm.sample_interval = 3600
