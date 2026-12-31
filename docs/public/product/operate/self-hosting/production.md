@@ -98,7 +98,7 @@ Read the [CHANGELOG](https://github.com/rocketride-org/rocketride-server/blob/de
 ## Signed fetch URLs
 
 The engine signs `/task/fetch` capability JWTs and local-filesystem `FileStore`
-download/directory URLs with an HMAC secret and builds those URLs from its base
+download URLs with an HMAC secret and builds those URLs from its base
 origin. Cloud storage backends (S3 and Azure Blob) return native presigned/SAS
 download URLs directly from the storage provider, so `RR_SIGNING_KEY` and
 `RR_BASE_URL` do not control the signer or origin of cloud download URLs.

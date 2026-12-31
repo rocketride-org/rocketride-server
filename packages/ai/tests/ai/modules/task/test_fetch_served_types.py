@@ -26,7 +26,8 @@ A fetched file is the caller's content, served on the origin that also serves th
 browser runs script in (an HTML page, an SVG, any XML document, a script) opened from there would run
 with that origin's reach, so only the types the UI views in place are served inline: PDF, images other
 than SVG, audio, video and plain text. Every other type is an attachment under the stored name, and
-every answer says ``nosniff``, so a browser never reads it as another type.
+every answer says ``nosniff``, so a browser never reads it as another type. A download is sandboxed too,
+and no stored script is ever registered as a service worker.
 """
 
 import asyncio
@@ -61,6 +62,11 @@ _INLINE = (
     ('a.wav', 'audio/'),
     ('a.mp4', 'video/mp4'),
     ('a.txt', 'text/plain'),
+    # Python's own table has no type for these two
+    ('a.webp', 'image/webp'),
+    ('a.ogg', 'audio/ogg'),
+    ('a.bmp', 'image/bmp'),
+    ('a.mov', 'video/quicktime'),
 )
 
 
@@ -75,7 +81,7 @@ def store(monkeypatch):
     shutil.rmtree(root, ignore_errors=True)
 
 
-def _fetch(store, name: str, **claims):
+def _fetch(store, name: str, headers=None, **claims):
     """Store a file under ``name`` and fetch it through a link signed for it; returns the handler's response."""
     path = f'{_FOLDER}/{name}'
     target = store._store._get_full_path(path)
@@ -83,8 +89,8 @@ def _fetch(store, name: str, **claims):
     target.write_bytes(b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(document.domain)</script></svg>')
     claim = {'sub': 'user-1', 'path': path, 'v': FETCH_CLAIM_VERSION, 'exp': int(time.time()) + 600, **claims}
     token = jwt.encode(claim, _SIGNING_KEY, algorithm='HS256')
-    # handle_fetch reads only query_params
-    return asyncio.run(handle_fetch(SimpleNamespace(query_params={'token': token})))
+    # handle_fetch reads only these two
+    return asyncio.run(handle_fetch(SimpleNamespace(query_params={'token': token}, headers=headers or {})))
 
 
 @pytest.mark.parametrize('name', _ACTIVE)
@@ -93,6 +99,7 @@ def test_a_script_capable_file_is_served_only_as_a_download_of_its_stored_name(s
 
     assert response.status_code == 200
     assert response.headers.get('content-disposition') == f'attachment; filename="{name}"', name
+    assert response.headers.get('content-security-policy') == 'sandbox'
     assert response.headers.get('x-content-type-options') == 'nosniff'
 
 
@@ -103,7 +110,31 @@ def test_a_file_the_ui_views_in_place_stays_inline_with_its_own_type(store, name
     assert response.status_code == 200
     assert response.headers['content-type'].startswith(served), name
     assert 'content-disposition' not in response.headers, name
+    assert 'content-security-policy' not in response.headers, name
     assert response.headers.get('x-content-type-options') == 'nosniff'
+
+
+@pytest.mark.parametrize(
+    'name, served',
+    [
+        ('a.zip', 'application/zip'),
+        ('a.tar', 'application/x-tar'),
+        ('a.csv', 'text/csv'),
+        ('a.tsv', 'text/tab-separated-values'),
+        ('a.md', 'text/markdown'),
+        ('a.vtt', 'text/vtt'),
+        ('a.doc', 'application/msword'),
+        ('a.xls', 'application/vnd.ms-excel'),
+        ('a.ppt', 'application/vnd.ms-powerpoint'),
+    ],
+)
+def test_a_common_download_keeps_its_own_type(store, name, served):
+    """The type tells the caller what it got, and keeps the gzip middleware off an archive."""
+    response = _fetch(store, name)
+
+    assert response.headers.get('content-disposition') == f'attachment; filename="{name}"'
+    assert response.headers.get('content-security-policy') == 'sandbox'
+    assert response.headers['content-type'].split(';')[0] == served
 
 
 def test_a_link_minted_with_a_download_name_is_that_download_whatever_the_type(store):
@@ -111,7 +142,46 @@ def test_a_link_minted_with_a_download_name_is_that_download_whatever_the_type(s
 
     assert response.headers.get('content-disposition') == 'attachment; filename="holiday.png"'
     assert response.headers['content-type'] == 'image/png'
+    assert response.headers.get('content-security-policy') == 'sandbox'
     assert response.headers.get('x-content-type-options') == 'nosniff'
+
+
+@pytest.mark.parametrize('name', ['sw.js', 'sw.mjs', 'a.png'])
+def test_a_service_worker_fetch_is_answered_as_a_missing_file(store, name):
+    """A browser marks the fetch of a script it registers as a service worker; that script would then answer for this origin."""
+    response = _fetch(store, name, headers={'service-worker': 'script'})
+
+    assert response.status_code == 404
+    assert response.headers['vary'] == 'Service-Worker'
+    assert _fetch(store, name).headers['vary'] == 'Service-Worker'
+
+
+def test_only_a_single_file_is_served(monkeypatch):
+    """The one /task/fetch route takes its token in the query: no link opens a whole directory."""
+    import ai.account.app_build as app_build
+    import ai.modules.task as task_module
+
+    class Stub:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __getattr__(self, name):
+            return lambda *args, **kwargs: None
+
+    for name in ('TaskServer', 'TaskScheduler'):
+        monkeypatch.setattr(task_module, name, Stub)
+    monkeypatch.setattr(task_module, 'start_task_home_sweep', lambda: None)
+    monkeypatch.setattr(app_build, 'init_worker', lambda server: Stub())
+    routes = []
+    server = SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace()),
+        add_socket=lambda *args, **kwargs: None,
+        add_route=lambda path, *args, **kwargs: routes.append(path),
+        on_stopping=lambda callback: None,
+    )
+    task_module.initModule(server, {})
+
+    assert [path for path in routes if path.startswith('/task/fetch')] == ['/task/fetch']
 
 
 @pytest.mark.parametrize(

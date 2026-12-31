@@ -28,13 +28,15 @@ operator set none, one the engine's web server makes for itself as it starts.
 With neither, nothing is minted and nothing verifies.
 """
 
+import asyncio
 import os
 import time
+from types import SimpleNamespace
 
 import jwt
 import pytest
 
-from ai.account.file_store import FETCH_CLAIM_VERSION, mint_directory_url
+from ai.account.file_store import FETCH_CLAIM_VERSION, FileStore
 from ai.common import server_env
 from ai.modules.task.fetch import _decode_fetch_claim
 from ai.web.server import WebServer
@@ -46,18 +48,28 @@ _PUBLISHED_KEY = '<your signing key here -- replace in production>'
 # An operator's key, long enough for HS256.
 _OPERATOR_KEY = 'an-operators-signing-key-of-thirty-two-bytes-or-more'
 
+# The stored file the links are for.
+_PATH = 'users/user-1/files/a.png'
+
 _SERVER_CONFIG = {'host': '127.0.0.1', 'port': 0}
 
 
 def _token(key: str, **claim) -> str:
-    """Sign a current-generation directory claim with ``key``."""
-    payload = {'sub': 'system', 'dir': 'marketplace/apps/a/1', 'v': FETCH_CLAIM_VERSION, 'exp': int(time.time()) + 600}
+    """Sign a current-generation claim with ``key``."""
+    payload = {'sub': 'user-1', 'path': _PATH, 'v': FETCH_CLAIM_VERSION, 'exp': int(time.time()) + 600}
     return jwt.encode({**payload, **claim}, key, algorithm='HS256')
 
 
-def _token_of(url: str) -> str:
-    """The token segment of a ``{base}/task/fetch/{token}/{entry}`` link."""
-    return url.split('/task/fetch/', 1)[1].split('/', 1)[0]
+def _mint() -> str:
+    """The token of a link the engine makes for the stored file ``_PATH``."""
+
+    async def no_presigned_url(*args, **kwargs):
+        return None  # as a filesystem store answers: the link is signed here
+
+    files = SimpleNamespace(
+        _full_path=lambda path: path, _store=SimpleNamespace(get_url=no_presigned_url), _client_id='user-1'
+    )
+    return asyncio.run(FileStore.get_url(files, _PATH)).split('/task/fetch?token=', 1)[1]
 
 
 @pytest.fixture
@@ -88,7 +100,7 @@ class TestNoKnownKey:
     def test_nothing_is_minted_when_no_key_is_set(self, no_signing_key):
         """With no key anywhere, minting a fetch link raises a RuntimeError naming RR_SIGNING_KEY."""
         with pytest.raises(RuntimeError, match='RR_SIGNING_KEY'):
-            mint_directory_url('marketplace/apps/a/1', 'remoteEntry.js')
+            _mint()
 
 
 class TestEphemeralKey:
@@ -122,11 +134,11 @@ class TestEphemeralKey:
     def test_a_link_minted_by_the_process_verifies_in_it(self, no_signing_key):
         """A link minted under the generated key verifies in the same process and not under the published value."""
         WebServer(config=_SERVER_CONFIG)
-        token = _token_of(mint_directory_url('marketplace/apps/a/1', 'remoteEntry.js'))
+        token = _mint()
 
         payload, error = _decode_fetch_claim(token)
         assert error is None
-        assert payload['dir'] == 'marketplace/apps/a/1'
+        assert payload['path'] == _PATH
 
         # ...and it was not signed with the value an outsider knows
         with pytest.raises(jwt.InvalidSignatureError):
@@ -180,11 +192,11 @@ class TestOperatorKey:
         """Links are signed and verified with the operator's key, and a token under any other key is refused 401."""
         monkeypatch.setenv('RR_SIGNING_KEY', _OPERATOR_KEY)
         WebServer(config=_SERVER_CONFIG)
-        token = _token_of(mint_directory_url('marketplace/apps/a/1', 'remoteEntry.js'))
+        token = _mint()
 
-        assert jwt.decode(token, _OPERATOR_KEY, algorithms=['HS256'])['dir'] == 'marketplace/apps/a/1'
+        assert jwt.decode(token, _OPERATOR_KEY, algorithms=['HS256'])['path'] == _PATH
         payload, error = _decode_fetch_claim(token)
-        assert error is None and payload['dir'] == 'marketplace/apps/a/1'
+        assert error is None and payload['path'] == _PATH
 
         # A token signed with any other key is still refused
         payload, error = _decode_fetch_claim(_token(_PUBLISHED_KEY))

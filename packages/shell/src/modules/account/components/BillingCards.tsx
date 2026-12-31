@@ -30,7 +30,7 @@ const INVOICES_SHOWN = 6;
 /** How many history lines the invoices card reads per page while it looks for payments. */
 const HISTORY_PAGE = 50;
 
-/** Month names, for "adds 15,000 on 1 January" and an invoice's month. */
+/** Month names, for "Resets on 1 January" and an invoice's month. */
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
 // =============================================================================
@@ -44,21 +44,16 @@ const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 
  * @param admin - Whether the reader manages billing.
  * @param workspace - The workspace's name.
  * @param status - The subscription's status.
- * @param noFreeTokens - Whether the server says the workspace gets no free tokens (a null allowance).
  * @returns The line.
  */
-export function planLine(held: boolean, admin: boolean, workspace: string, status: string, noFreeTokens: boolean): string {
+export function planLine(held: boolean, admin: boolean, workspace: string, status: string): string {
 	const base = held
 		? admin
 			? `Billed to ${workspace || 'your workspace'}.`
 			: `Paid by ${workspace || 'your workspace'}. Your workspace admins manage billing.`
-		: noFreeTokens
-			? admin
-				? 'This workspace has no free tokens. Choose a plan or buy tokens to run things here.'
-				: 'Your workspace has no plan. Ask a workspace admin to choose one.'
-			: admin
-				? 'For one person trying things out.'
-				: 'Your workspace is on the Free plan. Ask your workspace to choose a plan for more tokens.';
+		: admin
+			? 'For one person trying things out.'
+			: 'Your workspace is on the Free plan. Ask your workspace to choose a plan for more tokens.';
 	const extra = status === 'trialing' ? ' Trial.' : status === 'past_due' ? ' Payment past due.' : '';
 	return base + extra;
 }
@@ -92,12 +87,13 @@ function tokensLine(plan: PlatformPlan, tokens: number): { left: string; rest: s
 	const left = formatCount(Math.max(0, tokens));
 	const allowance = plan.allowance?.tokens ?? null;
 	if (!allowance) return { left, rest: ' tokens left.' };
-	// No "used" figure: the allowance less the balance is not what was spent after a plan change or a token pack
+	const used = formatCount(Math.max(0, allowance - Math.max(0, tokens)));
 	if (holdsPlatformPlan(plan)) {
 		const when = nextPeriodDay(plan);
-		return { left, rest: ` tokens left.${when ? ` ${plan.plan ?? 'Your plan'} adds ${formatCount(allowance)} on ${when}.` : ''}` };
+		const per = plan.allowance?.interval === 'year' ? 'this year' : 'this month';
+		return { left, rest: ` tokens left. ${used} of ${formatCount(allowance)} used ${per}.${when ? ` Resets on ${when}.` : ''}` };
 	}
-	return { left, rest: ` tokens left. The Free plan gives up to ${formatCount(allowance)} tokens every ${plan.allowance?.periodDays ?? 30} days.` };
+	return { left, rest: ` tokens left. ${used} of ${formatCount(allowance)} used. The Free plan gives up to ${formatCount(allowance)} tokens every ${plan.allowance?.periodDays ?? 30} days.` };
 }
 
 // =============================================================================
@@ -126,7 +122,7 @@ export const PlanCard: React.FC<IPlanCardProps> = ({ plan, admin, workspace, onP
 			<div className="rr-set-row">
 				<div className="rr-set-row-main">
 					<b>{planName(plan)}</b>
-					<span>{planLine(held, admin, workspace, plan.status, plan.allowance === null)}</span>
+					<span>{planLine(held, admin, workspace, plan.status)}</span>
 				</div>
 				{admin && onPlan && <Button variant="secondary" onClick={onPlan}>{plan.status === 'past_due' ? 'Fix payment' : held ? 'Change plan' : 'Choose a plan'}</Button>}
 			</div>
@@ -155,7 +151,7 @@ export const TokensCard: React.FC<ITokensCardProps> = ({ plan, tokens, onBuy }) 
 	const pct = allowance ? Math.min(100, Math.round((used / allowance) * 100)) : 0;
 	const line = tokensLine(plan, tokens);
 	return (
-		<Card header={<CardTitle>Tokens</CardTitle>}>
+		<Card header={<CardTitle>{holdsPlatformPlan(plan) && allowance ? 'Tokens this month' : 'Tokens'}</CardTitle>}>
 			{allowance > 0 && (
 				<div className="rr-set-meter" role="meter" aria-valuemin={0} aria-valuemax={allowance} aria-valuenow={used} aria-label="Tokens used">
 					<i style={{ width: `${pct}%` }} />

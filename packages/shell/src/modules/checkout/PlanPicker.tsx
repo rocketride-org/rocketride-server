@@ -15,22 +15,17 @@
  * Top-up packs (``metadata.kind === 'topup'``) are excluded -- they are
  * shown on the billing dashboard instead.
  *
- * ``PlanRows``, beside it, draws RocketRide's own plans as one row each
- * instead (the checkout and Change plan).
- *
  * Used by:
  *   - **CheckoutModal** -- passes ``selectedPlan`` / ``onSelectPlan``
  *     and a "Continue" button via the ``footer`` slot.
  *   - **PricingPage** -- display-only, no selection or footer needed.
  */
 
-import React, { useState, useMemo, useCallback, useEffect, useId, type CSSProperties } from 'react';
+import React, { useState, useMemo, useCallback, useEffect, type CSSProperties } from 'react';
 import type { CheckoutPlan, PlanAction } from './types';
 import { planTrialDays, trialHeadline, trialTerms } from './trial';
 import { StatusBadge } from '../../components/status-badge/StatusBadge';
 import { injectCheckoutStyles } from './checkoutStyles';
-import { formatCount } from '../account/components/billingReads';
-import { PLATFORM_APP_ID } from '../billing/platform';
 
 // =============================================================================
 // HELPERS
@@ -65,75 +60,13 @@ function findTwinPlan(plans: CheckoutPlan[], plan: CheckoutPlan): CheckoutPlan |
 	return plans.find((p) => p.nickname === plan.nickname && p.interval === twinInterval && !planAction(p)) ?? null;
 }
 
-/**
- * Formats cents as a price: "$2,750", "$21.75". No cents on a whole amount.
- *
- * @param cents - The amount in the smallest currency unit.
- * @param currency - ISO currency code; anything but EUR shows a dollar sign.
- * @returns The price.
- */
-export function formatPrice(cents: number, currency?: string | null): string {
-	const amount = cents / 100;
-	const digits = amount === Math.floor(amount) ? 0 : 2;
-	const symbol = currency?.toUpperCase() === 'EUR' ? '\u20AC' : '$';
-	return `${symbol}${amount.toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits })}`;
-}
-
 /** Format amountCents as a display price string, respecting metadata.displayAmount override. */
 export function planAmount(plan: CheckoutPlan): string {
-	return plan.metadata?.displayAmount || formatPrice(plan.amountCents || 0, plan.currency);
-}
-
-/**
- * The tokens a plan gives each month (`credits.recurring.tokens`).
- *
- * @param plan - The plan.
- * @returns The token count, or null when the plan does not say.
- */
-export function planTokens(plan: CheckoutPlan | null | undefined): number | null {
-	const tokens = plan?.metadata?.credits?.recurring?.tokens;
-	return typeof tokens === 'number' ? tokens : null;
-}
-
-/**
- * Whether plans are drawn as rows ({@link PlanRows}): RocketRide's own plans,
- * when every one is monthly or yearly, gives tokens each month, and has no
- * trial or link of its own. A row has no room for more, so any other plans
- * keep their cards.
- *
- * @param appId - The app that sells the plans.
- * @param plans - The plans.
- * @returns True for rows.
- */
-export function plansFitRows(appId: string | undefined, plans: CheckoutPlan[]): boolean {
-	return appId === PLATFORM_APP_ID && plans.length > 0 && plans.every((p) => (p.interval === 'month' || p.interval === 'year') && planTokens(p) !== null && !planAction(p) && planTrialDays(p) === 0);
-}
-
-/**
- * The billing period a picker opens on: the preferred one when a plan is sold
- * at it, else the one that is.
- *
- * @param plans - The plans.
- * @param preferred - The period wanted.
- * @returns The period.
- */
-export function startInterval(plans: CheckoutPlan[], preferred: 'month' | 'year'): 'month' | 'year' {
-	const other = preferred === 'month' ? 'year' : 'month';
-	const sold = (interval: string): boolean => plans.some((p) => p.interval === interval);
-	return !sold(preferred) && sold(other) ? other : preferred;
-}
-
-/**
- * How many monthly prices a year costs, when it is the same whole number
- * below 12 for every tier; else null, so the offer is said only while true.
- *
- * @param plans - The plans at both periods.
- * @returns The number of months paid for, or null.
- */
-function yearlyMonths(plans: CheckoutPlan[]): number | null {
-	const months = plans.filter((p) => p.interval === 'month').map((p) => (findTwinPlan(plans, p)?.amountCents ?? 0) / p.amountCents);
-	const [first] = months;
-	return Number.isInteger(first) && first > 0 && first < 12 && months.every((n) => n === first) ? first : null;
+	const display = plan.metadata?.displayAmount;
+	if (display) return display;
+	const amount = (plan.amountCents || 0) / 100;
+	const symbol = (plan as any).currency?.toUpperCase() === 'EUR' ? '\u20AC' : '$';
+	return amount === Math.floor(amount) ? `${symbol}${amount}` : `${symbol}${amount.toFixed(2)}`;
 }
 
 /**
@@ -339,22 +272,47 @@ export interface PlanPickerProps {
 }
 
 // =============================================================================
-// CHOICE
+// COMPONENT
 // =============================================================================
 
 /**
- * What the cards and the rows share: the billing period shown, the plans at
- * it in order, the default selection, and the period switch.
+ * Shared plan card grid with interval toggle.
  *
- * @param options - The picker's props of the same names; `busy` stops the default selection.
- * @returns The period, whether it can be switched, the plans at it, and the switch.
+ * Renders plans as side-by-side cards. Manages the Monthly/Annual toggle
+ * internally. Action plans (Free, Enterprise) always show; billable plans
+ * are filtered by the selected interval.
  */
-function usePlanChoice({ plans, selectedPlan, onSelectPlan, defaultInterval, autoSelectDefault, busy = false }: { plans: CheckoutPlan[]; selectedPlan: CheckoutPlan | null; onSelectPlan?: (plan: CheckoutPlan) => void; defaultInterval: 'month' | 'year'; autoSelectDefault: boolean; busy?: boolean }): { interval: 'month' | 'year'; showToggle: boolean; visiblePlans: CheckoutPlan[]; handleToggle: (next: 'month' | 'year') => void } {
+export const PlanPicker: React.FC<PlanPickerProps> = ({
+	plans,
+	loading = false,
+	selectedPlan = null,
+	onSelectPlan,
+	onActionClick = defaultActionClick,
+	onPlanCta,
+	ctaLabel = 'Get started',
+	ctaConfig,
+	currentPriceId,
+	footer,
+	defaultInterval = 'month',
+	autoSelectDefault = false,
+	cardImageSrc,
+	cardImageAspect,
+	uniformCardHeight = false,
+	featureFontSize,
+}) => {
 	// ── Internal interval state ──────────────────────────────────────────
-	// Worked out on each render from the period last chosen, so plans that load later, or a new
-	// array of the same plans, never hide the selection
-	const [chosen, setChosen] = useState<'month' | 'year'>(defaultInterval);
-	const interval = startInterval(plans, chosen);
+	const [interval, setInterval] = useState<'month' | 'year'>(defaultInterval);
+
+	// Reset interval when plans change (e.g. different app loaded)
+	useEffect(() => {
+		const hasMonth = plans.some((p) => p.interval === 'month');
+		const hasYear = plans.some((p) => p.interval === 'year');
+		if (!hasMonth && hasYear) {
+			setInterval('year');
+		} else if (hasMonth) {
+			setInterval('month');
+		}
+	}, [plans]);
 
 	// ── Derived data ─────────────────────────────────────────────────────
 
@@ -397,20 +355,20 @@ function usePlanChoice({ plans, selectedPlan, onSelectPlan, defaultInterval, aut
 	// interval toggle that has no matching tier). Keeps the selection visually
 	// indicated so the user is never charged for an unshown plan.
 	useEffect(() => {
-		if (!autoSelectDefault || !onSelectPlan || busy) return;
+		if (!autoSelectDefault || !onSelectPlan) return;
 		const stillVisible =
 			selectedPlan && visiblePlans.some((p) => p.stripePriceId === selectedPlan.stripePriceId && !planAction(p));
 		if (!stillVisible && defaultPlan) {
 			onSelectPlan(defaultPlan);
 		}
-	}, [autoSelectDefault, onSelectPlan, busy, selectedPlan, visiblePlans, defaultPlan]);
+	}, [autoSelectDefault, onSelectPlan, selectedPlan, visiblePlans, defaultPlan]);
 
 	// ── Handlers ─────────────────────────────────────────────────────────
 
 	/** Switch interval and try to keep the same tier selected. */
 	const handleToggle = useCallback(
 		(newInterval: 'month' | 'year') => {
-			setChosen(newInterval);
+			setInterval(newInterval);
 
 			if (!onSelectPlan) return;
 
@@ -438,40 +396,6 @@ function usePlanChoice({ plans, selectedPlan, onSelectPlan, defaultInterval, aut
 		},
 		[plans, selectedPlan, onSelectPlan, autoSelectDefault]
 	);
-
-	return { interval, showToggle, visiblePlans, handleToggle };
-}
-
-// =============================================================================
-// COMPONENT
-// =============================================================================
-
-/**
- * Shared plan card grid with interval toggle.
- *
- * Renders plans as side-by-side cards. Manages the Monthly/Annual toggle
- * internally. Action plans (Free, Enterprise) always show; billable plans
- * are filtered by the selected interval.
- */
-export const PlanPicker: React.FC<PlanPickerProps> = ({
-	plans,
-	loading = false,
-	selectedPlan = null,
-	onSelectPlan,
-	onActionClick = defaultActionClick,
-	onPlanCta,
-	ctaLabel = 'Get started',
-	ctaConfig,
-	currentPriceId,
-	footer,
-	defaultInterval = 'month',
-	autoSelectDefault = false,
-	cardImageSrc,
-	cardImageAspect,
-	uniformCardHeight = false,
-	featureFontSize,
-}) => {
-	const { interval, showToggle, visiblePlans, handleToggle } = usePlanChoice({ plans, selectedPlan, onSelectPlan, defaultInterval, autoSelectDefault });
 
 	// ── Render ───────────────────────────────────────────────────────────
 
@@ -655,102 +579,6 @@ export const PlanPicker: React.FC<PlanPickerProps> = ({
 			</div>
 
 			{/* Footer slot (e.g. "Continue" button) */}
-			{footer}
-		</div>
-	);
-};
-
-// =============================================================================
-// ROWS
-// =============================================================================
-
-/** Props for {@link PlanRows}. */
-export interface PlanRowsProps {
-	/** Plans to display ({@link plansFitRows}). */
-	plans: CheckoutPlan[];
-	/** True while plans are loading. */
-	loading?: boolean;
-	/** The selected plan (controlled). */
-	selectedPlan: CheckoutPlan | null;
-	/** Called when a plan is chosen, by its row or by the period switch. */
-	onSelectPlan: (plan: CheckoutPlan) => void;
-	/** Stripe price ID of the plan held now: its row says so, and can still be chosen. */
-	currentPriceId?: string;
-	/** The period it opens on (default monthly). */
-	defaultInterval?: 'month' | 'year';
-	/** True to keep a plan selected, as the cards do. */
-	autoSelectDefault?: boolean;
-	/** True while the choice is being acted on: nothing can be changed, and a line runs along the chosen row. */
-	busy?: boolean;
-	/** A sentence above the rows. */
-	intro?: string | null;
-	/** What the chosen plan will do and cost, below the rows. */
-	consequence?: string | null;
-	/** Content below that. */
-	footer?: React.ReactNode;
-}
-
-/**
- * RocketRide's own plans, one row each: the plan, its tokens and its price,
- * with one line below that says what choosing the selected row does.
- *
- * @param props - {@link PlanRowsProps}.
- * @returns The rows.
- */
-export const PlanRows: React.FC<PlanRowsProps> = ({ plans, loading = false, selectedPlan, onSelectPlan, currentPriceId, defaultInterval = 'month', autoSelectDefault = false, busy = false, intro, consequence, footer }) => {
-	const { interval, showToggle, visiblePlans, handleToggle } = usePlanChoice({ plans, selectedPlan, onSelectPlan, defaultInterval, autoSelectDefault, busy });
-	const group = useId();
-	injectCheckoutStyles();
-
-	if (loading) return <p className="rr-co-status">Loading plans&hellip;</p>;
-	if (plans.length === 0) return <p className="rr-co-status">No plans available.</p>;
-
-	const current = plans.find((p) => p.stripePriceId === currentPriceId);
-	const months = yearlyMonths(plans);
-	const period = (value: 'month' | 'year', label: string): React.ReactElement => (
-		<button type="button" className={interval === value ? 'is-on' : undefined} aria-pressed={interval === value} disabled={busy} onClick={() => handleToggle(value)}>
-			{label}
-		</button>
-	);
-
-	return (
-		<div className={busy ? 'rr-co-rows is-buying' : 'rr-co-rows'} aria-busy={busy}>
-			{intro && <p className="rr-co-note">{intro}</p>}
-			{showToggle && (
-				<div className="rr-co-rows-bar">
-					<div className="rr-co-seg" role="group" aria-label="Billing period">
-						{period('month', 'Monthly')}
-						{period('year', 'Yearly')}
-					</div>
-					{months !== null && <span className="rr-co-note">Yearly: 12 months for the price of {months}</span>}
-				</div>
-			)}
-			<fieldset className="rr-co-rows-list" aria-label="Plan" disabled={busy}>
-				{visiblePlans.map((plan) => {
-					const on = plan.stripePriceId === selectedPlan?.stripePriceId;
-					const yearly = plan.interval === 'year';
-					// The held plan is marked at the other period too, with the period it is billed at
-					let mark = '';
-					if (current && current.nickname === plan.nickname) mark = current.interval === plan.interval ? 'Current plan' : `Current, billed ${current.interval === 'year' ? 'yearly' : 'monthly'}`;
-					return (
-						// Keyed by tier, so a row and its focus stay across the period switch
-						<label key={plan.nickname} className={on ? 'rr-co-row is-on' : 'rr-co-row'}>
-							<input type="radio" name={group} value={plan.stripePriceId} checked={on} onChange={() => onSelectPlan(plan)} />
-							<span className="rr-co-row-who">
-								<span className="rr-co-row-name">{plan.nickname}</span>
-								{mark && <span className="rr-co-row-mark">{mark}</span>}
-							</span>
-							<span className="rr-co-row-tokens">{formatCount(planTokens(plan) ?? 0)} tokens a month</span>
-							<span className="rr-co-row-price">
-								{/* A year is shown by the month, rounded up to a whole dollar, over what is charged */}
-								<b>{yearly ? formatPrice(Math.ceil(plan.amountCents / 1200) * 100, plan.currency) : planAmount(plan)} / month</b>
-								<small>{yearly ? `${planAmount(plan)} billed yearly` : 'Billed monthly'}</small>
-							</span>
-						</label>
-					);
-				})}
-			</fieldset>
-			<p className="rr-co-note is-line" aria-live="polite">{consequence}</p>
 			{footer}
 		</div>
 	);

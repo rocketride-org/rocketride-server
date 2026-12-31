@@ -119,10 +119,6 @@ const CSS = [
 	`.${PB.full} .${PB.in}{width:calc(var(--rr-pb-open) - ${2 * PAD + TOP_RIGHT + SLOT}px)}`,
 	`.${PB.name}{font-size:18px;font-weight:700;line-height:1.3;letter-spacing:-.3px;white-space:nowrap;color:var(--rr-text-primary)}`,
 	`.${PB.cap}{font-size:12px;font-weight:400;line-height:1.45;color:var(--rr-text-secondary);text-wrap:balance}`,
-	// What a purchase just added, said under the caption while the ring sweeps to the new balance
-	`.${PB.added}{display:block;margin-top:2px;font-size:12px;font-weight:600;line-height:1.45;color:var(--rr-color-success);animation:rr-dk-pb-added .3s both}`,
-	`@keyframes rr-dk-pb-added{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}`,
-	`@media (prefers-reduced-motion:reduce){.${PB.added}{animation:none}}`,
 	`.${PB.in}>.${PB.badge}{display:inline-flex;align-items:center;height:20px;margin:6px 0 2px;padding:0 8px;border-radius:999px;font-size:11px;font-weight:600;line-height:1.3;white-space:nowrap}`,
 	`.${PB.badge}.${PB.info}{color:var(--rr-color-info);background:var(--rr-bg-widget-hover)}`,
 	`.${PB.badge}.${PB.warning}{color:var(--rr-text-primary);background:var(--rr-bg-toolbar-hover);box-shadow:inset 0 0 0 1px var(--rr-color-warning)}`,

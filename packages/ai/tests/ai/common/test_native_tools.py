@@ -1200,5 +1200,5 @@ def _flagged_drivers():
 def test_drivers_with_native_tools_do_not_override_chat():
     drivers = _flagged_drivers()
 
-    assert set(drivers) == {'llm_anthropic', 'llm_deepseek', 'llm_gemini', 'llm_openai', 'llm_openai_api'}
+    assert set(drivers) == {'llm_anthropic', 'llm_openai', 'llm_openai_api'}
     assert [name for name, methods in drivers.items() if 'chat' in methods] == []

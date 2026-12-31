@@ -116,6 +116,13 @@ function commentText(text: string): string {
 // SHARED SNIPPETS
 // =============================================================================
 
+/** The project MIT header for generated TS/TSX files. */
+const TS_HEADER = `// =============================================================================
+// MIT License
+// Copyright (c) 2026 Aparavi Software AG
+// =============================================================================
+`;
+
 /** package.json — appManifest binding + hello-ui-matched toolchain pins. */
 function packageJson(v: TemplateVars): string {
 	return `${JSON.stringify(
@@ -126,13 +133,14 @@ function packageJson(v: TemplateVars): string {
 			private: true,
 			// No "type" field: the rsbuild config is .mts (self-declaring ESM),
 			// so the package stays typeless and CJS helper scripts keep working.
-			description: `${v.appName}, a RocketRide app`,
+			description: `${v.appName} — a RocketRide app`,
+			license: 'MIT',
 			appManifest: {
 				// The SLUG: the organization that deploys the app attaches its
 				// developer id (the registry name is <developerId>.<slug>)
 				id: v.appId,
 				name: v.appName,
-				description: `${v.appName}, a RocketRide app`,
+				description: `${v.appName} — a RocketRide app`,
 				// Every scaffold ships a real icon + README so the PACKAGE tab's
 				// readiness starts green and the tile never shows a bare glyph.
 				icon: './icon.svg',
@@ -199,7 +207,8 @@ function packageJson(v: TemplateVars): string {
  * build from the registry row), the src/index.ts async boundary as the entry, shell shared.
  */
 function rsbuildConfig(v: TemplateVars): string {
-	return `import fs from 'node:fs';
+	return `${TS_HEADER}
+import fs from 'node:fs';
 import path from 'node:path';
 import { defineConfig } from '@rsbuild/core';
 import { pluginReact } from '@rsbuild/plugin-react';
@@ -295,7 +304,8 @@ export default defineConfig(() => ({
 
 /** src/index.ts — the Module Federation async boundary (required). */
 function asyncBoundary(): string {
-	return `// Module Federation async boundary — see .rocketride/docs/ROCKETRIDE_APPS.md.
+	return `${TS_HEADER}
+// Module Federation async boundary — see .rocketride/docs/ROCKETRIDE_APPS.md.
 import('./AppDescriptor');
 `;
 }
@@ -330,7 +340,8 @@ function tsconfigJson(): string {
 
 /** src/global.d.ts — ambient module declarations for bundler-loaded assets. */
 function globalDts(): string {
-	return `/** RocketRide pipeline files — JSON with a .pipe extension (see the .pipe
+	return `${TS_HEADER}
+/** RocketRide pipeline files — JSON with a .pipe extension (see the .pipe
  * rule in rsbuild.config.mts). Import one and pass it to
  * client.use({ pipeline }) — browser bundles cannot use filepath loading.
  * Run it through the client from useShellConnection() (or useClient()): that
@@ -349,7 +360,8 @@ declare module '*.pipe' {
 
 /** src/AppDescriptor.ts — the single MF expose. */
 function appDescriptor(v: TemplateVars): string {
-	return `/**
+	return `${TS_HEADER}
+/**
  * AppDescriptor — the one module this app exposes to the RocketRide shell.
  * The shell lazy-loads it on activation and renders \`app\` raw; the app
  * declares its layout inside with <AppLayout>.
@@ -462,7 +474,8 @@ function appJsx(o: FrameOptions, content: string): string {
 
 /** Blank template: a hello screen composed into the selected frame. */
 function blankApp(v: TemplateVars, o: FrameOptions): string {
-	return `/**
+	return `${TS_HEADER}
+/**
  * ${commentText(v.appName)} — root component rendered by the RocketRide shell.
  */
 
@@ -507,7 +520,8 @@ export default App;
 
 /** Dashboard template: stat cards + a bar chart, token-styled, composed into the selected frame. */
 function dashboardApp(v: TemplateVars, o: FrameOptions): string {
-	return `/**
+	return `${TS_HEADER}
+/**
  * ${commentText(v.appName)} — dashboard root rendered by the RocketRide shell.
  */
 
@@ -605,9 +619,9 @@ export const PLACEHOLDER_ICON_SVG =
 function readmeMd(v: TemplateVars): string {
 	return (
 		`# ${v.appName}\n\n` +
-		`${v.appName}, a RocketRide app.\n\n` +
+		`${v.appName} — a RocketRide app.\n\n` +
 		'## What it does\n\n' +
-		'Describe your app here. This README ships with the app and appears on its store listing.\n\n' +
+		'Describe your app here — this README ships with the app and appears on its store listing.\n\n' +
 		'## Development\n\n' +
 		'Open the `.rrapp` file to launch the App Builder: live preview on the Design tab, identity and packaging on the Package tab, publishing on the Deploy tab.\n\n' +
 		'Platform guide for building apps: `.rocketride/docs/ROCKETRIDE_APPS.md` in this workspace.\n'

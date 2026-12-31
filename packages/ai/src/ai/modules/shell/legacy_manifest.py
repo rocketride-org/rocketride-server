@@ -80,7 +80,7 @@ _LEGACY_ROUTES = [
     (
         '/oss',
         'Open Source',
-        'Build, run and publish AI apps, agents and pipelines. Open source, self-hostable, and free to run anywhere.',
+        'Design, run, and deploy AI pipelines visually. Open source, self-hostable, and free to run anywhere.',
     ),
     (
         '/cloud',
