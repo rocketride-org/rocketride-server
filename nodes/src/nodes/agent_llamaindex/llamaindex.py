@@ -26,6 +26,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, Dict, List
 
 from ai.common.agent import AgentBase, AgentContext
@@ -38,8 +39,11 @@ from ai.common.utils import safe_str
 _MAX_ITERATIONS = 10
 
 # Each later LLM call re-sends every observation, so each one is cut to this many characters:
-# agent_rocketride's summary ceiling; over _MAX_ITERATIONS steps that is at most 60,000.
+# agent_rocketride's summary ceiling; the node's max_observation_chars setting overrides it.
 _MAX_OBSERVATION_CHARS = 6000
+
+# Rejected replies in a row after which one with no "Action:" line is the answer (DeepAgent's limit).
+_MAX_REJECTED = 3
 
 # Sent back as the observation when the parser rejects a reply, so the model can fix the format.
 _FORMAT_ERROR = (
@@ -81,11 +85,31 @@ def _messages_to_text(messages: List[Any]) -> str:
     return '\n\n'.join(parts).strip()
 
 
-def _cap_observation(text: str) -> str:
-    """Cut *text* to _MAX_OBSERVATION_CHARS and say how much was left out."""
-    if len(text) <= _MAX_OBSERVATION_CHARS:
+def _clean_answer(text: str) -> str:
+    """Strip a leading ReAct 'Thought:' so loop scaffolding doesn't leak to the user."""
+    cleaned = safe_str(text).strip()
+    if cleaned.startswith('Thought:'):
+        cleaned = cleaned[len('Thought:') :].strip()
+    return cleaned
+
+
+def _observation_limit(context: Any) -> int:
+    """The node's max_observation_chars setting, or the default when it is unset or not a positive number."""
+    settings = getattr(getattr(context, 'invoker', None), 'settings', None) or {}
+    try:
+        limit = int(settings.get('max_observation_chars') or 0)
+    except (TypeError, ValueError):
+        limit = 0
+    return limit if limit > 0 else _MAX_OBSERVATION_CHARS
+
+
+def _cap_observation(
+    text: str, limit: int, remedy: str = 'if you need them, call the tool again for a smaller result'
+) -> str:
+    """Cut *text* to *limit* characters, say that the rest cannot be read, and what to do about it."""
+    if len(text) <= limit:
         return text
-    return f'{text[:_MAX_OBSERVATION_CHARS]}\n... (truncated, {len(text) - _MAX_OBSERVATION_CHARS} more characters)'
+    return f'{text[:limit]}\n... (truncated, {len(text) - limit} more characters that you cannot read; {remedy})'
 
 
 class LlamaIndexDriver(AgentBase):
@@ -114,6 +138,8 @@ class LlamaIndexDriver(AgentBase):
         current_reasoning: List[Any] = []
         stack: List[Any] = []
         raw = ''
+        limit = _observation_limit(context)
+        rejected = 0
 
         # The trace the base reads: the steps, and why the loop stopped (done, or the
         # iteration limit, which the base maps to the Answer's max_tokens)
@@ -127,11 +153,15 @@ class LlamaIndexDriver(AgentBase):
             try:
                 step = parser.parse(raw)
             except Exception as e:
-                # Plain prose parses as an answer, so this is a broken step: send the error back.
-                # The error quotes the whole reply, so it is capped like a tool result.
-                error = _FORMAT_ERROR.format(error=_cap_observation(str(e)))
+                # A broken step: the error goes back, capped like a tool result since it quotes the reply.
+                # The parser also rejects some answers ("Thought: ..." alone): after a few, one with no call is kept.
+                rejected += 1
+                if rejected >= _MAX_REJECTED and not re.search(r'(?m)^\s*Action\s*:', raw):
+                    return _clean_answer(raw), trace('done')
+                error = _FORMAT_ERROR.format(error=_cap_observation(str(e), limit, 'keep the reply short'))
                 current_reasoning.append(ObservationReasoningStep(observation=error))
                 continue
+            rejected = 0
 
             if step.is_done:
                 # The reply after "Answer:", unchanged: the base reads it (a list of items, or text)
@@ -147,7 +177,7 @@ class LlamaIndexDriver(AgentBase):
                 json.dumps(observation, default=str) if isinstance(observation, (dict, list)) else observation
             )
             current_reasoning.append(step)
-            current_reasoning.append(ObservationReasoningStep(observation=_cap_observation(obs_text)))
+            current_reasoning.append(ObservationReasoningStep(observation=_cap_observation(obs_text, limit)))
             stack.append({'action': step.action, 'action_input': step.action_input, 'observation': obs_text})
 
         # Iteration budget exhausted without a final Answer.
