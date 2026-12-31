@@ -407,6 +407,10 @@ class DocumentStoreBase(ABC):
             key = self._getDocKey(doc)
             documents[key] = doc
 
+        # An empty parents list returns none, so no store is asked (some refuse an empty $in)
+        if question.filter.parents == []:
+            return documents
+
         def _addDoc(doc: Doc):
             # If it doesn't meet our score threshold, skip it
             if doc.score < self.threshold_search:

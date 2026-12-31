@@ -57,6 +57,7 @@ class _DocFilter:
     isTable = None
     tableIds = None
     parent = None
+    parents = None
     permissions = None
     objectIds = None
     isDeleted = None

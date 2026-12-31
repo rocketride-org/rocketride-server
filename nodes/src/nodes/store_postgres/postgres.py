@@ -204,6 +204,10 @@ class Store(PgVectorStoreBase):
             where_clauses.append('parent = %s')
             params.append(docFilter.parent)
 
+        if docFilter.parents is not None:
+            where_clauses.append('parent = ANY(%s)')
+            params.append(list(docFilter.parents))
+
         if docFilter.permissions is not None:
             where_clauses.append('permissionId = ANY(%s)')
             params.append(list(docFilter.permissions))

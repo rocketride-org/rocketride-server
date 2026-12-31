@@ -660,6 +660,7 @@ class Store(DocumentStoreBase):
             '$eq': {'nodeId': docFilter.nodeId, 'isTable': docFilter.isTable, 'parent': docFilter.parent},
             '$in': {
                 'tableId': docFilter.tableIds,
+                'parent': docFilter.parents,
                 'permissionId': docFilter.permissions,
                 'objectId': docFilter.objectIds,
                 'chunkId': docFilter.chunkIds,

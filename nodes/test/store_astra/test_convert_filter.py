@@ -58,3 +58,11 @@ def test_convert_filter_parent_matches_the_folder_exactly():
     store = _store()
     result = store._convertFilter(DocFilter(parent='/a(1)'))
     assert result['meta.parent'] == '/a(1)'
+
+
+def test_convert_filter_parents_keeps_only_the_listed_paths():
+    """A parents list is an $in on meta.parent, narrowed to parent when both are set."""
+    store = _store()
+    assert store._convertFilter(DocFilter(parents=['/a', '/b']))['meta.parent'] == {'$in': ['/a', '/b']}
+    assert store._convertFilter(DocFilter(parent='/a', parents=['/a', '/b']))['meta.parent'] == {'$in': ['/a']}
+    assert store._convertFilter(DocFilter(parent='/c', parents=['/a']))['meta.parent'] == {'$in': []}

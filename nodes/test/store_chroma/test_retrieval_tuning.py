@@ -175,6 +175,7 @@ def _docfilter(limit: int = 25):
         isTable=None,
         tableIds=None,
         parent=None,
+        parents=None,
         permissions=None,
         objectIds=None,
         isDeleted=None,

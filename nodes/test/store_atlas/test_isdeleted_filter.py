@@ -37,6 +37,7 @@ class DocFilter:
         self.isTable = kwargs.get('isTable', None)
         self.tableIds = kwargs.get('tableIds', None)
         self.parent = kwargs.get('parent', None)
+        self.parents = kwargs.get('parents', None)
         self.permissions = kwargs.get('permissions', None)
         self.objectIds = kwargs.get('objectIds', None)
         self.isDeleted = kwargs.get('isDeleted', None)
@@ -164,6 +165,12 @@ class TestConvertFilterIsDeleted:
         assert store._convertFilter(DocFilter(parent='/a(1)'))['meta.parent'] == '/a(1)'
         store.getPaths(parent='/a(1)')
         assert store.collection.find.call_args.args[0]['meta.parent'] == '/a(1)'
+
+    def test_parents_keeps_only_the_listed_paths(self, store):
+        """A parents list is an $in on meta.parent, narrowed to parent when both are set."""
+        assert store._convertFilter(DocFilter(parents=['/a', '/b']))['meta.parent'] == {'$in': ['/a', '/b']}
+        assert store._convertFilter(DocFilter(parent='/a', parents=['/a', '/b']))['meta.parent'] == {'$in': ['/a']}
+        assert store._convertFilter(DocFilter(parent='/c', parents=['/a']))['meta.parent'] == {'$in': []}
 
 
 # ============================================================================

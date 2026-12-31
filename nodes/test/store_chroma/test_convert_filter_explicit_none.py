@@ -82,6 +82,7 @@ def _doc_filter(**overrides: object) -> SimpleNamespace:
         'isTable': None,
         'tableIds': None,
         'parent': None,
+        'parents': None,
         'permissions': None,
         'objectIds': None,
         'isDeleted': None,
@@ -158,3 +159,13 @@ def test_convert_filter_is_table_false_excludes_table_chunks() -> None:
     store = Store.__new__(Store)
     converted = store._convertFilter(_doc_filter(isTable=False))
     assert converted == {'$and': [{'isTable': {'$ne': True}}, {'isDeleted': {'$ne': True}}]}
+
+
+def test_convert_filter_parents_keeps_only_the_listed_paths() -> None:
+    """A parents list is an $in on parent, next to parent when both are set."""
+    Store = _load_store_class()
+    store = Store.__new__(Store)
+    converted = store._convertFilter(_doc_filter(parent='/a', parents=['/a', '/b']))
+    assert converted == {
+        '$and': [{'parent': {'$eq': '/a'}}, {'parent': {'$in': ['/a', '/b']}}, {'isDeleted': {'$ne': True}}]
+    }

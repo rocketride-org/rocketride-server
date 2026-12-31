@@ -88,6 +88,15 @@ def test_filter_strings_escape_line_breaks(monkeypatch):
     ]
 
 
+def test_a_parents_list_is_an_in_on_parent(monkeypatch):
+    """A parents list keeps only the listed paths, each escaped like parent."""
+    store = _store(monkeypatch)
+    assert store._convertFilter(DocFilter(parents=['/a', "/b'c"])) == [
+        "meta['parent'] in ['/a', '/b\\'c']",
+        "meta['isDeleted'] == False",
+    ]
+
+
 def test_keyword_search_looks_for_the_question_text(monkeypatch):
     """The LIKE pattern is the question's text, escaped, and the read sees this process's writes."""
     store = _store(monkeypatch)

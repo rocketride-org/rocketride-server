@@ -229,6 +229,9 @@ class Store(DocumentStoreBase):
         if docFilter.parent is not None:
             must.append(models.FieldCondition(key='meta.parent', match=models.MatchValue(value=docFilter.parent)))
 
+        if docFilter.parents is not None:
+            must.append(models.FieldCondition(key='meta.parent', match=models.MatchAny(any=docFilter.parents)))
+
         # If a permissionId list was specified
         if docFilter.permissions is not None:
             must.append(

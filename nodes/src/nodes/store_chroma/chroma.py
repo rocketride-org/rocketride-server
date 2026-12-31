@@ -277,6 +277,8 @@ class Store(DocumentStoreBase):
             filters.append({'tableId': {'$in': docFilter.tableIds}})
         if docFilter.parent is not None:
             filters.append({'parent': {'$eq': docFilter.parent}})
+        if docFilter.parents is not None:
+            filters.append({'parent': {'$in': docFilter.parents}})
         if docFilter.permissions is not None:
             filters.append({'permissionId': {'$in': docFilter.permissions}})
         if docFilter.objectIds is not None:

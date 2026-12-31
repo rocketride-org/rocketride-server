@@ -273,3 +273,15 @@ def test_matches_filter_supports_ne_operator() -> None:
 
     assert index._matches_filter({'isDeleted': False}, {'isDeleted': {'$ne': True}})
     assert not index._matches_filter({'isDeleted': True}, {'isDeleted': {'$ne': True}})
+
+
+def test_a_parents_list_keeps_only_documents_of_those_paths() -> None:
+    """A parents list keeps the listed paths only."""
+    from ai.common.schema import DocFilter
+
+    store, index = _make_store([v for oid in ('a', 'b', 'c') for v in _make_obj_vectors(oid, 1, is_deleted=False)])
+    query = store._convertFilter(DocFilter(parents=['/a', '/c']))
+    kept = [
+        r['metadata']['objectId'] for r in _get_records(index).values() if index._matches_filter(r['metadata'], query)
+    ]
+    assert sorted(kept) == ['a', 'c']

@@ -639,6 +639,9 @@ class Store(DocumentStoreBase):
         if docFilter.parent is not None:
             must.append(Filter.by_property('parent').equal(docFilter.parent))
 
+        if docFilter.parents is not None:
+            must.append(Filter.any_of([Filter.by_property('parent').equal(p) for p in docFilter.parents]))
+
         if docFilter.permissions is not None:
             may: List[Filter] = []
             for permissionId in docFilter.permissions:

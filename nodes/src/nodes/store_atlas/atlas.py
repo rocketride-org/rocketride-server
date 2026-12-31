@@ -452,6 +452,10 @@ class Store(DocumentStoreBase):
         if docFilter.parent is not None:
             filter_conditions['meta.parent'] = docFilter.parent
 
+        if docFilter.parents is not None:
+            # One key holds both: the list, narrowed to parent when that is set too
+            filter_conditions['meta.parent'] = {'$in': [p for p in docFilter.parents if docFilter.parent in (None, p)]}
+
         if docFilter.permissions is not None:
             filter_conditions['meta.permissionId'] = {'$in': docFilter.permissions}
 

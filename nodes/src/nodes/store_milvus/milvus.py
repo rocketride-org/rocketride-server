@@ -298,6 +298,10 @@ class Store(DocumentStoreBase):
         if docFilter.parent is not None:
             must_conditions.append(f"meta['parent'] == '{_escape_milvus_str(docFilter.parent)}'")
 
+        if docFilter.parents is not None:
+            parents = ', '.join(f"'{_escape_milvus_str(p)}'" for p in docFilter.parents)
+            must_conditions.append(f"meta['parent'] in [{parents}]")
+
         if docFilter.permissions is not None:
             permission_ids = ', '.join(str(int(p)) for p in docFilter.permissions)
             must_conditions.append(f"meta['permissionId'] in [{permission_ids}]")
