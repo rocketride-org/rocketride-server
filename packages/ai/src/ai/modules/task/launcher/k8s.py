@@ -78,6 +78,7 @@ from .base import (
     communicate_within,
     drain_killed,
     finish_through_cancels,
+    reap,
 )
 from .docker import (
     CONST_CLI_TIMEOUT,
@@ -648,7 +649,7 @@ async def _stop(process: Optional[asyncio.subprocess.Process]) -> None:
             process.kill()
         except ProcessLookupError:
             pass
-    await process.wait()
+    await reap(process)
     _helpers.discard(process)
 
 

@@ -72,7 +72,7 @@ from .base import (
     finish_through_cancels,
     task_argv,
 )
-from .base import wait_through_cancels
+from .base import keep_reads, reap_reading, reap_said, wait_through_cancels
 from .subprocess import write_launch_line
 
 if TYPE_CHECKING:
@@ -1926,7 +1926,6 @@ class DockerLauncher(Launcher):
             if (result.returncode == 0 and status == 'removing') or (
                 result.returncode != 0 and 'no such' in (result.stderr + result.stdout).lower()
             ):
-                await process.wait()
                 refusal = await _start_refusal(process, scrub)
                 if refusal:
                     raise DockerError(f'Container {container_id[:12]} did not start: {refusal}')
@@ -1935,7 +1934,7 @@ class DockerLauncher(Launcher):
                 return
             if process.returncode is not None:
                 # The daemon's reason, a port already allocated for one, is on the CLI's stderr
-                _, said = await process.communicate()
+                said = await reap_said(process)
                 detail = masked_said(said, scrub).strip()[-4000:]
                 raise DockerError(
                     f'Container {container_id[:12]} did not start: {detail or "no message"}{last_inspect.suffix()}'
@@ -2109,7 +2108,7 @@ class DockerLauncher(Launcher):
                     process.kill()
                 except ProcessLookupError:
                     pass
-            _, said = await process.communicate()
+            said = await reap_said(process)
             # What the task wrote before its start was undone: its crash message, for one
             if said:
                 written = masked_said(said, scrub)[-4000:]
@@ -2166,20 +2165,23 @@ class DockerLauncher(Launcher):
 
 async def _start_refusal(process: asyncio.subprocess.Process, scrub: Callable[[str], str]) -> str:
     """
-    The daemon's refusal to start the container, read from the CLI that has exited; '' when the task ran.
+    The daemon's refusal to start the container, read from the CLI as it exits; '' when the task ran.
 
     A refused start leaves only the CLI's own error on its stderr, with exit
     code 1. Otherwise that stderr is the task's, which the engine reads next,
     so it is put back as it was.
 
     Args:
-        process: The attached CLI, exited.
+        process: The attached CLI, exited or about to.
         scrub: Masks the refusal (``LaunchSpec.scrub``).
 
     Returns:
         The refusal's last 4000 characters, masked, or ''.
     """
-    said = await process.stderr.read()
+    # Only stderr: the task's stdout is the engine's to read, and stays open
+    kept = keep_reads(process.stderr)
+    said = await reap_reading(process, process.stderr.read(), pipes=(2,))
+    kept.clear()
     if process.returncode == 1 and said.startswith(b'Error response from daemon:'):
         return masked_said(said, scrub).strip()[-4000:]
     process.stderr = asyncio.StreamReader(limit=CONST_SUBPROCESS_BUFFER_LIMIT)
