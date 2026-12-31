@@ -439,11 +439,22 @@ public:
 
         // If it is a string
         if (py::isinstance<py::str>(obj)) {
+            int index = 0;
             try {
-                return std::stoi(py::cast<py::str>(obj));
+                const std::string text = py::cast<py::str>(obj);
+                std::size_t used = 0;
+                index = std::stoi(text, &used);
+
+                if (used != text.size() ||
+                    std::isspace(static_cast<unsigned char>(text[0])))
+                    throw std::invalid_argument("text around the number");
             } catch (...) {
                 throw std::runtime_error("list indices must be an integer");
             }
+
+            // A negative index is out of range, whatever the size
+            if (index >= 0) return index;
+            throw std::invalid_argument("list index out of range");
         }
 
         // Something else...
@@ -592,23 +603,51 @@ public:
 
         // Array "contains" look for the value
         if (m_pjson->isArray()) {
+            // What the item is as a whole number, read once and without
+            // running Python code: PyLong_As* read an int, or a subclass of
+            // int, directly. Comparing with == would call a subclass's own
+            // __eq__, which can clear the parent and free this array while
+            // it is being scanned
+            const bool itemIsInt = py::isinstance<py::int_>(item);
+            bool itemSigned = false, itemUnsigned = false;
+            long long itemInt64 = 0;
+            unsigned long long itemUInt64 = 0;
+            if (itemIsInt) {
+                int overflow = 0;
+                itemInt64 =
+                    PyLong_AsLongLongAndOverflow(item.ptr(), &overflow);
+                if (!overflow) {
+                    itemSigned = true;
+                } else if (overflow > 0) {
+                    // Above the signed range: it may still fit in 64 bits
+                    itemUInt64 = PyLong_AsUnsignedLongLong(item.ptr());
+                    if (PyErr_Occurred())
+                        PyErr_Clear();
+                    else
+                        itemUnsigned = true;
+                }
+            }
+
             // Examine each it
             for (unsigned index = 0; index < m_pjson->size(); index++) {
                 // Get the array item
                 auto &arrayItem = (*m_pjson)[index];
 
-                // If this is an int type
-                if (arrayItem.isInt()) {
+                // If this is a whole number: an int of any width, or a real
+                // with no fraction that fits in 64 bits
+                if (arrayItem.isIntegral()) {
                     // If the parameters is not an integral, skip it
-                    if (!py::isinstance<py::int_>(item)) continue;
+                    if (!itemIsInt) continue;
 
-                    int overflow = 0;
-                    const long long wide =
-                        PyLong_AsLongLongAndOverflow(item.ptr(), &overflow);
-                    if (overflow == 0 && wide == -1 && PyErr_Occurred())
-                        throw py::error_already_set();
-                    if (overflow == 0 && wide == arrayItem.asInt())
+                    // Compare at the full width, a cast to int would truncate
+                    // a wide item
+                    if (itemSigned && arrayItem.isInt64() &&
+                        arrayItem.asInt64() == itemInt64)
                         return true;
+                    if (itemUnsigned && arrayItem.isUInt64() &&
+                        arrayItem.asUInt64() == itemUInt64)
+                        return true;
+                    continue;
                 }
 
                 // If this is a string type
@@ -920,6 +959,11 @@ public:
 
         // Get the items value
         setJsonValue(item, value);
+
+        // Asked again: the conversion above can run Python, which can
+        // shrink this array
+        if (insertIndex > m_pjson->size())
+            throw std::invalid_argument("list index out of range");
 
         // Insert the item at the desired index (e.g., index 1)
         json::Value newArray(json::arrayValue);

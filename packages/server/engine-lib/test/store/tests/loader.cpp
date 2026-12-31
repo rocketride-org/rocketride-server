@@ -1038,7 +1038,7 @@ TEST_CASE("store::ILoader::assigning by index writes and leaves the array dense"
         // than a confusing message. Every link is in the code:
         //
         //   - getIndex returns `unsigned` (IJson.hpp), so std::stoi("-1")
-        //     comes back through that return type as 4294967295;
+        //     came back through that return type as 4294967295;
         //   - the old code then asked `index >= currentSize` and called
         //     resize(index + 1). ArrayIndex is `unsigned int`
         //     (jsonCpp.h:329), so 4294967295 + 1 wraps to 0;
