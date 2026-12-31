@@ -7,7 +7,7 @@ The full documentation index for agents is at https://docs.rocketride.ai/llms.tx
 ## Start here
 
 - [Docs index for agents](https://docs.rocketride.ai/llms.txt): every page of docs.rocketride.ai, with links to markdown copies
-- [Coding-agents start page](https://docs.rocketride.ai/quickstart/coding-agents.md): connect a coding agent over MCP with browser sign-in or an `rr_` API key, or run the engine locally
+- [Coding-agents start page](https://docs.rocketride.ai/quickstart/coding-agents.md): connect a coding agent over MCP with an `rr_` API key, or run the engine locally
 - [Agent onboarding skill](https://docs.rocketride.ai/agent-onboarding/SKILL.md): step-by-step connection and check instructions written for a coding agent to follow
 - [Project README](https://github.com/rocketride-org/rocketride-server/blob/develop/README.md): what RocketRide is, Quick Start and the first agent
 

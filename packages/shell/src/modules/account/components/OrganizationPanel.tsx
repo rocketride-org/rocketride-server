@@ -79,8 +79,6 @@ export interface OrganizationPanelProps {
  */
 export const OrganizationPanel: React.FC<OrganizationPanelProps> = ({ profile, authUser, onSwitch, onRename, onCreate, onLeave, onDelete, onDeletePrecheck }) => {
 	const { list, currentId } = workspacesOf(profile, authUser);
-	// An open source server sells no plans and gives no free tokens, so it says nothing about them
-	const sellsPlans = !!authUser?.platformPlan;
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null);
@@ -110,7 +108,7 @@ export const OrganizationPanel: React.FC<OrganizationPanelProps> = ({ profile, a
 				if (pre.subscriptionActive) throw new Error('This workspace has an active subscription. Cancel it in Billing first.');
 				detail = pre.members === 1 ? ' You are its only member.' : ` All ${pre.members} people lose access.`;
 			}
-			if (typeof window.confirm === 'function' && !window.confirm(`Delete ${name} for good?${detail} Everything in it goes, and this cannot be undone.${sellsPlans ? ' Free tokens do not move to another workspace.' : ''}`)) return;
+			if (typeof window.confirm === 'function' && !window.confirm(`Delete ${name} for good?${detail} Everything in it goes, and this cannot be undone.`)) return;
 			await onDelete(orgId);
 		});
 
@@ -224,7 +222,6 @@ export const OrganizationPanel: React.FC<OrganizationPanelProps> = ({ profile, a
 								<span>Workspace name</span>
 								<InputField value={adding} onChange={(e) => setAdding(e.target.value)} autoFocus />
 							</label>
-							{sellsPlans && <p className="rr-set-note">New workspaces start with no tokens. Free tokens stay with the workspace you got when you signed up.</p>}
 							<div className="rr-set-actions">
 								<Button variant="secondary" onClick={() => setAdding(null)} disabled={busy}>
 									Cancel

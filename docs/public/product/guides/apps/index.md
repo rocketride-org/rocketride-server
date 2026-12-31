@@ -847,7 +847,7 @@ useEffect(() => {
 | `shell:disconnected` | `{ reason: string; hasError: boolean }` | Shell → Apps | WebSocket connection lost |
 | `shell:login` | `{ user: ConnectResult }` | Shell → Apps | User authenticated |
 | `shell:logout` | `{}` | Shell → Apps | User logged out |
-| `shell:loginRequest` | `{ appId?: string; register?: boolean; idp?: 'google' \| 'microsoft'; createAccount?: boolean; auto?: boolean; signupProperties?: SignupProperties }` | Apps → Shell | Request OAuth login (optionally targeting an app); `register` marks a sign-up intent; `idp` goes straight to that provider when the shell is configured with its id (`RR_ZITADEL_IDP_GOOGLE`, `RR_ZITADEL_IDP_MICROSOFT`, used only while `RR_ZITADEL_IDP_URL` equals `RR_ZITADEL_URL`) and is ignored otherwise; `createAccount` opens the identity provider's registration form instead of its login page (the form has no link back to the login page, so send it only from a page that is nothing but sign-up); `auto` is set only by the shell's own auth gate, apps leave it unset |
+| `shell:loginRequest` | `{ appId?: string; register?: boolean; auto?: boolean; signupProperties?: SignupProperties }` | Apps → Shell | Request OAuth login (optionally targeting an app); `register` marks a sign-up intent; `auto` is set only by the shell's own auth gate, apps leave it unset |
 | `shell:logoutRequest` | `{}` | Apps → Shell | Request logout |
 | `shell:switchApp` | `{ appId: string; params?: Record<string, string> }` | Apps → Shell | Switch the active app; `params` are written into the URL before the app mounts (an agent tile opens its host app as `{ appId: hostAppId, params: { pipe } }`) |
 | `shell:subscribe` | `{ app: AppManifestEntry, plan?: CheckoutPlan }` | Apps → Shell | Open subscription checkout for an app; optional `plan` preselects a tier and skips the picker (straight to payment) |
@@ -1393,9 +1393,7 @@ For the App Builder loop, see [App Builder](/guides/apps/app-builder).
 ### Optional signup attribution
 
 `ConnectionManager.startOAuth(register, context)` and `shell:loginRequest` accept optional
-`signupProperties` analytics metadata. `context.idp` and `context.createAccount` are the
-fields described under `shell:loginRequest` above. `signupProperties` is kept only when `register` is true;
-`createAccount` alone does not keep it. The shell validates `signupProperties`, carries it across the identity
+`signupProperties` analytics metadata. The shell validates it, carries it across the identity
 provider redirect in one of two ways below, consumes it once on the OAuth callback, and passes it in
 the PKCE credential through a resolver that rechecks consent, privacy signals and expiry immediately
 before the SDK sends authentication. The encoded `cd_` credential uses the wire key

@@ -24,8 +24,7 @@
 			"name": "Deepseek",
 			"provider": "rocketride.llm_deepseek",
 			"config": {
-				"connection": "DeepSeek",
-				"reasoning_effort": "none"
+				"connection": "DeepSeek"
 			},
 			"input": [
 				{

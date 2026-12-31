@@ -29,10 +29,7 @@ import { CheckoutModal } from '../../modules/checkout';
 import type { CheckoutPlan, PromoValidation } from '../../modules/checkout';
 import { ConnectionManager } from '../../connection/connection';
 import type { AppManifestEntry } from '../workspace/types';
-import { PLATFORM_APP_ID, holdsPlatformPlan, isPlatformAppId, shownPlan } from '../../modules/billing/platform';
-import type { PlatformPlan } from '../../modules/billing/platform';
-import { isPlanBoxCheckout, planCheckoutPaid } from '../../modules/billing/planCheckout';
-import { formatCount } from '../../modules/account/components/billingReads';
+import { PLATFORM_APP_ID, isPlatformAppId } from '../../modules/billing/platform';
 import { CheckoutSummarySheet } from '../../modules/checkout/CheckoutSummarySheet';
 import { checkoutSummary, type CheckoutSummary } from '../../modules/checkout/summary';
 import { showToast } from '../toast/Toast';
@@ -81,17 +78,6 @@ async function summaryFor(app: AppManifestEntry, team?: string): Promise<{ plan:
 }
 
 /**
- * The Free plan and its tokens, said above the plans to someone on it.
- *
- * @param plan - The sign-in reply's platformPlan.
- * @returns The sentence, or undefined with a plan held, or an allowance unknown.
- */
-function freePlanNote(plan: PlatformPlan | undefined): string | undefined {
-	const allowance = holdsPlatformPlan(plan) ? null : shownPlan(plan)?.allowance;
-	return allowance ? `You are on Free, with up to ${formatCount(allowance.tokens)} tokens every ${allowance.periodDays} days.` : undefined;
-}
-
-/**
  * Listens for `shell:subscribe` events and renders the CheckoutModal
  * overlay when a user clicks "Subscribe" on a paid app.
  *
@@ -112,8 +98,6 @@ export const CheckoutFlow: React.FC<CheckoutFlowProps> = ({ stripeKey, orgId }) 
 	const [team, setTeam] = useState<string | null>(null);
 	/** A Catalog app with one plan: its summary sheet, shown before the card step. */
 	const [summary, setSummary] = useState<{ appId: string; plan: CheckoutPlan; words: CheckoutSummary; open: boolean } | null>(null);
-	/** True when the Desktop's plan box asked for the checkout: it shows the result itself. */
-	const [fromPlanBox, setFromPlanBox] = useState(false);
 	/** Pending timer that clears the post-purchase welcome status message. */
 	const statusClearTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 	/** Number of the latest subscribe request; a summary read answers only while its number is still the latest. */
@@ -150,7 +134,6 @@ export const CheckoutFlow: React.FC<CheckoutFlowProps> = ({ stripeKey, orgId }) 
 				setPresetPlan(plan ?? null);
 				setPresetPromo(promo ?? null);
 				setTeam(forTeam ?? null);
-				setFromPlanBox(entry.id === PLATFORM_APP_ID && isPlanBoxCheckout());
 				// A Catalog app with one plan opens its summary first; anything else goes straight to the checkout
 				if (plan || isPlatformAppId(entry.id)) {
 					setCheckoutApp(entry);
@@ -225,8 +208,6 @@ export const CheckoutFlow: React.FC<CheckoutFlowProps> = ({ stripeKey, orgId }) 
 			stripePublishableKey={stripeKey}
 			preselectedPlan={presetPlan ?? undefined}
 			preselectedPromo={presetPromo ?? undefined}
-			planNote={checkoutApp.id === PLATFORM_APP_ID ? freePlanNote(cm.getAccountInfo()?.platformPlan) : undefined}
-			noReceipt={fromPlanBox}
 			onFetchPlans={async () => {
 				return needClient().billing.getProductPrices(checkoutApp.id) as Promise<CheckoutPlan[]>;
 			}}
@@ -245,7 +226,7 @@ export const CheckoutFlow: React.FC<CheckoutFlowProps> = ({ stripeKey, orgId }) 
 				// exactly as BillingApi wraps its other verbs.
 				await needClient().call('rrext_account_billing', { subcommand: 'confirm_pending', appId: checkoutApp.id, subscriptionId, priceId });
 			}}
-			onSuccess={(told) => {
+			onSuccess={() => {
 				// New purchase complete: drop the user into the app they just bought
 				// and confirm briefly, rather than leaving them on the pricing grid.
 				// (Upgrades keep their own inline confirmation in UpgradeModal.)
@@ -260,10 +241,6 @@ export const CheckoutFlow: React.FC<CheckoutFlowProps> = ({ stripeKey, orgId }) 
 					showToast(sheet.words.done);
 					return;
 				}
-				// The plan box shows the plan and its tokens as they arrive
-				if (fromPlanBox && planCheckoutPaid(orgId)) return;
-				// The receipt said it, and the plan is not active until Stripe confirms the payment
-				if (told) return;
 				// The platform app is open to billing staff only: its buyer has no app to switch to and stays where they are.
 				if (appId !== PLATFORM_APP_ID) cm.emit('shell:switchApp', { appId });
 				cm.emit('shell:statusMessage', { message: appId === PLATFORM_APP_ID ? 'Your plan is now active.' : `Welcome to ${appName}. Your plan is now active.` });

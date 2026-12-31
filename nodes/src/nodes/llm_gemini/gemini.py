@@ -28,41 +28,19 @@ The node's IGlobal fetches its ``google`` connection (API key mode) when the
 pipeline starts and hands the Gemini API key to this chat, which talks to the
 Gemini API with google-genai.
 
-A question as text goes through ``_chat``; a question with tools or media (images, audio,
+A question as text goes through ``_chat``; a question with media (images, audio,
 video, read once from the caller's ``.tmp`` by the shared code) goes through
-``reply_items``, which sends the conversation as google-genai ``Content``: each medium as
-inline bytes (``Part.from_bytes``), each tool call and result as a function call and
-response, with the thought signatures Gemini asks to have back.
+``reply_items``, which sends the conversation as google-genai ``Content`` with each
+medium as inline bytes (``Part.from_bytes``).
 """
 
 import base64
-import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from ai.common.chat import ChatBase, note_finish
 from ai.common.utils import close_async_client
 from ai.common.llm_adapter import debug_usage_failure, report_llm_tokens
-from ai.common.llm_tools import (
-    ConversationMessage,
-    MediaBlock,
-    ToolNames,
-    provider_tool_name,
-    stop_reason,
-    tool_specs,
-)
-from ai.common.schema import (
-    Item,
-    Question,
-    ReasoningBlock,
-    ReasoningItem,
-    ReasoningValue,
-    StopReason,
-    TextBlock,
-    TextItem,
-    ToolCallBlock,
-    ToolCallItem,
-    ToolCallValue,
-    ToolResultBlock,
-)
+from ai.common.llm_tools import ConversationMessage, MediaBlock, gemini_stop_reason
+from ai.common.schema import Item, Question, StopReason, TextBlock, TextItem
 from ai.common.util import ExplainedError
 from ai.common.validation import sanitize_prompt
 from nodes.core.gemini_http import http_options
@@ -78,13 +56,6 @@ from google.genai.types import Content, Part
 #: inline inputs "at ~14 MB combined raw data per request (20 MB body with base64)"
 #: (aistudio.google.com/docs/file-input-methods), which is the figure used here.
 INLINE_MAX_BYTES = 14_000_000
-
-#: Marks the reasoning state this node wrote, so another provider's is never sent to Gemini
-_ORIGIN = 'gemini'
-
-#: The signature Google documents for a function call Gemini did not write itself (a conversation begun on another
-#: model): without one the API refuses the request (aistudio.google.com/docs/thought-signatures, FAQs)
-_NO_SIGNATURE = b'skip_thought_signature_validator'
 
 
 def _report_gemini_usage(response: Any, model: str, provider: str = 'gemini') -> None:
@@ -159,91 +130,30 @@ def _reply_text(response: Any) -> str:
     return text
 
 
-def _gemini_contents(messages: List[ConversationMessage]) -> List[Content]:
+def _gemini_content(message: ConversationMessage) -> Content:
     """
-    Encode the structured conversation as the ``Content`` list google-genai sends.
+    Encode one message of the structured conversation as the ``Content`` google-genai sends.
 
     The model's messages are role ``model``, every other one ``user``. Text is a text part;
     a medium (an image, audio clip or video the shared code read for this request) is its
     bytes inline, with its MIME type (``Part.from_bytes``); only a user message holds one.
-    A tool call is a function call part under its thought signature (``_reply_items``), and a
-    tool result the function response that names the call it answers.
 
     Args:
-        messages: The user and assistant messages (``conversation``).
+        message: A user or assistant message (``conversation``).
 
     Returns:
-        One ``Content`` for each message.
+        The message's ``Content``.
     """
-    contents: List[Content] = []
-    # The provider name of each call: Gemini asks for it with the call's result
-    called: Dict[str, str] = {}
-    for message in messages:
-        role = 'model' if message.role == 'assistant' else 'user'
-        blocks = [TextBlock(text=message.content)] if isinstance(message.content, str) else message.content
-        states = [b.state for b in blocks if isinstance(b, ReasoningBlock) and isinstance(b.state, dict)]
-        signatures = {s.get('callId'): s.get('signature') for s in states if s.get('origin') == _ORIGIN}
-        parts: List[Part] = []
-        first_call = True
-        for block in blocks:
-            if isinstance(block, TextBlock):
-                parts.append(Part.from_text(text=sanitize_prompt(block.text)))
-            elif isinstance(block, MediaBlock):
-                parts.append(Part.from_bytes(data=base64.b64decode(block.data), mime_type=block.mimeType))
-            elif isinstance(block, ToolCallBlock):
-                name = called[block.id] = provider_tool_name(block.name)
-                # Arguments that were not a JSON object go back as none, as the shared codec sends them
-                args = block.args if isinstance(block.args, dict) else {}
-                part = Part(function_call={'id': block.id, 'name': name, 'args': args})
-                if signatures.get(block.id):
-                    part.thought_signature = base64.b64decode(signatures[block.id])
-                elif first_call:
-                    # Of a reply's calls Gemini signs the first alone, and refuses that one unsigned
-                    part.thought_signature = _NO_SIGNATURE
-                first_call = False
-                parts.append(part)
-            elif isinstance(block, ToolResultBlock):
-                result = {'error' if block.isError else 'output': sanitize_prompt(block.content)}
-                answer = {'id': block.callId, 'name': called.get(block.callId), 'response': result}
-                parts.append(Part(function_response=answer))
-        if signatures.get(None) and parts and parts[-1].text:
-            parts[-1].thought_signature = base64.b64decode(signatures[None])
-        if parts:
-            contents.append(Content(role=role, parts=parts))
-    return contents
-
-
-def _reply_items(response: Any, names: ToolNames) -> List[Item]:
-    """
-    Read a ``generate_content`` response's parts as items, in their order.
-
-    Gemini signs a part with its encrypted reasoning and asks for the signature back on
-    that same part. It is kept as the state of a reasoning item ahead of the part's own
-    item, naming the call it belongs to (none for text).
-
-    Args:
-        response: The SDK's response.
-        names: The caller's tool names (``ToolNames``).
-
-    Returns:
-        The text, tool call and reasoning items; empty for a reply with none.
-    """
-    candidates = getattr(response, 'candidates', None) or []
-    content = candidates[0].content if candidates else None
-    items: List[Item] = []
-    for part in (content.parts if content else None) or []:
-        call = part.function_call
-        call_id = (call.id or f'call_{uuid.uuid4().hex}') if call else None
-        if part.thought_signature:
-            signature = base64.b64encode(part.thought_signature).decode('ascii')
-            state = {'origin': _ORIGIN, 'callId': call_id, 'signature': signature}
-            items.append(ReasoningItem(value=ReasoningValue(state=state)))
-        if call and call.name:
-            value = ToolCallValue(id=call_id, name=names.caller(call.name), args=call.args or {})
-            items.append(ToolCallItem(value=value))
-        elif part.text and not part.thought:
-            items.append(TextItem(value=part.text))
-    return items
+    role = 'model' if message.role == 'assistant' else 'user'
+    if isinstance(message.content, str):
+        return Content(role=role, parts=[Part.from_text(text=sanitize_prompt(message.content))])
+    parts: List[Part] = []
+    for block in message.content:
+        if isinstance(block, TextBlock):
+            parts.append(Part.from_text(text=sanitize_prompt(block.text)))
+        elif isinstance(block, MediaBlock):
+            parts.append(Part.from_bytes(data=base64.b64decode(block.data), mime_type=block.mimeType))
+    return Content(role=role, parts=parts)
 
 
 class Chat(ChatBase):
@@ -257,9 +167,6 @@ class Chat(ChatBase):
     Attributes:
         _client (genai.Client): The Google GenAI client instance for API communication
     """
-
-    # Tools reach Gemini as function declarations (reply_items)
-    SUPPORTS_NATIVE_TOOLS = True
 
     _client: genai.Client
 
@@ -313,15 +220,6 @@ class Chat(ChatBase):
         word_count = len(value.split())
         return int(word_count / 0.75)
 
-    def _request_config(self) -> Dict[str, Any]:
-        """Return the request values of this call: its output limit, and its thinking level when one is set."""
-        config: Dict[str, Any] = {'max_output_tokens': self.call.output_tokens}
-        level = self.call.settings.get('thinking_level')
-        # The 2.x models take a thinking budget and refuse a level
-        if level and 'gemini-2' not in self.call.model:
-            config['thinking_config'] = {'thinking_level': level}
-        return config
-
     def _chat(self, prompt: str) -> str:
         """
         Send a chat prompt to the Gemini model and return the response.
@@ -346,7 +244,9 @@ class Chat(ChatBase):
         # Generate content on the call's model, capped at the call's output limit
         call = self.call
         model = call.model
-        response = self._client.models.generate_content(model=model, contents=prompt, config=self._request_config())
+        response = self._client.models.generate_content(
+            model=model, contents=prompt, config={'max_output_tokens': call.output_tokens}
+        )
 
         # Before the text check, deliberately: a response that carried no text
         # still burned tokens, and a safety block is exactly the run somebody
@@ -379,55 +279,42 @@ class Chat(ChatBase):
         on_reasoning_chunk: Optional[Callable[[str], None]],
     ) -> Tuple[List[Item], StopReason]:
         """
-        Send a structured conversation (a question with tools or media) to Gemini and return the reply as items.
+        Send a structured conversation (a question with media) to Gemini and return the reply's text as items.
 
         Gemini is called through google-genai, so the conversation is encoded here
-        (``_gemini_contents``) in place of the shared LangChain codec: the system prompt as
-        ``system_instruction``, each message as a ``Content``, each tool as a function
-        declaration. Not streamed, as the text path is not; the shared retry loop retries it
-        and words its failure, as ``_chat``.
+        (``_gemini_content``) in place of the shared LangChain codec: the system prompt as
+        ``system_instruction``, each message as a ``Content``, each medium as inline bytes.
+        The node has no native tool calling, so a conversation that reaches here holds no
+        tool calls or results (``LLMBase`` refuses those first). Not streamed, as the text
+        path is not; the shared retry loop retries it and words its failure, as ``_chat``.
 
         Args:
-            question: The question: its tools.
+            question: The question; Gemini is sent none of its tools (the node has no native tool calling).
             system: The system prompt to send.
             messages: Its conversation (``conversation``), media already read.
             on_chunk: Unused: the reply is not streamed.
             on_reasoning_chunk: Unused: a thinking model's thoughts are not the answer.
 
         Returns:
-            The reply's items in Gemini's order (``_reply_items``), and its stop reason.
+            One text item (none for an empty reply), and the reply's stop reason.
 
         Raises:
-            GeminiNoTextError: The reply carried neither text nor a tool call.
-            InvalidTurn: Two tool names become one provider name.
+            GeminiNoTextError: The reply carried no text.
         """
         call = self.call
-        names = ToolNames.build(question.tools, messages)
-        config = self._request_config()
-        if question.tools:
-            declarations = [
-                {**{k: v for k, v in spec.items() if k != 'parameters'}, 'parameters_json_schema': spec['parameters']}
-                for spec in tool_specs(question.tools)
-            ]
-            config['tools'] = [{'function_declarations': declarations}]
+        config: Dict[str, Any] = {'max_output_tokens': call.output_tokens}
         if system.strip():
             config['system_instruction'] = sanitize_prompt(system)
-        contents = _gemini_contents(messages)
+        contents = [_gemini_content(message) for message in messages]
 
         response = self._with_retries(
             lambda: self._client.models.generate_content(model=call.model, contents=contents, config=config)
         )
         _report_gemini_usage(response, call.model, self.usage_provider)
 
-        items = _reply_items(response, names)
-        has_calls = any(isinstance(item, ToolCallItem) for item in items)
-        if not has_calls:
-            # Refuses a reply with nothing in it, naming the API's reason
-            _reply_text(response)
-        if not question.tools:
-            # Signatures serve a tool loop; an answer about media stays its text alone
-            items = [item for item in items if not isinstance(item, ReasoningItem)]
-        return items, stop_reason(_finish_name(response), has_calls)
+        text = _reply_text(response)
+        items: List[Item] = [TextItem(value=text)] if text else []
+        return items, gemini_stop_reason(response)
 
     def is_retryable_error(self, error: Exception) -> bool:
         """
