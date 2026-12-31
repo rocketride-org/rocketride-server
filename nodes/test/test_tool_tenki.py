@@ -382,9 +382,12 @@ class _Session:
     ``script(argv)`` may return keyword arguments for a tool command's _Process (and change the state).
     """
 
-    def __init__(self, sid='sb-1', *, state='RUNNING', files=None, dirs=(), git=None, fail=None, script=None):
+    def __init__(
+        self, sid='sb-1', *, state='RUNNING', files=None, dirs=(), git=None, fail=None, script=None, home='/home/tenki'
+    ):
         self.id, self.state = sid, state
-        self.files, self.dirs = dict(files or {}), {'/home/tenki', *dirs}
+        self.home, self.home_exit_code = home, 0
+        self.files, self.dirs = dict(files or {}), {home, *dirs}
         self.git_outputs, self.fail, self.script = dict(git or {}), dict(fail or {}), script
         self.calls, self.deadlines, self.reads, self.runs = [], [], [], []
         self.paused_error = mod.InvalidStateError('session is paused')
@@ -424,8 +427,9 @@ class _Session:
             return _Process(self, argv, start=down, pid=False, run_error=down)
         if argv[3:4] == ('tool_tenki-kill',):
             return self._kill_tree(argv[4])
-        if argv == ('true',):
-            return _Process(self, argv)
+        if argv == ('printenv', 'HOME'):
+            result = _Result(argv=list(argv), exit_code=self.home_exit_code, stdout=f'{self.home}\n'.encode())
+            return _Process(self, argv, result=result)
         process = _Process(self, argv, marker, **((self.script and self.script(argv)) or {}))
         self.runs.append(process)
         return process
@@ -1365,22 +1369,58 @@ def test_parallel_first_calls_create_one_session(monkeypatch, logs):
     assert len(client.created) == 1 and [r.get('session') for r in results].count('created') == 1
 
 
-def test_a_new_session_runs_one_bounded_no_op_command_before_its_first_call(monkeypatch, logs):
+def test_a_new_session_runs_one_bounded_home_lookup_before_its_first_call(monkeypatch, logs):
     session = _Session()
     inst, _ = _used(monkeypatch, session)
     inst.list_files({})
-    assert [call for call in session.calls if call[0] == 'start'] == [('start', ('true',), 10)]
+    assert [call for call in session.calls if call[0] == 'start'] == [('start', ('printenv', 'HOME'), 10)]
 
 
-def test_a_no_op_command_that_never_starts_is_reported_and_tried_again(monkeypatch, logs):
+def test_a_home_lookup_that_never_starts_is_reported_and_tried_again(monkeypatch, logs):
     session, stalls = _Session(), [True]
     start = session.start
     session.start = lambda *argv, **kw: (
-        _Process(session, argv, start='stalls') if argv == ('true',) and stalls and stalls.pop() else start(*argv, **kw)
+        _Process(session, argv, start='stalls')
+        if argv == ('printenv', 'HOME') and stalls and stalls.pop()
+        else start(*argv, **kw)
     )
     inst, _ = _instance(monkeypatch, session)
     assert "did not start the node's first command in time" in inst.list_files({})['error']
     assert inst.list_files({})['entries'] == []
+
+
+def test_a_home_lookup_times_out_without_caching_the_old_home(monkeypatch, logs):
+    session = _Session(home='/home/sandbox')
+    start = session.start
+
+    def time_out_once(*argv, **kwargs):
+        session.start = start
+        assert argv == ('printenv', 'HOME')
+        return _Process(session, argv, result=_Result(argv=list(argv), timed_out=True))
+
+    session.start = time_out_once
+    inst, _ = _instance(monkeypatch, session)
+    first = inst.list_files({})
+    assert inst.list_files({})['path'] == '/home/sandbox'
+    assert 'in time' in first['error']
+
+
+def test_a_session_replaced_before_the_home_lookup_retries_on_the_new_one(monkeypatch, logs):
+    old, fresh = _Session(home='/home/sandbox'), _Session('sb-2', home='/home/sandbox')
+    inst, _ = _used(monkeypatch, old, fresh)
+    holder = inst._session()
+    get_session = holder._get_session
+
+    def another_call_replaces_it(events):
+        session = get_session(events)
+        holder._get_session = get_session
+        old.state = 'TERMINATED'
+        assert inst.write_file({'path': 'a', 'content': 'x'})['session'] == 'replaced'
+        return session
+
+    holder._get_session = another_call_replaces_it
+    result = inst.write_file({'path': '/home/sandbox/b', 'content': 'y'})
+    assert result['session'] == 'replaced' and fresh.files['/home/sandbox/b'] == 'y'
 
 
 def test_a_paused_session_is_resumed_never_replaced_warmed_up_again_and_the_call_retried(monkeypatch, logs):
@@ -1394,7 +1434,7 @@ def test_a_paused_session_is_resumed_never_replaced_warmed_up_again_and_the_call
         'session': 'resumed',
     }
     assert session.calls.count('resume') == 1 and len(client.created) == 1
-    assert [call for call in session.calls if call[0] == 'start'][-1] == ('start', ('true',), 10)
+    assert [call for call in session.calls if call[0] == 'start'][-1] == ('start', ('printenv', 'HOME'), 10)
 
 
 def test_a_call_caught_by_a_pause_in_flight_waits_for_it_then_resumes_and_is_retried(monkeypatch, logs):
@@ -1721,7 +1761,7 @@ def test_a_resume_past_its_deadline_that_lands_is_warmed_up_on_a_fresh_data_plan
     session.resume = lands_late
     assert inst.read_file({'path': 'notes.txt'})['session'] == 'resumed'
     after = session.calls[session.calls.index('resume') :]
-    assert after.index('reset_data_plane') < after.index(('start', ('true',), 10))
+    assert after.index('reset_data_plane') < after.index(('start', ('printenv', 'HOME'), 10))
 
 
 def test_end_global_closes_the_client_and_no_callers_session(monkeypatch, logs):
@@ -1833,7 +1873,7 @@ def test_a_reconnected_session_another_request_is_resuming_is_waited_for_before_
     result = second.read_file({'path': 'notes.txt'})
     assert (result['content'], result['session']) == ('kept', 'resumed')
     waited = session.calls.index(('wait_ready', mod._READY_WAIT_SECS))
-    assert ('start', ('true',), 10) in session.calls[waited:]
+    assert ('start', ('printenv', 'HOME'), 10) in session.calls[waited:]
     assert 'resume' not in session.calls and len(client.created) == 1
 
 
@@ -1860,7 +1900,9 @@ def test_a_call_that_failed_while_another_request_resumes_the_session_waits_for_
     result = inst.read_file({'path': 'a'})
     assert (result['content'], result['session']) == ('1', 'resumed')
     waited = session.calls.index(('wait_ready', mod._READY_WAIT_SECS))
-    assert 'reset_data_plane' in session.calls[:waited] and ('start', ('true',), 10) in session.calls[waited:]
+    assert (
+        'reset_data_plane' in session.calls[:waited] and ('start', ('printenv', 'HOME'), 10) in session.calls[waited:]
+    )
     assert 'resume' not in session.calls
 
 
@@ -2343,6 +2385,43 @@ def test_a_command_with_no_start_or_no_result_in_time_is_cancelled(monkeypatch, 
     result = inst.run_command({'command': 'x'})
     assert (result['timed_out'], result['exit_code']) == (timed_out, -1) and says in result['error']
     assert ('kill', 'bash') in session.calls and len(session.commands()) == 1
+
+
+def test_code_commands_and_files_use_the_sessions_home(monkeypatch, logs):
+    session = _Session(home='/home/sandbox')
+    inst, _ = _instance(monkeypatch, session)
+    assert inst.run_code({'code': 'print(1)'})['exit_code'] == 0
+    assert inst.run_code({'code': 'console.log(1)', 'language': 'javascript'})['exit_code'] == 0
+    inst.run_command({'command': 'pwd', 'cwd': '/home/tenki/my app'})  # a saved path from the first image
+    py, js, shell = session.commands()
+    assert py[-1].startswith('/home/sandbox/.tenki-run-') and js[-1].startswith('/home/sandbox/.tenki-run-')
+    assert session.files == {} and shell == ('bash', '-lc', "cd '/home/sandbox/my app' || exit 1\npwd")
+    assert inst.write_file({'path': '~/a', 'content': 'kept'})['path'] == '/home/sandbox/a'
+    assert inst.read_file({'path': '/home/sandbox/a'})['content'] == 'kept'
+    for path in ('/home/sandbox', '/home/sandbox/a/..', '/home/tenki', '/home/sandboxX', '../sandbox/a'):
+        with pytest.raises(ValueError):
+            inst.delete_path({'path': path})
+
+
+def test_the_new_home_is_not_a_second_root_on_the_first_image(monkeypatch, logs):
+    session = _Session()
+    inst, _ = _instance(monkeypatch, session)
+    with pytest.raises(ValueError, match='/home/tenki'):
+        inst.run_command({'command': 'pwd', 'cwd': '/home/sandbox/app'})
+    assert session.commands() == []
+
+
+@pytest.mark.parametrize(('home', 'exit_code'), [('/root', 0), ('', 0), ('/home/sandbox', 1)])
+def test_a_custom_image_keeps_plain_commands_and_the_old_path_limit(monkeypatch, logs, home, exit_code):
+    session = _Session(home=home)
+    session.home_exit_code = exit_code
+    inst, _ = _instance(monkeypatch, session, cfg={'image': 'acme/node-env'})
+    assert inst.run_command({'command': 'ls'})['exit_code'] == 0
+    assert session.commands()[-1] == ('bash', '-lc', 'ls')
+    inst.run_command({'command': 'pwd', 'cwd': 'app'})
+    assert session.commands()[-1] == ('bash', '-lc', 'cd /home/tenki/app || exit 1\npwd')
+    with pytest.raises(ValueError):
+        inst.delete_path({'path': '/root/a'})
 
 
 def test_run_code_writes_the_code_to_a_fresh_file_runs_it_and_removes_it(monkeypatch, logs):
@@ -2896,6 +2975,20 @@ def _private(monkeypatch, process=None, **cfg):
     session = _Session(script=(lambda argv: process) if process else None)
     inst, _ = _instance(monkeypatch, session, cfg={**_PRIVATE, 'git_auth_url': 'https://github.com/acme/', **cfg})
     return inst, session
+
+
+def test_git_uses_the_new_home_even_when_a_session_is_replaced(monkeypatch, logs):
+    old, fresh = _Session(), _Session('sb-2', home='/home/sandbox')
+    inst, _ = _used(monkeypatch, old, fresh, cfg={**_PRIVATE, 'git_auth_url': 'https://github.com/acme/'})
+    old.state = 'TERMINATED'
+    assert inst.git_clone({'repo': 'https://github.com/other/app.git'})['directory'] == '/home/sandbox/app'
+    assert fresh.calls[-1][1]['directory'] == '/home/sandbox/app'
+    inst.git_clone({'repo': 'https://github.com/acme/app.git', 'directory': '~/private'})
+    assert fresh.commands()[-1][-1] == '/home/sandbox/private'
+    inst.git_checkout({'directory': 'app', 'ref': 'main'})
+    inst.git_diff({'directory': '/home/tenki/app'})
+    inst.git_log({'directory': '/home/sandbox/app'})
+    assert [args['directory'] for op, args in fresh.calls[-3:]] == ['/home/sandbox/app'] * 3
 
 
 def test_a_clone_under_the_private_prefix_runs_git_with_only_the_placeholder(monkeypatch, logs):

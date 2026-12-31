@@ -88,6 +88,9 @@ _RESUME_RETRY_SECS = 120
 _RESUME_RETRY_PAUSE_SECS = 5
 _WARM_UP_TIMEOUT_SECS = 10
 _WARM_UP_WAIT_SECS = 40
+# The home directory depends on the session's base image. The file API accepts only paths under the session's own home.
+LEGACY_HOME = '/home/tenki'  # base image v1
+SANDBOX_HOME = '/home/sandbox'  # base image v2, the default for newer workspaces
 # USER_SHUTDOWN is not in Luxor's documented lifecycle, but it is in the protocol.
 _GONE_STATES = frozenset({'TERMINATING', 'TERMINATED', 'USER_SHUTDOWN'})
 TOOL_GROUPS = frozenset({'execution', 'filesystem', 'git'})
@@ -756,10 +759,11 @@ class CallerSession:
         # Step 3: how many resumes the node has done, so a call that failed in the same pause as another sees
         # that the other already resumed the session; the (session id, resume count) of the pause whose resume
         # budget was spent, so calls queued behind it ask once instead of each waiting out a budget of their
-        # own; and the session the no-op command has run on since its create or last resume (see _warm_up)
+        # own; and the session whose home we looked up since its create or last resume (see _warm_up)
         self._resumes = 0
         self._given_up: tuple | None = None
         self._warm_id: str | None = None
+        self._home = LEGACY_HOME
 
         # Step 4: the refusals this request already logged
         self._secrets_refusal_logged = False
@@ -818,7 +822,7 @@ class CallerSession:
             warning(f'tool_tenki: could not release the handle on session {session.id}: {e}')
 
     def call_with_session(self, fn, events: list, *, replace: bool = True, once=None):
-        """``fn(session)``, retried once after a recovery; ``events`` gets created, resumed, replaced or ended."""
+        """``fn(session, home)``, retried once after a recovery; ``events`` gets created, resumed, replaced or ended."""
         # Step 1: the call; a SandboxError reaches the tool as it is, a plain SDK failure as a SandboxError
         try:
             return self._call(fn, events, replace, once)
@@ -835,8 +839,8 @@ class CallerSession:
         session = self._get_session(events)
         resumes = self._resumes
         try:
-            resumes = self._warm(session)
-            return fn(session)
+            resumes, home = self._warm(session)
+            return fn(session, home)
         except Exception as error:
             # Step 2: a failure that may be a pause or an end is recovered by the session's real state
             if not _may_be_paused(error):
@@ -868,8 +872,8 @@ class CallerSession:
         # Step 4: the one retry, on the resumed session or a fresh one
         if event == 'replaced':
             session = self._get_session([])
-        self._warm(session)
-        return fn(session)
+        _, home = self._warm(session)
+        return fn(session, home)
 
     def _get_session(self, events: list) -> Sandbox:
         """The caller's session: the one their state names when Luxor still has it, else a new one, saved."""
@@ -1026,12 +1030,15 @@ class CallerSession:
         self._close(created, f'session {created.id}, created alongside {other.id}')
         return other
 
-    def _warm(self, session: Sandbox) -> int:
-        """Run the no-op command on ``session`` once per create or resume; return the resume count."""
+    def _warm(self, session: Sandbox) -> tuple[int, str]:
+        """Look up the home once per create or resume; take it and the resume count together."""
         # Step 1: under the lock, so parallel first calls warm it up once
         with self._session_lock:
-            if self.session is session and self._warm_id != session.id:
-                self._warm_up(session)
+            if self.session is not session:
+                # Recover before checking a path against a home this handle no longer holds.
+                raise SessionNotFoundError('another call dropped this session')
+            if self._warm_id != session.id:
+                self._home = self._warm_up(session)
                 self._warm_id = session.id
                 # A resume of this session given up on has landed after all (it runs): a new running stretch
                 # that no recovery saw, so the id is saved again here, as _wait_resumed saves it (R97)
@@ -1044,14 +1051,15 @@ class CallerSession:
                             f'lifetime: {e}'
                         )
                 self._given_up = None  # it runs, however it got there, so a later pause gets a budget of its own
-            return self._resumes
+            return self._resumes, self._home
 
     @staticmethod
-    def _warm_up(session: Sandbox) -> None:
-        """Run ``true`` with a bounded start and wait, so the data plane is marked serving."""
+    def _warm_up(session: Sandbox) -> str:
+        """Read HOME with a bounded start and wait, so the data plane is marked serving."""
         # Before a file call the SDK otherwise checks the data plane with a request of its own that has no deadline
         # (ensure_serving); a command's first answer marks the plane serving without that check.
-        process = session.start('true', timeout=_WARM_UP_TIMEOUT_SECS)
+        # luxor-ai 1.5.2 does not report the session's base image. Ask the guest, not a login shell.
+        process = session.start('printenv', 'HOME', timeout=_WARM_UP_TIMEOUT_SECS)
         try:
             try:
                 process.close_stdin()
@@ -1063,7 +1071,14 @@ class CallerSession:
                     "the sandbox did not start the node's first command in time, so it was cancelled"
                 ) from e
             try:
-                process.wait(timeout=_WARM_UP_WAIT_SECS)
+                result = process.wait(timeout=_WARM_UP_WAIT_SECS)
+                if result.timed_out:
+                    raise SandboxError('the sandbox did not report its home directory in time')
+                # A custom image may have a different HOME, or no printenv. Keep its previous path limit
+                # without refusing commands that do not use it. Only a confirmed v2 home changes the root.
+                if result.exit_code == 0 and result.stdout_text.rstrip('\n') == SANDBOX_HOME:
+                    return SANDBOX_HOME
+                return LEGACY_HOME
             except SandboxError:
                 raise
             except TimeoutError as e:
@@ -1099,7 +1114,7 @@ class CallerSession:
                 reset_data_plane(session)
                 return self._wait_resumed(session, replace)
             if state == 'PAUSED':
-                # A pause keeps memory and /home/tenki, so a paused session is resumed, never replaced.
+                # A pause keeps memory and the home directory, so a paused session is resumed, never replaced.
                 spent = self._given_up == (session.id, resumes)
                 state = self._resume(session, 0 if spent else _RESUME_RETRY_SECS)
                 if state == 'RUNNING':
@@ -1112,7 +1127,7 @@ class CallerSession:
         """Wait for the pause Luxor is putting ``session`` through; return 'PAUSED', 'RUNNING' (it reverted) or the gone state.
 
         Luxor pauses a session when its max_duration runs out, and a call that lands during the pause fails. The
-        pause keeps memory and /home/tenki, so it is waited for and the session resumed, as one found paused is.
+        pause keeps memory and the home directory, so it is waited for and the session resumed, as one found paused is.
 
         Raises:
             SessionUnavailableError: The session was still pausing when the SDK's wait ran out.

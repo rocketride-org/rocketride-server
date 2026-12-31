@@ -45,26 +45,22 @@ from ai.common.utils import normalize_tool_input, optional_bool, optional_int, o
 from luxor_ai import CommandTimeoutError, PermissionDeniedError, SandboxError
 from luxor_ai import FileNotFoundError as TenkiFileNotFoundError  # also subclasses the builtin it shadows
 
-from .IGlobal import CallerSession, CommandNotStartedError, IGlobal, about_the_vm_link
+from .IGlobal import LEGACY_HOME, SANDBOX_HOME, CallerSession, CommandNotStartedError, IGlobal, about_the_vm_link
 from .sdk_shims import run_ended, stop_keeping_output
 
 if TYPE_CHECKING:
     from rocketlib.process import ProcessApi
 
-_HOME = '/home/tenki'  # the home and working directory, and the only root Luxor's file API accepts
-
 # Luxor-specific: unlike Daytona's, a Luxor session persists and is paused, not ended, at its lifetime.
 _SESSION_NOTE = (
-    'All Luxor Sandbox tools share one Linux VM of your own, with /home/tenki as the home and working '
+    'All Luxor Sandbox tools share one Linux VM of your own, with your home as the working '
     'directory; files and installed packages persist between your calls and your later requests. A '
-    'paused session is resumed on the next call: memory and files under /home/tenki survive, but /tmp '
-    'is cleared and open network connections drop, so keep work under /home/tenki. Luxor pauses a session that reaches '
+    'paused session is resumed on the next call: memory and files under your home survive, but /tmp '
+    'is cleared and open network connections drop, so keep work in your home. Luxor pauses a session that reaches '
     'its maximum lifetime, and the next call resumes it the same way, which can take a minute. Only '
     'a session that has been terminated is replaced by a fresh, empty one.'
 )
-_PATH_NOTE = (
-    'Paths are relative to /home/tenki or absolute under it; anything outside /home/tenki, including /tmp, is rejected.'
-)
+_PATH_NOTE = 'Paths are relative to your home or absolute under it; anything outside it, including /tmp, is rejected.'
 
 # git_log returns the whole log in one response, so it is always bounded.
 _DEFAULT_LOG_COUNT = 20
@@ -126,7 +122,7 @@ _SESSION_EVENT = {
     'description': (
         'Present only when the sandbox session changed during this call. "created": this call started a new, '
         'empty sandbox (the first call, or the first after one ended). "resumed": it had been paused, and memory '
-        'and /home/tenki survived but /tmp was cleared. "replaced": it had ended, so earlier files and installed '
+        'and your home survived but /tmp was cleared. "replaced": it had ended, so earlier files and installed '
         'packages are gone and this call ran on a new, empty sandbox. "ended": it had ended and this call did not '
         'continue: earlier files are gone, and the next call starts a new, empty sandbox.'
     ),
@@ -179,8 +175,8 @@ _GIT_OUTPUT_SCHEMA = {
 _REPO_DIRECTORY = {
     'type': 'string',
     'description': (
-        "The repository's folder (the equivalent of git -C), relative to /home/tenki or absolute "
-        'under it. Defaults to /home/tenki.'
+        "The repository's folder (the equivalent of git -C), relative to your home or absolute "
+        'under it. Defaults to your home.'
     ),
 }
 
@@ -212,18 +208,37 @@ def _truncate(text: str, cap: int) -> tuple[str, bool]:
     return text[:cap], True
 
 
+def _is_under(path: str, home: str) -> bool:
+    """Whether ``path`` is ``home`` or inside it."""
+    return path == home or path.startswith(home + '/')
+
+
 def _normalize_path(path) -> str:
-    """An agent's path resolved under /home/tenki (a usability check: run_command reaches the whole VM anyway)."""
+    """Check the path before starting a session. Keep the old home as the anchor for relative and saved paths."""
     if not isinstance(path, str) or not path.strip():
         raise ValueError('"path" is required and must be a non-empty string')
-    given = path.strip()
-    if given == '~' or given.startswith('~/'):
-        given = _HOME + given[1:]
     # Slash runs collapsed first, because normpath keeps a leading '//'.
-    resolved = posixpath.normpath(re.sub(r'/+', '/', posixpath.join(_HOME, given)))
-    if resolved != _HOME and not resolved.startswith(_HOME + '/'):
-        raise ValueError(f'paths must be under /home/tenki (relative paths resolve there), but {given!r} is outside it')
+    given = re.sub(r'/+', '/', path.strip())
+    if given == '~' or given.startswith('~/'):
+        given = LEGACY_HOME + given[1:]
+    root = SANDBOX_HOME if _is_under(given, SANDBOX_HOME) else LEGACY_HOME
+    resolved = posixpath.normpath(posixpath.join(root, given))
+    if not _is_under(resolved, root):
+        raise ValueError(
+            f'paths must be under your home ({LEGACY_HOME} or {SANDBOX_HOME}), but {given!r} is outside it'
+        )
     return resolved
+
+
+def _in_home(path: str | None, home: str) -> str | None:
+    """Resolve a checked path on this attempt's session. Only the file API translates the old home for us."""
+    if path is None:
+        return None
+    if _is_under(path, LEGACY_HOME):
+        return home + path[len(LEGACY_HOME) :]
+    if _is_under(path, home):
+        return path
+    raise ValueError(f'paths must be under {home}, but {path!r} is outside it')
 
 
 def _fs_error(error: Exception, path: str) -> str:
@@ -231,7 +246,8 @@ def _fs_error(error: Exception, path: str) -> str:
     if isinstance(error, TenkiFileNotFoundError) and not about_the_vm_link(error):
         return f'no such file or directory: {path}'
     if isinstance(error, PermissionDeniedError):
-        return f'{error} (file operations are limited to paths under /home/tenki)'
+        home = SANDBOX_HOME if _is_under(path, SANDBOX_HOME) else LEGACY_HOME
+        return f'{error} (file operations are limited to paths under {home})'
     return str(error)
 
 
@@ -268,7 +284,7 @@ def _git_arg(args: dict, key: str, *, required: bool = False) -> str | None:
 
 
 def _git_directory(args: dict) -> str | None:
-    """The repository folder resolved under /home/tenki, or None if not given."""
+    """The repository folder resolved under the home directory, or None if not given."""
     directory = (optional_str(args, 'directory', tool_name='tenki') or '').strip()
     return _normalize_path(directory) if directory else None
 
@@ -627,7 +643,7 @@ class IInstance(IInstanceBase):
         }
 
     def _call(self, fn, shape, failed, **kwargs) -> dict:
-        """``shape(fn(session))``, or ``failed(error)`` for a SandboxError, plus the session change if any."""
+        """``shape(fn(session, home))``, or ``failed(error)`` for a SandboxError, plus the session change if any."""
         # Step 1: the call on the caller's session, shaped as the tool's output, or its failure
         events = []
         try:
@@ -642,6 +658,17 @@ class IInstance(IInstanceBase):
             output['session'] = events[-1]
         return output
 
+    def _at_path(self, path, fn, shape, failed, **kwargs) -> dict:
+        """Use the same absolute path for the operation and its reply, even on a retry on a different image."""
+        resolved = path
+
+        def invoke(session, home):
+            nonlocal resolved
+            resolved = _in_home(path, home)
+            return fn(session, resolved)
+
+        return self._call(invoke, lambda value: shape(value, resolved), lambda error: failed(error, resolved), **kwargs)
+
     def _run(self, run) -> dict:
         # A command may have acted outside the sandbox (a deploy, a request), so once started it never runs again, and
         # however its call then fails, the agent is told part of its work may be done.
@@ -653,15 +680,18 @@ class IInstance(IInstanceBase):
                 error = CommandInterruptedError(error)
             return _exec_error(error)
 
-        return self._call(lambda session: run(session, once), lambda out: _exec_result(out, cap), failed, once=once)
+        return self._call(
+            lambda session, home: run(session, once, home), lambda out: _exec_result(out, cap), failed, once=once
+        )
 
     def _change(self, path: str, what: str, change, *, replace: bool = True) -> dict:
         """A file change whose ``change`` returns None, or the reason it refused, as the tool output."""
         once = _change_once(what)
-        return self._call(
-            lambda session: change(session, once),
-            lambda refused: {'success': not refused, 'path': path, **({'error': refused} if refused else {})},
-            lambda e: {'success': False, 'path': path, 'error': _fs_error(e, path)},
+        return self._at_path(
+            path,
+            lambda session, path: change(session, once, path),
+            lambda refused, path: {'success': not refused, 'path': path, **({'error': refused} if refused else {})},
+            lambda e, path: {'success': False, 'path': path, 'error': _fs_error(e, path)},
             replace=replace,
             once=once,
         )
@@ -682,7 +712,7 @@ class IInstance(IInstanceBase):
                 'cwd': {
                     'type': 'string',
                     'description': (
-                        'Directory to run in (optional); must be under /home/tenki, where a relative path '
+                        'Directory to run in (optional); must be under your home, where a relative path '
                         'resolves. If it is not a folder the command can enter, the command does not run: '
                         'exit_code is 1 and stderr says why.'
                     ),
@@ -692,10 +722,10 @@ class IInstance(IInstanceBase):
         output_schema=_EXEC_OUTPUT_SCHEMA,
         description=lambda self: (
             'Run a shell command in the remote Luxor sandbox (isolated from this machine): install '
-            'dependencies, build, run tests. On the default image commands run as user tenki with '
+            'dependencies, build, run tests. On the default image commands run with '
             'passwordless sudo, so install system packages with sudo apt-get. The call waits until '
             "the command's output streams close, so start a long-running server in the background "
-            'with its output redirected, e.g. "python3 -m http.server 3000 >/home/tenki/server.log '
+            'with its output redirected, e.g. "python3 -m http.server 3000 >~/server.log '
             '2>&1 </dev/null &". '
             f'{_SESSION_NOTE} Execution timeout: {self.IGlobal.exec_timeout_secs}s.'
         ),
@@ -705,14 +735,16 @@ class IInstance(IInstanceBase):
         args = normalize_tool_input(args, tool_name='tenki')
         command = require_str(args, 'command', tool_name='tenki')
         cwd = (optional_str(args, 'cwd', tool_name='tenki') or '').strip()
-        if cwd:
+        directory = _normalize_path(cwd) if cwd else None
+        timeout = self.IGlobal.exec_timeout_secs
+
+        def run(session, once, home):
             # In the script, not exec's cwd: a cd in the login shell's startup files would win over that.
             # On its own line, so a failed cd ends the script instead of skipping only the first command.
-            command = f'cd {shlex.quote(_normalize_path(cwd))} || exit 1\n{command}'
-        timeout = self.IGlobal.exec_timeout_secs
-        return self._run(
-            lambda session, once: _run_process(session, ('bash', '-lc', command), timeout, once, self.process)
-        )
+            script = f'cd {shlex.quote(_in_home(directory, home))} || exit 1\n{command}' if directory else command
+            return _run_process(session, ('bash', '-lc', script), timeout, once, self.process)
+
+        return self._run(run)
 
     @_tool(
         'execution',
@@ -734,7 +766,7 @@ class IInstance(IInstanceBase):
         output_schema=_EXEC_OUTPUT_SCHEMA,
         description=lambda self: (
             'Execute a code snippet in the remote Luxor sandbox (isolated from this machine) and return '
-            'its output. The code is saved to a temporary file under /home/tenki, run, and the file is '
+            'its output. The code is saved to a temporary file under your home, run, and the file is '
             'removed afterwards. '
             f'{_SESSION_NOTE} Execution timeout: {self.IGlobal.exec_timeout_secs}s.'
         ),
@@ -748,10 +780,10 @@ class IInstance(IInstanceBase):
         if language not in _LANGUAGES:
             raise ValueError(f'"language" must be one of: {", ".join(sorted(_LANGUAGES))}')
         interpreter, extension = _LANGUAGES[language]
-        path = f'{_HOME}/.tenki-run-{uuid.uuid4().hex}{extension}'  # a fresh name per call: calls share the session
         timeout = self.IGlobal.exec_timeout_secs
 
-        def run(session, once):
+        def run(session, once, home):
+            path = f'{home}/.tenki-run-{uuid.uuid4().hex}{extension}'  # a fresh name per call: calls share the session
             # Through the file API rather than a heredoc, whose escaping would mangle multi-line code.
             session.fs.write_text(path, code)
             try:
@@ -800,7 +832,7 @@ class IInstance(IInstanceBase):
                 'create a file that large with run_command instead'
             )
 
-        def write(session, once):
+        def write(session, once, path):
             """Write the file on ``session``, making its parents when they are missing."""
             # Step 1: under the path's lock, shared by every request of the caller on this session, so an edit of
             # the same file waits; once sent it is never sent again
@@ -851,7 +883,7 @@ class IInstance(IInstanceBase):
         if not isinstance(new, str):
             raise ValueError('"new_text" is required and must be a string (it may be empty)')
 
-        def edit(session, once):
+        def edit(session, once, path):
             """Replace the one occurrence on ``session``; return why it was refused, or None once written."""
             # Step 1: the read-modify-write is not atomic: another change of this path, through this request or
             # any other request of the caller on this session, waits for it. A directory or a file too large to
@@ -918,33 +950,34 @@ class IInstance(IInstanceBase):
         path = _normalize_path(args.get('path'))
         cap = self.IGlobal.max_output_chars
 
-        def read(session):
+        def read(session, path):
             info = session.fs.stat(path)
             return info, (None if info.is_dir or info.size > _READ_LIMIT_BYTES else session.fs.read_bytes(path))
 
-        def failed(error) -> dict:
+        def failed(error, path) -> dict:
             return {'path': path, 'content': '', 'truncated': False, 'error': error}
 
-        def shape(outcome) -> dict:
+        def shape(outcome, path) -> dict:
             info, data = outcome
             if info.is_dir:
-                return failed(f'{path} is a directory; use list_files to see what is in it')
+                return failed(f'{path} is a directory; use list_files to see what is in it', path)
             if data is None:
                 return failed(
                     f'{path} is {info.size:,} bytes, more than the {_READ_LIMIT_BYTES:,} read_file fetches; '
-                    'read the part you need with run_command (head, tail or sed -n)'
+                    'read the part you need with run_command (head, tail or sed -n)',
+                    path,
                 )
             content, truncated = _truncate(data.decode('utf-8', errors='replace'), cap)
             return {'path': path, 'content': content, 'truncated': truncated}
 
-        return self._call(read, shape, lambda e: failed(_fs_error(e, path)), replace=False)
+        return self._at_path(path, read, shape, lambda e, path: failed(_fs_error(e, path), path), replace=False)
 
     @_tool(
         'filesystem',
         input_schema={
             'type': 'object',
             'properties': {
-                'path': {'type': 'string', 'description': 'Directory to list. Defaults to /home/tenki.'},
+                'path': {'type': 'string', 'description': 'Directory to list. Defaults to your home.'},
                 'include_hidden': {
                     'type': 'boolean',
                     'description': 'Include entries whose names start with a dot. Defaults to false.',
@@ -983,14 +1016,15 @@ class IInstance(IInstanceBase):
         include_hidden = optional_bool(args, 'include_hidden', default=False, tool_name='tenki')
         cap = self.IGlobal.max_output_chars
 
-        def shape(entries) -> dict:
+        def shape(entries, path) -> dict:
             shaped, truncated = _listing(entries, cap)
             return {'path': path, 'entries': shaped, 'truncated': truncated}
 
-        return self._call(
-            lambda session: session.fs.list(path, include_hidden=include_hidden),
+        return self._at_path(
+            path,
+            lambda session, path: session.fs.list(path, include_hidden=include_hidden),
             shape,
-            lambda e: {'path': path, 'entries': [], 'truncated': False, 'error': _fs_error(e, path)},
+            lambda e, path: {'path': path, 'entries': [], 'truncated': False, 'error': _fs_error(e, path)},
             replace=False,
         )
 
@@ -1012,7 +1046,7 @@ class IInstance(IInstanceBase):
         args = normalize_tool_input(args, tool_name='tenki')
         path = _normalize_path(args.get('path'))
 
-        def mkdir(session, once):
+        def mkdir(session, once, path):
             once.done = True
             session.fs.mkdir(path)
 
@@ -1028,7 +1062,7 @@ class IInstance(IInstanceBase):
         output_schema=_CHANGE_OUTPUT_SCHEMA,
         description=lambda self: (
             'Delete a file or directory in the remote Luxor sandbox. A directory is deleted recursively, '
-            'with everything inside it, and cannot be recovered. /home/tenki itself cannot be deleted. '
+            'with everything inside it, and cannot be recovered. Your home itself cannot be deleted. '
             f'{_PATH_NOTE} {_SESSION_NOTE}'
         ),
     )
@@ -1036,10 +1070,10 @@ class IInstance(IInstanceBase):
         """Delete a file or directory, recursively, in the caller's Luxor session."""
         args = normalize_tool_input(args, tool_name='tenki')
         path = _normalize_path(args.get('path'))
-        if path == _HOME:
-            raise ValueError('refusing to delete /home/tenki itself; name a file or directory inside it')
+        if path in (LEGACY_HOME, SANDBOX_HOME):
+            raise ValueError(f'refusing to delete {path} itself; name a file or directory inside it')
 
-        def remove(session, once):
+        def remove(session, once, path):
             """Delete the path on ``session``, once."""
             # Step 1: under the path's lock, shared by every request of the caller on this session: an edit of this
             # file in flight would otherwise write it back
@@ -1068,7 +1102,7 @@ class IInstance(IInstanceBase):
                 'directory': {
                     'type': 'string',
                     'description': (
-                        'Folder to clone into, relative to /home/tenki or absolute under it. Defaults to '
+                        'Folder to clone into, relative to your home or absolute under it. Defaults to '
                         'a folder named after the repository.'
                     ),
                 },
@@ -1110,41 +1144,43 @@ class IInstance(IInstanceBase):
         cap = glb.max_output_chars
         # Only clones under the private prefix carry the placeholder: Luxor refuses a request carrying one that no
         # attached policy allows (measured: 403 secret_injection_denied on a public repository).
-        private = None
-        if glb.git_auth_secret and _under_prefix(repo, glb.git_auth_url):
-            private = _private_clone_argv(repo, directory, branch, depth, glb.git_auth_url, glb.git_auth_secret)
+        is_private = bool(glb.git_auth_secret and _under_prefix(repo, glb.git_auth_url))
         once = _change_once('clone')
 
-        def clone(session):
-            if private is None:
+        def clone(session, directory):
+            if not is_private:
                 once.done = True
                 return session.git.clone(repo, branch=branch, depth=depth, directory=directory)
+            argv = _private_clone_argv(repo, directory, branch, depth, glb.git_auth_url, glb.git_auth_secret)
             # Sent once git started, as a command
-            return _run_process(session, private, glb.rpc_timeout_secs, once, self.process)
+            return _run_process(session, argv, glb.rpc_timeout_secs, once, self.process)
 
-        def failed(error) -> dict:
+        def failed(error, directory) -> dict:
             text, cut = _truncate(str(error), cap)
             return {'directory': directory, 'output': '', 'truncated': cut, 'error': _explained(text)}
 
-        def shape(output) -> dict:
-            if private is not None:
+        def shape(output, directory) -> dict:
+            if is_private:
                 result, cut, killed = output
                 output = '\n'.join(part for part in (result.stderr_text.strip(), result.stdout_text.strip()) if part)
                 # Each note goes first, so that truncating git's output cannot cut it off.
                 if killed:
-                    return failed(f'{_KILLED_NOTICE.format(limit=_OUTPUT_LIMIT_BYTES)} git printed: {output}')
+                    return failed(
+                        f'{_KILLED_NOTICE.format(limit=_OUTPUT_LIMIT_BYTES)} git printed: {output}', directory
+                    )
                 if cut:
                     output = f'{_CUT_NOTICE.format(limit=_OUTPUT_LIMIT_BYTES)} git printed: {output}'
                 if result.timed_out:
                     return failed(
                         f'the clone did not finish within {glb.rpc_timeout_secs}s, when Luxor stopped it; use '
-                        f'depth for a large repository. git printed: {output}'
+                        f'depth for a large repository. git printed: {output}',
+                        directory,
                     )
                 if result.exit_code != 0:
-                    return failed(f'git clone failed (exit code {result.exit_code}): {output}')
+                    return failed(f'git clone failed (exit code {result.exit_code}): {output}', directory)
             return {'directory': directory, **_git_result(output, cap)}
 
-        return self._call(clone, shape, failed, once=once)
+        return self._at_path(directory, clone, shape, failed, once=once)
 
     @_tool(
         'git',
@@ -1175,9 +1211,10 @@ class IInstance(IInstanceBase):
         cap = self.IGlobal.max_output_chars
         once = _change_once('checkout')
 
-        def checkout(session):
+        def checkout(session, home):
+            target = _in_home(directory, home)
             once.done = True
-            return session.git.checkout(ref, create=create, directory=directory)
+            return session.git.checkout(ref, create=create, directory=target)
 
         return self._call(checkout, lambda out: _git_result(out, cap), _git_error, replace=False, once=once)
 
@@ -1212,7 +1249,7 @@ class IInstance(IInstanceBase):
         directory = _git_directory(args)
         cap = self.IGlobal.max_output_chars
         return self._call(
-            lambda session: session.git.diff(**revisions, path=path, directory=directory),
+            lambda session, home: session.git.diff(**revisions, path=path, directory=_in_home(directory, home)),
             lambda out: _git_result(out, cap),
             _git_error,
             replace=False,
@@ -1254,7 +1291,9 @@ class IInstance(IInstanceBase):
         directory = _git_directory(args)
         cap = self.IGlobal.max_output_chars
         return self._call(
-            lambda session: session.git.log(max_count=max_count, range=revision_range, path=path, directory=directory),
+            lambda session, home: session.git.log(
+                max_count=max_count, range=revision_range, path=path, directory=_in_home(directory, home)
+            ),
             lambda out: _git_result(out, cap),
             _git_error,
             replace=False,
