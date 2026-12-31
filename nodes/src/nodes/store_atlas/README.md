@@ -30,7 +30,7 @@ Pipeline agents address the functions below as `<node id>.<function>`. The confi
 | Function | Description |
 | --- | --- |
 | `search` | Search the collection for matching documents. |
-| `objdir` | Lists the distinct parent paths of active documents in the collection as a map of parent path to one object ID each; accepts optional `parent` (a case-insensitive pattern, not an exact path), `offset`, and `limit` (default and cap 1000). `offset` and `limit` count documents, not paths: documents that share a parent path appear as one entry, so a page can hold fewer than `limit` entries while more follow. |
+| `objdir` | Lists the distinct parent paths of active documents in the collection as a map of parent path to one object ID each; accepts optional `parent` (exact match), `offset`, and `limit` (default and cap 1000). `offset` and `limit` count documents, not paths: documents that share a parent path appear as one entry, so a page can hold fewer than `limit` entries while more follow. |
 | `get` | Returns up to `limit` chunks (default and cap 100) of one document by `object_id`, ordered by chunk ID, with `total`, `has_more`, and `truncated`; an object ID the store does not hold, or one in the trash, returns a failure object. |
 | `stats` | Returns the collection's count as this store reports it, `document_count` (null on this store, which does not list documents), the embedding model name, and the vector size. |
 | `upsert` | Add or update documents in the collection. |
@@ -52,7 +52,7 @@ Database names cannot contain `/`, `\\`, spaces, quotes, `$`, `*`, `<`, `>`, `:`
 
 ### Vector indexes and similarity
 
-On first ingestion the node creates ordinary metadata indexes, a text index on `content`, and a vector search index named `vector_index`. That vector index takes its dimension from the incoming embeddings. The similarity metric is pinned to `cosine` by the driver and is not configurable. Keep the embedding dimension aligned with the vectors you will query; changing either after collection creation calls for a new compatible index or collection.
+On first ingestion the node creates ordinary metadata indexes, a text index on `content`, and a vector search index named `vector_index`, of the `vectorSearch` type that `$vectorSearch` reads, declaring those metadata fields as filter fields. That vector index takes its dimension from the incoming embeddings. A collection an earlier version created has a `knnVector` search index there, which semantic search cannot use: write to a new collection, whose first ingest creates the `vectorSearch` index. The similarity metric is pinned to `cosine` by the driver and is not configurable. Keep the embedding dimension aligned with the vectors you will query; changing either after collection creation calls for a new compatible index or collection.
 
 The implementation logs and continues if Atlas rejects vector-index creation, with a message that it may need to be created in Atlas. If semantic retrieval then fails while keyword retrieval works, inspect the Atlas vector index rather than changing the question text. The node also builds metadata indexes and a text index, so first ingest is doing setup work as well as writing data.
 
@@ -92,7 +92,7 @@ The node signs in only with what the URI itself holds: a user name and password 
 
 ### Filters, lifecycle, and rendering
 
-Both search modes apply filters for node, parent, permissions, object, table, and chunk information. Default filters also require `meta.isDeleted` to be false, so soft-deleted chunks remain stored but do not appear in ordinary searches. `markDeleted` and `markActive` toggle that flag, while `remove` permanently deletes the selected objects.
+Both search modes apply filters for node, parent (the exact stored path; a pipeline stores each file's full path, so a folder does not match the files in it), permissions, object, table, and chunk information. Default filters also require `meta.isDeleted` to be false, so soft-deleted chunks remain stored but do not appear in ordinary searches. `markDeleted` and `markActive` toggle that flag, while `remove` permanently deletes the selected objects.
 
 When a batch includes `chunkId` 0 for an object, the node removes all older chunks for that object before inserting the new batch. This is replacement behavior for a full re-ingest, not an append-only import. Inserts flush at 500 documents or when their accumulated Python object size passes the configured payload limit. Rendering an object rebuilds its text by chunk ID in windows, so it can handle large multi-chunk documents.
 

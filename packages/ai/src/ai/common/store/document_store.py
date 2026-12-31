@@ -407,6 +407,10 @@ class DocumentStoreBase(ABC):
             key = self._getDocKey(doc)
             documents[key] = doc
 
+        # An empty parents list returns none, so no store is asked (some refuse an empty $in)
+        if question.filter.parents == []:
+            return documents
+
         def _addDoc(doc: Doc):
             # If it doesn't meet our score threshold, skip it
             if doc.score < self.threshold_search:
@@ -1038,7 +1042,7 @@ class VectorStoreToolMixin:
                 },
                 'filter': {
                     'type': 'object',
-                    'description': 'Optional metadata filter. Only objectId, nodeId and parent are supported; unrecognized keys are rejected. Example: {"nodeId": "my-node", "parent": "/docs"}',
+                    'description': 'Optional metadata filter. Only objectId, nodeId and parent are supported; unrecognized keys are rejected. Example: {"nodeId": "my-node", "parent": "/docs/report.pdf"}',
                     'properties': {
                         'objectId': {
                             'description': 'Match documents with this object ID. A string or an array of strings.',
@@ -1053,7 +1057,7 @@ class VectorStoreToolMixin:
                         },
                         'parent': {
                             'type': 'string',
-                            'description': 'Match documents under this parent path.',
+                            'description': 'Match documents whose stored parent path is exactly this one; a folder does not match the files in it.',
                         },
                     },
                     'additionalProperties': False,
@@ -1603,10 +1607,7 @@ class VectorStoreToolMixin:
             'properties': {
                 'parent': {
                     'type': 'string',
-                    'description': (
-                        'Optional parent path; lists documents stored under exactly this parent '
-                        '(Atlas matches it as a case-insensitive pattern, Qdrant as a text match).'
-                    ),
+                    'description': 'Optional parent path; lists documents stored under exactly this parent.',
                 },
                 'offset': {
                     'type': 'integer',

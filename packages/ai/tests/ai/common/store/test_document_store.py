@@ -444,3 +444,18 @@ def test_the_questions_pending_documents_are_emitted_with_what_the_store_found()
     assert [doc.page_content for doc in emitted] == ['a document sent with the question', 'found by the store']
     (answer,) = node.instance.writeAnswers.call_args[0]
     assert 'a document sent with the question' in answer.getText()
+
+
+def test_an_empty_parents_list_returns_none_without_asking_the_store():
+    """An empty parents list finds nothing, and the store is not asked: some refuse an empty list."""
+    store = _FindingStore(create_result=True)
+    store.searchKeyword = MagicMock(wraps=store.searchKeyword)
+    node = _store_node(['documents'])
+    question = Question(type=QuestionType.KEYWORD)
+    question.addQuestion('refund policy')
+    question.filter.parents = []
+
+    store.dispatchSearch(node, question)
+
+    store.searchKeyword.assert_not_called()
+    node.instance.writeDocuments.assert_called_once_with([])

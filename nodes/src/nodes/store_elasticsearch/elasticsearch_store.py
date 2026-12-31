@@ -282,6 +282,9 @@ class Store(DocumentStoreBase):
         if docFilter.parent is not None:
             must_clauses.append({'term': {'meta.parent': docFilter.parent}})
 
+        if docFilter.parents is not None:
+            must_clauses.append({'terms': {'meta.parent': docFilter.parents}})
+
         # If a permissionId list was specified
         if docFilter.permissions is not None:
             must_clauses.append({'terms': {'meta.permissionId': docFilter.permissions}})

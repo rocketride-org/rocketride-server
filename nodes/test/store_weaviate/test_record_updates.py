@@ -308,3 +308,13 @@ def test_trash_round_trip_removes_paths_and_keeps_parent_filter(weaviate_driver)
     store.markActive(['a'])
     assert store.getPaths(parent='/a') == {'/a': 'a'}
     assert store.getPaths(offset=1, limit=1) == {'/b': 'b'}
+
+
+def test_a_parents_list_keeps_only_documents_of_those_paths(weaviate_driver) -> None:
+    """A parents list returns documents of the listed paths only."""
+    from ai.common.schema import DocFilter
+
+    records = {k: v for oid in ('a', 'b', 'c') for k, v in _make_obj_records(oid, 1, is_deleted=False).items()}
+    store, _ = _make_store(weaviate_driver, records)
+    chunks = store.get(DocFilter(parents=['/a', '/c'], offset=0, limit=10))
+    assert sorted(chunk.metadata.objectId for chunk in chunks) == ['a', 'c']

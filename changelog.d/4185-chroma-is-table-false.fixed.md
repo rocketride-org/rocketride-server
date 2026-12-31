@@ -1,0 +1,1 @@
+- **store_chroma**: a get or search with `isTable=False` now returns text chunks only. The filter added an `isTable` condition only when the value was true, so `False` added none and table chunks came back too; a chunk stored without the flag counts as text (#4185)
