@@ -754,23 +754,40 @@ def test_seed_lock_renews_while_held_and_fences_lost_lease(env, monkeypatch):
     """A held seed lease renews past its TTL; a reclaimed lease blocks both mint completion and @public binding."""
     store_dir, _seed = env
     Store.reset()
-    # The TTL leaves the heartbeat (every TTL/3) room for a slow CI runner's event-loop stalls;
-    # a tighter TTL let one stall expire the lease before its first renewal.
     monkeypatch.setattr(seed_nodes, '_SEED_LOCK_TTL', 0.6)
     monkeypatch.setattr(seed_nodes, '_SEED_LOCK_POLL', 0.02)
+    now = time.time()
+    # Keep expiry on a clock that advances only when the test requests it. The heartbeat still runs on the
+    # event loop's clock, but a slow runner cannot expire a lease before its first renewal (#4950).
+    monkeypatch.setattr(seed_nodes, 'time', types.SimpleNamespace(time=lambda: now, monotonic=time.monotonic))
 
     async def run():
+        nonlocal now
         raw = Store.instance().raw_store()
         lock_path = 'orgs/local/files/.deployments/.seed-node-rocketride.renew.lock'
+        original_write_if = raw.write_object_if_version
+        renewed = asyncio.Event()
+        first_exp = None
+
+        async def observe_renewal(path, data, expected_version):
+            result = await original_write_if(path, data, expected_version)
+            if path == lock_path and first_exp is not None and json.loads(data)['expiresAt'] > first_exp:
+                renewed.set()
+            return result
+
+        monkeypatch.setattr(raw, 'write_object_if_version', observe_renewal)
 
         async with seed_nodes.seed_lock('local', 'node', 'rocketride.renew') as lease:
             first_raw = await raw.read_file(lock_path)
             first_exp = json.loads(first_raw)['expiresAt']
-            # Sleep past the lease's original expiry; the background heartbeat keeps renewing it.
-            await asyncio.sleep(max(0.0, first_exp - time.time()) + 0.1)
+            now = first_exp - 0.2
+            # Wait for a persisted heartbeat, not a sleep that guesses when the runner has finished it.
+            await asyncio.wait_for(renewed.wait(), timeout=10.0)
             second_raw = await raw.read_file(lock_path)
             second_exp = json.loads(second_raw)['expiresAt']
             assert second_exp > first_exp
+            now = first_exp + 0.1
+            assert now < second_exp
             await lease.ensure_held()
 
         # Simulate Seeder A losing its lease to Seeder B mid-write.
