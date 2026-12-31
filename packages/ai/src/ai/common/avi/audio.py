@@ -72,6 +72,9 @@ class AudioReader(AVIReader):
         # Call the superclass constructor with the generated args
         super().__init__(args, name, **kwargs)
 
+        # The start time may lie past the end
+        self._may_be_empty = bool(self._start_time)
+
     def getTimestamp(self) -> float:
         """Stream position, in seconds, of the decoded audio delivered so far.
 

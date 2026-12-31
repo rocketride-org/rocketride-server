@@ -231,6 +231,9 @@ class VideoFrameExtractor(AVIReader):
 
         super().__init__(args, name=name)
 
+        # No scene may change, and a listed frame or the start time may lie past the end
+        self._may_be_empty = self._type in ('transition', 'frames') or bool(self._start_time)
+
     def extract_complete_png(self, data: bytes) -> tuple[bytes, int] | None:
         """
         Extract a complete PNG image from the start of `data`.

@@ -147,6 +147,15 @@ name without extension and `N` counts the object's frames — the same number as
 `chunkId`, so an object carrying several videos is numbered straight through
 and no two frames share a name. Omitted when the source has no name.
 
+### A video that was cut short
+
+When ffmpeg finds that a video was cut short or damaged, the frames it could read
+are sent and the run gets a warning. If nothing could be read, the file fails. It
+only gets the warning when a whole video may give no frame either: in transition
+mode, in specific-frames mode, and with a start time. ffmpeg cannot always tell:
+MPEG-TS, Ogg and WMV files do not say how long they should be, nor does an MP4
+recorded in fragments that ends exactly where one does.
+
 ### What it says about a stream it sends
 
 A media stream carries a description on its `BEGIN`: one JSON object, chosen by the
