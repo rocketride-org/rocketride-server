@@ -6905,22 +6905,44 @@ async def test_an_open_answered_after_a_relaunch_keeps_the_trace_prefix_of_the_l
 async def test_a_flood_of_messages_from_custom_nodes_is_held_back(monkeypatch):
     """The next message waits while too many are being handled, and past the burst for the steady rate."""
     from ai.modules.task import task_engine
+    from tests.loop_sleep import patch_module_sleep
 
     monkeypatch.setattr(task_engine, 'CONST_CUSTOM_NODE_WS_MAX_WAITING', 2)
     monkeypatch.setattr(task_engine, 'CONST_CUSTOM_NODE_WS_BURST_SECONDS', 0.1)
+    monkeypatch.setattr(task_engine, 'CONST_CUSTOM_NODE_WS_MESSAGES_PER_SECOND', 1000)
+    # The module's own clock and waits, for the length of the test: a wait moves the clock, and takes no time
+    now, waits, turn = [5000.0], [], asyncio.sleep
+
+    class Clock:
+        monotonic = staticmethod(lambda: now[0])
+        __getattr__ = staticmethod(lambda name: getattr(time, name))
+
+    async def sleep(delay):
+        if delay:
+            waits.append(delay)
+            now[0] += delay
+        await turn(0)
+
+    monkeypatch.setattr(task_engine, 'time', Clock())
+    patch_module_sleep(monkeypatch, task_engine, sleep)
     transport = task_engine.CustomNodeWebSocket('ws://127.0.0.1:1/task/data', headers={})
     assert transport._max_queue == 1  # what waits beside those counted here is bounded too
-    since = time.monotonic()
     for _ in range(300):  # 100 at once, 200 more at 1000 a second
         await transport._before_next_message()
-    assert time.monotonic() - since > 0.15
+    # A thousandth of a second for each of the 200 (the hundredth of the burst may wait a rounding's worth)
+    assert len(waits) in (200, 201) and max(waits) == pytest.approx(0.001)
+    assert sum(waits) == pytest.approx(0.2, abs=1e-6) and now[0] - 5000.0 == pytest.approx(0.2, abs=1e-6)
+
+    async def turns():
+        for _ in range(20):
+            await asyncio.sleep(0)
 
     done = asyncio.Event()
     transport._message_tasks = {asyncio.ensure_future(done.wait()) for _ in range(2)}
     for handled in transport._message_tasks:
         handled.add_done_callback(transport._on_message_task_done)
     held = asyncio.ensure_future(transport._before_next_message())
-    await asyncio.sleep(0.05)
+    await turns()
     assert not held.done()
     done.set()
     await asyncio.wait_for(held, 5)
@@ -6935,7 +6957,7 @@ async def test_a_flood_of_messages_from_custom_nodes_is_held_back(monkeypatch):
     monkeypatch.setattr(task_engine.TransportWebSocket, '_receive_data', receive)
     large = asyncio.ensure_future(transport._receive_data('x' * 100))
     held = asyncio.ensure_future(transport._before_next_message())
-    await asyncio.sleep(0.05)
+    await turns()
     assert large.done() and not held.done()
     done.set()
     await asyncio.wait_for(held, 5)
