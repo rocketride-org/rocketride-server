@@ -75,7 +75,7 @@ Semantic similarity search over the collection.
 | -------- | ------- | ------------------------------------------------------------------------- |
 | `query`  | string  | Required. The search query text.                                          |
 | `top_k`  | integer | Maximum results to return (default 10, capped at 100).                    |
-| `filter` | object  | Optional metadata filter; supports `objectId`, `nodeId`, and `parent` (exact path) keys. |
+| `filter` | object  | Optional metadata filter; supports `objectId`, `nodeId`, and `parent` (the exact stored path, a file's full path for pipeline documents) keys. |
 
 Requires an embedding provider bound to the node (the embedding sub-block in the configuration). If semantic search fails, the tool falls back to keyword search. Returns `{"results": [{content, score, metadata}], "total": n}` on success or `{"success": false, "error": "..."}` on failure.
 
