@@ -296,8 +296,8 @@ directory must exist and its path must be absolute:
 
 ```bash
 mkdir -p "$PWD/sanitizer-reports"
-export ASAN_OPTIONS="halt_on_error=0:detect_leaks=0:log_path=$PWD/sanitizer-reports/report"
-export UBSAN_OPTIONS="halt_on_error=0:print_stacktrace=1:report_error_type=1:log_path=$PWD/sanitizer-reports/report"
+export ASAN_OPTIONS="halt_on_error=0:detect_leaks=0:symbolize=0:log_path=$PWD/sanitizer-reports/report"
+export UBSAN_OPTIONS="halt_on_error=0:print_stacktrace=1:report_error_type=1:symbolize=0:log_path=$PWD/sanitizer-reports/report"
 if [ -x "$HOME/toolchains/llvm-18/bin/llvm-symbolizer" ]; then
   export ASAN_SYMBOLIZER_PATH="$HOME/toolchains/llvm-18/bin/llvm-symbolizer"
 else
@@ -309,6 +309,7 @@ export RR_SUBPROCESS_ENV="ASAN_* UBSAN_*"
 ./builder server:test --cmake-config=Sanitize --nodownload
 ./builder nodes:test --cmake-config=Sanitize --nodownload
 
+node scripts/ci/sanitizer-symbolize.mjs "$PWD/sanitizer-reports"
 node scripts/ci/sanitizer-report.mjs "$PWD/sanitizer-reports"
 ```
 
@@ -317,16 +318,27 @@ node scripts/ci/sanitizer-report.mjs "$PWD/sanitizer-reports"
 - `log_path`: ASan and UBSan share one runtime, so both options name the same
   prefix, and each process that reports writes all its reports to
   `<log_path>.<pid>`.
-- `ASAN_SYMBOLIZER_PATH`: the path to `llvm-symbolizer`, which adds file and
-  line to the reports. The LLVM release that `scripts/compiler-unix.sh`
-  downloads ships it; with a system clang the apt `llvm-18` package provides it
-  (it puts no unversioned `llvm-symbolizer` on `PATH`).
+- `symbolize=0`: a process writes each frame as its module and offset, in well
+  under a second. A test server kills a task 5 s after it asks it to stop, and
+  symbolizing in the process takes seconds, so a report written while a task
+  stops would end after its header.
+  `node scripts/ci/sanitizer-symbolize.mjs <dir>` adds function, file and line
+  to every report in the directory afterwards.
+- `ASAN_SYMBOLIZER_PATH`: the path to `llvm-symbolizer`, which
+  `sanitizer-symbolize.mjs` runs. The LLVM release that
+  `scripts/compiler-unix.sh` downloads ships it; with a system clang the
+  apt `llvm-18` package provides it (it puts no unversioned
+  `llvm-symbolizer` on `PATH`).
 - `RR_SUBPROCESS_ENV`: the engine runs each task in its own engine process and
   passes it only an allowlist of variables. A trailing `*` passes every variable
   with that prefix, so these processes keep the sanitizer options.
 - The exit code stays `0` after a report under `halt_on_error=0`.
   `node scripts/ci/sanitizer-report.mjs <dir>` counts and groups the reports in
-  the directory and exits `1` when there is any.
+  the directory and exits `1` when any group counts (next point).
+- Only exact entries of the known list `KNOWN_THIRD_PARTY` in the script do not
+  count for the exit code; they are shown in a "Known third-party" section. The
+  list is empty today, so every report counts, also one that stops inside a
+  toolchain library.
 
 The C++ runtime follows the compiler. The apt `libc++abi` makes ASan report
 `alloc-dealloc-mismatch (operator new vs free)` each time an exception such as
@@ -336,9 +348,9 @@ system clang, so `scripts/compiler-unix.sh` downloads the release (checked again
 a pinned sha256) into `~/toolchains/llvm-18`, and the job fails if that directory
 is missing. On a machine whose system clang the build takes, expect these reports.
 
-CI runs this build and these tests in a separate job, on pull requests that
-change C++ files and carry the `ci:sanitize` label (add the label, then push),
-and on manual runs. The job is not part of `CI OK` yet.
+CI runs this build and these tests in a separate job on every pull request that
+changes C++ files, on the weekly schedule and on manual runs. The job is part of
+`CI OK` ([CI gates](../ci-gates.md)).
 
 ---
 
