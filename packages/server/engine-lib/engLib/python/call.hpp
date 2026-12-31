@@ -26,18 +26,6 @@
 namespace engine::python {
 namespace py = pybind11;
 
-namespace {
-//---------------------------------------------------------------------
-// We store the path and function from the last exception we
-// received. The location information uses string views so they must
-// be "constant"
-//---------------------------------------------------------------------
-std::string excPath = {};
-std::string excFunction = {};
-int excLineno = 0;
-
-}  // namespace
-
 //-------------------------------------------------------------------------
 /// @details
 ///		This is the same as ap::error::callChk except it also handles
@@ -83,6 +71,9 @@ inline auto __call(Location location, Call &&call, Args &&...args) noexcept {
     } catch (const py::error_already_set &e) {
         std::string errorMessage;
         Ec errorCode = Ec::NoErr;
+        std::string excPath;
+        std::string excFunction;
+        int excLineno = 0;
         bool formatted = false;
 
         // Reading the exception runs Python code (its __str__ and its
@@ -189,8 +180,8 @@ inline auto __call(Location location, Call &&call, Args &&...args) noexcept {
 
         // Create a new location indicator pointing to the python code and using
         // the full path. Location holds string_views and excPath/excFunction
-        // are overwritten by the next exception, so view interned copies that
-        // live for the process instead
+        // end with this handler, so view interned copies that live for the
+        // process instead
         Location pyloc{internLocationText(excPath), excLineno,
                        internLocationText(excFunction), true};
 

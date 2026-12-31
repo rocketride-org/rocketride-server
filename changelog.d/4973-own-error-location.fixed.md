@@ -1,0 +1,1 @@
+- **engine (the place of a Python error)**: when the traceback of a Python error cannot be read or is empty, the error now gives `<Unknown>` as its file and function. It could name the file, function and line of another Python error, one that happened in another thread meanwhile. (#4973)
