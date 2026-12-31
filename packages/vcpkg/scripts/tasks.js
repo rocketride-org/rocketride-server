@@ -100,10 +100,11 @@ async function getPythonVersion() {
 	return pythonVersion;
 }
 
-// The engine's own copy of vcpkg's python3 port (the Windows build is profile
-// guided). An overlay port replaces vcpkg's for every platform, so the copy
-// decides which CPython the engine has, whatever the vcpkg checkout holds
-const PYTHON_OVERLAY_MANIFEST = path.join(PROJECT_ROOT, 'packages/server/cmake/ports/python3/vcpkg.json');
+// The engine's own copies of vcpkg's ports: python3 (the Windows build is profile
+// guided) and openssl (a supported series). An overlay port replaces vcpkg's for
+// every platform, so the copy decides which CPython and which OpenSSL the engine
+// has, whatever the vcpkg checkout holds
+const OVERLAY_PORTS_DIR = path.join(PROJECT_ROOT, 'packages/server/cmake/ports');
 
 /**
  * What differs between the engine's python3 port and the vcpkg checkout's, or null.
@@ -129,16 +130,45 @@ function pythonPortDrift(overlay, stock) {
 }
 
 /**
- * Fail when the engine's python3 port is not the version the vcpkg checkout has.
+ * Why the engine's openssl port has to be looked at again, or null while it is needed.
  *
- * @throws {Error} When the two differ (`pythonPortDrift`)
+ * The engine has the port only because vcpkg's own OpenSSL is of the 3.6 series,
+ * which is out of support (the port's README). When the vcpkg checkout is moved to
+ * a release with another series, the engine's copy would otherwise keep its own
+ * OpenSSL, by then the older one, and nothing would say so.
+ *
+ * @param {object|null} overlay - `vcpkg.json` of the engine's port; null when the engine has none
+ * @param {object|null} stock - `vcpkg.json` of the port in the vcpkg checkout
+ * @returns {string|null} What to tell whoever moved the vcpkg checkout, or null while the port is needed
  */
-async function checkPythonPort() {
-	const stockPath = path.join(VCPKG_DIR, 'ports', 'python3', 'vcpkg.json');
-	const overlay = (await exists(PYTHON_OVERLAY_MANIFEST)) ? await readJson(PYTHON_OVERLAY_MANIFEST) : null;
-	const stock = (await exists(stockPath)) ? await readJson(stockPath) : null;
-	const drift = pythonPortDrift(overlay, stock);
-	if (drift) throw new Error(drift);
+function opensslPortDrift(overlay, stock) {
+	if (!overlay) return null;
+	if (/^3\.6\./.test(stock?.version ?? '')) return null;
+	return (
+		`The engine's openssl port (packages/server/cmake/ports/openssl) is ${overlay.version}, ` +
+		`and vcpkg's own is ${stock?.version ?? 'not in the checkout'}. ` +
+		"The engine's port is there only while vcpkg's own is of the 3.6 series, which is out of support. " +
+		"Delete it to build with vcpkg's own; if that one cannot be used, bring the port up to date " +
+		'and change this check (opensslPortDrift in packages/vcpkg/scripts/tasks.js).'
+	);
+}
+
+/**
+ * Fail when one of the engine's own ports no longer fits the vcpkg checkout.
+ *
+ * @param {string} overlayPortsDir - the engine's own ports
+ * @param {string} stockPortsDir - the ports of the vcpkg checkout
+ * @throws {Error} When python3 differs (`pythonPortDrift`) or openssl is no longer needed (`opensslPortDrift`)
+ */
+async function checkOverlayPorts(overlayPortsDir = OVERLAY_PORTS_DIR, stockPortsDir = path.join(VCPKG_DIR, 'ports')) {
+	const manifest = async (portsDir, port) => {
+		const file = path.join(portsDir, port, 'vcpkg.json');
+		return (await exists(file)) ? readJson(file) : null;
+	};
+	for (const [port, portDrift] of Object.entries({ python3: pythonPortDrift, openssl: opensslPortDrift })) {
+		const drift = portDrift(await manifest(overlayPortsDir, port), await manifest(stockPortsDir, port));
+		if (drift) throw new Error(drift);
+	}
 }
 
 async function getPatchelf() {
@@ -198,7 +228,7 @@ function makeCloneVcpkgAction(options = {}) {
 
 			// Skip if already cloned
 			if (!options.force && (await exists(path.join(VCPKG_DIR, '.git'))) && vcpkgVersion === version) {
-				await checkPythonPort();
+				await checkOverlayPorts();
 				task.output = `v${version} already cloned`;
 				return;
 			}
@@ -223,7 +253,7 @@ function makeCloneVcpkgAction(options = {}) {
 				await setState('vcpkg.version', version);
 			});
 
-			await checkPythonPort();
+			await checkOverlayPorts();
 			task.output = `Cloned v${version}`;
 		},
 	};
@@ -299,4 +329,6 @@ module.exports.getVcpkgEnv = getVcpkgEnv;
 module.exports.getVcpkgCmakeArgs = getVcpkgCmakeArgs;
 module.exports.getPythonVersion = getPythonVersion;
 module.exports.pythonPortDrift = pythonPortDrift;
+module.exports.opensslPortDrift = opensslPortDrift;
+module.exports.checkOverlayPorts = checkOverlayPorts;
 module.exports.getPatchelf = getPatchelf;

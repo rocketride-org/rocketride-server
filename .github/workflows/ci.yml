@@ -558,7 +558,7 @@ jobs:
       - run: node --test packages/shell/scripts/tasks.test.js
       # Each pytest target's arguments, and ai:run-pytest's slow phase
       - run: node --test scripts/lib/pytest-targets.test.js
-      # The engine's python3 port is held to the vcpkg checkout's version
+      # The engine's own python3 and openssl ports are held to the vcpkg checkout
       - run: node --test packages/vcpkg/scripts/tasks.test.js
       # Reading nm and readelf for the Linux engine's post-build checks
       - run: node --test packages/server/scripts/runtime-libs.test.js
