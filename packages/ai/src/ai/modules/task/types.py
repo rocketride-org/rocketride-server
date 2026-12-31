@@ -189,9 +189,12 @@ class TaskError(RuntimeError):
       ``reason='shutdown'`` while the server stops (call it once it is back),
       ``reason='custom_nodes_unavailable'`` when the pipeline names a
       published node and the server has no container runtime for one,
-      ``reason='custom_node_start_failed'`` when that runtime could not start it,
-      or ``reason='custom_node_slots'`` (with ``limit``) while every place for a
-      pipeline with published custom nodes is taken.
+      ``reason='custom_node_start_failed'`` when that runtime could not start it
+      (the hosted engine; with ``mayHaveRun`` when a self-driven source had begun),
+      ``reason='custom_node_slots'`` (with ``limit``) while every place for a
+      pipeline with published custom nodes is taken, or
+      ``reason='custom_node_policy'`` (with ``limit`` for a limit reached) when
+      the account does not let the paying org run it now.
       It also says that the engine stopped before it took a request (nothing
       of it ran: send it again), and, with ``mayHaveRun`` true, that the
       run was withdrawn (unpublished, disabled, a consent revoked, its

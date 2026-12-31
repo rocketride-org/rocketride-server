@@ -547,7 +547,7 @@ until it is back.
 
 The two variables are `RR_K8S_KEY_URL`, `ws://127.0.0.1:<port>`, and
 `RR_K8S_KEY_TOKEN`, a password of at least 32 characters. Give each engine pod
-an instance of its own (`RR_K8S_INSTANCE` unset takes the pod's name): an engine
+an instance of its own (`RR_K8S_INSTANCE` unset takes the pod's name and the engine's port): an engine
 that starts deletes the Jobs of its instance, also those of a pod that still
 serves during a rollout.
 
@@ -573,7 +573,7 @@ startup it removes what an earlier run of the **same instance** left
   minutes old: no start takes that long to run it. Under k8s, a task pod still
   `Pending` five minutes past the start timeout its engine wrote on it
   (`rocketride.start-timeout`), counted from when the sweeping engine first saw
-  it. The pod is deleted by its own name, never the Job its labels name, since
+  it; with the key service, only a pod of the engine's own instance. The pod is deleted by its own name, never the Job its labels name, since
   whoever may create pods can write any label; the Job then fails and goes
   after its TTL. A pod without the annotation is left alone, and so is a Job
   that has no pod, as when admission refuses it. A sweep that fails is a

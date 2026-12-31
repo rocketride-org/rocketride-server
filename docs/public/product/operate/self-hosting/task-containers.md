@@ -48,19 +48,20 @@ Pipelines, their results and the protocol clients speak do not change.
 
 Everything else is set in the engine's environment or its `.env` file:
 
-| Variable               | Default                     | Effect                                                                                                                                                                                                                                                                              |
-| ---------------------- | --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `RR_DOCKER_IMAGE`      | `rocketride/node:<version>` | The node image. Never `latest`: a task protocol of another version is not compatible. An image of your own must keep the default one's user, uid and gid 1000, and its entrypoint (tini) or have none.                                                                              |
-| `RR_DOCKER_PUBLISH`    | `auto`                      | `true` dials a port published on `127.0.0.1`, `false` dials the container's IP; `auto` decides from the daemon (below).                                                                                                                                                             |
-| `RR_DOCKER_MEMORY`     | `2g`; custom nodes `1g`     | Memory limit per task.                                                                                                                                                                                                                                                              |
-| `RR_DOCKER_CPUS`       | `1`                         | CPU limit per task.                                                                                                                                                                                                                                                                 |
-| `RR_DOCKER_PIDS_LIMIT` | `4096`                      | Processes and threads per task, so that one task cannot use up the host's process table and stop the others.                                                                                                                                                                        |
-| `RR_DOCKER_NETWORK`    | `bridge`                    | The Docker network tasks join. `host`, `none` and `container:<name>` are refused: each task needs a network of its own.                                                                                                                                                             |
-| `RR_DOCKER_MODELS`     | none                        | A host directory of model files, mounted read-only at `/models`, with `HF_HOME` pointing there. The daemon must find it at the same path: one it does not find is created on its host, empty.                                                                                       |
-| `RR_DOCKER_MOUNTS`     | none                        | Comma-separated names of variables that name host directories a task needs; each is mounted read-only at `/opt/mounts/<name>`, and the variable points there inside the container. The node tests use it for their mocks.                                                           |
-| `RR_DOCKER_LOG_DRIVER` | `none`                      | The containers' log driver. Task output always reaches the engine; `json-file` also makes `docker logs` work while a task runs.                                                                                                                                                     |
-| `RR_DOCKER_INSTANCE`   | `<hostname>:<engine port>`  | Labels the engine's containers. It must stay the same across restarts so the engine can remove containers an earlier run left behind.                                                                                                                                               |
-| `RR_DOCKER_UV_OFFLINE` | `false`                     | `false`: a task asks the package index which versions to use and downloads only what the image's wheel cache does not hold. `true` starts each task with `UV_OFFLINE=1`, for a host with no route to an index: the task uses the cache alone (see [Node packages](#node-packages)). |
+| Variable                 | Default                     | Effect                                                                                                                                                                                                                                                                              |
+| ------------------------ | --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `RR_DOCKER_IMAGE`        | `rocketride/node:<version>` | The node image. Never `latest`: a task protocol of another version is not compatible. An image of your own must keep the default one's user, uid and gid 1000, and its entrypoint (tini) or have none.                                                                              |
+| `RR_DOCKER_PUBLISH`      | `auto`                      | `true` dials a port published on `127.0.0.1`, `false` dials the container's IP; `auto` decides from the daemon (below).                                                                                                                                                             |
+| `RR_DOCKER_MEMORY`       | `2g`; custom nodes `1g`     | Memory limit per task.                                                                                                                                                                                                                                                              |
+| `RR_DOCKER_CPUS`         | `1`                         | CPU limit per task.                                                                                                                                                                                                                                                                 |
+| `RR_DOCKER_PIDS_LIMIT`   | `4096`                      | Processes and threads per task, so that one task cannot use up the host's process table and stop the others.                                                                                                                                                                        |
+| `RR_DOCKER_MAX_LIFETIME` | none; custom nodes `86400`  | Seconds a task may run before it is ended; `0` for no limit.                                                                                                                                                                                                                        |
+| `RR_DOCKER_NETWORK`      | `bridge`                    | The Docker network tasks join. `host`, `none` and `container:<name>` are refused: each task needs a network of its own.                                                                                                                                                             |
+| `RR_DOCKER_MODELS`       | none                        | A host directory of model files, mounted read-only at `/models`, with `HF_HOME` pointing there. The daemon must find it at the same path: one it does not find is created on its host, empty.                                                                                       |
+| `RR_DOCKER_MOUNTS`       | none                        | Comma-separated names of variables that name host directories a task needs; each is mounted read-only at `/opt/mounts/<name>`, and the variable points there inside the container. The node tests use it for their mocks.                                                           |
+| `RR_DOCKER_LOG_DRIVER`   | `none`                      | The containers' log driver. Task output always reaches the engine; `json-file` also makes `docker logs` work while a task runs.                                                                                                                                                     |
+| `RR_DOCKER_INSTANCE`     | `<hostname>:<engine port>`  | Labels the engine's containers. It must stay the same across restarts so the engine can remove containers an earlier run left behind.                                                                                                                                               |
+| `RR_DOCKER_UV_OFFLINE`   | `false`                     | `false`: a task asks the package index which versions to use and downloads only what the image's wheel cache does not hold. `true` starts each task with `UV_OFFLINE=1`, for a host with no route to an index: the task uses the cache alone (see [Node packages](#node-packages)). |
 
 To run only some pipelines in containers, leave `--runtime` out and set
 `RR_CUSTOM_NODE_RUNTIME` to `docker` or `k8s`: a pipeline that names a
@@ -71,11 +72,13 @@ alone stays a child process too, with each node in a
 pipeline is refused. Unset, custom nodes run as child processes, as before.
 Set it when other people publish nodes on your server. An
 engine started with `--saas` refuses them while it is unset, and runs at most
-`RR_CUSTOM_NODE_MAX` pipelines with custom nodes at once (10 by default).
+`RR_CUSTOM_NODE_MAX` task containers with custom nodes at once (10 by default); a
+pipeline whose nodes all run in containers of their own takes none of them.
 
 A container that runs published custom nodes has defaults of its own, the ones
 marked "custom nodes" in the tables here; a value you set holds for every task.
-It has less memory, and the document parser's Java gets a heap of 45% of it. It
+It has less memory, and the document parser's Java gets a heap of 45% of it
+where that is under the 5000 MB it has otherwise. It
 is ended after 24 hours, whatever it is doing: a listener then starts again by
 itself, and a shared pipeline with its next request. `RR_DOCKER_MAX_LIFETIME`
 (`RR_K8S_MAX_LIFETIME`) sets another limit for every task, in seconds; `0` is no
@@ -90,10 +93,12 @@ no place until a caller takes it. One that has ended keeps its place while the
 runtime could not yet remove its container, so the server never runs more than
 that many. The CPU such a container uses is added to its caller's run.
 
-Each start, refusal and end of a pipeline with custom nodes writes one line to
-the engine's log, beginning `[custom-node] event=`: `started` (on an engine
-started with `--saas`, with the places in use), `refused` and `ended` with a `reason`, and `stopped` when the engine
-ended it. A node's own container writes `box_started` and `box_ended`.
+The engine's log has one line, beginning `[custom-node] event=`, for each end of
+a pipeline that runs its custom nodes itself (`ended`, with a `reason`) and for each start
+refused because every place is taken (`refused`). An engine started with
+`--saas` also writes `started` at each start, with the places in use, and
+`stopped` when it ends a run it no longer allows. A node's own container writes
+`box_started` and `box_ended`.
 
 Started from the command line, as above, the engine reads these settings only
 from the variables. A program that starts the engine itself, by calling
@@ -314,7 +319,7 @@ folder it can write to; `/tmp` and `/var/tmp` are links to it. Docker keeps that
 
 | Variable                         | Default                        | Effect                                                                                                                                                                                                |
 | -------------------------------- | ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `RR_NODE_BOX_IMAGE`              | `rocketride/nodebox:<version>` | The image. Never one of another version. It is not pulled under docker, nor under Kubernetes when it has the default's name.                                                                          |
+| `RR_NODE_BOX_IMAGE`              | `rocketride/nodebox:<version>` | The image. Use one built from the engine's own version: nothing checks it. It is not pulled under docker, nor under Kubernetes when it has the default's name.                                        |
 | `RR_NODE_BOX_MEMORY`             | `1g`                           | Memory limit of a box.                                                                                                                                                                                |
 | `RR_NODE_BOX_CPUS`               | `1`                            | CPU limit of a box.                                                                                                                                                                                   |
 | `RR_NODE_BOX_PIDS`               | `1024`                         | Processes and threads of a box.                                                                                                                                                                       |
@@ -334,6 +339,8 @@ A setting the runtime cannot use, such as a memory size, stops the custom nodes 
 of seconds or bytes that cannot be read counts as unset, except `RR_NODE_BOX_START_TIMEOUT`, `RR_NODE_BOX_PIDS`,
 `RR_NODE_BOX_MAX_LIFETIME` and `RR_NODE_BOX_READY_SECONDS`: a value there that cannot be read, or a `0` in any but the
 last, stops the custom nodes. A `0` in `RR_NODE_BOX_MAX_OUTPUT` or `RR_NODE_BOX_MAX_REQUEST_OUTPUT` counts as unset.
+The key service is the container a hosted engine's pod runs `kubectl` through; see
+[The key service](https://github.com/rocketride-org/rocketride-server/blob/develop/docs/development/engine/task-runtimes.md#the-key-service).
 
 A box runs 32 calls at once (`RR_NODE_BOX_CALLS`), and further calls wait for a turn. 16 calls of one caller's node
 wait as long as it takes. Calls beyond those 48 wait while the box goes on: once it has neither begun nor ended a call
@@ -363,8 +370,9 @@ A call that neither answers nor calls the engine for 600 seconds is taken as stu
 one that takes over 3600 seconds in all (`RR_NODE_BOX_LONGEST`). Its request fails and later requests get a new box;
 the other calls in the old one have 120 seconds to finish (`RR_NODE_BOX_DRAIN`).
 
-A box's CPU is read from its container's own count. One that ends by itself is counted at its whole CPU limit for the
-seconds since it was last read: about one under docker, up to 5 under Kubernetes.
+A box's CPU is read from its container's own count. One that ends by itself, or whose last reading does not come, is
+counted at its whole CPU limit for the seconds since it was last read: about one under docker, up to 5 under
+Kubernetes. No reading counts more than that limit allows.
 
 The server connects to port 9000 of a box. Where pods cannot reach each other freely, allow that port from the server.
 
@@ -711,7 +719,8 @@ An engine that runs as a pod needs the same annotations on its own pod
   whichever `RR_K8S_INSTANCE` they carry, that have stayed `Pending` five
   minutes longer than the `RR_K8S_START_TIMEOUT` they were started with: no
   start waits for them any more, and they would hold their place in the
-  namespace's quota.
+  namespace's quota. An engine that works through the key service deletes only
+  those of its own instance.
 
 The other [known limits](#known-limits) above hold here too: no GPU, no files
 of the engine host, a
