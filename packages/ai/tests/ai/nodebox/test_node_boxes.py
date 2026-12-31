@@ -227,6 +227,52 @@ async def test_a_last_reading_is_asked_with_what_the_box_may_use_unless_its_engi
     assert asked == [0.5, None]
 
 
+async def test_a_box_told_to_end_again_is_not_ended_under_its_last_reading(keeper):
+    """The reading ends it once it is over: ended before that, its container would be gone and nothing read."""
+    engine, asked, answer, read = Engine(), asyncio.Event(), asyncio.Event(), []
+
+    async def read_box(box_id, unread_cpus=None):
+        asked.set()
+        await answer.wait()
+        read.append(keeper.runtime.boxes[box_id].killed)
+
+    engine._task_metrics = SimpleNamespace(add_box=lambda *_: None, end_box=lambda _: None, read_box=read_box)
+    name, _ = await taken(keeper, engine)
+    box, held = keeper.runtime.boxes[name], keeper._taken[name]
+    await keeper.server.stop('policy')
+    await asyncio.wait_for(asked.wait(), 5)
+    # Its stand-in gives it up meanwhile, and the server's own pass tells it again
+    dropping = asyncio.ensure_future(keeper.drop(engine, {'box': name, 'why': 'ended'}))
+    await asyncio.sleep(0)
+    keeper.end(held, 'lifetime')
+    assert not box.killed and not dropping.done()
+
+    answer.set()
+    await dropping
+    assert read == [0] and box.killed == 1
+    await until(lambda: keeper.server.ended == [('control', name, 'policy')])
+
+
+async def test_a_connection_made_after_its_caller_gave_up_is_closed(keeper, monkeypatch):
+    """The thread that dials goes on after the wait for it was given up: what it then connects is closed there."""
+    dialling, go, closed = threading.Event(), threading.Event(), threading.Event()
+
+    def greet(box):
+        dialling.set()
+        go.wait(5)
+        return SimpleNamespace(close=closed.set)
+
+    monkeypatch.setattr(node_boxes, '_greet', greet)
+    sending = asyncio.ensure_future(keeper._send_bundle(None, Engine.box_nodes['org__mine']))
+    assert await asyncio.to_thread(dialling.wait, 5)
+    sending.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await sending
+    assert not closed.is_set()
+    go.set()
+    assert await asyncio.to_thread(closed.wait, 5)
+
+
 async def test_a_box_keeps_its_place_until_its_container_is_removed(keeper):
     """A removal the runtime refuses leaves a container that may run on: the place comes back when it is gone."""
     engine = Engine()
@@ -306,8 +352,10 @@ async def test_the_stand_in_is_told_what_ended_a_box_it_lost(keeper):
         starts = [asyncio.ensure_future(keeper.wait(engine, {'box': name})) for _ in range(3)]
         await asyncio.sleep(0)
         asking = asyncio.ensure_future(keeper.wait(engine, {'box': name, 'lost': True}))
-        await asyncio.sleep(0.05)
-        assert not asking.done()  # it is asked the moment the connection closes: the exit code comes later
+        await asyncio.sleep(0)
+        # It is asked the moment the connection closes, and the exit code comes later: the question is held for it,
+        # and not answered at once for the three starts that wait
+        assert keeper._held == {(id(engine), False): 3, (id(engine), True): 1} and not asking.done()
         box.code.set_result(code)
         assert said in (await asking).body['why']
         await asyncio.gather(*starts)
@@ -315,8 +363,8 @@ async def test_the_stand_in_is_told_what_ended_a_box_it_lost(keeper):
     assert {name: why for _, name, why in keeper.server.ended} == ended
 
 
-async def test_a_box_that_ends_by_itself_is_billed_to_its_end_whatever_code_it_chose(keeper):
-    engine, billed = Engine(), []
+async def test_a_box_that_ends_by_itself_is_counted_to_its_end_whatever_code_it_chose(keeper):
+    engine, counted = Engine(), []
 
     async def read_box(box_id, unread_cpus=None):
         pass
@@ -325,7 +373,7 @@ async def test_a_box_that_ends_by_itself_is_billed_to_its_end_whatever_code_it_c
         add_box=lambda *_: None,
         end_box=lambda _: None,
         read_box=read_box,
-        bill_box_unread=lambda box_id, cpus: billed.append(box_id),
+        bill_box_unread=lambda box_id, cpus: counted.append(box_id),
     )
     names = []
     for code in (0, wire.CUT, 3, wire.CUT):
@@ -333,7 +381,7 @@ async def test_a_box_that_ends_by_itself_is_billed_to_its_end_whatever_code_it_c
         engine.over = len(names) == 4  # the last as its engine stops: its boxes were read as it was told to
         keeper.runtime.boxes[names[-1]].code.set_result(code)
         await until(lambda: names[-1] in [name for _, name, _ in keeper.server.ended])
-    assert billed == names[:3]
+    assert counted == names[:3]
 
 
 async def test_a_version_deleted_while_its_pipeline_slept_is_said_so(keeper, monkeypatch):

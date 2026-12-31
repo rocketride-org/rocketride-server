@@ -1144,11 +1144,12 @@ class BoxMeter:
         counted: The seconds of the container's own CPU counter read so far; 0 while none was read. A box
             is one caller's from its start to its end, so the whole count is that caller's.
         by_counter: Whether the box is read by that counter, settled by its first reading; never both ways.
+        retried: Whether a first count that was empty has been asked for once more before a percentage is taken.
         unread_billed: The time up to the box's own end is billed (``bill_box_unread``); a reading asked
             for before that and answered after it adds nothing.
         cpus: The cores its container may use at most; None when nothing says, and nothing is held to it.
         started: When its container began at the earliest (``time.time``): its counter read zero then.
-        read_at: When the last reading that counted began; ``started`` before the first.
+        read_at: When the newest reading that counted began; ``started`` before the first.
         asked: How many readings asked for at once (``read_box``) are under way. An ended box is kept until
             they are over, so what they read is counted.
         ended: When the box ended (``end_box``); None while it is read. No reading counts time after it.
@@ -1156,16 +1157,18 @@ class BoxMeter:
 
     sampler: MetricsSampler
     usage: Optional[TraceUsage]
-    since: float = field(default_factory=time.time)
-    began: float = field(default_factory=time.time)
+    # The clock is looked up at each call, as everywhere else in this module
+    since: float = field(default_factory=lambda: time.time())
+    began: float = field(default_factory=lambda: time.time())
     cpu_ms: float = 0.0
     reading: Optional['asyncio.Task[None]'] = None
     counted: float = 0.0
     by_counter: Optional[bool] = None
+    retried: bool = False
     unread_billed: bool = False
     cpus: Optional[float] = None
-    started: float = field(default_factory=time.time)
-    read_at: float = field(default_factory=time.time)
+    started: float = field(default_factory=lambda: time.time())
+    read_at: float = field(default_factory=lambda: time.time())
     asked: int = 0
     ended: Optional[float] = None
 
@@ -1477,6 +1480,8 @@ class TaskMetrics:
 
         # The boxes of this engine's custom nodes, by id. One that ended stays until its CPU is billed
         self._boxes: Dict[str, BoxMeter] = {}
+        # By control key: who it is, and the CPU (ms) its ended boxes read while no rate was usable
+        self._boxes_unposted: Dict[str, Tuple[TraceUsage, float]] = {}
 
         # Process handle, or the runtime's sampler
         self._sampler = sampler
@@ -2854,7 +2859,7 @@ class TaskMetrics:
         read = False
         meter.asked += 1
         try:
-            read = await self._read_box_once(meter)
+            read = await self._read_box_once(meter, last=unread_cpus is not None)
         finally:
             if not read and unread_cpus is not None:
                 self._count_unread(meter, unread_cpus)
@@ -2917,7 +2922,7 @@ class TaskMetrics:
             await asyncio.sleep(interval)
             await self._read_box_once(meter)
 
-    async def _read_box_once(self, meter: BoxMeter) -> bool:
+    async def _read_box_once(self, meter: BoxMeter, last: bool = False) -> bool:
         """
         One reading of a box.
 
@@ -2933,11 +2938,16 @@ class TaskMetrics:
         could do from the start of the last reading to the end of this one,
         and all the counts together at most what they could do since the
         container began. What a count has over that stays in it for the next
-        reading; no honest count is over it. A percentage is at most all of
+        reading; no real count is over it. A percentage is at most all of
         the cores.
+
+        A first count that is empty is asked for once more at the next
+        reading before the box is read by percentage for good: a counter
+        that was only late is not given up for the box's whole life.
 
         Args:
             meter: The box's meter.
+            last: Whether no reading follows this one: an empty first count is then not waited for.
 
         Returns:
             Whether the time up to now is read, or counted already (``unread_billed``): False for a reading that
@@ -2958,9 +2968,14 @@ class TaskMetrics:
                     meter.by_counter = True
                     meter.cpu_ms += max(0.0, counted - meter.counted) * 1000.0
                     meter.counted, meter.since = max(meter.counted, counted), max(meter.since, now)
-                    meter.read_at = asked
+                    # Two readings may overlap: one asked for first and answered last sets nothing back
+                    meter.read_at = max(meter.read_at, asked)
                 if meter.by_counter:
                     return counted is not None or meter.unread_billed
+                if counted is None and not last and not meter.retried and not meter.unread_billed:
+                    # Its time waits for the next reading, which counts it whichever way it reads
+                    meter.retried = True
+                    return False
             reading = await meter.sampler.sample()
         except Exception as e:
             debug(f'[TaskMetrics] A box could not be read: {e}')
@@ -2986,20 +3001,32 @@ class TaskMetrics:
         A shared engine posts it to the box's control beside that control's
         share of the engine's CPU, and outside the bound on that share: it is
         not the engine's CPU. A private engine adds it to its owner's. With no
-        usable rate nothing is taken, and the next report charges it.
+        usable rate nothing is taken, and the next report charges it: what an
+        ended box leaves is kept by its control (``_boxes_unposted``), not
+        with the box, so no box that has ended stays here.
         """
         from ai.account import account
 
-        rate = _usable_rate(account.get_billing_rates().get('cpu_compute')) if self._boxes else None
+        unposted = self._boxes_unposted
+        rate = _usable_rate(account.get_billing_rates().get('cpu_compute')) if self._boxes or unposted else None
+        if rate is not None:
+            for control_key, (usage, ms) in list(unposted.items()):
+                del unposted[control_key]
+                self._post_cpu_share(self._control(usage), ms, rate, of_engine=False)
         for box_id, meter in list(self._boxes.items()):
+            ended = meter.reading is None and not meter.asked
             if meter.cpu_ms > 0 and self.debit_remainder:
                 self._owner_cpu_ms += meter.cpu_ms
             elif meter.cpu_ms > 0 and meter.usage is not None:
-                if rate is None:
+                if rate is not None:
+                    self._post_cpu_share(self._control(meter.usage), meter.cpu_ms, rate, of_engine=False)
+                elif not ended:
                     continue
-                self._post_cpu_share(self._control(meter.usage), meter.cpu_ms, rate, of_engine=False)
+                else:
+                    kept = unposted.get(meter.usage.control_key)
+                    unposted[meter.usage.control_key] = (meter.usage, meter.cpu_ms + (kept[1] if kept else 0.0))
             meter.cpu_ms = 0.0
-            if meter.reading is None and not meter.asked:
+            if ended:
                 del self._boxes[box_id]
 
     def _post_cpu_share(

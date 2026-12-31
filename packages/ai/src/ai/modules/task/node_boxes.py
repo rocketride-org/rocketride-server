@@ -53,7 +53,7 @@ import os
 import socket
 import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Mapping, Optional, Set, Tuple, TypeVar
 
@@ -392,7 +392,7 @@ class NodeBoxes:
         metrics = getattr(box.engine, '_task_metrics', None)
         if metrics is not None and box.control is not None and not lost and box.engine.is_live:
             # It ended by itself, whatever code it chose, so nothing read it last: the time since its last reading
-            # is billed in full. The boxes of an engine that stops were read as it was told to
+            # is counted in full. The boxes of an engine that stops were read as it was told to
             metrics.bill_box_unread(box.box_id, _cpus())
         if code in (137, -9) and await box.launch.oom_killed():
             memory = os.environ.get('RR_NODE_BOX_MEMORY', '').strip() or CONST_NODE_BOX_MEMORY
@@ -440,8 +440,9 @@ class NodeBoxes:
         from ai.nodebox.host.bundled import FORMAT
 
         channel = None
+        greeting = self._threads.submit(_greet, box)
         try:
-            channel = await self._thread(lambda: _greet(box))
+            channel = await asyncio.wrap_future(greeting)
 
             async def call(method: str, argument: Any) -> Any:
                 try:
@@ -462,6 +463,9 @@ class NodeBoxes:
         finally:
             if channel is not None:
                 channel.close()
+            else:
+                # Given up while the thread still dials: a connection it makes after this is closed there
+                greeting.add_done_callback(_close_late)
 
     def end(self, box: NodeBox, why: str, said: str = '') -> None:
         """
@@ -483,7 +487,10 @@ class NodeBoxes:
             if metrics is not None and box.launch is not None and box.launch.returncode is None:
                 box.reading = self._work(self._read_and_kill(box, metrics))
                 return
-        self._kill(box)
+        # Told again while its last reading is under way: the reading ends it, within its few seconds. Ended
+        # under it, the container would be gone before it was read
+        if box.reading is None or box.reading.done():
+            self._kill(box)
 
     async def read(self, engine: 'TaskEngine') -> None:
         """
@@ -503,7 +510,7 @@ class NodeBoxes:
             await asyncio.wait_for(readings, CONST_LAST_READING_SECONDS)
 
     async def _read_and_kill(self, box: NodeBox, metrics: Any) -> None:
-        """End a box after one last reading of its CPU: the bill ends where the container does."""
+        """End a box after one last reading of its CPU: the count ends where the container does."""
         # A last reading that does not come leaves the time since the one before unread: it is counted in full then,
         # as for a box that ended by itself. Not as its engine stops: its boxes were read as it was told to
         unread = _cpus() if box.engine.is_live else None
@@ -626,7 +633,7 @@ class NodeBoxes:
         return asyncio.get_running_loop().run_in_executor(self._threads, call)
 
     def _meter(self, box: NodeBox) -> None:
-        """Have the box's CPU charged to the control it works for."""
+        """Have the box's CPU counted for the control it works for."""
         metrics = getattr(box.engine, '_task_metrics', None)
         if metrics is not None:
             # With the cores a box may use and its age: what is read of it is held to what those could do
@@ -675,6 +682,12 @@ def _cpus() -> float:
 
 def _new_id() -> str:
     return f'rr-box-{uuid.uuid4().hex[:12]}'
+
+
+def _close_late(greeting: 'Future[Any]') -> None:
+    """Close the connection of a ``_greet`` nobody waits for any more, if it made one."""
+    if not greeting.cancelled() and greeting.exception() is None:
+        greeting.result().close()
 
 
 def _greet(box: NodeBox) -> Any:
