@@ -1,0 +1,1 @@
+- **server**: on macOS a file system scan walked through symbolic links to folders: a link back up the tree scanned the same folders again and again, two such links made the scan run without end, and a link out of the chosen folder pulled the outside files in. A link to a folder is now skipped, as Windows does by default. A link to a file is handled as before.

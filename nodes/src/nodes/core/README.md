@@ -33,7 +33,7 @@ A source service that reads data from the local file system, ingesting files and
 | `exclude` | array, optional | Paths excluded from processing (same path formats). |
 | `excludeExternalDrives` | boolean, default `true` | Skip external drives. |
 | `excludeEnableGlobal` | boolean, default `true` | Skip typical OS files and directories. |
-| `excludeSymlinks` | boolean, default `true` | Skip symlinks. |
+| `excludeSymlinks` | boolean, default `true` | Windows: skip links and junctions to folders. No effect on Linux and macOS, where links to folders are always skipped. |
 | `estimation` | section, optional | Cost estimations: `estimation.accessDelay`, `estimation.accessRate`, `estimation.storeCost`, `estimation.accessCost` (all numbers, default `0`). |
 
 The service exposes two shape sections: **Source** (full form with estimation) and **Pipe** (the `Pipe.include` / `Pipe.exclude` variants, for example `/Users/usr/Documents/product-images/*`). A development variant of the definition exists as `services.filesys.json.dev`.
