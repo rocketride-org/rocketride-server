@@ -124,6 +124,7 @@ SHIPPED_TYPES = (
     'aws',
     'azure_blob',
     'bland',
+    'brightdata',
     'butterbase',
     'chroma',
     'clickhouse',
@@ -215,7 +216,7 @@ def test_the_shipped_catalogue_is_the_set_the_proxy_serves_today():
     node's key moved into a connection, and Google and Microsoft as sign-in connections, Ollama when its server's
     address moved into a connection. One account is one type, whichever nodes use it and however it signs in: AWS (an
     access key), Google (a sign-in, a service account or an API key) and Microsoft (a sign-in or an app registration)
-    (79 types).
+    (80 types).
     """
     # The types come from the engine's parse: a run without it lists none, so this pin is the engine's alone
     pytest.importorskip('rocketlib')
