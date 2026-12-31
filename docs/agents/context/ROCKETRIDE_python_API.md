@@ -351,7 +351,7 @@ The last two answer `converged: 'none'`, `reused: True`. Only your own run is ev
 
 **Returns:** Dictionary containing `token` (the CONTROL ID: an opaque transient handle, valid for the life of the control, that `send`/`pipe`/`terminate`/`get_task_status` and the monitor verbs take; never persist it, it dies with the control; a restart keeps the control and its id), `address` (the task address `developerId.pipelineId[.source]`, the stable identity beside the id), `reused`, `converged`, `ignored` and other startup metadata.
 
-**Raises:** `ValueError` (no pipeline/filepath given), `FileNotFoundError` (bad filepath), `RuntimeError` (server refused to start, refused a spec without `project_id`, or returned no control id).
+**Raises:** `ValueError` (no pipeline/filepath given), `FileNotFoundError` (bad filepath), `CommandException` (server refused to start, or refused a spec without `project_id`; `code` says why), `RuntimeError` (server returned no control id).
 
 `use()` answers once the run has started. A source that runs by itself (its service declares `sourceKind` `scan` or `listener`, or none, which is a scan) counts as started when its run already completed cleanly before it was seen running, as a scan of a small folder does: `use()` returns as for any start. A request source whose run completed before it could take data raises with code `TASK_COMPLETED`, and a run that failed raises its own failure.
 
@@ -1512,6 +1512,7 @@ DAPException                      (base; wraps DAP error responses)
 └── RocketRideException           (catch-all for any RocketRide error)
     ├── ConnectionException       (server unreachable, network, connection lost)
     │   └── AuthenticationException   (bad API key / credentials)
+    ├── CommandException          (a command the server refuses; .code; also a RuntimeError)
     ├── PipeException             (data-transfer failures; also a RuntimeError)
     ├── ExecutionException        (pipeline execution failures)
     └── ValidationException       (invalid input / pipeline configuration)
@@ -1557,19 +1558,21 @@ except CommandException as e:
 ### What Actually Raises What
 
 - `connect()` / `login()`: `AuthenticationException` on rejected credentials; transport failures surface as connection errors.
-- `use()`: `ValueError` (neither `pipeline` nor `filepath` given, or both), `FileNotFoundError` (bad `filepath`), `RuntimeError` (server refused to start or returned no token).
+- `use()`: `ValueError` (neither `pipeline` nor `filepath` given, or both), `FileNotFoundError` (bad `filepath`), `CommandException` (server refused to start; `code` says why, for example `NODE_NOT_ENTITLED`), `RuntimeError` (server returned no token).
 - `send()` / `send_files()` / `chat()` / pipe `open()`/`write()`/`close()`: `PipeException` on transfer failure. `PipeException` also inherits `RuntimeError`, so legacy `except RuntimeError` handlers still catch it.
-- Every other typed API — `terminate()`, `restart()`, `validate()`, `get_services()`, all `fs_*` methods, and the `deploy`, `log`, `account`, `billing`, `database`, dashboard, and app methods — raises **`RuntimeError`** carrying the server's error message when the server signals failure; client-side argument problems raise `ValueError`.
+- Every other typed API — `terminate()`, `restart()`, `validate()`, `get_services()`, `get_server_info()`, all `fs_*` methods, and the `deploy`, `log`, `account`, `billing`, `database`, dashboard, and app methods — raises **`CommandException`** when the server refuses. A refused `submit()` (a server too old for `submit()` gives a plain `RuntimeError` that says to upgrade it), a pipe's `tool()` and `cancel()`, and `database.transaction()` raise `PipeException` instead. Both carry `code` when the server sends one (for example `TASK_NOT_REGISTERED`). Classify on `code`, not on the message: `validate()` puts `Pipeline validation failed: ` in front of the server's text, and a method uses its own text when the server sends none. `CommandException` is importable from `rocketride` and also inherits `RuntimeError`, so `except RuntimeError` still catches it. Client-side argument problems raise `ValueError`.
 - `ConnectionException`, `ExecutionException`, and `ValidationException` complete the importable hierarchy; current SDK code paths predominantly raise the types listed above.
 
 ```python
-from rocketride import RocketRideException, AuthenticationException
+from rocketride import RocketRideException, AuthenticationException, CommandException
 
 try:
     await client.connect()
     result = await client.use(filepath='pipeline.pipe')
 except AuthenticationException as e:
     print(f'Bad credentials: {e}')
+except CommandException as e:
+    print(f'Refused ({e.code}): {e}')
 except RocketRideException as e:
     print(f'RocketRide error: {e} (raw: {e.dap_result})')
 except RuntimeError as e:
@@ -1581,7 +1584,7 @@ except RuntimeError as e:
 1. **Never block the asyncio event loop.** The SDK's transport, pending-request resolution, event delivery, reconnection, and DVR playback ALL run on the event loop your code shares. A blocking call (`time.sleep`, synchronous file/network I/O, CPU-heavy loops) stalls every in-flight request and every incoming event until it returns. Use `await asyncio.sleep(...)`, push blocking work into `await asyncio.to_thread(...)`, and keep `on_event`/`on_sse`/connection callbacks fast — hand heavy work off to a task or queue.
 2. **Start pipelines once, reuse the token.** `client.use()` is time-consuming; a start-ask-stop cycle per request is an anti-pattern.
 3. **Use context managers** (`async with RocketRideClient() as client`, `async with await client.pipe(...) as pipe`) for automatic cleanup.
-4. **Handle exceptions at the right specificity** — `AuthenticationException` for credential UX, `PipeException` for transfer retries, `RuntimeError` for server-reported command failures, `RocketRideException` as the broad net.
+4. **Handle exceptions at the right specificity** — `AuthenticationException` for credential UX, `PipeException` for transfer retries, `CommandException` (its `code`) for refused commands, `RocketRideException` as the broad net.
 5. **Use `add_monitor` for progress feedback** instead of polling `get_task_status()`; subscriptions survive reconnects automatically.
 6. **Provide examples in AI questions** (`addExample`) for consistent formatting, and remember Question builder methods do NOT chain — they return `None`.
 7. **Use structured responses** (`expectJson=True`) for data extraction; the answers come back already parsed.

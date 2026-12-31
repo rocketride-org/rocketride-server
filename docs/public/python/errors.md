@@ -20,7 +20,7 @@ What the SDK raises, when, and how to catch it.
 | `use()` argument problems (neither `filepath` nor `pipeline`; both; bad types) | `ValueError` |
 | `use()` with a missing pipeline file | `FileNotFoundError` |
 | A pipeline passed to `use()`, `submit()`, `validate()`, `restart()` or `deploy.add()` that holds `nan`, `inf` or `-inf` | `ValueError` naming where the number is (`components[0].config.threshold`), before anything is sent: JSON has no such number |
-| The server refuses a command: `use()`, `validate()`, `restart()`, or any `call()` | `CommandException` (also a `RuntimeError`); `code` says why, when the server sends one |
+| The server refuses a command: `use()`, `validate()`, `restart()`, `fs_read()`, `fs_read_many()`, `get_server_info()`, or any `call()` | `CommandException` (also a `RuntimeError`); `code` says why, when the server sends one |
 | The server refuses a `submit()` | `PipeException` (also a `RuntimeError`), with the server's `code` |
 | `get_service('')` / unknown service name | `ValueError` / `RuntimeError` |
 | `send_files` without an API key, or a missing file | `RuntimeError` / `ValueError` |
@@ -35,7 +35,7 @@ With a `request_timeout` on the client or a timeout on the call, a request the s
 A refused login raises `AuthenticationException`, and the server ends that connection; the client closes it too, and the next `login()` or `connect()` opens a new one. The server takes at most five logins on one connection (`CONST_AUTH_MAX_ATTEMPTS_PER_CONN`): the sixth is refused, and that connection ends with it.
 
 ```python
-from rocketride import RocketRideClient, AuthenticationException
+from rocketride import RocketRideClient, AuthenticationException, CommandException
 from rocketride.core.exceptions import PipeException
 
 try:
@@ -50,6 +50,8 @@ except PipeException as e:
     print(f'Data transfer error: {e}')
 except ConnectionError as e:
     print(f'Transport failure: {e}')
+except CommandException as e:
+    print(f'Server refused the command ({e.code}): {e}')
 except RuntimeError as e:
     print(f'Server rejected the request: {e}')
 ```

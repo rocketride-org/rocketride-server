@@ -201,6 +201,13 @@ function refuseBesideApp(options: { token?: string; appId?: string }): void {
 	}
 }
 
+/** `err` with `prefix` in front of its text; a refusal stays a CommandException with the server's fields, a ConnectionException is returned unchanged. */
+function prefixedError(err: unknown, prefix: string): Error {
+	if (err instanceof ConnectionException) return err;
+	const message = `${prefix}: ${err instanceof Error ? err.message : err}`;
+	return err instanceof CommandException ? new CommandException({ ...err.dapResult, message }) : new Error(message);
+}
+
 /**
  * Refuse what never rides beside a `token` on `submit()`: the token names a pipeline already
  * running, so nothing that names, starts or attributes one applies to it.
@@ -616,7 +623,7 @@ export class DataPipe {
 					}
 					const errMsg = err instanceof Error ? err.message : String(err);
 					const msg = `Failed to subscribe to SSE events for this data pipe.\n\n${errMsg}`;
-					throw new PipeException({ message: msg });
+					throw new PipeException({ ...(err instanceof DAPException ? err.dapResult : {}), message: msg });
 				}
 			}
 			if ((ssePipeSessions.get(this._client) ?? 0) === pipeSession) {
@@ -1474,6 +1481,7 @@ export class RocketRideClient extends DAPClient {
 	 * @param timeout - Optional timeout in ms for the entire operation
 	 * @returns Server info including version and capability tags
 	 * @throws Error if the server is unreachable or does not support probes
+	 * @throws CommandException if the server refuses the probe (`code` says why, when it sends one)
 	 *
 	 * @example
 	 * ```typescript
@@ -1494,7 +1502,7 @@ export class RocketRideClient extends DAPClient {
 			const response = await client.request(message, timeout);
 
 			if (response.success === false) {
-				throw new Error(response.message || 'Server info request failed');
+				throw new CommandException({ ...response, message: response.message || 'Server info request failed' });
 			}
 
 			const body = (response.body ?? {}) as unknown as ServerInfoResult;
@@ -2305,8 +2313,7 @@ export class RocketRideClient extends DAPClient {
 		try {
 			await this.call('rrext_ping', undefined, { token });
 		} catch (err) {
-			if (err instanceof ConnectionException) throw err;
-			throw new Error(`Ping failed: ${err instanceof Error ? err.message : err}`);
+			throw prefixedError(err, 'Ping failed');
 		}
 	}
 
@@ -2466,11 +2473,7 @@ export class RocketRideClient extends DAPClient {
 			// never need null guards on a passing validation.
 			return { ...result, errors: result?.errors ?? [], warnings: result?.warnings ?? [] };
 		} catch (err) {
-			if (err instanceof ConnectionException) throw err;
-			const message = `Pipeline validation failed: ${err instanceof Error ? err.message : err}`;
-			// Keep the server's code with the message
-			if (err instanceof CommandException) throw new CommandException({ ...err.dapResult, message });
-			throw new Error(message);
+			throw prefixedError(err, 'Pipeline validation failed');
 		}
 	}
 
@@ -4291,8 +4294,7 @@ export class RocketRideClient extends DAPClient {
 			try {
 				await this.call('rrext_monitor', { types: validated, pipeId }, { token });
 			} catch (err) {
-				if (err instanceof ConnectionException) throw err;
-				throw new Error(`Event subscription failed: ${err instanceof Error ? err.message : err}`);
+				throw prefixedError(err, 'Event subscription failed');
 			}
 			return;
 		}
@@ -4365,8 +4367,7 @@ export class RocketRideClient extends DAPClient {
 				// An add or a remove changed the key since: the found subscription stands again with them
 				this._replaySetEventsRefusal(keyStr, types, id, prevKeys, prevAdds, prevLanded, journal);
 			}
-			if (err instanceof ConnectionException) throw err;
-			throw new Error(`Event subscription failed: ${err instanceof Error ? err.message : err}`);
+			throw prefixedError(err, 'Event subscription failed');
 		} finally {
 			if (this._setEventsJournals.get(keyStr) === journal) this._setEventsJournals.delete(keyStr);
 			this._monitorDrained(keyStr, key, session);
@@ -5437,7 +5438,7 @@ export class RocketRideClient extends DAPClient {
 		const response = await this.request(message);
 		if (response.success === false) {
 			this._onTrace?.(TraceType.Error, redactProtocolMessage(response));
-			throw new Error(response.message ?? 'fs_read failed');
+			throw new CommandException({ ...response, message: response.message || 'fs_read failed' });
 		}
 		const traceResponse = response.arguments?.data instanceof Uint8Array ? { ...response, arguments: { ...response.arguments, data: `<${response.arguments.data.length} bytes>` } } : response;
 		this._onTrace?.(TraceType.Success, redactProtocolMessage(traceResponse));
@@ -5733,7 +5734,7 @@ export class RocketRideClient extends DAPClient {
 		const response = await this.request(message);
 		if (response.success === false) {
 			this._onTrace?.(TraceType.Error, response);
-			throw new Error(response.message ?? 'fs_read_many failed');
+			throw new CommandException({ ...response, message: response.message || 'fs_read_many failed' });
 		}
 		this._onTrace?.(TraceType.Success, response);
 
