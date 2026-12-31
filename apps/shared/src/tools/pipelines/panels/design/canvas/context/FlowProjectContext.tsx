@@ -167,7 +167,7 @@ export interface IFlowProjectContext {
 	onRunPipeline?: (source: string, project: IProject) => void | Promise<boolean>;
 
 	/** Stops a running pipeline for the given source node. */
-	onStopPipeline?: (source: string) => void;
+	onStopPipeline?: (source: string, controlId?: string) => void | Promise<void>;
 
 	/** Opens the status page for a source node. */
 	onOpenStatus?: (source: string) => void;
@@ -254,7 +254,7 @@ export interface IFlowProjectProviderProps {
 
 	// --- Pipeline execution callbacks --------------------------------------
 	onRunPipeline?: (source: string, project: IProject) => void | Promise<boolean>;
-	onStopPipeline?: (source: string) => void;
+	onStopPipeline?: (source: string, controlId?: string) => void | Promise<void>;
 	onOpenStatus?: (source: string) => void;
 	serverHost?: string;
 	/** Mints the owner's scoped key for one endpoint address (the endpoint modal's Create API key; plan 2.4). */

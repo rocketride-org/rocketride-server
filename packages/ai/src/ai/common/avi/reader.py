@@ -111,8 +111,15 @@ class AVIReader(ABC):
                 self._bytes_read += len(data)
                 self._delivering = False
 
-        # Signal callback we are done
-        self.onData(None)
+        # Signal callback we are done. A failure here (a video's last frame, sent once its
+        # showinfo entry arrived) is kept like any chunk's, so stop() re-raises it on the
+        # pipe thread instead of it only ending this thread
+        try:
+            self.onData(None)
+        except Exception as e:
+            rocketlib_error(f'[Reader] Error in {self._name} data callback: {e}')
+            if self._error is None:
+                self._error = e
 
     def _info_process(self):
         """Read decoded buffer from FFmpeg's stderr and call the callback."""

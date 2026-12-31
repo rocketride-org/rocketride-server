@@ -561,9 +561,10 @@ files `.dev.vars` and `.netrc` — naming the file: remove it or add it to
 `.env.template` ship fine, and so does an `.npmrc` that holds registry
 settings and no token; an `.npmrc` with an `_authToken`, `_auth` or
 `_password` line on any registry is refused the same way, unless its value
-is only an environment reference (`_authToken=${NPM_TOKEN}`). The server build runs rsbuild
-with `.env` loading off, so a `PUBLIC_*` value in a `.env` file never reaches
-the bundle. Keys live in connections, which the app's `.pipe` files name
+is only an environment reference (`_authToken=${NPM_TOKEN}`). The server build
+removes `.npmrc` files before it installs, and runs rsbuild with `.env`
+loading off, so a `PUBLIC_*` value in a `.env` file never reaches the bundle.
+Keys live in connections, which the app's `.pipe` files name
 (`"connection": "<name>"`); public build-time
 settings (a feature flag, a public endpoint) go in the app's own source — a
 config module such as `src/config.ts` — never in `.env` files.
@@ -1988,7 +1989,8 @@ Key rules:
   scaffolded before this setting existed should add it under
   `tools.rspack`.
 - **`npm run build` = `tsc --noEmit && rsbuild build`.** Type errors fail
-  the local build exactly as the server build will (unless waived with
+  the local build as they fail the server build, which type-checks with the
+  platform's TypeScript, not the app's (unless waived with
   `typecheck: false`).
 
 You normally never run these yourself — the watch runs the dev server, and
@@ -2055,7 +2057,9 @@ zip mirroring the workspace tree (app folder plus `appManifest.include`
 extras, `.gitignore`-filtered, 50 MB zipped cap) and uploads it. The server
 owns the build — it installs dependencies, type-checks (unless
 `typecheck: false`), and builds; client-produced binaries are never
-trusted. The result is the next **registry version**: an immutable integer
+trusted. It builds with the platform's toolchain: postcss and tailwind
+configs, pnpmfiles and install scripts are not applied. The result is the
+next **registry version**: an immutable integer
 (`v7`), the version's wire identity forever. Your `package.json` semver
 rides along as a display pill only (it may repeat across deploys; the
 registry int never does).

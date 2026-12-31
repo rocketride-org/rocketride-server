@@ -421,6 +421,15 @@ export class DevToolPanelProvider {
 		if (connected && (!row || row.registryVersion === undefined) && this.busHost) {
 			try {
 				row = (await fetchDevToolCatalog(this.busHost.connectionManager.getClient())).find((a) => a.id === appId);
+				// The tab was named from the account's apps when it opened, and a
+				// tool that is not on the account had only its id there: name it
+				// now that the catalog knows it (a per-document tab keeps the
+				// title its tool gave it)
+				if (row?.name) {
+					for (const entry of this.panels.values()) {
+						if (entry.appId === appId && !entry.docKey) entry.panel.title = row.name;
+					}
+				}
 			} catch (err) {
 				getLogger().error(`[devtool] catalog resolve failed for ${appId}: ${err}`);
 			}

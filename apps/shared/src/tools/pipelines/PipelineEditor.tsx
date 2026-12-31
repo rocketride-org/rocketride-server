@@ -40,6 +40,9 @@ import type { IPublishCheckHost } from '../../components/deploy';
 import { changesDeploymentRecord, parseServerEvent, isDevLiveEvent, isTeamLiveEvent } from './hostEvents';
 import { foldRunningControls } from './runningControls';
 import type { RunningBySource } from './runningControls';
+import { heldMonitors } from './heldMonitors';
+import { foldPublishedRuns, foldSentRunEnds, NO_SENT_RUN_ENDS } from './servingRun';
+import type { ISentRunEnds, PublishedBySource } from './servingRun';
 import { registerServiceIcons } from './panels/design/canvas';
 import { foldProjectDeployRuns } from './sidebar/taskFold';
 import type { TaskLifecycleEvent } from './sidebar/taskFold';
@@ -59,6 +62,10 @@ import { pipelineHasNode, requestOpenNode } from './openNodeRequest';
 import type { IReviewHost } from '../appdev/views/builder/panels/review/ReviewView';
 import type { DeployTeamRefDTO, TeamDeploymentRowDTO, DeploymentLoadPayload, SchedulePreviewResultDTO } from './deploy/deployTypes';
 import { defaultStoreBlock, registryIdOf } from 'rocketride';
+import type { RocketRideClient } from 'rocketride';
+
+/** A monitor key, exactly what the SDK's addMonitor takes. */
+type MonitorKey = Parameters<RocketRideClient['addMonitor']>[0];
 
 // =============================================================================
 // CONSTANTS
@@ -260,12 +267,25 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 	// this project run, by source, from EVERY apaevt_task lifecycle event,
 	// stamped or the server's own, seeded by the running snapshot
 	const [runningBySource, setRunningBySource] = useState<RunningBySource>(() => new Map());
+	// The person's published @me run of each source, which a call by name
+	// starts when no Play run is live: the canvas draws it while it serves
+	// the source (servingRun.ts). Never the dev status map's: that one is the
+	// sent run's alone
+	const [publishedRuns, setPublishedRuns] = useState<PublishedBySource>(() => new Map());
+	// The sent runs the task channel said ended: one that shares its engine
+	// ends with no last status, and its stale live status must not hide the
+	// published run on the canvas
+	const [sentRunEnds, setSentRunEnds] = useState<ISentRunEnds>(NO_SENT_RUN_ENDS);
 
 	const projectIdRef = useRef(projectId);
 	useEffect(() => {
 		projectIdRef.current = projectId;
-		// Another project's runs say nothing of this one's sources
+		// Another project's runs say nothing of this one's sources. The
+		// statuses, sent and published, are kept (a project shown again has
+		// what it was last told), and the canvas draws only those of the
+		// project it shows (servingRun.ts, servingStatuses)
 		setRunningBySource(new Map());
+		setSentRunEnds(NO_SENT_RUN_ENDS);
 	}, [projectId]);
 
 	useEffect(() => {
@@ -278,11 +298,15 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 			if (connected) {
 				// Stale per-connection facts reset on (re)connect.
 				setStatusMap({});
+				setPublishedRuns(new Map());
 				setLiveLogEvents([]);
 				// Only a NEW connection starts the running state over: a status
 				// notice on the same connection (a credential refresh, an auth
 				// phase) keeps the last answer the server gave on it
-				if (!wasConnected) setRunningBySource(new Map());
+				if (!wasConnected) {
+					setRunningBySource(new Map());
+					setSentRunEnds(NO_SENT_RUN_ENDS);
+				}
 			}
 			wasConnected = connected;
 			setIsConnected(connected);
@@ -341,18 +365,26 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 		const cm = ConnectionManager.getInstance();
 		const projectKey = { projectId, source: '*' };
 		const projectTypes = ['summary', 'flow', 'output', 'task'];
+		// The person's published @me runs of this project are another key:
+		// the project key above is their sent pipelines' alone. Their status
+		// is all the canvas reads of them (servingRun.ts); the lifecycle
+		// comes on the global key
+		const publishedKey = { projectId, source: '*', runKind: 'deploy' as const };
+		const publishedTypes = ['summary'];
 		const globalKey = { token: '*' };
 		const globalTypes = ['deploy', 'task'];
-		let added = false;
+		// Each is held by itself: one the server refused is asked for again at
+		// the next connection, and each one held is released (heldMonitors.ts)
+		const monitors = heldMonitors<MonitorKey>([
+			{ key: projectKey, types: projectTypes },
+			{ key: publishedKey, types: publishedTypes },
+			{ key: globalKey, types: globalTypes },
+		]);
 		let disposed = false;
 		const add = (): void => {
 			const client = cm.getClient();
-			if (added || disposed || !cm.isConnected() || !client) return;
-			added = true;
-			void client.addMonitor(projectKey, projectTypes).catch(() => {
-				added = false;
-			});
-			void client.addMonitor(globalKey, globalTypes).catch(() => {});
+			if (disposed || !cm.isConnected() || !client) return;
+			monitors.add(client);
 		};
 		add();
 		const off = cm.on('shell:connected', add);
@@ -360,10 +392,7 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 			disposed = true;
 			off();
 			const client = cm.getClient();
-			if (added && client) {
-				void client.removeMonitor(projectKey, projectTypes).catch(() => {});
-				void client.removeMonitor(globalKey, globalTypes).catch(() => {});
-			}
+			if (client) monitors.release(client);
 		};
 	}, [projectId]);
 
@@ -431,6 +460,8 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 			if (parsed.statusUpdate) {
 				setStatusMap((prev) => ({ ...prev, [parsed.statusUpdate!.source]: parsed.statusUpdate!.status }));
 			}
+			// The person's published @me run, beside the dev map: its status, and its end from the task channel
+			setPublishedRuns((prev) => foldPublishedRuns(prev, event, pid) ?? prev);
 
 			// Accumulate this project's STAMPED task events for the DEV
 			// sections. Membership (stamps present + project match + not a
@@ -448,6 +479,7 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 			// project, the server's unstamped ones included (R222)
 			if (raw?.event === 'apaevt_task' && raw.body) {
 				setRunningBySource((prev) => foldRunningControls(prev, raw.body, pid) ?? prev);
+				setSentRunEnds((prev) => foldSentRunEnds(prev, raw.body, pid) ?? prev);
 			}
 
 			// Where-live running badges: fold every deploy-run lifecycle event
@@ -488,6 +520,17 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 	// sentence as a pipeline-level error, shown where validation errors are.
 	// The only validate path rocket-ui and the extension have: both host this editor.
 	const handleValidate = useCallback((pipeline: any): Promise<any> => validateOnClient(ConnectionManager.getInstance().getClient(), pipeline), []);
+
+	/**
+	 * Stops one run, named by its control id: the run a canvas node draws,
+	 * the person's Play run or their published @me run. Rejects when the
+	 * server refuses, so the node can say why.
+	 */
+	const handleStopRun = useCallback(async (controlId: string): Promise<void> => {
+		const client = ConnectionManager.getInstance().getClient();
+		if (!client) throw new Error('Not connected to server');
+		await client.terminate(controlId);
+	}, []);
 
 	/** On-demand full service definition (the bulk payload is summary-only).
 	 *  Rejects on error so the canvas treats the request as retryable. */
@@ -810,6 +853,9 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 				prefs={editorPrefs.store}
 				liveLogEvents={liveLogEvents}
 				runningBySource={runningBySource}
+				publishedRuns={publishedRuns}
+				sentRunEnds={sentRunEnds}
+				onStopRun={handleStopRun}
 				onContentChanged={host.onContentChanged}
 				onValidate={handleValidate}
 				getNodeSchema={handleGetNodeSchema}

@@ -218,6 +218,11 @@ kind), so publishing a pipe under an app's short id in the same org (or the
 reverse) is refused. Inside a `.pipe` file, `project_id` holds only the short
 `<name>` without the `<developerId>.` prefix (a dotted value is rejected on
 deploy).
+The deployment verbs (`list_deployments`, `build_log`, `submit_app`,
+`withdraw_app`, `reply_app`, `publish_app`, `disable_app_publish`,
+`remove_app_publish`, `where_app`) also accept the slug alone for one of your own
+apps and read it as `<developerId>.<slug>`; in an org without a developer id the
+slug is used as sent.
 Deploying an app, or publishing one from your own namespace, requires the org to
 have claimed a developer id (pinning another organization's store app to `@me`
 or `@team` does not): an org admin claims it once, permanently, with

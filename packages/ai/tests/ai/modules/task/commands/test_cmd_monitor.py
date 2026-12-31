@@ -224,6 +224,8 @@ def _control(
         control_id=KEY,
         index_key=f'me.{user_id}.{user_id}.{ADDRESS}',
         run_kind=run_kind,
+        # A publication's run names who it answers for; a sent pipeline's has none
+        audience=(f'=team/{team_id}' if kind == 'team' else f'=user/{user_id}') if run_kind == 'deploy' else '',
         owner_kind=kind,
         owner_id=team_id if kind == 'team' else user_id,
         owner=f'={kind}/{team_id if kind == "team" else user_id}',
@@ -462,7 +464,8 @@ async def test_the_catch_up_holds_an_org_run_to_the_live_rule():
     admin.send_event.reset_mock()
     await MonitorCommands._send_updates(admin, control, EVENT_TYPE.NONE, EVENT_TYPE.SUMMARY)
     _, kwargs = admin.send_event.await_args
-    assert kwargs['event'] == 'apaevt_status_update' and kwargs['body'] == status_dict
+    assert kwargs['event'] == 'apaevt_status_update'
+    assert {name: kwargs['body'][name] for name in status_dict} == status_dict
 
 
 @pytest.mark.asyncio
@@ -628,7 +631,29 @@ async def test_send_updates_summary_with_running_control():
     args, kwargs = conn.send_event.await_args
     assert kwargs['event'] == 'apaevt_status_update'
     assert kwargs['id'] == 'task-1'
-    assert kwargs['body'] == status_dict
+    # The status as the control reads it, with the identity a live status update carries
+    body = kwargs['body']
+    assert {name: body[name] for name in status_dict} == status_dict
+    assert body['runKind'] == 'dev' and body['controlId'] == KEY and body['rung'] == 'me'
+    assert body['project_id'] == 'proj-1' and body['source'] == 'src-1' and body['address'] == ADDRESS
+
+
+@pytest.mark.asyncio
+async def test_the_current_status_of_a_publications_run_says_it_is_one():
+    """The status a newly enabled SUMMARY sends for a publication's run names it a deploy run, as its live status does.
+
+    A canvas tells the person's sent run from a publication's by ``runKind``: an unstamped status was drawn as
+    the sent run's, with a Stop that ended the publication's run.
+    """
+    control = _control(run_kind='deploy', owner_kind='user')
+    control.status_view = lambda: {'name': 'example', 'state': 3}
+
+    conn = _make_conn(account_info=_account_info())
+    await MonitorCommands._send_updates(conn, control, EVENT_TYPE.NONE, EVENT_TYPE.SUMMARY)
+
+    body = conn.send_event.await_args.kwargs['body']
+    assert body['runKind'] == 'deploy'
+    assert body['rung'] == 'me' and body['controlId'] == KEY and body['audience'] == '=user/user-1'
 
 
 @pytest.mark.asyncio

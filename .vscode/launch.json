@@ -99,6 +99,13 @@
 		// VSCode
 		//
 		// Starts up an extension host for debugging the vscode extension
+		//
+		// autoAttachChildProcesses must stay true: a debugged extension host is
+		// started with --inspect-brk, so every worker thread in it waits for a
+		// debugger before it runs. Since VS Code 1.151 the extension host's
+		// fetch() loads the system certificates in a worker thread, so with
+		// the debugger not following workers that worker never runs and every
+		// fetch() hangs (no platform package, no dev server, no preview).
 		//--------------------------------------------------------------------------------------
 		{
 			"name": "VSCode Extension (with build)",
@@ -107,6 +114,7 @@
 			"args": ["--extensionDevelopmentPath=${workspaceFolder}/build/vscode"],
 			"outFiles": ["${workspaceFolder}/build/vscode/**/*.js"],
 			"debugWebviews": true,
+			"autoAttachChildProcesses": true,
 			"preLaunchTask": "build all"
 		},
 		{
@@ -115,7 +123,8 @@
 			"request": "launch",
 			"args": ["--extensionDevelopmentPath=${workspaceFolder}/build/vscode"],
 			"outFiles": ["${workspaceFolder}/build/vscode/**/*.js"],
-			"debugWebviews": true
+			"debugWebviews": true,
+			"autoAttachChildProcesses": true
 		}
 	]
 }

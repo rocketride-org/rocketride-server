@@ -138,7 +138,13 @@ def test_a_file_shown_without_the_app_is_a_sandboxed_download(monkeypatch, name)
 
 def test_without_a_verdict_a_page_is_a_sandboxed_download(monkeypatch):
     """The caller's token could not be checked: which files are shown without the app is not known."""
-    assert _is_sandboxed_download(_get(monkeypatch, 'index.html', previews=None))
+    page = _get(monkeypatch, 'index.html', previews=None)
+    assert _is_sandboxed_download(page)
+    # The browser asks again once the token can be checked; the app's script is the same either way
+    assert page.headers['cache-control'] == 'no-store'
+    assert 'max-age' in _get(monkeypatch, 'main.js', previews=None).headers['cache-control']
+    # A page the caller is known to be served stays cached
+    assert 'max-age' in _get(monkeypatch, 'index.html').headers['cache-control']
 
 
 @pytest.mark.parametrize(
@@ -184,12 +190,42 @@ def test_svg_icon_keeps_its_type_for_img_tags(monkeypatch):
         'remoteEntry.js',
         'static/js/index.3f2a.js',
         'static/js/async/123.mjs',
+        'static/js/legacy.cjs',
+        'static/js/index.3f2a.js.map',
+        'static/js/index.3f2a.js.LICENSE.txt',
         'static/css/index.css',
         'mf-manifest.json',
         'static/font/inter.woff2',
+        'static/font/inter.woff',
+        'static/font/inter.ttf',
+        'static/font/inter.otf',
         'static/image/logo.png',
         'static/image/photo.jpg',
+        'static/image/photo.jpeg',
+        'static/image/anim.gif',
+        'static/image/shot.webp',
+        'static/image/hero.avif',
+        'static/image/photo.jpe',
+        'static/image/photo.heic',
+        'static/image/photo.heif',
+        'static/image/scan.bmp',
+        'static/image/scan.tif',
+        'static/image/scan.tiff',
         'favicon.ico',
+        'static/media/clip.mp4',
+        'static/media/clip.webm',
+        'static/media/clip.mov',
+        'static/media/clip.mpg',
+        'static/media/clip.mpeg',
+        'static/media/clip.avi',
+        'static/media/clip.srt',
+        'static/media/sound.mp3',
+        'static/media/sound.wav',
+        'static/media/sound.ogg',
+        'static/media/sound.aac',
+        'static/media/sound.opus',
+        'static/media/sound.aif',
+        'static/media/sound.aiff',
         'static/wasm/mod.wasm',
     ],
 )
@@ -206,6 +242,8 @@ def test_subresource_files_are_served_inline(monkeypatch, name):
     assert 'content-disposition' not in resp.headers
     assert 'sandbox' not in resp.headers.get('content-security-policy', '')
     assert resp.headers.get('cache-control') == 'private, max-age=3600, immutable'
+    # Audio and video can be sought and kept in part only with a strong validator
+    assert ('etag' in resp.headers) is resp.headers['content-type'].startswith(('audio/', 'video/'))
 
 
 def test_unservable_version_is_still_a_plain_404(monkeypatch):

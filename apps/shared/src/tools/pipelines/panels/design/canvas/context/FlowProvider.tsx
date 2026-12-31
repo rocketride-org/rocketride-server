@@ -106,7 +106,7 @@ export interface IFlowProviderProps {
 	/** Runs a pipeline: host saves to disk then executes; resolves whether a run was started, when the host can tell (false: a prompt declined, a save cancelled or failed, a start refused). */
 	onRunPipeline?: (source: string, project: IProject) => void | Promise<boolean>;
 	/** Stops a running pipeline for the given source node. */
-	onStopPipeline?: (source: string) => void;
+	onStopPipeline?: (source: string, controlId?: string) => void | Promise<void>;
 	/** Opens the status page for a source node. */
 	onOpenStatus?: (source: string) => void;
 	/** Server host URL for replacing {host} placeholders in endpoint URLs. */

@@ -2092,8 +2092,12 @@ export class RocketRideClient extends DAPClient {
 		this._authenticated = false;
 		this._connectResult = undefined;
 
-		const transport = operation?.transport ?? (this._transport as TransportWebSocket | undefined);
-		if (deauthenticate && wasAuthenticated && !inFlight && transport && this._transport === transport && transport.isConnected()) {
+		// The socket the client holds now. It is not always the last login's: once the server refused a login the
+		// client closed that login's socket, and a persistent client has since attached again on a socket of its
+		// own (_scheduleReconnect), which no login operation names. Closing only the operation's socket left that
+		// one open, so both are closed here.
+		const bound = this._transport as TransportWebSocket | undefined;
+		if (deauthenticate && wasAuthenticated && !inFlight && bound && (!operation?.transport || operation.transport === bound) && bound.isConnected()) {
 			await this._bestEffortDeauth();
 			if (this._lifecycleGeneration !== ownerGeneration || this._lifecycleOperation !== operation || this._desiredState !== 'detached') return;
 		}
@@ -2102,7 +2106,13 @@ export class RocketRideClient extends DAPClient {
 		++this._lifecycleGeneration;
 		this._lifecycleOperation = undefined;
 		const notification = shouldNotify ? this._invokeDisconnected('Disconnected by request', false) : Promise.resolve();
-		if (transport) await this._discardTransport(transport, 'Detached');
+		// Both discards begin before anything is awaited. A discard takes the socket out of the client's hands at
+		// once and only then waits for its close, so a connect() made while this disconnect is still closing finds
+		// no socket to reuse and opens its own; waiting for the login's socket first left the bound one in place
+		// for that connect to log in on, and it was then closed under it.
+		const loginTransport = operation?.transport;
+		const discards = [bound ? this._discardTransport(bound, 'Detached') : Promise.resolve(), loginTransport && loginTransport !== bound ? this._discardTransport(loginTransport, 'Detached') : Promise.resolve()];
+		await Promise.all(discards);
 		await notification;
 	}
 

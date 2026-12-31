@@ -31,7 +31,7 @@ import * as vscode from 'vscode';
 // the extension host's no-DOM compile. 'shell/core' carries the op bus,
 // the workspace model and their pure helpers, and reaches no React.
 import { CLIENT_EVENT_OP, CLIENT_LOGOUT_OP, createBusRouter, createOpBus, createRetainedRegistry, encodeMessageData, registerOpHandlers } from 'shell/core';
-import type { ClientOpMap, IBusEndpoint, IBusRouter, IOpBus, IRetainedRegistry, SummonLookup, WorkspaceStore } from 'shell/core';
+import type { ClientOpMap, IBusRouter, IOpBus, IRetainedRegistry, SummonLookup, WorkspaceStore } from 'shell/core';
 import type { DAPMessage } from 'rocketride';
 import type { ConnectionManager } from '../../connection/connection';
 import { isCloudConnected } from '../../connection/connection';
@@ -42,12 +42,12 @@ import { getLogger } from '../../shared/util/output';
 import { startPrefsMirror } from './prefsMirror';
 import { FIRST_CONNECT_BACKSTOP_MS, FirstConnectWatch } from '../../connection/firstConnect';
 import { createSignOutEdge, credentialPresent } from '../../shared/util/signOutEdge';
+import { MonitorBroker } from './monitorBroker';
+import { createWebviewEndpoint } from './webviewEndpoint';
 
 /** The bus envelope key (must match shell busBridge.ts). */
 const BUS_ENVELOPE = '__rrbus';
 
-/** A monitor key as the SDK takes it (token- or project-scoped). */
-type MonitorKey = { token: string } | { projectId: string; source: string; teamId?: string; pipeId?: number; runKind?: 'dev' | 'deploy' };
 
 export class BusHost {
 	/** The root's op bus — broker ops register here. */
@@ -63,11 +63,13 @@ export class BusHost {
 	/** Publishes the 'shell:status' snapshot again; set by startMirrors. */
 	private pushStatusNow?: () => void;
 
-	/** Cross-realm monitor refcounts: keyString -> type -> count. The engine
-	 *  sees the MERGED registration; realms never clobber each other. */
-	private monitorCounts = new Map<string, Map<string, number>>();
-	/** The parsed key behind each keyString (for SDK calls + resubscribe). */
-	private monitorKeys = new Map<string, MonitorKey>();
+	/** The realms' monitor references, merged onto the one engine connection
+	 *  (see monitorBroker.ts): the engine sees the MERGED registration, and
+	 *  every subscribe is answered. */
+	private readonly monitors = new MonitorBroker(
+		() => this.connectionManager.getClient() ?? undefined,
+		(message) => this.logger.error(message)
+	);
 
 	/** Wire-trace gate (rocketride.debug.busTrace) — read once, refreshed on
 	 *  config change so it can be toggled without a reload. */
@@ -125,27 +127,23 @@ export class BusHost {
 			const bits = [kind, b.op ?? '', b.id ?? '', b.ops ? (b.ops as string[]).join(',') : '', b.ok === undefined ? '' : (b.ok ? 'ok' : `ERR:${String(b.error)}`)];
 			return bits.filter(Boolean).join(' ');
 		};
-		const subs = new Set<(m: unknown) => void>();
+		// The endpoint of the document the webview shows NOW (webviewEndpoint.ts):
+		// detached, it posts nothing more, so a document served next in this
+		// webview never receives an answer meant for this one.
+		const { endpoint, deliver, close } = createWebviewEndpoint((m) => {
+			if (this.traceEnabled) this.logger.output(`[bus -> ${label}] ${describe(m)}`);
+			void webview.postMessage(m);
+		});
 		const listener = webview.onDidReceiveMessage((message) => {
 			if (!message || typeof message !== 'object' || typeof (message as Record<string, unknown>)[BUS_ENVELOPE] !== 'string') return;
 			if (this.traceEnabled) this.logger.output(`[bus <- ${label}] ${describe(message)}`);
-			for (const cb of subs) cb(message);
+			deliver(message);
 		});
-		const endpoint: IBusEndpoint = {
-			post: (m) => {
-				if (this.traceEnabled) this.logger.output(`[bus -> ${label}] ${describe(m)}`);
-				void webview.postMessage(m);
-			},
-			subscribe: (cb) => {
-				subs.add(cb);
-				return () => subs.delete(cb);
-			},
-		};
 		const detachRealm = this.router.addRealm(endpoint, label);
 		return () => {
 			detachRealm();
 			listener.dispose();
-			subs.clear();
+			close();
 		};
 	}
 
@@ -379,14 +377,14 @@ export class BusHost {
 		// cross-realm refcounts are broker STATE, not host policy. Every
 		// other op registration is apps/vscode/src/ops (registerVscodeOps).
 		registerOpHandlers<ClientOpMap>(this.rootBus, {
-			'client.addMonitor': async (p) => this.addMonitor(p),
-			'client.removeMonitor': async (p) => this.removeMonitor(p),
+			'client.addMonitor': async (p) => this.monitors.add(p),
+			'client.removeMonitor': async (p) => this.monitors.remove(p),
 		});
 
 		// Re-register the merged monitor set after every reconnect — ONE
 		// resubscribe, regardless of how many realms hold subscriptions.
 		const resubscribe = (): void => {
-			void this.resubscribeMonitors();
+			void this.monitors.resubscribe();
 		};
 		this.connectionManager.on('shell:connected', resubscribe);
 		this.disposables.push({ dispose: () => this.connectionManager.off('shell:connected', resubscribe) });
@@ -412,75 +410,6 @@ export class BusHost {
 		};
 	}
 
-	private keyString(key: MonitorKey): string {
-		return 'token' in key ? `t:${key.token}` : `p:${key.teamId ?? ''}:${key.projectId}:${key.source}:${key.pipeId ?? ''}:${key.runKind ?? ''}`;
-	}
-
-	private async addMonitor({ key, types }: { key: MonitorKey; types: string[] }): Promise<void> {
-		const ks = this.keyString(key);
-		const counts = this.monitorCounts.get(ks) ?? new Map<string, number>();
-		const fresh: string[] = [];
-		for (const t of types) {
-			const n = counts.get(t) ?? 0;
-			counts.set(t, n + 1);
-			if (n === 0) fresh.push(t);
-		}
-		this.monitorCounts.set(ks, counts);
-		this.monitorKeys.set(ks, key);
-		// Only a type's FIRST subscriber reaches the engine.
-		if (fresh.length > 0) {
-			try {
-				await this.connectionManager.getClient()?.addMonitor(key as never, fresh as never);
-			} catch (err) {
-				// Roll the fresh types back so a retry re-reaches the engine.
-				for (const t of fresh) {
-					const n = counts.get(t) ?? 1;
-					if (n <= 1) counts.delete(t);
-					else counts.set(t, n - 1);
-				}
-				throw err;
-			}
-		}
-	}
-
-	private async removeMonitor({ key, types }: { key: MonitorKey; types: string[] }): Promise<void> {
-		const ks = this.keyString(key);
-		const counts = this.monitorCounts.get(ks);
-		if (!counts) return;
-		const dead: string[] = [];
-		for (const t of types) {
-			const n = counts.get(t) ?? 0;
-			if (n <= 1) {
-				counts.delete(t);
-				if (n === 1) dead.push(t);
-			} else {
-				counts.set(t, n - 1);
-			}
-		}
-		if (counts.size === 0) {
-			this.monitorCounts.delete(ks);
-			this.monitorKeys.delete(ks);
-		}
-		// Only the LAST unsubscriber reaches the engine.
-		if (dead.length > 0) {
-			await this.connectionManager.getClient()?.removeMonitor(key as never, dead as never).catch(() => { /* connection may be gone — server-side state died with it */ });
-		}
-	}
-
-	/** One merged resubscribe after reconnect (monitor state is per-connection
-	 *  server-side; the broker replays the union, exactly once). */
-	private async resubscribeMonitors(): Promise<void> {
-		for (const [ks, counts] of this.monitorCounts) {
-			const key = this.monitorKeys.get(ks);
-			if (!key || counts.size === 0) continue;
-			try {
-				await this.connectionManager.getClient()?.addMonitor(key as never, [...counts.keys()] as never);
-			} catch (err) {
-				this.logger.error(`[BusHost] monitor resubscribe failed for ${ks}: ${err instanceof Error ? err.message : String(err)}`);
-			}
-		}
-	}
-
 	// =========================================================================
 	// DISPOSAL
 	// =========================================================================
@@ -490,7 +419,6 @@ export class BusHost {
 		this.router.dispose();
 		for (const d of this.disposables) d.dispose();
 		this.disposables = [];
-		this.monitorCounts.clear();
-		this.monitorKeys.clear();
+		this.monitors.clear();
 	}
 }

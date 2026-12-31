@@ -85,8 +85,10 @@ export interface SettingsPayload {
 export interface SettingsOpenArgs {
 	/** Settings section to activate (e.g. 'deployment', 'account:billing'). */
 	focus?: string;
-	/** Auth-failure banner text, when opened because a connection was rejected. */
-	authError?: string;
+	/** What the page does once it is on that section: 'subscribe' opens the
+	 *  plan selector. It runs once: the page reports it with
+	 *  `host.settings.openActionDone`, and the host stops handing it out. */
+	action?: 'subscribe';
 }
 
 // =============================================================================
@@ -109,6 +111,12 @@ export interface CloudAuthStatus {
 	pendingUserName: string;
 	pendingUrl: string;
 	pendingSignOut: boolean;
+	/** Per connection: the server refused the credential that connection
+	 *  would present now (the cloud session, the API key, or the key its mode
+	 *  connects with), and no connection has succeeded since. It rides this
+	 *  status because the settings pages already follow it; a refused cloud
+	 *  session is not shown as signed in. */
+	rejected: { development: boolean; deployment: boolean };
 }
 
 // =============================================================================
@@ -167,8 +175,10 @@ export interface EngineProgress {
 // SERVER PROBE PAYLOAD
 // =============================================================================
 
-/** `host.server.probe` result. `unreachable` distinguishes "no server there"
- *  from "server answered but does not support the probe" (legacy/OSS). */
+/** `host.server.probe` result. `unreachable` means the server did not answer
+ *  (connection refused, timed out or turned away, or the request unanswered):
+ *  nothing is known about it. Without it the server answered, and
+ *  `capabilities` is what it reported (empty for one that has no probe). */
 export interface ServerProbeResult {
 	version: string;
 	capabilities: string[];
@@ -196,10 +206,13 @@ export interface SettingsHostOpMap extends ShellOpMap {
 	'host.settings.clearCredentials': ShellOpSpec<Record<string, never>, { hasApiKey: boolean }>;
 	/** PUSH — settings were saved (by any surface); payload is the fresh state. */
 	'host.settings.changed': ShellOpSpec<SettingsPayload, void>;
-	/** The open command's arguments (focus section / auth-error banner). */
+	/** The open command's argument (the focus section). */
 	'host.settings.getOpenArgs': ShellOpSpec<Record<string, never>, SettingsOpenArgs>;
 	/** PUSH — the open command fired again while the page is live. */
 	'host.settings.openArgs': ShellOpSpec<SettingsOpenArgs, void>;
+	/** The page ran the open command's action: a page that loads later (a
+	 *  reloaded tab pulling `getOpenArgs`) is not handed it again. */
+	'host.settings.openActionDone': ShellOpSpec<Record<string, never>, void>;
 	/**
 	 * Starts a connection sign-in (Google, Microsoft) in the system browser:
 	 * `url` is the broker URL the page built. The return arrives on the host's

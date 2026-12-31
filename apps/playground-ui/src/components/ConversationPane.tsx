@@ -21,7 +21,7 @@
  * mount it.
  */
 
-import React, { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { Banner, Button, ConnectionPane, ConsentDialog, EmptyState, MessageList, useAuthUser, useConnections, useShellConnection, useShellEvent } from 'shell';
 import type { ConnectionPaneRequest } from 'shell';
 import type { ConsentQuestion } from 'rocketride';
@@ -174,7 +174,25 @@ export const ConversationPane: React.FC<IConversationPaneProps> = ({ agentId, se
 	// The consent dialog, with the refused answer's row it was opened from (null: asked as the agent was opened); null while closed.
 	// A request refused for consent opens it by itself; one already open stays.
 	const [consent, setConsent] = useState<{ question: ConsentQuestion; answerId: number | null } | null>(null);
-	const conversation = useConversation({ client, agent, agentId, sessionId, onSaved, onConsentAsked: (question, answerId) => setConsent((open) => open ?? { question, answerId }) });
+	// What answers for the address can change between questions: a stopped Play run gives way to the published
+	// version, which a call by name starts, and a Play run started since takes it back. So the header's facts
+	// (rung, version, team) are read again once a conversation is saved, which is after each answer. Only
+	// those are replaced, and only for the same pipe; a read that fails leaves the line as it was
+	const rereadFacts = useCallback(() => {
+		if (!client) return;
+		void loadAgent(client, agentId).then(
+			(info) => setAgent((shown) => (shown && shown.pipe === info.pipe && (shown.rung !== info.rung || shown.version !== info.version || shown.team !== info.team) ? { ...shown, rung: info.rung, version: info.version, team: info.team } : shown)),
+			() => undefined
+		);
+	}, [client, agentId]);
+	const savedAndReread = useCallback(
+		(meta: Parameters<typeof onSaved>[0], current: boolean) => {
+			onSaved(meta, current);
+			rereadFacts();
+		},
+		[onSaved, rereadFacts]
+	);
+	const conversation = useConversation({ client, agent, agentId, sessionId, onSaved: savedAndReread, onConsentAsked: (question, answerId) => setConsent((open) => open ?? { question, answerId }) });
 	// The connection screen, with the refused answer's row whose button opened it (null: opened by the opening); null while closed.
 	// Saving closes it and sends that answer's request again by itself; one the opening opened asks the opening's next question.
 	const [pane, setPane] = useState<{ request: ConnectionPaneRequest; answerId: number | null } | null>(null);

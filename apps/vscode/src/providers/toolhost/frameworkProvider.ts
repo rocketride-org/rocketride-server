@@ -125,7 +125,7 @@ export interface IFrameworkProviderOptions {
 	title: string;
 	/** Optional hook fired on every command invocation (open AND reveal)
 	 *  with the command's arguments — e.g. the Settings page's focus
-	 *  section and auth-error banner. */
+	 *  section. */
 	onOpen?: (args: unknown[]) => void;
 	/** Optional hook fired when the panel goes away. `userClosed` is true
 	 *  for a user exit (tab X, host.closePage) and false when the host is
@@ -142,6 +142,17 @@ export interface IFrameworkProviderOptions {
 	/** Per-instance stamped args (`data-rr-args`) — the page's identity,
 	 *  readable before any script runs. */
 	instanceArgs?: (args: unknown[]) => unknown;
+	/** ONE panel that shows whichever identity was opened last (e.g. the
+	 *  module details page: one "Module" tab, whichever module is picked):
+	 *  derives the identity from the open command's arguments. An open for
+	 *  another identity serves the page again in the same panel, with that
+	 *  identity's title and stamped args; '' IGNORES the open. Not combined
+	 *  with `instanceKey`. */
+	subjectKey?: (args: unknown[]) => string;
+	/** The subject's tab title when it takes a lookup (the catalog, a
+	 *  request): applied when it resolves, if the panel still shows that
+	 *  subject. `instanceTitle` is the title until then. */
+	subjectTitle?: (args: unknown[]) => Promise<string | undefined>;
 }
 
 /**
@@ -149,7 +160,8 @@ export interface IFrameworkProviderOptions {
  * the SAME page-frame bundle; only the stamped name (and, for multi-instance
  * pages, the stamped args) differ. A page is a SINGLETON unless its options
  * derive an `instanceKey` from the open arguments — then one panel exists
- * per key (e.g. the dev-tool details pages, one per app id).
+ * per key. A page with a `subjectKey` is a singleton that shows whichever
+ * identity was opened last (the module details page).
  */
 export class FrameworkProvider {
 	/** page name → surface — the `host.openPage`/`host.closePage` directory
@@ -174,6 +186,11 @@ export class FrameworkProvider {
 
 	/** Open panels by instance key ('' = the singleton). */
 	private readonly panels = new Map<string, vscode.WebviewPanel>();
+	/** The identity the singleton panel shows now (`subjectKey` pages). */
+	private subject = '';
+	/** Ends the singleton panel's bus realm (`subjectKey` pages serve the
+	 *  page again, and each serving is a realm of its own). */
+	private detachSubjectRealm: (() => void) | undefined;
 	private disposables: vscode.Disposable[] = [];
 	/** True while THIS provider is being disposed (host shutdown) — the
 	 *  panels' dispose then is not a user exit. */
@@ -201,6 +218,10 @@ export class FrameworkProvider {
 
 	/** Opens (or reveals) the page's webview panel for the given open args. */
 	public show(args: unknown[] = []): void {
+		if (this.options.subjectKey) {
+			this.showSubject(args, this.options.subjectKey(args));
+			return;
+		}
 		// '' is the singleton key; for multi-instance pages an empty derived
 		// key means the open carried no identity — ignore it.
 		const key = this.options.instanceKey ? this.options.instanceKey(args) : '';
@@ -230,6 +251,57 @@ export class FrameworkProvider {
 			if (this.panels.get(key) === panel) this.panels.delete(key);
 			this.options.onClose?.(!this.shuttingDown);
 		});
+	}
+
+	/**
+	 * Opens the one panel of a `subjectKey` page on a subject, or points the
+	 * open panel at it: the tab keeps its place and gets the subject's title.
+	 *
+	 * @param args - The open command's arguments.
+	 * @param subject - The identity derived from them ('' = ignore the open).
+	 */
+	private showSubject(args: unknown[], subject: string): void {
+		if (!subject) return;
+		const title = this.options.instanceTitle?.(args) ?? this.options.title;
+		let panel = this.panels.get('');
+		if (panel && this.subject === subject) {
+			panel.reveal(vscode.ViewColumn.One);
+			return;
+		}
+		if (!panel) {
+			const created = vscode.window.createWebviewPanel(this.options.viewType, title, vscode.ViewColumn.One, {
+				enableScripts: true,
+				retainContextWhenHidden: true,
+				localResourceRoots: [this.context.extensionUri],
+			});
+			panel = created;
+			this.panels.set('', created);
+			created.onDidDispose(() => {
+				this.detachSubjectRealm?.();
+				this.detachSubjectRealm = undefined;
+				this.subject = '';
+				if (this.panels.get('') === created) this.panels.delete('');
+				this.options.onClose?.(!this.shuttingDown);
+			});
+		}
+		// The page reads its identity from the served HTML, so another
+		// subject is another serving: the old document's realm ends first
+		this.detachSubjectRealm?.();
+		this.subject = subject;
+		panel.title = title;
+		panel.webview.html = this.getHtmlForWebview(panel.webview, this.options.instanceArgs?.(args));
+		this.detachSubjectRealm = this.busHost.attachWebview(panel.webview, `page:${this.options.page}`);
+		panel.reveal(vscode.ViewColumn.One);
+
+		const shown = panel;
+		void this.options.subjectTitle?.(args).then(
+			(resolved) => {
+				if (resolved && this.subject === subject && this.panels.get('') === shown) shown.title = resolved;
+			},
+			() => {
+				// The title from instanceTitle stands
+			}
+		);
 	}
 
 	/** Serves the shared frame, falling back to a readable error page. */

@@ -227,6 +227,24 @@ def test_each_call_adds_its_own_instructions():
     assert seen == [['be brief', ANSWER_FORMAT], ['cite sources', 'be formal', ANSWER_FORMAT]]
 
 
+def test_a_driver_that_places_its_instructions_itself_gets_a_question_without_them():
+    """Otherwise the model would read them twice: in the driver's system prompt and in the question."""
+    seen: List[List[str]] = []
+
+    def _record(_driver, _context, question):
+        seen.append([i.instructions for i in question.instructions])
+        return ('ok', None)
+
+    driver = _make_driver(_record)
+    driver.INSTRUCTIONS_ON_QUESTION = False
+    asked = Question()
+    asked.addInstruction('Caller', 'keep it short')
+    driver.run_agent(_FakeIInstance(instructions=('Always answer in French',)), asked, emit_answers_lane=False)
+
+    # The node's own are left to the driver; how to answer is the base's, and every run is told it
+    assert seen == [['keep it short', ANSWER_FORMAT]]
+
+
 def test_instructions_do_not_reach_the_next_agent_on_the_lane():
     """The lane hands one Question to each listening agent in turn; A's instructions stay with A."""
     seen: List[List[str]] = []

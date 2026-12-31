@@ -71,7 +71,8 @@ from fastapi import HTTPException
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 
 from ai.web import Request
-from ai.web.middleware import route_path
+from ai.web.middleware import is_editor_webview_origin, route_path
+from ai.web.served_files import SANDBOXED_DOWNLOAD_HEADERS, served_type
 
 from rocketlib import warning
 
@@ -502,7 +503,7 @@ _PIPE_INLINE_TYPES = frozenset({'image/png', 'image/jpeg', 'image/gif', 'image/w
 # for the people the app is served to (the home page shows some in frames). The
 # exception is a file shown to people the app is withheld from: the icon and
 # readme of a subscription app (ServingGrant.previews). That one, a pipe's
-# page-type file, and any file whose extension the table below does not list are
+# page-type file, and any file whose extension ai.web.served_files does not list are
 # served as a download in an opaque-origin sandbox. The file keeps its real type,
 # so an <img> still shows an SVG icon. The inline types get no sandbox: a worker
 # takes its CSP from its script's response. nosniff comes from the server's
@@ -526,51 +527,6 @@ _PAGE_BUNDLE_TYPES = frozenset(
         'application/pdf',
     }
 )
-_SANDBOXED_DOWNLOAD_HEADERS = {'Content-Security-Policy': 'sandbox', 'Content-Disposition': 'attachment'}
-
-# Each file's type, fixed here rather than read from the host's mimetypes
-# table: on Windows that table comes from the registry, so the same file could
-# get different headers on different hosts. Any other extension is served as
-# application/octet-stream, a sandboxed download.
-_BUNDLE_TYPES_BY_EXTENSION = {
-    '.js': 'text/javascript',
-    '.mjs': 'text/javascript',
-    '.cjs': 'text/javascript',
-    '.css': 'text/css',
-    '.json': 'application/json',
-    '.map': 'application/json',
-    '.wasm': 'application/wasm',
-    '.woff': 'font/woff',
-    '.woff2': 'font/woff2',
-    '.ttf': 'font/ttf',
-    '.otf': 'font/otf',
-    '.png': 'image/png',
-    '.jpg': 'image/jpeg',
-    '.jpeg': 'image/jpeg',
-    '.gif': 'image/gif',
-    '.webp': 'image/webp',
-    '.avif': 'image/avif',
-    '.ico': 'image/vnd.microsoft.icon',
-    '.svg': 'image/svg+xml',
-    '.html': 'text/html',
-    '.htm': 'text/html',
-    '.txt': 'text/plain',
-    '.mp4': 'video/mp4',
-    '.webm': 'video/webm',
-    '.mp3': 'audio/mpeg',
-    '.wav': 'audio/wav',
-    '.ogg': 'audio/ogg',
-    '.xml': 'application/xml',
-    '.xhtml': 'application/xhtml+xml',
-    '.pdf': 'application/pdf',
-}
-
-
-def _bundle_media_type(name: str) -> str:
-    """The served type of one serving-tree file, the same on every host (see above)."""
-    dot = name.rfind('.')
-    known = _BUNDLE_TYPES_BY_EXTENSION.get(name[dot:].lower()) if dot > 0 else None
-    return known or 'application/octet-stream'
 
 
 def _bundle_headers(media_type: str, pages_open: bool = False) -> dict:
@@ -583,7 +539,7 @@ def _bundle_headers(media_type: str, pages_open: bool = False) -> dict:
         # Another caller may get the same file sandboxed: a browser keeps one answer per sign-in
         headers['Vary'] = 'Service-Worker, Cookie'
     elif not inline:
-        headers.update(_SANDBOXED_DOWNLOAD_HEADERS)
+        headers.update(SANDBOXED_DOWNLOAD_HEADERS)
     return headers
 
 
@@ -999,7 +955,7 @@ async def _serve_versioned(request: Request, kind: str, artifact_id: str, versio
     # Each serving tree is read the way its one writer wrote it: a pipe's store/ files raw
     # (the file store's write), an app's dist/ through write_bytes, so through read_bytes
     where = f'{serving_dir}/{path}'
-    media_type = _bundle_media_type(rest[-1])
+    media_type = served_type(rest[-1])
     # A browser keeps a partial answer only with a strong validator. A version's files never change, so the
     # version names them. Media only: other types are compressed on the way out, which is another representation.
     etag = f'"{kind}-v{version}"' if media_type.startswith(('video/', 'audio/')) else ''
@@ -1019,6 +975,9 @@ async def _serve_versioned(request: Request, kind: str, artifact_id: str, versio
     if wanted is not None and chunks is None:
         return Response(status_code=416, headers={'Content-Range': f'bytes */{size}', 'Cache-Control': 'no-store'})
     headers = {**_bundle_headers(media_type, pages_open), 'Accept-Ranges': 'bytes'}
+    if kind == 'app' and previews is None and media_type in _PAGE_BUNDLE_TYPES:
+        # A download only because the token could not be checked: not kept past the outage
+        headers['Cache-Control'] = 'no-store'
     if etag:
         headers['ETag'] = etag
     if media_type == 'text/html':
@@ -1056,6 +1015,15 @@ async def artifacts_session(request: Request):
     this is defense in depth, not the only gate. Called by the shell right
     after a successful connect, so a valid session always mints cleanly. The
     cookie's path is '/': it rides /apps/* and /pipelines/* alike.
+
+    An editor webview (the VS Code extension's pages, ``is_editor_webview_origin``)
+    is not served by this server, so its bundle fetches are cross-site and a
+    ``SameSite=Lax`` cookie would never be sent with them: a gated app could not
+    load there at all. For that origin alone the cookie is ``SameSite=None``,
+    which a browser keeps only with ``Secure`` (and accepts ``Secure`` on
+    ``https`` and on ``localhost``). It is that webview's own cookie jar: a
+    website in the user's browser can neither send that origin nor reach that
+    jar, so every browser session keeps ``Lax`` exactly as before.
     """
     auth = request.headers.get('authorization', '')
     token = auth[7:].strip() if auth[:7].lower() == 'bearer ' else auth.strip()
@@ -1074,14 +1042,15 @@ async def artifacts_session(request: Request):
     # comma-joined header (client, proxy1, proxy2).
     forwarded = request.headers.get('x-forwarded-proto', '').split(',')[0].strip().lower()
     secure = request.url.scheme == 'https' or forwarded == 'https'
+    webview = is_editor_webview_origin(request.headers.get('origin', ''))
     resp = JSONResponse({'ok': True})
     resp.set_cookie(
         key=_APP_COOKIE,
         value=token,
         path='/',
         httponly=True,
-        secure=secure,
-        samesite='lax',
+        secure=secure or webview,
+        samesite='none' if webview else 'lax',
     )
     return resp
 

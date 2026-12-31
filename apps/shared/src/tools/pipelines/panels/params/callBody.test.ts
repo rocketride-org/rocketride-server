@@ -73,9 +73,12 @@ describe('pipeAddressLanes', () => {
 		assert.deepEqual(pipeAddressLanes(pipeline, services), ['json']);
 	});
 
-	it('reads the only source when the pipeline names none, a source the author marked included', () => {
-		assert.deepEqual(pipeAddressLanes({ components: [{ id: 'chat_1', provider: 'rocketride.chat' }, ...wired] }, services), ['questions']);
+	it('reads the source the server starts a call without one at: the one marked, else the one that declares no mode setting', () => {
 		assert.deepEqual(pipeAddressLanes({ components: [{ id: 'mine_1', provider: 'custom', config: { mode: 'Source' } }, { id: 'n', provider: 'x', input: [{ lane: 'text', from: 'mine_1' }] }] }, services), ['text']);
+		const chat = { components: [{ id: 'chat_1', provider: 'rocketride.chat' }, ...wired] };
+		assert.deepEqual(pipeAddressLanes(chat, services, { 'rocketride.chat': { properties: [{ name: 'model' }] } }), ['questions']);
+		assert.equal(pipeAddressLanes(chat, services, { 'rocketride.chat': { properties: [{ name: 'mode' }] } }), undefined);
+		assert.equal(pipeAddressLanes(chat, services), undefined);
 	});
 
 	it('is undefined when several sources and no default leave the address without one', () => {

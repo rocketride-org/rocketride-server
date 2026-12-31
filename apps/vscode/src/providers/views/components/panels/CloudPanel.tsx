@@ -12,14 +12,15 @@
  * Used by ConnectionSettings (dev) and DeployTargetSettings (deploy).
  */
 
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useRef, useState, useCallback } from 'react';
 import cloudLogoDark from '../../../../../rocketride-dark-icon.png';
 import cloudLogoLight from '../../../../../rocketride-light-icon.png';
 import { settingsStyles as S } from '../../settings/SettingsWebview';
 import { useTheme } from '../../hooks/useTheme';
 import { useStripeKey } from '../../hooks/useStripeKey';
 import { CheckoutUnavailableNotice } from '../CheckoutUnavailableNotice';
-import { Banner, CheckoutModal, PLATFORM_APP_ID } from 'shell';
+import { Banner, Button, CheckoutModal, PLATFORM_APP_ID } from 'shell';
+import { RefusedCredentialNotice } from './RefusedCredentialNotice';
 import type { CheckoutPlan } from 'shell';
 
 // =============================================================================
@@ -69,9 +70,13 @@ export interface CloudPanelProps {
 	 * undefined = probing in progress, false = incompatible server.
 	 */
 	isSaas?: boolean;
-	/** The probe could not REACH the server (transport failure) — distinct
-	 * from a reachable server that does not support RocketRide Cloud. */
+	/** The server did not ANSWER the probe (refused, timed out, turned away),
+	 * so nothing is known about it — distinct from a server that answered and
+	 * does not support RocketRide Cloud. */
 	probeUnreachable?: boolean;
+	/** The server refused the saved sign-in this connection presented: the
+	 * panel says so and offers a fresh sign-in, never a signed-in check mark. */
+	sessionRejected?: boolean;
 	/** Called on mount to probe the cloud server. Receives the cloud endpoint URL. */
 	onProbeServer?: (cloudUrl: string) => void;
 	/** Whether the org holds a platform plan (true when the server sells none). When false, shows a subscribe button. */
@@ -87,6 +92,9 @@ export interface CloudPanelProps {
 // COMPONENT
 // =============================================================================
 
+/** How long the address must stay unchanged before it is probed, in ms. */
+const PROBE_SETTLE_MS = 400;
+
 /** Comparable identity of a server URL — origin when parseable, else the
  *  trimmed string sans trailing slashes (both sides normalize identically). */
 const serverIdentity = (url: string): string => {
@@ -98,7 +106,7 @@ const serverIdentity = (url: string): string => {
 	}
 };
 
-export const CloudPanel: React.FC<CloudPanelProps> = ({ cloudSignedIn, cloudUserName, cloudSignedInUrl, waitlisted, waitlistedName, onCloudSignIn, onCloudSignOut, pending, onUndoPending, idPrefix, simplified, useCustomServer, customUrl, defaultCloudUrl, onUseCustomServerChange, onCustomUrlChange, isSaas, probeUnreachable, onProbeServer, isSubscribed, onFetchPlans, onCreateCheckout, onConfirmPending, onCheckoutSuccess }) => {
+export const CloudPanel: React.FC<CloudPanelProps> = ({ cloudSignedIn, cloudUserName, cloudSignedInUrl, waitlisted, waitlistedName, onCloudSignIn, onCloudSignOut, pending, onUndoPending, idPrefix, simplified, useCustomServer, customUrl, defaultCloudUrl, onUseCustomServerChange, onCustomUrlChange, isSaas, probeUnreachable, sessionRejected, onProbeServer, isSubscribed, onFetchPlans, onCreateCheckout, onConfirmPending, onCheckoutSuccess }) => {
 	const theme = useTheme();
 	const [showCheckout, setShowCheckout] = useState(false);
 
@@ -116,8 +124,19 @@ export const CloudPanel: React.FC<CloudPanelProps> = ({ cloudSignedIn, cloudUser
 	const cloudUrl = (useCustomServer && customUrl) || defaultCloudUrl || '';
 
 	// Probe on mount (and when the target changes) to confirm server is SaaS.
+	// The first target is probed at once. A later change is an address being
+	// typed: it is probed once the typing stops, since one probe per keystroke
+	// opens a burst of unauthenticated connections, which the server turns away.
+	const probedRef = useRef(false);
 	useEffect(() => {
-		if (onProbeServer && cloudUrl) onProbeServer(cloudUrl);
+		if (!onProbeServer || !cloudUrl) return;
+		if (!probedRef.current) {
+			probedRef.current = true;
+			onProbeServer(cloudUrl);
+			return;
+		}
+		const timer = setTimeout(() => onProbeServer(cloudUrl), PROBE_SETTLE_MS);
+		return () => clearTimeout(timer);
 	}, [cloudUrl]); // eslint-disable-line react-hooks/exhaustive-deps
 
 	// Subscribe gate: the session's facts (signed-in, subscription state) and
@@ -169,9 +188,9 @@ export const CloudPanel: React.FC<CloudPanelProps> = ({ cloudSignedIn, cloudUser
 			    showing the last result instead of flickering back to this) */}
 			{!probeUnreachable && isSaas === undefined && <div style={S.modeConfigDesc}>Checking server compatibility...</div>}
 
-			{/* Server cannot be reached (transport failure) — distinct from a
-			    reachable server that lacks cloud support */}
-			{probeUnreachable && <div style={{ padding: '12px 16px', borderRadius: 4, backgroundColor: 'var(--vscode-inputValidation-warningBackground, #4d3a00)', border: '1px solid var(--vscode-inputValidation-warningBorder, #f0c000)', color: 'var(--rr-text-primary)', fontSize: 13, lineHeight: 1.5 }}>The server at {cloudUrl || 'the configured address'} cannot be reached. Check the address and that the server is running.</div>}
+			{/* Server did not answer the probe (refused, timed out, turned away) —
+			    distinct from a server that answered and lacks cloud support */}
+			{probeUnreachable && <div style={{ padding: '12px 16px', borderRadius: 4, backgroundColor: 'var(--vscode-inputValidation-warningBackground, #4d3a00)', border: '1px solid var(--vscode-inputValidation-warningBorder, #f0c000)', color: 'var(--rr-text-primary)', fontSize: 13, lineHeight: 1.5 }}>The server at {cloudUrl || 'the configured address'} did not answer, so it could not be checked. Check the address and that the server is running.</div>}
 
 			{/* Server answered but does not support cloud/OAuth */}
 			{!probeUnreachable && isSaas === false && <div style={{ padding: '12px 16px', borderRadius: 4, backgroundColor: 'var(--vscode-inputValidation-warningBackground, #4d3a00)', border: '1px solid var(--vscode-inputValidation-warningBorder, #f0c000)', color: 'var(--rr-text-primary)', fontSize: 13, lineHeight: 1.5 }}>The configured server does not support RocketRide Cloud. Cloud mode requires a RocketRide Cloud server. Please use a different connection mode.</div>}
@@ -231,7 +250,25 @@ export const CloudPanel: React.FC<CloudPanelProps> = ({ cloudSignedIn, cloudUser
 			{/* Sign-in status. Deliberately NOT gated on the probe: a signed-in
 			    user must always be able to sign out, even when the configured
 			    server is unreachable or fails the compatibility check. */}
-			{cloudSignedIn && !pending?.signIn && !pending?.signOut && (
+			{/* The saved sign-in was refused by the server (an account that no
+			    longer exists there, a revoked or expired session). It is not
+			    shown as signed in: the panel says so and offers a fresh sign-in,
+			    which replaces the saved one on save. */}
+			{cloudSignedIn && sessionRejected && !pending?.signIn && !pending?.signOut && (
+				<div style={S.formGroup}>
+					<RefusedCredentialNotice facts={{ mode: 'cloud', userName: cloudUserName, canSignIn: Boolean(isSaas) }}>
+						{isSaas && (
+							<Button variant="primary" onClick={onCloudSignIn}>
+								Sign In Again
+							</Button>
+						)}
+						<Button variant="secondary" onClick={onCloudSignOut}>
+							Sign Out
+						</Button>
+					</RefusedCredentialNotice>
+				</div>
+			)}
+			{cloudSignedIn && !sessionRejected && !pending?.signIn && !pending?.signOut && (
 				<div style={S.formGroup}>
 					<div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 0' }}>
 						<span style={{ fontSize: 20, color: 'var(--vscode-testing-iconPassed, #22c55e)' }}>&#10003;</span>
@@ -275,7 +312,7 @@ export const CloudPanel: React.FC<CloudPanelProps> = ({ cloudSignedIn, cloudUser
 			{/* Session/target mismatch — the signed-in session belongs to a
 			    different server than the form now targets; billing surfaces
 			    are withheld until the user signs in on the selected server. */}
-			{isSaas && cloudSignedIn && !pending?.signIn && !pending?.signOut && !sessionMatchesTarget && (
+			{isSaas && cloudSignedIn && !sessionRejected && !pending?.signIn && !pending?.signOut && !sessionMatchesTarget && (
 				<div style={S.modeConfigDesc}>
 					Signed in to {cloudSignedInUrl}. Sign out and sign in again to use {cloudUrl}.
 				</div>
@@ -285,7 +322,7 @@ export const CloudPanel: React.FC<CloudPanelProps> = ({ cloudSignedIn, cloudUser
 			    only when the session actually belongs to the targeted server.
 			    Hidden while an auth change is staged: the money path rides the
 			    SAVED session, which is about to change. */}
-			{isSaas && cloudSignedIn && !pending?.signIn && !pending?.signOut && sessionMatchesTarget && isSubscribed === false && onFetchPlans && (
+			{isSaas && cloudSignedIn && !sessionRejected && !pending?.signIn && !pending?.signOut && sessionMatchesTarget && isSubscribed === false && onFetchPlans && (
 				<div style={{ display: 'flex', alignItems: 'center', gap: 16, padding: '14px 16px', borderRadius: 8, border: '1px solid var(--vscode-input-border, #444)', background: 'var(--vscode-editor-background)' }}>
 					<div style={{ flex: 1, fontSize: 13, lineHeight: 1.5, color: 'var(--rr-text-secondary)' }}>
 						You have no RocketRide plan. Runs need only tokens; a plan adds tokens and unlocks the developer tools.

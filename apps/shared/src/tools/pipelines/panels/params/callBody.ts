@@ -34,6 +34,8 @@
  * Pure; unit-tested under node:test.
  */
 
+import { defaultSourceOf, type ServiceClassInfo } from '../../utils/parse';
+
 // =============================================================================
 // TYPES
 // =============================================================================
@@ -183,30 +185,23 @@ export interface IPipeSpec {
 
 /**
  * The lanes the source a two-segment address (`developerId.pipeId`) reaches
- * accepts: the pipeline's default source, else its only source. A source is
- * a component whose service is a `source`, or that the author marked one
- * (`config.mode`), as the server decides it.
+ * accepts: the source a call that names none starts at, as the server picks
+ * it ({@link defaultSourceOf}).
  *
  * @param pipeline - The pipeline spec.
  * @param services - The services catalog, keyed by provider.
+ * @param definitions - Full definitions fetched on demand, by provider.
  * @returns The accepted lanes, or undefined when the address reaches no
- *   single source (several sources and no default: callers must name one).
+ *   source (callers must name one) or which one is not known yet.
  */
-export function pipeAddressLanes(pipeline: IPipeSpec, services: Record<string, unknown> | undefined): string[] | undefined {
-	// Step 1: the components that are sources, by the server's rule
+export function pipeAddressLanes(pipeline: IPipeSpec, services: Record<string, unknown> | undefined, definitions?: Record<string, { properties?: unknown } | undefined>): string[] | undefined {
+	// Step 1: the source the address reaches, by the server's rule
+	const target = defaultSourceOf(pipeline, services as Record<string, ServiceClassInfo | undefined> | undefined, definitions);
+	if (!target) return undefined;
+
+	// Step 2: what that source accepts, narrowed by the wiring
 	const components = (pipeline.components ?? []).filter((c): c is NonNullable<typeof c> => !!c && typeof c.id === 'string');
-	const isSource = (c: (typeof components)[number]): boolean => {
-		const classType = (services?.[c.provider ?? ''] as { classType?: unknown } | undefined)?.classType;
-		return (Array.isArray(classType) && classType.includes('source')) || c.config?.mode === 'Source';
-	};
-	const sources = components.filter(isSource);
-
-	// Step 2: the default source the pipeline names, else its only one
-	const target = (pipeline.source ? components.find((c) => c.id === pipeline.source) : undefined) ?? (sources.length === 1 ? sources[0] : undefined);
-	if (!target?.id) return undefined;
-
-	// Step 3: what that source accepts, narrowed by the wiring
-	return sourceInputLanes(services?.[target.provider ?? ''], target.id, components);
+	return sourceInputLanes(services?.[components.find((c) => c.id === target)?.provider ?? ''], target, components);
 }
 
 // =============================================================================

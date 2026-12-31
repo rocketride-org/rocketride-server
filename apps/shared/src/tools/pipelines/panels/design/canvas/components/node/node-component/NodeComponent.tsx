@@ -31,7 +31,8 @@
  *   1. {@link NodeTop}    — Invoke target diamond handles (above the node border)
  *   2. {@link NodeHeader} — Icon, title, class type subtitle, gear, overflow menu
  *   3. {@link NodeLanes}  — Input/output data-lane handles with inside-line curves
- *   4. {@link NodeStatus} — Pipeline execution status (only during active runs)
+ *   4. {@link NodeStatus} — Pipeline execution status and the node's menu: a
+ *                           source's Run / Stop and its other buttons
  *   5. {@link NodeTools}  — Invoke source type labels (LLM, Memory, Tool)
  *   6. {@link NodeBottom} — Bottom corner cap + invoke source diamond handles
  *
@@ -67,7 +68,7 @@ import NodeHeader from './header';
 import NodeLanes from './lanes';
 import NodeStatus from './status';
 import { useStartTool } from './status/useStartTool';
-import RunButton from './run-button';
+import RunControl from './run-button';
 import { InvokeHandle } from '../../handles';
 
 // =============================================================================
@@ -123,7 +124,7 @@ export default function NodeComponent({ id, data, type, parentId, children, layo
 	const { nodes, edges, parameters } = useFlowGraph();
 	const { taskStatuses, componentPipeCounts, totalPipes, servicesJson } = useFlowProject();
 	const { setQuickAddState } = useFlowGraph();
-	const { onOpenStatus, onOpenLink, onOpenTool, serverHost, onCreateEndpointKey } = useFlowProject();
+	const { onOpenStatus, onOpenLink, onOpenTool, serverHost, onCreateEndpointKey, isConnected } = useFlowProject();
 	const { isLocked } = useFlowPreferences();
 
 	// =========================================================================
@@ -197,7 +198,7 @@ export default function NodeComponent({ id, data, type, parentId, children, layo
 	// Runtime status
 	// =========================================================================
 
-	/** Whether this is a source node (has a Run button). */
+	/** Whether this is a source node (its menu has Run / Stop). */
 	const isSourceNode = classType?.includes('source') || false;
 
 	/** Task status for this node from DAP events. */
@@ -261,8 +262,11 @@ export default function NodeComponent({ id, data, type, parentId, children, layo
 	/** A request source's Open in Playground while it is not live (W1): presses Play, opens when ready. */
 	const startTool = useStartTool(id, isSourceNode, sourceKind, hostsTools, taskStatus, openTools);
 
-	/** Status section is visible when running OR when completed status should persist, OR when the node has a button. */
-	const hasStatus = isSourceNode ? !!(taskStatus && taskStatus.state !== ITaskState.NONE) || startTool.button !== null : !!(componentPipeCounts && id in componentPipeCounts && (totalPipes ?? 0) > 0) || openTools.length > 0;
+	/**
+	 * Status section is visible when running OR when completed status should persist, OR when the node has a button.
+	 * A source on a connected canvas always has one: its menu's Run or Stop.
+	 */
+	const hasStatus = isSourceNode ? !!isConnected || !!(taskStatus && taskStatus.state !== ITaskState.NONE) || startTool.button !== null : !!(componentPipeCounts && id in componentPipeCounts && (totalPipes ?? 0) > 0) || openTools.length > 0;
 
 	// Bottom cap color:
 	//   - If the node has lanes, status, OR invoke source diamonds, use canvas bg
@@ -275,10 +279,6 @@ export default function NodeComponent({ id, data, type, parentId, children, layo
 
 	return (
 		<>
-			{/* Play/stop button on source nodes — slides out from the left edge; on a
-			    request source it presses the start, so the place to ask opens when ready */}
-			{isSourceNode && <RunButton nodeId={id} {...(startTool.button ? { start: { onStart: startTool.onStart, busy: startTool.busy } } : {})} />}
-
 			{/* Top cap + optional invoke target diamond */}
 			<NodeTop id={id} edges={edges} isInvocable={isInvocable} setQuickAddState={isLocked ? undefined : setQuickAddState} />
 
@@ -293,7 +293,7 @@ export default function NodeComponent({ id, data, type, parentId, children, layo
 
 			{/* Pipeline execution status — persists after completion for source nodes */}
 			<ConditionalRender condition={hasStatus}>
-				<NodeStatus componentProvider={id} isSourceNode={isSourceNode} taskStatus={taskStatus} componentPipeCounts={componentPipeCounts} totalPipes={totalPipes} onOpenStatus={onOpenStatus} onOpenLink={onOpenLink} serverHost={serverHost} onOpenTool={onOpenTool} openTools={openTools} onCreateEndpointKey={onCreateEndpointKey} displayName={endpointTitle} params={endpointParams} lanes={endpointLanes} startTool={startTool.button} onStartTool={startTool.onStart} startToolBusy={startTool.busy} waitText={startTool.waitText} />
+				<NodeStatus componentProvider={id} isSourceNode={isSourceNode} taskStatus={taskStatus} componentPipeCounts={componentPipeCounts} totalPipes={totalPipes} onOpenStatus={onOpenStatus} onOpenLink={onOpenLink} serverHost={serverHost} onOpenTool={onOpenTool} openTools={openTools} onCreateEndpointKey={onCreateEndpointKey} displayName={endpointTitle} params={endpointParams} lanes={endpointLanes} startTool={startTool.button} onStartTool={startTool.onStart} startToolBusy={startTool.busy} waitText={startTool.waitText} runControl={isSourceNode && isConnected ? <RunControl nodeId={id} hasStartButton={startTool.button !== null} /> : null} />
 			</ConditionalRender>
 
 			{/* Spacer to reserve vertical space for invoke source labels */}
