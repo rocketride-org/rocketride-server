@@ -1276,6 +1276,36 @@ def _resolver_tail(output: str) -> str:
         return "the resolver's output is withheld here; it is in the server's debug trace"
 
 
+#: How long a replace or remove that Windows refuses is tried again for, while a reader has the file open
+_READER_WAIT_SECONDS = 5.0
+
+
+def _past_readers(change, *paths: str) -> None:
+    """
+    Replace or remove a file that a process without install.lock may be reading.
+
+    Windows refuses either while the file is open. A reader has one of these
+    files open only for as long as it takes to read it, so the change is tried
+    again for a while before the refusal stands.
+
+    Args:
+        change: ``os.replace`` or ``os.remove``.
+        *paths: Its arguments.
+
+    Raises:
+        PermissionError: The change is still refused after ``_READER_WAIT_SECONDS``.
+    """
+    deadline = time.monotonic() + _READER_WAIT_SECONDS
+    while True:
+        try:
+            change(*paths)
+            return
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.02)
+
+
 def _load_stored_hash(hash_file: str) -> Optional[str]:
     """Load the stored hash from file."""
     try:
@@ -1291,7 +1321,7 @@ def _save_hash(hash_file: str, hash_value: str):
     try:
         with open(tmp_path, 'w') as f:
             f.write(hash_value)
-        os.replace(tmp_path, hash_file)
+        _past_readers(os.replace, tmp_path, hash_file)
     except BaseException:
         try:
             if os.path.exists(tmp_path):
@@ -1664,7 +1694,7 @@ def _compile_constraints(
                 if compile_once(offline=True).returncode == 0:
                     debug(f'Constraints compiled from cache while index unreachable: {constraints_path}')
                     if os.path.exists(staged_path):
-                        os.replace(staged_path, constraints_path)
+                        _past_readers(os.replace, staged_path, constraints_path)
                     return
                 if _fallback_to_installed('while index unreachable'):
                     return
@@ -1685,7 +1715,7 @@ def _compile_constraints(
                 raise exc_cls(f'{_COMPILE_FAILED}{tail}')
 
         if os.path.exists(staged_path):
-            os.replace(staged_path, constraints_path)
+            _past_readers(os.replace, staged_path, constraints_path)
     finally:
         # One that cannot be removed is only left behind (the next compile writes over it): raised here,
         # it would take the place of the compile's own result
@@ -1708,12 +1738,98 @@ def _base_constraints_path() -> str:
     return os.path.join(engine_cache_dir(), 'base-constraints.txt')
 
 
+def _run_base_constraints_path() -> str:
+    """
+    The base constraints this process's constraints were resolved under.
+
+    A process with a folder of its own keeps a copy beside them: the shared
+    file can be rewritten by another process at any time it does not hold
+    install.lock (#4521). Any other process, or a run that has compiled
+    nothing yet, reads the shared one.
+
+    Returns:
+        The path of the run's copy when there is one, else of the shared base constraints.
+    """
+    if _env_dir is not None:
+        own = os.path.join(_run_cache_dir(), 'base-constraints.txt')
+        if os.path.exists(own):
+            return own
+    return _base_constraints_path()
+
+
+def _snapshot_base_constraints(data: bytes) -> str:
+    """
+    Keep these base constraints in a file nothing rewrites, named for its content.
+
+    It is in the engine's cache, not the run's folder, because it is named to uv
+    with ``--constraints``, and uv splits that value on spaces, which a run's
+    folder may hold. No lock is needed: each writer writes aside under a name
+    of its own, and one name is only ever given one content.
+
+    Args:
+        data: The base constraints.
+
+    Returns:
+        The path of the snapshot.
+    """
+    name = f'base-constraints.{hashlib.sha256(data).hexdigest()[:16]}.txt'
+    snapshot = os.path.join(engine_cache_dir(), name)
+    if not os.path.exists(snapshot):
+        aside = f'{snapshot}.tmp.{os.getpid()}.{threading.get_ident()}'
+        with open(aside, 'wb') as f:
+            f.write(data)
+        try:
+            os.replace(aside, snapshot)
+        except OSError:
+            # Another run can have put it there first, and be reading it (Windows refuses to replace an open file)
+            os.remove(aside)
+            if not os.path.exists(snapshot):
+                raise
+    return snapshot
+
+
 def _base_constraints_current(base_files: list[str], base_overrides: list[str]) -> bool:
     """Whether base-constraints.txt already exists and matches the current base inputs."""
     cache_dir = engine_cache_dir()
     base_path = _base_constraints_path()
     key_file = os.path.join(cache_dir, 'base.hash')
     return os.path.exists(base_path) and _load_stored_hash(key_file) == _compute_hash(base_files, base_overrides)
+
+
+def _read_current_base_constraints(base_files: list[str], base_overrides: list[str]) -> Optional[bytes]:
+    """
+    The shared base constraints, read without install.lock.
+
+    A process that compiles them holds the lock, removes base.hash first, swaps
+    the new file in whole and saves the key last. What was read is taken only
+    when the key matches the base inputs both before and after the read, and the
+    file is still the one that was there before it.
+
+    Args:
+        base_files: The base set's requirement files.
+        base_overrides: The base set's override files.
+
+    Returns:
+        The file's content, or None when it is not current or changed during the
+        read: the caller then takes the lock.
+    """
+    base_path = _base_constraints_path()
+    key_file = os.path.join(engine_cache_dir(), 'base.hash')
+    key = _compute_hash(base_files, base_overrides)
+    try:
+        before = os.stat(base_path)
+        if _load_stored_hash(key_file) != key:
+            return None
+        with open(base_path, 'rb') as f:
+            data = f.read()
+        if _load_stored_hash(key_file) != key:
+            return None
+        after = os.stat(base_path)
+    except OSError:
+        return None
+    if (before.st_ino, before.st_mtime_ns, before.st_size) != (after.st_ino, after.st_mtime_ns, after.st_size):
+        return None
+    return data
 
 
 def _ensure_base_constraints(base_files: list[str], base_overrides: list[str]) -> str:
@@ -1749,7 +1865,7 @@ def _ensure_base_constraints(base_files: list[str], base_overrides: list[str]) -
     _combine_requirements(base_overrides, overrides)
     # No key while the compile runs: one that fails, or a process that stops, compiles again next time
     if os.path.exists(key_file):
-        os.remove(key_file)
+        _past_readers(os.remove, key_file)
     _compile_constraints(base_path, combined, overrides)
     _save_hash(key_file, key)
     return base_path
@@ -1927,10 +2043,14 @@ def _ensure_constraints(requirements: Optional[str] = None) -> str:
     # non-empty one after overrides were removed — must trigger a rebuild,
     # not be silently reused.
     overrides_cache_nonempty = os.path.exists(overrides_path) and os.path.getsize(overrides_path) > 0
+    # A run with a folder of its own reads its own copy of the base constraints: one without it
+    # (a cache written by an earlier engine) is rebuilt, so the copy is taken
+    base_own = None if _env_dir is None else os.path.join(_run_cache_dir(), 'base-constraints.txt')
     if (
         current_hash == stored_hash
         and os.path.exists(constraints_path)
         and bool(override_files) == overrides_cache_nonempty
+        and (base_own is None or os.path.exists(base_own))
         and nodes_current
     ):
         debug('Constraints are up to date')
@@ -1953,6 +2073,7 @@ def _ensure_constraints(requirements: Optional[str] = None) -> str:
     overrides_next = overrides_path + '.tmp'
     scope_next = constraints_path + '.tmp'
     joint_next = constraints_path + '.joint'
+    base_next = None if base_own is None else base_own + '.tmp'
     joint = False
     try:
         try:
@@ -1960,13 +2081,25 @@ def _ensure_constraints(requirements: Optional[str] = None) -> str:
             # cache's, written under install.lock: a run with a folder of its own that holds none takes it here,
             # and never calls _ensure_base_constraints() unlocked (avoiding a TOCTOU write race if base changes).
             lock_path = os.path.join(cache_dir, 'install.lock')
-            if lock_path in _held_locks.paths:
-                base_path = _ensure_base_constraints(base_files, base_overrides)
-            elif _base_constraints_current(base_files, base_overrides):
-                base_path = _base_constraints_path()
-            else:
-                with FileLock(lock_path):
-                    base_path = _ensure_base_constraints(base_files, base_overrides)
+            held = lock_path in _held_locks.paths
+            # What a run with a folder of its own takes its copy from. Read without the lock when it can be
+            # trusted, so a run whose base is current does not wait for another process's install
+            base_data = None
+            if base_next is not None and not held:
+                base_data = _read_current_base_constraints(base_files, base_overrides)
+            if base_data is None:
+                if base_next is None and not held and _base_constraints_current(base_files, base_overrides):
+                    base_path = _base_constraints_path()
+                else:
+                    with contextlib.nullcontext() if held else FileLock(lock_path):
+                        base_path = _ensure_base_constraints(base_files, base_overrides)
+                        if base_next is not None:
+                            with open(base_path, 'rb') as f:
+                                base_data = f.read()
+            if base_next is not None:
+                # The run compiles against these bytes, whatever happens to the shared file from here on
+                base_path = _snapshot_base_constraints(base_data)
+                shutil.copyfile(base_path, base_next)
 
             _combine_requirements(req_files, combined_next)
 
@@ -2042,6 +2175,8 @@ def _ensure_constraints(requirements: Optional[str] = None) -> str:
                     os.replace(scope_path, _get_scope_path())
                 elif os.path.exists(_get_scope_path()):
                     os.remove(_get_scope_path())
+            if base_next is not None:
+                os.replace(base_next, base_own)
             os.replace(combined_next, combined_path)
             os.replace(overrides_next, overrides_path)
         except FileNotFoundError as e:
@@ -2053,7 +2188,9 @@ def _ensure_constraints(requirements: Optional[str] = None) -> str:
         finally:
             # A side file that cannot be removed is only left behind (the next compile writes over it):
             # raised here, it would take the place of the compile's own refusal, which the caller acts on
-            for leftover in (combined_next, overrides_next, scope_next, joint_next):
+            for leftover in (combined_next, overrides_next, scope_next, joint_next, base_next):
+                if leftover is None:
+                    continue
                 try:
                     if os.path.exists(leftover):
                         os.remove(leftover)
@@ -2997,7 +3134,7 @@ def _moved_base_pins() -> list[str]:
         The pin lines, markers included, in the order of the run's constraints.
     """
     engine = _installed_versions(_get_site_packages())
-    base = {name: version for name, version, _ in _read_pins(_base_constraints_path())[1]}
+    base = {name: version for name, version, _ in _read_pins(_run_base_constraints_path())[1]}
     moved = []
     for name, version, line in _read_pins(_get_constraints_path())[1]:
         if version is None or name not in base or base[name] == version or name not in engine:

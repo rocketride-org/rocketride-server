@@ -7,6 +7,8 @@ directory" into ``tmp_path`` so nothing touches a real engine cache.
 """
 
 import errno
+import hashlib
+import io
 import os
 import sys
 import threading
@@ -2497,6 +2499,70 @@ class TestCacheFirst:
 _REAL_COMPILE_CONSTRAINTS = depends._compile_constraints
 
 
+class TestAReaderWithoutTheLock:
+    """Windows refuses to replace or remove a file that is open, so a writer of the shared base files waits out a
+    process reading them without install.lock. The refusal is imitated: elsewhere the change goes through.
+    """
+
+    @staticmethod
+    def _base(exe_dir, monkeypatch):
+        """A base set whose key is out of date, and a uv that writes what it is asked to; returns the arguments
+        of _ensure_base_constraints().
+        """
+
+        def run(args, **kwargs):
+            with open(args[args.index('--output-file') + 1], 'w', encoding='utf-8') as f:
+                f.write('pyjwt==2.13.0\n')
+            return SimpleNamespace(returncode=0, stderr='', stdout='')
+
+        monkeypatch.setattr(depends, '_uv_available', lambda: True)
+        monkeypatch.setattr(depends, '_uv_abs_path', lambda: 'uv')
+        monkeypatch.setattr(depends, 'updateProgress', lambda message: None)
+        monkeypatch.setattr(depends.subprocess, 'run', run)
+        _write(exe_dir / 'cache' / 'base-constraints.txt', 'pyjwt==2.0.0\n')
+        _write(exe_dir / 'cache' / 'base.hash', 'the key of other base files')
+        return [str(_write(exe_dir / 'ai' / 'requirements.txt', 'pyjwt\n'))], []
+
+    @staticmethod
+    def _refuse(monkeypatch, operation, name, times):
+        """``os.<operation>`` is refused that many times for the file called ``name``; returns the refusals."""
+        real = getattr(os, operation)
+        refused = []
+
+        def refusing(*paths):
+            if os.path.basename(str(paths[-1])) == name and len(refused) < times:
+                refused.append(paths)
+                raise PermissionError(errno.EACCES, 'Access is denied', str(paths[-1]))
+            return real(*paths)
+
+        monkeypatch.setattr(depends.os, operation, refusing)
+        return refused
+
+    @pytest.mark.parametrize(
+        ('operation', 'name'),
+        [('remove', 'base.hash'), ('replace', 'base-constraints.txt'), ('replace', 'base.hash')],
+        ids=['the-old-key', 'the-new-constraints', 'the-new-key'],
+    )
+    def test_a_base_compile_waits_for_a_reader_to_close_the_file(self, exe_dir, monkeypatch, operation, name):
+        base_files, base_overrides = self._base(exe_dir, monkeypatch)
+        refused = self._refuse(monkeypatch, operation, name, times=3)
+
+        base_path = depends._ensure_base_constraints(base_files, base_overrides)
+
+        assert len(refused) == 3
+        with open(base_path, encoding='utf-8') as f:
+            assert f.read() == 'pyjwt==2.13.0\n'
+        assert depends._base_constraints_current(base_files, base_overrides)
+
+    def test_a_file_that_stays_refused_is_raised_after_the_wait(self, exe_dir, monkeypatch):
+        base_files, base_overrides = self._base(exe_dir, monkeypatch)
+        monkeypatch.setattr(depends, '_READER_WAIT_SECONDS', 0.1)
+        self._refuse(monkeypatch, 'replace', 'base-constraints.txt', times=1000)
+
+        with pytest.raises(PermissionError):
+            depends._ensure_base_constraints(base_files, base_overrides)
+
+
 class TestRunEnvironment:
     """A run with a folder of its own keeps its constraints there and installs its nodes' packages into it."""
 
@@ -2528,6 +2594,7 @@ class TestRunEnvironment:
             installs=[],
             held=[],
             fail=set(),
+            rewrite_base=None,
             base_pins=self.BASE_PINS,
             nodes_pins=self.NODES_PINS,
             joint_pins=self.JOINT_PINS,
@@ -2535,11 +2602,13 @@ class TestRunEnvironment:
             file_pins=self.NODES_PINS,
             moved_pins='pyjwt==2.0.0\n',
         )
-        base_constraints = str(state.cache / 'base-constraints.txt')
         closures = {'base-combined.txt': 'base', 'file-combined.txt': 'file', 'moved-combined.txt': 'moved'}
 
         def fake_compile(constraints_path, combined_path, overrides_path, base_path=None, attempt=False, excludes=None):
             kind = closures.get(os.path.basename(combined_path)) or ('nodes' if base_path else 'joint')
+            if kind == 'nodes' and state.rewrite_base is not None:
+                # Another process rewrites the shared base constraints once install.lock is released
+                _write(state.cache / 'base-constraints.txt', state.rewrite_base)
             with open(combined_path, encoding='utf-8') as f:
                 requirements = f.read()
             base_text = None
@@ -2558,7 +2627,7 @@ class TestRunEnvironment:
                     offline=os.environ.get('UV_OFFLINE'),
                 )
             )
-            under_base = kind == 'nodes' and base_path == base_constraints
+            under_base = kind == 'nodes' and os.path.basename(base_path).startswith('base-constraints.')
             if kind in state.fail or (under_base and 'nodes-under-base' in state.fail):
                 raise RuntimeError('Failed to compile constraints: no solution found')
             if kind == 'nodes':
@@ -2644,17 +2713,148 @@ class TestRunEnvironment:
         assert (env_cache / 'requirements.hash').read_text(encoding='utf-8') != ''
         assert 'alpha' in (env_cache / 'combined.txt').read_text(encoding='utf-8')
         assert (env_cache / 'overrides-combined.txt').exists()
+        # Beside the base set's own files, the snapshot of it this run resolved under, named for its content
+        # The content is the shared file's bytes: text mode writes them with CRLF on Windows
+        stored = (run.cache / 'base-constraints.txt').read_bytes()
+        snapshot = f'base-constraints.{hashlib.sha256(stored).hexdigest()[:16]}.txt'
         assert sorted(os.listdir(run.cache)) == [
             'base-combined.txt',
+            snapshot,
             'base-constraints.txt',
             'base-overrides.txt',
             'base.hash',
             'install.lock',
         ]
+        assert (run.cache / snapshot).read_bytes() == stored
+        assert (run.cache / snapshot).read_text(encoding='utf-8') == self.BASE_PINS
         assert depends.target_dir() == str(run.env / 'site-libs')
         # A node's verdict is the run's; that of a file of no node of the run stays shared
         assert depends._verdict_path(str(node_requirements)).startswith(str(env_cache / 'satisfied'))
         assert depends._verdict_path(str(run.ai_requirements)).startswith(str(run.cache / 'satisfied'))
+
+    def test_a_run_keeps_reading_the_base_it_resolved_under_after_another_process_rewrites_it(self, run):
+        """The shared base constraints can change once install.lock is released: the run reads its own copy (#4521)."""
+        depends.use_environment(str(run.env))
+        self._node(run, 'llm_x')
+        self._installed(run.site, 'pyjwt', '2.4.0')
+        run.rewrite_base = 'pyjwt==2.0.0\n'
+        run.fail.add('nodes-under-base')
+
+        depends.ensure_constraints()
+
+        # The nodes' compile was handed the base as it was under the lock
+        under_base = next(call for call in run.calls if call.kind == 'nodes')
+        assert under_base.base_text == self.BASE_PINS
+        own = run.env / 'cache' / 'base-constraints.txt'
+        assert own.read_text(encoding='utf-8') == self.BASE_PINS
+        # And so is what compares the run's pins with the base's: pyjwt moved from 2.4.0, not from the rewritten 2.0.0
+        assert depends._moved_base_pins() == ['pyjwt==2.0.0']
+        assert not (run.env / 'cache' / 'base-constraints.txt.tmp').exists()
+
+    @pytest.mark.parametrize('change', ['rewritten', 'being-rewritten', 'other-inputs'])
+    def test_a_base_that_changes_while_it_is_copied_without_the_lock_is_read_again_under_it(
+        self, run, monkeypatch, change
+    ):
+        """Another process swaps the shared file during the lock-free read: what was read is dropped (#4521).
+
+        ``rewritten``: a compile of the same inputs finishes inside the read, so the key matches before and after.
+        ``being-rewritten``: a compile is under way, its new file in place and its key not yet saved.
+        ``other-inputs``: a process with other base files saved its key after the read.
+        """
+        depends.use_environment(str(run.env))
+        self._node(run, 'llm_x')
+        depends.ensure_constraints()
+        (run.env / 'cache' / 'base-constraints.txt').unlink()
+        run.calls.clear()
+        shared = run.cache / 'base-constraints.txt'
+        key_file = run.cache / 'base.hash'
+        key = key_file.read_text(encoding='utf-8')
+        real_open = open
+        read_started = []
+        changed = []
+
+        def change_the_shared_file():
+            aside = run.cache / 'other-process.tmp'
+            _write(aside, 'pyjwt==2.0.0\n')
+            os.replace(aside, shared)
+            if change == 'being-rewritten':
+                key_file.unlink()
+            elif change == 'other-inputs':
+                _write(key_file, 'the key of other base files')
+
+        def read_then_change(path, *args, **kwargs):
+            if read_started or str(path) != str(shared) or args != ('rb',):
+                return real_open(path, *args, **kwargs)
+            # The reader gets the old content, and the new file takes the name before it checks what it read. The
+            # old one is closed first: Windows refuses to replace an open file (see TestAReaderWithoutTheLock)
+            read_started.append(path)
+            with real_open(path, 'rb') as handle:
+                old = handle.read()
+            change_the_shared_file()
+            changed.append(path)
+            return io.BytesIO(old)
+
+        monkeypatch.setattr(depends, 'open', read_then_change, raising=False)
+        locks = []
+
+        class _RecordingLock(depends.FileLock):
+            def __enter__(self):
+                locks.append(self.lock_path)
+                return super().__enter__()
+
+        monkeypatch.setattr(depends, 'FileLock', _RecordingLock)
+
+        depends.ensure_constraints()
+
+        assert changed, 'the shared file was not changed under a read without the lock'
+        assert locks == [str(run.cache / 'install.lock')]
+        # The run holds what was read under the lock: a new compile when the key no longer matched, else the
+        # file the other process left
+        expected = 'pyjwt==2.0.0\n' if change == 'rewritten' else self.BASE_PINS
+        assert (run.env / 'cache' / 'base-constraints.txt').read_text(encoding='utf-8') == expected
+        assert next(call for call in run.calls if call.kind == 'nodes').base_text == expected
+        assert key_file.read_text(encoding='utf-8') == key
+
+    def test_a_base_that_is_current_is_copied_without_the_lock(self, run, monkeypatch):
+        """Nothing changes under the read: the run takes its copy and never waits for install.lock."""
+        depends.use_environment(str(run.env))
+        self._node(run, 'llm_x')
+        depends.ensure_constraints()
+        (run.env / 'cache' / 'base-constraints.txt').unlink()
+
+        def no_lock(path):
+            raise AssertionError(f'install.lock must not be taken: {path}')
+
+        monkeypatch.setattr(depends, 'FileLock', no_lock)
+
+        depends.ensure_constraints()
+
+        assert (run.env / 'cache' / 'base-constraints.txt').read_text(encoding='utf-8') == self.BASE_PINS
+
+    def test_a_run_cache_without_its_copy_of_the_base_is_compiled_again(self, run):
+        """A cache an earlier engine wrote holds no copy: it is not up to date, so the copy is taken (#4521)."""
+        depends.use_environment(str(run.env))
+        self._node(run, 'llm_x')
+        depends.ensure_constraints()
+        (run.env / 'cache' / 'base-constraints.txt').unlink()
+        run.calls.clear()
+
+        depends.ensure_constraints()
+
+        assert 'nodes' in self._kinds(run)
+        assert (run.env / 'cache' / 'base-constraints.txt').read_text(encoding='utf-8') == self.BASE_PINS
+
+    def test_the_base_is_named_to_uv_from_the_engines_cache_not_the_runs_folder(self, run):
+        """The resolver splits ``--constraints`` on spaces, which a run's folder may hold."""
+        run.env = run.env.parent / 'run folder'
+        depends.use_environment(str(run.env))
+        self._node(run, 'llm_x')
+
+        depends.ensure_constraints()
+
+        under_base = next(call for call in run.calls if call.kind == 'nodes')
+        assert os.path.dirname(under_base.base_path) == str(run.cache)
+        assert ' ' not in depends._uv_relpath(under_base.base_path, depends._get_executable_dir())
 
     def test_without_an_environment_everything_stays_in_the_shared_cache(self, run):
         """No use_environment: the constraints, the key and the verdicts are where they were, and there is no target."""
@@ -2684,7 +2884,10 @@ class TestRunEnvironment:
         depends.install_nodes()
 
         assert self._kinds(run) == ['base', 'nodes']
-        assert run.calls[1].base_path == str(run.cache / 'base-constraints.txt')
+        # Under a snapshot of the base constraints that nothing rewrites
+        assert os.path.basename(run.calls[1].base_path).startswith('base-constraints.')
+        assert run.calls[1].base_path != str(run.cache / 'base-constraints.txt')
+        assert run.calls[1].base_text == self.BASE_PINS
         assert 'alpha' in run.calls[1].requirements and 'pyjwt' not in run.calls[1].requirements
         constraints = (run.env / 'cache' / 'constraints.txt').read_text(encoding='utf-8')
         assert constraints == self.BASE_PINS + self.NODES_PINS
@@ -2758,7 +2961,7 @@ class TestRunEnvironment:
             # uv pip compile <requirements> --output-file <constraints> ... [--constraints <kept>]
             constraints_path = args[args.index('--output-file') + 1]
             kept = args[args.index('--constraints') + 1] if '--constraints' in args else None
-            under_base = bool(kept) and kept.endswith('base-constraints.txt')
+            under_base = bool(kept) and os.path.basename(kept).startswith('base-constraints.')
             if under_base or (kept is None and not joint_resolves):
                 failures.append(args)
                 return SimpleNamespace(returncode=1, stdout='', stderr='  x No solution found: alpha wants pyjwt<2.1\n')
@@ -3246,7 +3449,7 @@ class TestRunEnvironment:
 
         assert self._kinds(run) == ['base', 'nodes', 'file']
         assert 'beta' in run.calls[1].requirements
-        assert run.calls[1].base_path == str(run.cache / 'base-constraints.txt')
+        assert os.path.basename(run.calls[1].base_path).startswith('base-constraints.')
         assert run.calls[2].base_path == str(run.env / 'cache' / 'constraints.txt')
         assert [call.locked for call in run.calls] == [True, False, False]
         (install,) = run.installs
