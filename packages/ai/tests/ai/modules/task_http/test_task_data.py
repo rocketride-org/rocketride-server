@@ -446,6 +446,13 @@ def _stub_objects(monkeypatch):
     )
 
 
+def _larger_than_one_write(monkeypatch):
+    """Make the test's few bytes a body larger than what is put together into one write: it is written as it arrives."""
+    from ai.modules.task_http import task_data as task_data_mod
+
+    monkeypatch.setattr(task_data_mod, 'SUBMIT_INLINE_MAX', 4)
+
+
 def _make_client(pipe=None):
     """
     Build a fake ``RocketRideClient`` whose ``pipe()`` returns an async CM.
@@ -743,10 +750,9 @@ async def test_task_data_returns_error_on_client_connect_failure(monkeypatch):
     fake_client.connect = AsyncMock(side_effect=RuntimeError('connect refused'))
     fake_client.disconnect = AsyncMock()
     fake_client_cls.return_value = fake_client
-    monkeypatch.setattr(task_data_mod, 'RocketRideClient', fake_client_cls)
+    monkeypatch.setattr(task_data_mod, 'InProcessClient', fake_client_cls)
 
     req = MagicMock()
-    req.app.state.server.get_port = MagicMock(return_value=9999)
     req.state.account = SimpleNamespace(auth='ak_x', endpoints=None)
     req.path_params = {'address': 'acme.docBrain.parsePDF'}
     req.query_params = QueryParams('')
@@ -772,7 +778,7 @@ async def test_task_data_runs_full_request_processing(monkeypatch):
     # The pipeline declares `question` as text, so the query value goes on as sent
     fake_client.interfaces = AsyncMock(return_value={'parameters': [{'name': 'question', 'type': 'string'}]})
     fake_client_cls.return_value = fake_client
-    monkeypatch.setattr(task_data_mod, 'RocketRideClient', fake_client_cls)
+    monkeypatch.setattr(task_data_mod, 'InProcessClient', fake_client_cls)
 
     captured = {}
 
@@ -787,7 +793,6 @@ async def test_task_data_runs_full_request_processing(monkeypatch):
     monkeypatch.setattr(task_data_mod, 'RequestProcessing', _CaptureProc)
 
     req = MagicMock()
-    req.app.state.server.get_port = MagicMock(return_value=9999)
     req.state.account = SimpleNamespace(auth='ak_x', endpoints=None)
     req.path_params = {'address': 'acme.docBrain.parsePDF'}
     req.query_params = QueryParams('question=hi')
@@ -844,7 +849,6 @@ def test_both_doors_carry_the_whole_target_in_the_path(path):
 def _door_request(path_address, account):
     """A request the door receives for ``path_address`` (None: the bare door)."""
     req = MagicMock()
-    req.app.state.server.get_port = MagicMock(return_value=9999)
     req.state.account = account
     req.path_params = {} if path_address is None else {'address': path_address}
     req.query_params = QueryParams('')
@@ -860,7 +864,7 @@ async def _through_door(monkeypatch, path_address, account):
     fake_client.connect = AsyncMock()
     fake_client.disconnect = AsyncMock()
     fake_client.debug_message = MagicMock()
-    monkeypatch.setattr(task_data_mod, 'RocketRideClient', MagicMock(return_value=fake_client))
+    monkeypatch.setattr(task_data_mod, 'InProcessClient', MagicMock(return_value=fake_client))
     handed = {}
 
     class _CaptureProc(RequestProcessing):
@@ -933,7 +937,7 @@ async def _door_lines(monkeypatch, path_address, *, endpoints=None, query='', co
     monkeypatch.setattr(refusal_log, 'warning', lines.append)
     client = MagicMock(connect=AsyncMock(side_effect=connect), disconnect=AsyncMock())
     client.interfaces = AsyncMock(return_value={'parameters': [{'name': 'size', 'type': 'integer'}]})
-    monkeypatch.setattr(task_data_mod, 'RocketRideClient', MagicMock(return_value=client))
+    monkeypatch.setattr(task_data_mod, 'InProcessClient', MagicMock(return_value=client))
     account = SimpleNamespace(
         auth='rr_x', endpoints=endpoints, userId='user-a', organization={'id': 'org-1', 'developerId': 'acme'}
     )
@@ -1009,6 +1013,7 @@ async def test_a_caller_who_disconnects_mid_body_aborts_the_object_instead_of_co
     # real data connection: without the abort, that close would hand the
     # partial body to the pipeline as complete
     _stub_objects(monkeypatch)
+    _larger_than_one_write(monkeypatch)
     engine = _GatedEnginePipe()
     pipe, completed, failed = _engine_pipe(monkeypatch, engine)
     client = _make_client()
@@ -1027,6 +1032,30 @@ async def test_a_caller_who_disconnects_mid_body_aborts_the_object_instead_of_co
     # engine's counters, the close's answer and the door's result agree
     assert engine.committed is False
     assert failed == [len(b'half of the ')] and completed == []
+    assert results.objectsCompleted == 0
+    assert results.objects['body']['status'] == 'Error'
+    assert results.objects['body']['error']['code'] == 'TASK_CANCELLED'
+
+
+@pytest.mark.asyncio
+async def test_a_caller_who_disconnects_mid_way_through_a_small_body_has_none_of_it_written(monkeypatch):
+    """A small body is put together before it is written, so of one that breaks off nothing reaches the task at all."""
+    _stub_objects(monkeypatch)
+    engine = _GatedEnginePipe()
+    pipe, completed, _failed = _engine_pipe(monkeypatch, engine)
+    client = _make_client()
+    client.pipe = AsyncMock(return_value=_SdkPipeCM(pipe))
+    proc = RequestProcessing(client, 'acme.docBrain.parsePDF')
+
+    results = await proc._processSingle(
+        _Request([b'half of the '], disconnect_mid_body=True, length=len(b'half of the whole body'))
+    )
+
+    # No write at all: the pipe is cancelled and its close only releases it
+    assert pipe.calls == ['cancel', 'close']
+    assert engine.lanes == []
+    assert engine.committed is False
+    assert completed == []
     assert results.objectsCompleted == 0
     assert results.objects['body']['status'] == 'Error'
     assert results.objects['body']['error']['code'] == 'TASK_CANCELLED'
@@ -1326,6 +1355,7 @@ async def test_a_caller_who_leaves_while_a_broken_upload_is_closed_on_the_way_ou
     # The node works on the text until the abort has run; the caller leaves
     # once it is working. Its frames reach a real data connection
     _stub_objects(monkeypatch)
+    _larger_than_one_write(monkeypatch)
     working, aborted = threading.Event(), threading.Event()
 
     def lane_work():
@@ -1376,6 +1406,7 @@ async def test_a_caller_who_leaves_while_a_broken_upload_is_closed_on_the_way_ou
 async def test_an_upload_that_breaks_off_is_not_worked_on_as_if_it_were_whole(monkeypatch):
     """A form's file read fails after part of a text body: that part never reaches the lane, and the object fails."""
     _stub_objects(monkeypatch)
+    _larger_than_one_write(monkeypatch)
     engine = _GatedEnginePipe()
     pipe, completed, failed = _engine_pipe(monkeypatch, engine)
     client = _make_client()
@@ -1602,7 +1633,7 @@ async def _door_params(monkeypatch, pipeline, query):
     fake_client.disconnect = AsyncMock()
     fake_client.debug_message = MagicMock()
     fake_client.interfaces = AsyncMock(return_value={'parameters': describe_parameters(pipeline)})
-    monkeypatch.setattr(task_data_mod, 'RocketRideClient', MagicMock(return_value=fake_client))
+    monkeypatch.setattr(task_data_mod, 'InProcessClient', MagicMock(return_value=fake_client))
     handed = {}
 
     class _CaptureProc(RequestProcessing):
@@ -1803,197 +1834,144 @@ async def test_oss_authenticate_headless_skips_registry_scans(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_loopback_auth_handoff_is_single_use_and_rejects_forged_tokens(monkeypatch):
-    """R02-C07-01-b1: WebServer loopback handoff avoids double auth, cannot be replayed, and rejects forged prefixes."""
-    from ai.web.server import WebServer
-
-    server = WebServer.__new__(WebServer)
-    server._authenticators = []
-    server._loopback_tokens = {}
-    server.account = SimpleNamespace(authenticate=AsyncMock(side_effect=AssertionError('must not re-authenticate')))
-
-    info = SimpleNamespace(userId='u1', auth='rr_real_key', endpoints=['acme.bot.*'])
-    token = server.mint_loopback_auth(info)
-    assert token.startswith(WebServer._LOOPBACK_AUTH_PREFIX)
-
-    # First consumption returns the exact AccountInfo without re-authenticating
-    assert await server.authenticate_credential(token) is info
-    # Replay is rejected with 401
-    assert await server.authenticate_credential(token) == (401, 'Invalid authorization provided')
-    # Forged loopback-prefixed token is rejected with 401 (never falls through to keyless OSS)
-    assert await server.authenticate_credential(f'{WebServer._LOOPBACK_AUTH_PREFIX}forged') == (
-        401,
-        'Invalid authorization provided',
-    )
-    # Revoked token cannot be consumed
-    token2 = server.mint_loopback_auth(info)
-    server.revoke_loopback_auth(token2)
-    assert await server.authenticate_credential(token2) == (401, 'Invalid authorization provided')
-    # Expired token cannot be consumed
-    token3 = server.mint_loopback_auth(info)
-    server._loopback_tokens[token3] = (info, 0.0)
-    assert await server.authenticate_credential(token3) == (401, 'Invalid authorization provided')
-
-    # task_Data mints a loopback token for a WebServer and revokes it in finally if connect() fails
+async def test_the_door_connects_in_process_as_the_account_the_middleware_authenticated(monkeypatch):
+    """The door's client is built from the task server and the caller's account: no address, no credential."""
     from ai.modules.task_http import task_data as task_data_mod
 
-    seen_auths = []
+    built = []
 
-    def fake_client_cls(uri, auth):
-        seen_auths.append(auth)
-        c = MagicMock()
-        c.connect = AsyncMock(side_effect=RuntimeError('boom'))
-        c.disconnect = AsyncMock()
-        return c
-
-    monkeypatch.setattr(task_data_mod, 'RocketRideClient', fake_client_cls)
-    server.get_port = MagicMock(return_value=9999)
-    req = MagicMock()
-    req.app.state.server = server
-    req.state.account = info
-    req.path_params = {'address': 'acme.bot'}
-    req.query_params = QueryParams('')
-    req.headers = {'Content-Type': 'text/plain'}
-    await task_Data(req, authorization='Bearer rr_real_key')
-    assert len(seen_auths) == 1 and seen_auths[0].startswith(WebServer._LOOPBACK_AUTH_PREFIX)
-    assert seen_auths[0] not in server._loopback_tokens
-
-
-@pytest.mark.asyncio
-async def test_concurrent_task_data_burst_stays_below_unauthed_cap(monkeypatch):
-    """A burst of HTTP-door calls queues connect/disconnect handshakes below the per-IP unauthenticated cap."""
-    from ai.constants import CONST_MAX_UNAUTHED_CONNS_PER_IP
-    from ai.modules.task_http import task_data as task_data_mod
-
-    in_flight = 0
-    peak = 0
-
-    async def _hold_slot() -> None:
-        nonlocal in_flight, peak
-        if in_flight >= CONST_MAX_UNAUTHED_CONNS_PER_IP:
-            raise ConnectionError('server rejected WebSocket connection: HTTP 403')
-        in_flight += 1
-        peak = max(peak, in_flight)
-        try:
-            for _ in range(3):
-                await asyncio.sleep(0)
-        finally:
-            in_flight -= 1
-
-    def _make_client(**_kwargs):
-        client = MagicMock()
-        client.connect = AsyncMock(side_effect=_hold_slot)
-        client.disconnect = AsyncMock(side_effect=_hold_slot)
-        return client
+    def client_of(*args, **kwargs):
+        built.append((args, kwargs))
+        return MagicMock(connect=AsyncMock(), disconnect=AsyncMock())
 
     class _OkProc(RequestProcessing):
         async def process(self, request):
             return task_data_mod.response({'objectsCompleted': 1, 'objectsRequested': 1})
 
-    monkeypatch.setattr(task_data_mod, 'RocketRideClient', _make_client)
+    monkeypatch.setattr(task_data_mod, 'InProcessClient', client_of)
     monkeypatch.setattr(task_data_mod, 'RequestProcessing', _OkProc)
+    monkeypatch.setattr(task_data_mod, '_params_of', AsyncMock(return_value={}))
 
-    def _req():
-        req = MagicMock()
-        req.app.state.server.get_port = MagicMock(return_value=9999)
-        req.state.account = SimpleNamespace(auth='ak_x', endpoints=None)
-        req.path_params = {'address': 'acme.docBrain.parsePDF'}
-        req.query_params = QueryParams('')
-        req.headers = {'Content-Type': 'text/plain'}
-        return req
+    account = SimpleNamespace(auth='ak_x', endpoints=None)
+    req = MagicMock()
+    req.state.account = account
+    req.path_params = {'address': 'acme.docBrain.parsePDF'}
+    req.query_params = QueryParams('')
+    req.headers = {'Content-Type': 'text/plain'}
 
-    total = CONST_MAX_UNAUTHED_CONNS_PER_IP + 5
-    results = await asyncio.gather(*(task_Data(_req(), authorization='Bearer ak_x') for _ in range(total)))
+    result = await task_Data(req, authorization='Bearer ak_x')
 
-    assert all('OK' in (r.body.decode() if hasattr(r, 'body') else str(r)) for r in results)
-    from ai.common.handshake_gate import MAX_CONCURRENT_HANDSHAKES
-
-    assert peak <= MAX_CONCURRENT_HANDSHAKES < CONST_MAX_UNAUTHED_CONNS_PER_IP
+    assert 'OK' in result.body.decode()
+    assert built == [((req.app.state.task, account), {})]
 
 
 @pytest.mark.asyncio
-async def test_handshake_gate_is_shared_with_mcp():
-    """HTTP-door and MCP share the exact same per-loop handshake semaphore."""
-    from ai.modules.mcp import engine as mcp_engine
+async def test_the_doors_client_is_disconnected_after_the_request_and_when_it_fails():
     from ai.modules.task_http import task_data as task_data_mod
 
-    assert task_data_mod.handshake_gate() is mcp_engine.handshake_gate()
+    # The request's work fails: the client is still disconnected, once
+    client = MagicMock(connect=AsyncMock(), disconnect=AsyncMock())
+    with pytest.raises(RuntimeError, match='the work failed'):
+        async with task_data_mod._connected_client(client):
+            raise RuntimeError('the work failed')
+    client.connect.assert_awaited_once()
+    client.disconnect.assert_awaited_once()
+
+    # The request is cancelled while it works: the same
+    client = MagicMock(connect=AsyncMock(), disconnect=AsyncMock())
+    with pytest.raises(asyncio.CancelledError):
+        async with task_data_mod._connected_client(client):
+            raise asyncio.CancelledError()
+    client.disconnect.assert_awaited_once()
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('exc_cls', [ConnectionError, asyncio.CancelledError])
-async def test_connected_client_disconnects_inside_gate_on_connect_error(monkeypatch, exc_cls):
-    """Failed or cancelled connect() disconnects once before releasing the gate slot."""
+async def test_a_connect_that_fails_releases_what_it_left_and_runs_no_work(exc_cls):
     from ai.modules.task_http import task_data as task_data_mod
 
-    gate = asyncio.Semaphore(1)
-    monkeypatch.setattr(task_data_mod, 'handshake_gate', lambda: gate)
     events: list[str] = []
     client = MagicMock()
 
-    async def _connect():
+    async def connect():
         events.append('connect')
         raise exc_cls('boom')
 
-    async def _disconnect():
-        assert gate.locked()
+    async def disconnect():
         events.append('disconnect')
 
-    client.connect = AsyncMock(side_effect=_connect)
-    client.disconnect = AsyncMock(side_effect=_disconnect)
+    client.connect = AsyncMock(side_effect=connect)
+    client.disconnect = AsyncMock(side_effect=disconnect)
 
-    async def _run():
+    with pytest.raises(exc_cls):
         async with task_data_mod._connected_client(client):
             events.append('body')
 
-    with pytest.raises(exc_cls):
-        await _run()
-
     assert events == ['connect', 'disconnect']
-    assert not gate.locked()
+
+
+class _RecordingPipe:
+    """A pipe that records each request a body's writes make of it."""
+
+    def __init__(self):
+        self.requests = []
+
+    async def write(self, buffer):
+        self.requests.append(('write', len(buffer)))
+
+    async def _write_part(self, buffer, last):
+        self.requests.append(('part', len(buffer), last))
+
+
+async def _in_pieces(body, piece):
+    for start in range(0, len(body), piece):
+        yield body[start : start + piece]
 
 
 @pytest.mark.asyncio
-async def test_connected_client_cancel_while_waiting_on_gate(monkeypatch):
-    """Cancelling before connect's gate skips disconnect; cancelling on exit still closes without over-releasing."""
+async def test_a_small_body_reaches_the_task_in_one_write_however_many_pieces_it_arrived_in():
+    """1,000,000 bytes arrive in eight pieces of about 128 KB: one write, where each piece was one."""
+    from ai.modules.task_http import task_data as task_data_mod
+    from ai.modules.task_http.body import write_body
+
+    body = bytes(1_000_000)
+    pipe = _RecordingPipe()
+
+    sent = await write_body(pipe, task_data_mod._in_one_piece(_in_pieces(body, 128 * 1024), len(body)), len(body))
+
+    assert sent == 1_000_000
+    assert pipe.requests == [('write', 1_000_000)]
+
+    # As it was written before, piece by piece: eight requests
+    before = _RecordingPipe()
+    await write_body(before, _in_pieces(body, 128 * 1024), len(body))
+    assert len(before.requests) == 8
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('size', [None, 0, 'over'])
+async def test_a_body_that_is_large_or_of_unknown_size_is_passed_on_piece_by_piece(size):
+    from rocketride.core.constants import SUBMIT_INLINE_MAX
+
     from ai.modules.task_http import task_data as task_data_mod
 
-    gate = asyncio.Semaphore(1)
-    monkeypatch.setattr(task_data_mod, 'handshake_gate', lambda: gate)
+    body = bytes(SUBMIT_INLINE_MAX + 1)
+    declared = len(body) if size == 'over' else size
 
-    # 1. Cancelled while waiting to enter connect's gate -> no connect/disconnect.
-    c1 = MagicMock(connect=AsyncMock(), disconnect=AsyncMock())
-    async with gate:
+    pieces = [piece async for piece in task_data_mod._in_one_piece(_in_pieces(body, 128 * 1024), declared)]
 
-        async def _enter():
-            async with task_data_mod._connected_client(c1):
-                pass
+    # Nothing was put together: the pieces are the ones that arrived
+    assert [len(piece) for piece in pieces] == [len(piece) async for piece in _in_pieces(body, 128 * 1024)]
 
-        t1 = asyncio.create_task(_enter())
-        await asyncio.sleep(0)
-        t1.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await t1
-    c1.connect.assert_not_awaited()
-    c1.disconnect.assert_not_awaited()
 
-    # 2. Cancelled while waiting to enter disconnect's gate -> still closes, gate stays locked.
-    c2 = MagicMock(connect=AsyncMock(), disconnect=AsyncMock())
-    entered = asyncio.Event()
-    release_body = asyncio.Event()
+@pytest.mark.asyncio
+async def test_a_body_of_exactly_the_one_request_size_is_still_one_write():
+    from rocketride.core.constants import SUBMIT_INLINE_MAX
 
-    async def _use():
-        async with task_data_mod._connected_client(c2):
-            entered.set()
-            await release_body.wait()
+    from ai.modules.task_http import task_data as task_data_mod
 
-    t2 = asyncio.create_task(_use())
-    await entered.wait()
-    async with gate:
-        release_body.set()
-        await asyncio.sleep(0)
-        t2.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await t2
-        assert gate.locked()
-    c2.disconnect.assert_awaited_once()
+    body = bytes(SUBMIT_INLINE_MAX)
+
+    pieces = [piece async for piece in task_data_mod._in_one_piece(_in_pieces(body, 128 * 1024), len(body))]
+
+    assert [len(piece) for piece in pieces] == [SUBMIT_INLINE_MAX]

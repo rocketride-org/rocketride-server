@@ -4514,6 +4514,29 @@ class TaskServer(DAPBase):
             except Exception as e:
                 self.debug_message(f'Failed to broadcast server event to connection: {e}')
 
+    def _forget_logins(self, *, user_id: str = '', org_id: str = '') -> None:
+        """
+        Drop the accounts the web server keeps for a user's, or an organization's, HTTP credentials.
+
+        The account changed: a credential authenticated before the change is
+        authenticated again on its next HTTP request (``ai.web.auth_cache``),
+        which is where a revoked key is refused. Called by the two pushes
+        that follow every account change, before they rebuild the open
+        connections, so nothing is checked per request for it.
+
+        Args:
+            user_id: The user whose account changed, if it is one user's.
+            org_id: The organization that changed, if it is an organization's.
+        """
+        # A task server with no web server in front of it keeps no logins
+        cache = getattr(getattr(self, '_server', None), 'auth_cache', None)
+        if cache is None:
+            return
+        if user_id:
+            cache.drop_user(user_id)
+        if org_id:
+            cache.drop_org(org_id)
+
     async def push_account_update(self, user_id: str) -> None:
         """
         Rebuild AccountInfo from the DB for user_id and push an apaext_account
@@ -4521,10 +4544,13 @@ class TaskServer(DAPBase):
 
         Called after any operation that mutates identity, org, or team membership.
         The connection's _account_info is updated in-place so subsequent permission
-        checks use the fresh data.
+        checks use the fresh data. The accounts the web server keeps for that
+        user's HTTP credentials are dropped first (``_forget_logins``), so the
+        user's next HTTP request authenticates again.
         """
         from ai.account import account
 
+        self._forget_logins(user_id=user_id)
         for conn in list(self._connections.values()):
             if not getattr(conn, '_account_info', None):
                 continue
@@ -4540,10 +4566,12 @@ class TaskServer(DAPBase):
         The org-wide sibling of push_account_update: called after an operation
         mutates an ORG-level property carried in the identity payload (plan,
         subscriptions, developer id) so every member's client refreshes — not
-        just the caller's connections.
+        just the caller's connections. The accounts the web server keeps for
+        that org's HTTP credentials are dropped first (``_forget_logins``).
         """
         from ai.account import account
 
+        self._forget_logins(org_id=org_id)
         notified = 0
         for conn in list(self._connections.values()):
             info = getattr(conn, '_account_info', None)

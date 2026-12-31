@@ -898,7 +898,7 @@ async def test_s10_reserved_query_names_never_reach_the_door(reserved):
     request.app.state.server.get_port = MagicMock(return_value=9999)
     request.headers = {'Content-Type': 'application/octet-stream'}
 
-    with patch('ai.modules.task_http.task_data.RocketRideClient') as client_cls:
+    with patch('ai.modules.task_http.task_data.InProcessClient') as client_cls:
         result = await task_Data(request, authorization='Bearer rr_x')
 
     client_cls.assert_not_called()
@@ -917,11 +917,10 @@ async def test_s10_bare_door_needs_a_single_endpoint_key():
         request.path_params = {}
         request.query_params = QueryParams('')
         request.state.account = account
-        request.app.state.server.get_port = MagicMock(return_value=9999)
         request.headers = {'Content-Type': 'application/octet-stream'}
         return request
 
-    with patch('ai.modules.task_http.task_data.RocketRideClient') as client_cls:
+    with patch('ai.modules.task_http.task_data.InProcessClient') as client_cls:
         client = client_cls.return_value
         client.connect = AsyncMock()
         client.disconnect = AsyncMock()
@@ -931,12 +930,12 @@ async def test_s10_bare_door_needs_a_single_endpoint_key():
             await task_Data(_request(_account(endpoints=['acme.docBrain.chat'])), authorization='Bearer rr_x')
             assert proc_cls.call_args.args[1] == 'acme.docBrain.chat'
 
-    with patch('ai.modules.task_http.task_data.RocketRideClient') as client_cls:
+    with patch('ai.modules.task_http.task_data.InProcessClient') as client_cls:
         result = await task_Data(_request(_account()), authorization='Bearer rr_x')
         client_cls.assert_not_called()
         assert 'address' in result.body.decode()
 
-    with patch('ai.modules.task_http.task_data.RocketRideClient') as client_cls:
+    with patch('ai.modules.task_http.task_data.InProcessClient') as client_cls:
         result = await task_Data(_request(_account(endpoints=['acme.docBrain.*'])), authorization='Bearer rr_x')
         client_cls.assert_not_called()
         assert 'address' in result.body.decode()

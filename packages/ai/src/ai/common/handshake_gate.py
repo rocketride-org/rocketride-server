@@ -8,7 +8,7 @@ from ai.constants import CONST_MAX_UNAUTHED_CONNS_PER_IP
 
 # The engine admits at most CONST_MAX_UNAUTHED_CONNS_PER_IP sockets from one
 # address that have not authenticated yet, and closes any past it (1008). Every
-# per-caller loopback client (MCP and HTTP-door) shares this server's address
+# per-caller loopback client (MCP; the HTTP data door connects in-process) shares this server's address
 # and holds such a slot while unauthenticated (connect handshake and disconnect
 # teardown). Queueing behind half the cap keeps the rest open for host-local
 # clients (an IDE, a CLI, another MCP server).

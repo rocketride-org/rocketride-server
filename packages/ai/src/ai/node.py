@@ -251,6 +251,7 @@ def _setup_shared_web_server() -> Tuple[Optional[Any], Optional[Any]]:
         debug('no --data_port supplied; skipping the shared WebServer for this subprocess')
         return None, None
 
+    from ai.constants import CONST_NODE_SOCKET_BUFFER_BYTES
     from ai.web import WebServer
 
     # Set when uvicorn enters its serve loop — which happens before the socket
@@ -267,9 +268,10 @@ def _setup_shared_web_server() -> Tuple[Optional[Any], Optional[Any]]:
 
     # load_env=False: this process runs pipeline code on the allowlisted
     # environment the engine handed it; reading the engine's .env here would
-    # put the excluded names straight back.
+    # put the excluded names straight back. The engine's connection, the one this server accepts, gets the
+    # task's socket buffers.
     server = WebServer(
-        config={'host': data_host, 'port': data_port},
+        config={'host': data_host, 'port': data_port, 'socketBufferBytes': CONST_NODE_SOCKET_BUFFER_BYTES},
         on_startup=_on_startup,
         load_env=False,
         standardEndpoints=False,

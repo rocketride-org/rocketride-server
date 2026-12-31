@@ -85,6 +85,8 @@ from ai.common.retired_tokens import RETIRED_TASK_TOKEN_AUTH_MESSAGE, is_retired
 from ai.common.server_env import CLIENT_KEY_ONLY_MESSAGE
 from ai.modules import ALL as ALLOWED_MODULES
 from .access_log import install_access_log_redaction
+from .auth_cache import AuthCache
+from .socket_buffers import size_listen_sockets
 from .middleware import ArtifactSessionCORS, AuthMiddleware
 from .endpoints import use, ping, version, shutdown, status, auth_callback, vscode_oauth_bounce
 from .denied import (
@@ -439,6 +441,8 @@ class WebServer:
                 - "tlsKeyFile" (str, optional): Path to the SSL key file.
                 - "port" (int, optional): Port number to run the server on (default: 5565).
                 - "host" (str, optional): Hostname or IP address to bind to (default: "0.0.0.0").
+                - "socketBufferBytes" (int, optional): Send and receive buffer size of the listening sockets,
+                  which every accepted connection takes (ai.web.socket_buffers). Without it, the system's.
 
             kwargs (Any, optional): Additional optional parameters.
                 - "app" (FastAPI, optional): A pre-existing FastAPI instance. If not provided, a new one is created.
@@ -480,10 +484,8 @@ class WebServer:
 
         # Authenticators, given an authorization string, return a structure of the decode key info
         self._authenticators: List[Callable[[str], Awaitable[Optional[AccountInfo]]]] = []
-        # Single-use, short-TTL in-process tokens handed from HTTP routes
-        # (/webhook, /task/data) to their loopback WebSocket client so an
-        # already-authenticated HTTP call never re-runs full authentication.
-        self._loopback_tokens: Dict[str, Tuple[AccountInfo, float]] = {}
+        # The accounts of the credentials this server has authenticated for its HTTP requests
+        self.auth_cache = AuthCache()
 
         # Save the users startup/shutdown callbacks
         self._user_shutdown = kwargs.get('on_shutdown', None)
@@ -843,8 +845,23 @@ class WebServer:
         """Register a callback to run once Uvicorn has bound its listening sockets."""
         self._on_bound_callbacks.append(callback)
 
+    def _listen_sockets(self) -> List[socket.socket]:
+        """The sockets this server listens on, once Uvicorn has bound them."""
+        return [
+            sock for srv in getattr(self.server, 'servers', None) or [] for sock in getattr(srv, 'sockets', None) or []
+        ]
+
     def _on_server_bound(self) -> None:
         self.get_port()
+        # The buffers of every connection this server accepts, set once on what it listens on, before any
+        # connection is served (config "socketBufferBytes"; a server given none keeps the system's)
+        size = self.config.get('socketBufferBytes')
+        if size:
+            try:
+                where = f'{self.config.get("host", CONST_DEFAULT_WEB_HOST)}:{self._port}'
+                size_listen_sockets(self._listen_sockets(), size, where)
+            except Exception as exc:
+                warning(f'Socket buffers could not be set: {exc}')
         for callback in list(self._on_bound_callbacks):
             try:
                 callback()
@@ -895,40 +912,6 @@ class WebServer:
         # Invoke the user-supplied shutdown callback if one was provided at construction time
         if self._user_shutdown is not None:
             await self._user_shutdown()
-
-    _LOOPBACK_AUTH_PREFIX = '__rr_loopback__:'
-    _LOOPBACK_AUTH_TTL_S = 5.0
-
-    def mint_loopback_auth(self, account_info: AccountInfo) -> str:
-        """Mint a single-use, short-TTL token carrying an already-authenticated AccountInfo."""
-        tokens = getattr(self, '_loopback_tokens', None)
-        if tokens is None:
-            tokens = self._loopback_tokens = {}
-        now = time.monotonic()
-        if len(tokens) > 64:
-            expired = [k for k, (_, exp) in tokens.items() if exp <= now]
-            for k in expired:
-                tokens.pop(k, None)
-        token = f'{self._LOOPBACK_AUTH_PREFIX}{secrets.token_urlsafe(24)}'
-        tokens[token] = (account_info, now + self._LOOPBACK_AUTH_TTL_S)
-        return token
-
-    def revoke_loopback_auth(self, token: Optional[str]) -> None:
-        """Discard an unused loopback auth token."""
-        if token:
-            tokens = getattr(self, '_loopback_tokens', None)
-            if tokens is not None:
-                tokens.pop(token, None)
-
-    def _consume_loopback_auth(self, token: str) -> Optional[AccountInfo]:
-        """Consume a single-use loopback auth token if valid and unexpired."""
-        tokens = getattr(self, '_loopback_tokens', None)
-        if tokens is None:
-            return None
-        entry = tokens.pop(token, None)
-        if entry is None or entry[1] <= time.monotonic():
-            return None
-        return entry[0]
 
     async def _authenticate_credential_inner(self, authorization: str) -> Union[AccountInfo, Tuple[int, str]]:
         """
@@ -1165,11 +1148,21 @@ class WebServer:
 
         # Run the credential through the authenticator chain; HTTP requests
         # never consume AccountInfo.apps, so skip UI app/desktop assembly.
-        token = _HEADLESS_AUTH.set(True)
-        try:
-            result = await self._authenticate_credential_inner(authorization)
-        finally:
-            _HEADLESS_AUTH.reset(token)
+        #
+        # A credential this process has authenticated is not authenticated again
+        # while its account is kept (ai.web.auth_cache): an account change drops
+        # it, so the request after a revoke comes here and is refused. Only an
+        # account is kept, never a refusal
+        result = self.auth_cache.get(authorization)
+        if result is None:
+            mark = self.auth_cache.mark()
+            token = _HEADLESS_AUTH.set(True)
+            try:
+                result = await self._authenticate_credential_inner(authorization)
+            finally:
+                _HEADLESS_AUTH.reset(token)
+            if isinstance(result, AccountInfo):
+                self.auth_cache.put(authorization, result, mark)
         if isinstance(result, tuple):
             error_code, message = result
             if return_tuple:
@@ -1207,14 +1200,6 @@ class WebServer:
         # Reject credentials that are empty after stripping
         if not authorization:
             return (401, 'No authorization provided')
-
-        # Single-use in-process loopback handoff from HTTP doors (/webhook, /task/data):
-        # never accept an unknown/expired loopback-prefixed token, even in keyless OSS mode.
-        if authorization.startswith(self._LOOPBACK_AUTH_PREFIX):
-            handed = self._consume_loopback_auth(authorization)
-            if handed is None:
-                return (401, 'Invalid authorization provided')
-            return handed
 
         # Delegate to the shared inner authentication method
         return await self._authenticate_credential_inner(authorization)

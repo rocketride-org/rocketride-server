@@ -20,11 +20,22 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 
-"""Launch a task on a TaskServer via an in-process DAP connection."""
+"""
+The server's own connections to its TaskServer, made in-process: no socket, no login of its own.
+
+- ``start_server_task`` / ``start_server_task_as_team``: launch a task.
+- ``InProcessClient``: an SDK client for a caller the server has already
+  authenticated (the HTTP data door), connected to a ``TaskConn`` of its own
+  through a pair of in-process transports.
+"""
 
 import asyncio
-from typing import TYPE_CHECKING, Any, Dict, Optional, Union
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, Optional, Set, Tuple, Union
 
+from rocketride import RocketRideClient
+from rocketride.core import DAPClient
+
+from ai.account.models import AccountInfo
 from ai.common.dap import TransportBase
 
 from .task_conn import TaskConn
@@ -215,9 +226,192 @@ async def start_server_task_as_team(
     return server.control_by_key(exec_response['body']['token']).key
 
 
+class InProcessClient(RocketRideClient):
+    """
+    An SDK client for a caller this server has already authenticated, connected to the server in-process.
+
+    The HTTP data door authenticates its caller once, in the web server's
+    middleware. It then needs what an SDK caller has: pipes, the one-request
+    ``process``, streamed writes, the caller's files, a target's interfaces.
+    This is that client, unchanged but for how it connects: ``connect()``
+    makes a ``TaskConn`` for the caller and joins the two with a pair of
+    in-process transports (``_PairedTransport``), where an ordinary client
+    opens a WebSocket to the server and logs in over it.
+
+    Every message still goes through ``TaskConn.on_receive`` and its command
+    handlers, so the control lookup, the permission checks, the credit check
+    and the caller stamp are the ones a WebSocket caller's messages get. What
+    is not repeated is the authentication: the connection's login is answered
+    with the account the middleware resolved (``_HandedOverConn``).
+
+    Use it as the door does: ``await client.connect()``, the work, then
+    ``await client.disconnect()``, which ends the connection's session and
+    releases what it still holds, as a socket's close does.
+    """
+
+    def __init__(self, server: 'TaskServer', account: AccountInfo) -> None:
+        """
+        Build the client; nothing is connected yet.
+
+        Args:
+            server: The task server the caller's requests go to.
+            account: The caller's account, as the web server's middleware authenticated it.
+        """
+        # No address and no credential of its own: the environment's are not read for either
+        super().__init__(uri='http://in-process', auth=_HANDED_OVER, env={})
+        self._task_server = server
+        self._handed_over = account
+
+    async def _connect_a_transport(self, timeout: Optional[float] = None) -> None:
+        """
+        Join this client to a new ``TaskConn`` of the server, in place of opening a socket.
+
+        Args:
+            timeout: Unused: nothing here waits on a network.
+        """
+        if self.is_attached():
+            return
+        server = self._task_server
+        near, far = _PairedTransport(), _PairedTransport()
+        near.peer, far.peer = far, near
+
+        # The server's side: a connection like any caller's, registered and released as a socket's is
+        conn = _HandedOverConn(server._next_connection_id(), server, far, self._handed_over)
+        await server._dapbase_on_connected(conn)
+        far.on_closed = lambda: server._dapbase_on_disconnected(conn)
+        await far.connect()
+
+        # This side: the client's transport, as _connect_a_transport installs a socket's
+        self._clear_session_pipes()
+        self._authenticated = False
+        self._connect_result = None
+        self._transport = near
+        self._bind_transport(near)
+        await DAPClient.connect(self, timeout)
+
+
 # =============================================================================
 # PRIVATE
 # =============================================================================
+
+#: What an in-process client sends where a credential goes. It is no credential: nothing accepts it but the
+#: connection made for that client, which never reads it (``_HandedOverConn``)
+_HANDED_OVER = 'in-process'
+
+
+class _HandedOverConn(TaskConn):
+    """
+    A caller's connection whose login is answered with the account the server already resolved for that caller.
+
+    Everything else of a login runs as for a socket (``TaskConn.on_auth``):
+    the protocol, the session lock, the dashboard event, the features named
+    in the answer. Reachable only through the ``_PairedTransport`` its
+    ``InProcessClient`` holds, never from a socket.
+    """
+
+    def __init__(self, connection_id: int, server: 'TaskServer', transport: TransportBase, account: AccountInfo):
+        """
+        Build the connection for one authenticated caller.
+
+        Args:
+            connection_id: The connection's id on the server.
+            server: The task server.
+            transport: The server's end of the pair.
+            account: The caller's account.
+        """
+        super().__init__(connection_id, server, transport)
+        self._handed_over = account
+
+    async def _authenticate(self, credential: str) -> Union[AccountInfo, Tuple[str, str]]:
+        """The caller's account, whatever the login sent: the middleware has authenticated this caller."""
+        return self._handed_over
+
+
+class _PairedTransport(TransportBase):
+    """
+    One end of a connection made of two transports in one process: what one sends, the other receives.
+
+    A message is handed over as it is, a dict with its ``bytes`` still bytes:
+    nothing is encoded, and nothing crosses a socket. Each message received
+    is handled in a task of its own, as a socket's messages are, so a request
+    that takes long (a pipe's close, which runs the pipeline) does not hold
+    the ones after it, and a cancel reaches a request still running.
+    """
+
+    def __init__(self) -> None:
+        """Start unconnected and unpaired; the maker sets ``peer`` on both ends."""
+        super().__init__()
+        #: The other end
+        self.peer: Optional['_PairedTransport'] = None
+        #: Called once when the connection closes, for what its owner releases then
+        self.on_closed: Optional[Callable[[], Awaitable[None]]] = None
+        self._draining = False
+        self._handlers: Set['asyncio.Task'] = set()
+
+    async def connect(self, timeout: Optional[float] = None) -> None:
+        """Mark this end connected and tell its owner."""
+        self._connected = True
+        await self._transport_connected(None)
+
+    async def send(self, message: Dict[str, Any]) -> None:
+        """
+        Hand a message to the other end.
+
+        Args:
+            message: The DAP message.
+
+        Raises:
+            ConnectionError: The connection is closed.
+        """
+        peer = self.peer
+        if not self._connected or peer is None or not peer._connected:
+            raise ConnectionError('The in-process connection is closed')
+        # A closing end takes nothing new, as a draining socket discards what arrives
+        if peer._draining:
+            return
+        task = asyncio.ensure_future(peer._transport_receive(message))
+        peer._handlers.add(task)
+        task.add_done_callback(peer._handled)
+
+    def _handled(self, task: 'asyncio.Task') -> None:
+        """Forget a finished handler, and say what one failed on: nothing else would."""
+        self._handlers.discard(task)
+        if not task.cancelled() and task.exception() is not None:
+            self._debug_message(f'A message handler failed: {task.exception()}')
+
+    def disconnect(self) -> 'asyncio.Task':
+        """
+        Begin closing the connection, both ends; the task ends when it is closed.
+
+        Returns:
+            The close in flight; a second call returns the same one.
+        """
+        if self._drain_task is None:
+            self._draining = True
+            self._drain_task = asyncio.ensure_future(self._close())
+        return self._drain_task
+
+    async def _close(self) -> None:
+        """Stop both ends, let the handlers in flight finish, then tell both owners."""
+        ends = [end for end in (self, self.peer) if end is not None]
+        for end in ends:
+            end._draining = True
+        # As soon as nothing more arrives, before the handlers are waited for (TaskConn.on_closing
+        # closes the pipes the connection still holds)
+        for end in ends:
+            await end._transport_closing()
+        # A handler that asked for this close is not waited for: it would wait for itself
+        current = asyncio.current_task()
+        pending = [task for end in ends for task in end._handlers if task is not current and not task.done()]
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+        for end in ends:
+            was_connected, end._connected = end._connected, False
+            if was_connected:
+                await end._transport_disconnected(None, False)
+            closed, end.on_closed = end.on_closed, None
+            if closed is not None:
+                await closed()
 
 
 class _InProcessConn(TaskConn):

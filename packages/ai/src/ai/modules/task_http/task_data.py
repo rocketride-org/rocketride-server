@@ -11,18 +11,19 @@ from pydantic import BaseModel
 from rocketlib import Entry, getObject
 from rocketlib.config import coerce
 from ai.account.base import OutOfCreditsError, SubscriptionRequiredError
-from ai.common.handshake_gate import handshake_gate
 from ai.common.schema import AudioItem, ImageItem, MediaValue, Question, VideoItem
 from ai.common.utils import allocate_keys
 from ai.constants import CONST_HTTP_KEPT_MAX_BYTES, CONST_HTTP_UNPACK_WRITE_BYTES
-from ai.web import WebServer, response, Request, Result, Header, formatException
+from ai.web import response, Request, Result, Header, formatException
 from ai.modules.task.address import Target, check_endpoint_scope, format_target, parse_target
 from ai.modules.task import refusal_log
+from ai.modules.task.task_server_facade import InProcessClient
 from ai.modules.task.types import TaskError
 from fastapi.responses import JSONResponse, Response
 from starlette.datastructures import UploadFile
 from starlette.requests import ClientDisconnect
 from rocketride import RocketRideClient
+from rocketride.core.constants import SUBMIT_INLINE_MAX
 from rocketride.mixins.chat import (
     ATTACHMENT_FOLDER,
     MEDIA_EXTENSIONS,
@@ -134,34 +135,54 @@ def _refusal(e: Exception) -> Response:
     )
 
 
+async def _in_one_piece(pieces: AsyncIterator[bytes], size: Optional[int]) -> AsyncIterator[bytes]:
+    """
+    A small body as one piece, so it reaches the task in one write; any other body as it comes.
+
+    A body arrives in the pieces the HTTP server read it in (about 128 KB),
+    and each piece written by itself is a request to the task and its answer:
+    eight of them for 1,000,000 bytes. A body of a known size no larger than
+    what an SDK sends in one request (``SUBMIT_INLINE_MAX``) is put together
+    here and written once. A larger body, and one of unknown size, is passed
+    on piece by piece: nothing of it is kept.
+
+    Args:
+        pieces: The body, in order.
+        size: The body's size; None when it is not known.
+
+    Yields:
+        The body: whole when it is small, else its pieces.
+    """
+    if size is None or not 0 < size <= SUBMIT_INLINE_MAX:
+        async for piece in pieces:
+            yield piece
+        return
+    parts = [piece async for piece in pieces if piece]
+    if parts:
+        yield parts[0] if len(parts) == 1 else b''.join(parts)
+
+
 @contextlib.asynccontextmanager
 async def _connected_client(client: RocketRideClient) -> AsyncIterator[RocketRideClient]:
-    """Connect and disconnect ``client`` under the shared loopback handshake gate."""
-    gate = handshake_gate()
-    async with gate:
-        try:
-            await client.connect()
-        except BaseException:
-            # Release the unauthenticated socket before freeing the gate slot.
-            with contextlib.suppress(Exception):
-                await client.disconnect()
-            raise
+    """
+    Connect ``client`` for one request, and disconnect it when the request is over, however it ends.
+
+    The client is the caller's in-process connection to this server
+    (``InProcessClient``): no socket opens and nothing logs in, so there is
+    no handshake to queue for. The disconnect ends the connection's session
+    and releases what it still holds.
+    """
+    try:
+        await client.connect()
+    except BaseException:
+        # Whatever the connect left behind is released before the failure is reported
+        with contextlib.suppress(Exception):
+            await client.disconnect()
+        raise
     try:
         yield client
     finally:
-        acquired = False
-        try:
-            await gate.acquire()
-            acquired = True
-            await client.disconnect()
-        except asyncio.CancelledError:
-            if not acquired:
-                with contextlib.suppress(Exception):
-                    await client.disconnect()
-            raise
-        finally:
-            if acquired:
-                gate.release()
+        await client.disconnect()
 
 
 class DataResult(BaseModel):
@@ -429,7 +450,7 @@ class RequestProcessing:
                 # who disconnects mid-body leaves only part of the object: it is
                 # aborted, never closed as if what arrived were the whole of it
                 try:
-                    total_bytes = await write_body(pipe, pieces, size)
+                    total_bytes = await write_body(pipe, _in_one_piece(pieces, size), size)
                 except ClientDisconnect:
                     await self._abort()
                     raise
@@ -494,7 +515,7 @@ class RequestProcessing:
                 self._client.debug_message(f'Opened pipe {pipe.pipe_id} for file {filename}')
 
                 # Stream the file content directly through the pipe (no intermediate storage)
-                total_bytes = await write_body(pipe, pieces_of(file), file_size)
+                total_bytes = await write_body(pipe, _in_one_piece(pieces_of(file), file_size), file_size)
 
                 # Get result before context manager closes
                 results = await pipe.close()
@@ -1346,7 +1367,7 @@ async def _params_of(client: RocketRideClient, address: str, pairs: List[Tuple[s
     keeps refusing a string for an integer from it.
 
     Args:
-        client: The loopback client, connected as the caller.
+        client: The in-process client, connected as the caller.
         address: The task target the data goes to.
         pairs: The query string's pairs (``_query_of``).
 
@@ -1430,8 +1451,6 @@ async def task_Data(
         # A key scoped to exactly one endpoint may omit the address
         curl -X POST "http://localhost:8000/webhook"              -H "Authorization: Bearer $ROCKETRIDE_APIKEY"              -H "Content-Type: text/plain"              -d "Some text content"
     """
-    loopback_token: Optional[str] = None
-    server: Optional[WebServer] = None
     address = None
 
     try:
@@ -1449,30 +1468,12 @@ async def task_Data(
         if target.address is not None:
             check_endpoint_scope(getattr(request.state.account, 'endpoints', None), target.dotted)
 
-        # Get the WebServer instance from application state
-        server = request.app.state.server
-        port = server.get_port()
+        # Step 3: the caller's own connection to this server, made in-process: no
+        # socket opens and nothing authenticates again. The middleware has
+        # authenticated the caller, and the connection is that account's: the
+        # DAP side resolves the address under it and checks task.data on every call
+        client = InProcessClient(request.app.state.task, request.state.account)
 
-        # Hand the already-authenticated AccountInfo across the loopback WebSocket
-        # via a single-use in-process token so the loopback connect never re-runs
-        # full authentication or UI app-manifest scans.
-        mint = getattr(server, 'mint_loopback_auth', None)
-        loopback_auth = mint(request.state.account) if isinstance(server, WebServer) and callable(mint) else None
-        if isinstance(loopback_auth, str):
-            loopback_token = loopback_auth
-            auth_credential = loopback_auth
-        else:
-            auth_credential = request.state.account.auth
-
-        # Create RocketRideClient instance for data streaming operations,
-        # authenticated as the caller: the DAP side resolves the address
-        # under this account and checks task.data on every call
-        client = RocketRideClient(
-            uri=f'http://localhost:{port}',
-            auth=auth_credential,
-        )
-
-        # Establish connection to the RocketRide service
         async with _connected_client(client):
             # The query string's values as the target's parameters declare them
             params = await _params_of(client, address, pairs)
@@ -1488,13 +1489,6 @@ async def task_Data(
         refusal_log.write_at_door(request, address, e)
         # Handle any unexpected errors during processing
         result = _refusal(e)
-
-    finally:
-        # The client itself is disconnected by _connected_client; the single-use token is revoked here
-        if loopback_token and server is not None:
-            revoke = getattr(server, 'revoke_loopback_auth', None)
-            if callable(revoke):
-                revoke(loopback_token)
 
     # An answer sent before a body in chunks has all been read (a refusal, a
     # body too large or broken) closes the connection: the server would read

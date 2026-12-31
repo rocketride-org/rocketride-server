@@ -769,7 +769,7 @@ class TaskConn(
         async with self._session_lock:
             credential = args.get('auth') or ''
 
-            result = await self._server._server.authenticate_credential(credential)
+            result = await self._authenticate(credential)
             if isinstance(result, tuple):
                 error_code, error_message = result
                 await self._server.broadcast_server_event(
@@ -876,6 +876,22 @@ class TaskConn(
             # subscription, only to a server that says it runs them
             body['serverFeatures'] = list(CONST_SERVER_FEATURES)
             return self.build_response(request, body=body)
+
+    async def _authenticate(self, credential: str) -> Union[AccountInfo, Tuple[str, str]]:
+        """
+        Who a login's credential is: the account, or why it is refused.
+
+        The one step of ``on_auth`` that reads the credential. A connection the
+        server makes to itself for a caller it has already authenticated
+        answers it with that caller's account (``task_server_facade``).
+
+        Args:
+            credential: The login's ``auth`` argument.
+
+        Returns:
+            The account, or ``(code, message)`` for a credential that is refused.
+        """
+        return await self._server._server.authenticate_credential(credential)
 
     @staticmethod
     def _negotiate_protocol(args: Dict[str, Any]) -> int:

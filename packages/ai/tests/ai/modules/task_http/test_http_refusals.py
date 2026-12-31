@@ -171,7 +171,7 @@ class _Pipeline:
         self.objects = []
         self.connected = 0
 
-    def client(self, **_):
+    def client(self, *_args, **_kwargs):
         """The client ``task_Data`` builds."""
         return self
 
@@ -195,9 +195,9 @@ def send(monkeypatch):
     """``send(pipeline, headers, body, path=...)``: one real POST; returns ``(status, answer)``."""
 
     def post(pipeline, headers=(TEXT,), body=b'hello', path='/webhook/acme.docs.webhook_1'):
-        monkeypatch.setattr(task_data_mod, 'RocketRideClient', pipeline.client)
+        monkeypatch.setattr(task_data_mod, 'InProcessClient', pipeline.client)
         app = FastAPI()
-        app.state.server = SimpleNamespace(get_port=lambda: 1)
+        app.state.task = SimpleNamespace()
         for route in ('/webhook/{address:path}', '/task/data/{address:path}'):
             app.add_api_route(route, task_data_mod.task_Data, methods=['POST'])
 
@@ -353,10 +353,12 @@ def test_the_refusal_of_a_scoped_key_on_a_paid_pipeline_has_its_code():
 
 def test_a_key_in_the_url_of_task_is_never_a_credential():
     """Alone it is no sign-in; beside a key in the header it is ignored, as any other unknown name is."""
+    from ai.web.auth_cache import AuthCache
     from ai.web.server import WebServer
 
     server = WebServer.__new__(WebServer)
     server._authenticators = []
+    server.auth_cache = AuthCache()
     server.account = SimpleNamespace(
         authenticate=AsyncMock(side_effect=lambda key: ACCOUNT if key == 'rr_header' else (401, 'Invalid API key'))
     )

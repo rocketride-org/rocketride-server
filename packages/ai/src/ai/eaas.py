@@ -55,7 +55,7 @@ from typing import Any, Dict, List, Optional
 from rocketlib import warning
 
 from ai.common.server_env import check_server_environment
-from ai.constants import CONST_TASK_DATA_PATH
+from ai.constants import CONST_EAAS_SOCKET_BUFFER_BYTES, CONST_TASK_DATA_PATH
 from ai.modules.task.launcher import RUNTIMES
 from ai.proc_privacy import make_process_private, should_make_private
 from ai.web import WebServer
@@ -430,7 +430,9 @@ async def _prepare_server(
     if is_engine_cancelled():
         return None
 
-    # Create the server
+    # Create the server. Every connection it accepts gets the server's socket buffers, unless the caller named
+    # a size of its own
+    config.setdefault('socketBufferBytes', CONST_EAAS_SOCKET_BUFFER_BYTES)
     server = WebServer(config=config, standardEndpoints=False)
     if is_engine_cancelled():
         return None

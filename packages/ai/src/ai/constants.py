@@ -225,6 +225,19 @@ CONST_AUTH_MAX_ATTEMPTS_PER_CONN = 5  # max rrext_account_authenticate calls per
 CONST_DEFAULT_WEB_PORT = 5565  # default web server port
 CONST_DEFAULT_WEB_HOST = 'localhost'  # default bind address (localhost only; use 0.0.0.0 in Docker/K8s)
 CONST_WEB_WS_MAX_SIZE = 250 * 1024 * 1024  # maximum WebSocket message size in bytes (250MB)
+# The send and receive buffer of a web server's listening sockets, and so of every connection accepted from
+# them (ai.web.socket_buffers): the server's own (ai/eaas.py) and each task's (ai/node.py). With the operating
+# system's default (64 KiB on Windows) a message larger than the receiver's buffer waits out a timer of about
+# 16 ms on its way: measured 2026-12-30, a 1,000,000-byte upload took about 10 ms to cross each hop (client to
+# server, server to task) with about 3 ms of work in the handlers. In a loopback model of that upload, a
+# receiving socket whose buffer holds the whole message had no such wait; the sender's size made no difference
+# The accounts the web server keeps for the credentials of its HTTP requests (ai.web.auth_cache). An account
+# change drops its entries at once; the seconds bound only what no event announces (a key or a session token
+# reaching its own expiry date), and the count bounds memory under a flood of credentials
+CONST_AUTH_CACHE_SECONDS = 60  # how long an authenticated credential's account is kept when nothing drops it
+CONST_AUTH_CACHE_MAX_ENTRIES = 4096  # the most accounts kept, least recently used dropped first
+CONST_EAAS_SOCKET_BUFFER_BYTES = 2 * 1024 * 1024  # the server's listening sockets (2 MiB)
+CONST_NODE_SOCKET_BUFFER_BYTES = 4 * 1024 * 1024  # a task's listening socket (4 MiB)
 # Seconds a stopping server waits for its open calls, then cancels them. With CONST_LOG_STOP_SEAL_SECONDS it stays
 # under the 30 s Kubernetes gives a pod by default (terminationGracePeriodSeconds)
 CONST_WEB_STOP_TIMEOUT_SECONDS = 15
