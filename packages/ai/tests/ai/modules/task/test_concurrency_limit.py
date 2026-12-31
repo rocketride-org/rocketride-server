@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+from types import SimpleNamespace
 from typing import Any, Dict, Optional
 from unittest.mock import AsyncMock, MagicMock
 
@@ -50,11 +51,13 @@ import ai.account
 from ai.account.base import AccountBase
 from ai.account.state_store import MemoryStateStore, StateError, install_state_store, state_store
 from ai.constants import CONST_CUSTOM_NODE_IDLE_TTL
-from ai.modules.task import task_engine, task_server
+from ai.modules.task import custom_node_control, task_engine, task_server
 from ai.modules.task.custom_node_control import CustomNodeControl, relay_box_log
 from ai.modules.task.task_control import DeploymentRef, unattended_attribution
 from ai.modules.task.task_server_facade import start_server_task_as_team
 from ai.modules.task.types import EngineState, TaskError
+
+from tests.loop_sleep import LoopBreak, break_after, patch_module_sleep
 
 from . import test_task_engine_sharing as sharing
 from .test_task_engine_sharing import _account, _copy, _idle_out, _pipeline, _server, _start
@@ -660,11 +663,11 @@ async def test_a_box_takes_a_place_until_it_ends_and_counts_with_the_orgs_engine
     assert (err.value.reason, err.value.limit) == ('custom_node_slots', 1)
     # A box is asked for when the request reaches its node: the nodes before it may have run
     assert 'Nothing ran' not in str(err.value)
-    paid = await _boxed(ts, 'D', org='org-4')
-    ts._require_node_box_room(paid, 'rr-box-7')
-    ts._require_node_box_room(paid, 'rr-box-8')
+    favoured = await _boxed(ts, 'D', org='org-4')
+    ts._require_node_box_room(favoured, 'rr-box-7')
+    ts._require_node_box_room(favoured, 'rr-box-8')
     with pytest.raises(TaskError, match='slots are busy') as err:
-        ts._require_node_box_room(paid, 'rr-box-9')
+        ts._require_node_box_room(favoured, 'rr-box-9')
     assert err.value.limit == 3
 
 
@@ -677,7 +680,7 @@ async def test_a_box_whose_container_was_not_removed_keeps_its_place_on_the_serv
     monkeypatch.setenv('RR_NODE_BOX_MAX', '2')
     monkeypatch.setenv('RR_NODE_BOX_FREE_MAX', '1')
     _policies(monkeypatch, {'org-1': {'maxRunning': 1}, 'org-2': {'priority': False}})
-    mine, free = await _boxed(ts, 'A'), await _boxed(ts, 'B', org='org-2')
+    mine, plain = await _boxed(ts, 'A'), await _boxed(ts, 'B', org='org-2')
     launcher = ts.custom_node_launcher()
     launcher.cleanup_leftovers = MagicMock()
 
@@ -688,20 +691,20 @@ async def test_a_box_whose_container_was_not_removed_keeps_its_place_on_the_serv
     # Its org's one place is free again; of the server's two, one is still its container's
     ts._require_node_box_room(mine, 'rr-box-2')
     with pytest.raises(TaskError, match='slots are busy') as err:
-        ts._require_node_box_room(free, 'rr-box-3')
+        ts._require_node_box_room(plain, 'rr-box-3')
     assert (err.value.reason, err.value.limit) == ('custom_node_slots', 2)
     # The refusal has the runtime try the removal again now, not a minute later
     launcher.cleanup_leftovers.assert_called_once_with()
 
     ts.node_box_removed('rr-box-1')
     ts.node_box_removed('rr-box-1')
-    ts._require_node_box_room(free, 'rr-box-3')
+    ts._require_node_box_room(plain, 'rr-box-3')
 
     # One of an org without priority goes on counting among theirs
-    ts.node_box_ended(free, 'rr-box-3', 1, 'idle', kept=True)
+    ts.node_box_ended(plain, 'rr-box-3', 1, 'idle', kept=True)
     ts.node_box_ended(mine, 'rr-box-2', 1, 'idle')
     with pytest.raises(TaskError, match='slots are busy') as err:
-        ts._require_node_box_room(free, 'rr-box-4')
+        ts._require_node_box_room(plain, 'rr-box-4')
     assert err.value.limit == 1
     ts._require_node_box_room(mine, 'rr-box-5')
 
@@ -733,6 +736,110 @@ async def test_a_box_the_account_no_longer_allows_is_stopped_at_the_next_cleanup
     await ts._enforce_custom_node_policy()
 
     assert stopped == [('rr-box-1', 'hours' if 'hoursPerDay' in answer else 'policy')] and engines == []
+
+
+@pytest.mark.asyncio
+async def test_a_box_that_was_told_to_end_is_not_stopped_or_recorded_again(catalog, engines, custom_nodes, monkeypatch):
+    """Its container may take some passes to go: each of them leaves it alone."""
+    ts = _server()
+    answers, stopped = _policies(monkeypatch, {}), []
+    audit = AsyncMock()
+    monkeypatch.setattr(ai.account.account, 'audit', audit, raising=False)
+
+    async def stop(why):
+        stopped.append(why)
+        ts.node_box_ending('rr-box-1')
+
+    ts._require_node_box_room(await _boxed(ts, 'A'), 'rr-box-1', stop)
+    answers['org-1'] = {'refusal': 'Switched off.'}
+    for _ in range(3):
+        await ts._enforce_custom_node_policy()
+    assert stopped == ['policy'] and audit.await_count == 1
+    assert ts._custom_nodes.counters['stopped:custom_nodes_off'] == 1
+
+
+@pytest.mark.asyncio
+async def test_a_stop_the_pass_has_no_time_left_for_goes_on_to_its_end_and_is_recorded(
+    catalog, engines, custom_nodes, monkeypatch
+):
+    """The pass has a time limit, and a stop may take longer: only the wait for it is given up."""
+    ts = _server()
+    answers = _policies(monkeypatch, {})
+    began, go_on, stopped, audit = asyncio.Event(), asyncio.Event(), [], AsyncMock()
+    monkeypatch.setattr(ai.account.account, 'audit', audit, raising=False)
+
+    async def stop(why):
+        began.set()
+        await go_on.wait()
+        stopped.append(why)
+
+    ts._require_node_box_room(await _boxed(ts, 'A'), 'rr-box-1', stop)
+    answers['org-1'] = {'refusal': 'Switched off.'}
+    checking = asyncio.ensure_future(ts._enforce_custom_node_policy())
+    await asyncio.wait_for(began.wait(), 5)
+    checking.cancel()  # as the pass's time limit does
+    with pytest.raises(asyncio.CancelledError):
+        await checking
+    assert stopped == []
+
+    go_on.set()
+    await asyncio.wait_for(asyncio.gather(*ts._custom_node_stops), 5)
+    assert stopped == ['policy'] and audit.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_a_cleanup_pass_that_fails_part_way_still_ends_boxes_and_asks_the_account(
+    catalog, engines, custom_nodes, monkeypatch
+):
+    """Whatever failed before them in the pass, and each whatever the other did."""
+    ts = _server()
+    answers = _policies(monkeypatch, {})
+    off = (await _custom(ts, 'docA')).task
+    answers['org-1'] = {'refusal': 'Switched off.'}
+    patch_module_sleep(monkeypatch, task_server, break_after(0))
+    ts._custom_node_launcher.cleanup_leftovers = MagicMock(side_effect=RuntimeError('no daemon'))
+    ts.node_boxes = SimpleNamespace(cleanup=MagicMock(side_effect=RuntimeError('no runtime')))
+
+    with pytest.raises(LoopBreak):
+        await ts._cleanup_tasks()
+
+    ts._custom_node_launcher.cleanup_leftovers.assert_called_once_with()
+    ts.node_boxes.cleanup.assert_called_once_with()
+    assert engines == [(off, 'custom_nodes_off')]
+
+
+async def _no_answer(*_: Any) -> None:
+    """A state store that takes a read and never answers it."""
+    await asyncio.Event().wait()
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_holds_however_slow_the_read_of_what_the_org_used(catalog, engines, custom_nodes, monkeypatch):
+    """No figure changes a refusal, so none is read for it: the run stops in this pass, and a start is refused at once."""
+    ts = _server()
+    answers = _policies(monkeypatch, {})
+    off = (await _custom(ts, 'docA')).task
+    answers['org-1'] = {'refusal': 'Switched off.', 'startsPerHour': 5, 'hoursPerDay': 2}
+    monkeypatch.setattr(state_store(), 'get', _no_answer)
+
+    await asyncio.wait_for(ts._enforce_custom_node_policy(), 5)
+    assert engines == [(off, 'custom_nodes_off')]
+    with pytest.raises(TaskError, match='Switched off'):
+        await asyncio.wait_for(_custom(ts, 'docB'), 5)
+    assert ts._custom_nodes.counters['usage_unreadable'] == 0
+
+
+@pytest.mark.asyncio
+async def test_a_read_of_what_an_org_used_that_does_not_come_is_given_up(custom_nodes, monkeypatch):
+    """The last figures stay, as for a store that answers with an error: no start waits for the store for good."""
+    used = CustomNodeControl()
+    used.note_start('org-1')
+    await used.flush()
+    monkeypatch.setattr(state_store(), 'get', _no_answer)
+    monkeypatch.setattr(custom_node_control, 'CONST_USAGE_READ_SECONDS', 0.01)
+
+    await asyncio.wait_for(used.read_usage('org-1'), 5)
+    assert used.starts_in_hour('org-1') == 1 and used.counters['usage_unreadable'] == 1
 
 
 @pytest.mark.asyncio

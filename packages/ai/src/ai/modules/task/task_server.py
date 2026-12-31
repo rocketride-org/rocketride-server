@@ -1827,15 +1827,24 @@ class TaskServer(DAPBase):
 
                 # An engine left running that has ended by itself since is let go of, not kept until a revocation
                 self._stopping_engines()
-                # The boxes first, and the account for no longer than a pass: one that does not answer holds up
-                # neither them nor the next pass, which asks again
-                self.node_boxes.cleanup()
-                # The account's say on every run with published nodes, read again: one switched off stops now
-                await asyncio.wait_for(self._enforce_custom_node_policy(), CONST_CLEANUP_SLEEP_TIME)
 
             except Exception as e:
                 # Log cleanup errors but continue operation to maintain system stability
                 self.debug_message(f'Error during task cleanup cycle: {e}')
+
+            # Each on its own, whatever failed above: a task whose cleanup fails every pass keeps neither the
+            # boxes from being ended nor the account from being asked
+            try:
+                # The boxes first, and the account for no longer than a pass: one that does not answer holds up
+                # neither them nor the next pass, which asks again
+                self.node_boxes.cleanup()
+            except Exception as e:
+                self.debug_message(f'Error during the cleanup of the custom node containers: {e}')
+            try:
+                # The account's say on every run with published nodes, read again: one switched off stops now
+                await asyncio.wait_for(self._enforce_custom_node_policy(), CONST_CLEANUP_SLEEP_TIME)
+            except Exception as e:
+                self.debug_message(f'Error during the check of the runs with custom nodes: {e}')
 
             # Wait before next cleanup cycle
             await asyncio.sleep(CONST_CLEANUP_SLEEP_TIME)
@@ -2304,6 +2313,7 @@ class TaskServer(DAPBase):
             + list(getattr(self, '_restart_tasks', ()))
             + list(getattr(self, '_release_tasks', ()))
             + list(getattr(self, '_ttl_stops', ()))
+            + list(getattr(self, '_custom_node_stops', ()))
         )
         for task in bg_tasks:
             if not task.done():
@@ -9761,8 +9771,9 @@ class TaskServer(DAPBase):
         org_id, user_id, nodes = key
         policy = parse_policy(await account.custom_node_policy(org_id, user_id, list(nodes)))
         self._custom_nodes.remember(key, policy)
-        # What the org used, as every replica counted it, is read with it: the gates await nothing
-        if policy.starts_per_hour is not None or policy.hours_per_day is not None:
+        # What the org used, as every replica counted it, is read with it: the gates await nothing. Not for a
+        # refusal, which no figure changes: it holds at once, however slow that read would be
+        if not policy.refusal and (policy.starts_per_hour is not None or policy.hours_per_day is not None):
             await self._custom_nodes.read_usage(org_id)
         return policy
 
@@ -9964,10 +9975,11 @@ class TaskServer(DAPBase):
         # The boxes first, by their own record: one may outlive its control for a moment
         for box in list(self._custom_nodes.boxes.values()):
             why = _why(box.key, box.org_id)
-            if why is None or box.stop is None or box.box_id not in self._custom_nodes.boxes:
+            # One that was told to end already is neither stopped nor recorded again while its container goes
+            if why is None or box.stop is None or box.ending or box.box_id not in self._custom_nodes.boxes:
                 continue
             ends = 'hours' if why == 'custom_node_hours' else 'policy'
-            await self._stop_custom_node(box.key, why, box.stop(ends), boxId=box.box_id)
+            await self._custom_node_stop(box.key, why, box.stop(ends), boxId=box.box_id)
 
         for control in list(self._task_control.values()):
             if not _published_nodes(control) or not control.live:
@@ -9991,7 +10003,26 @@ class TaskServer(DAPBase):
                 stop = self.remove_task(control.key, reason=why)
             else:
                 stop = self.stop_engine(engine.engine_key, why)
-            await self._stop_custom_node(key, why, stop, engineKey=engine.engine_key)
+            await self._custom_node_stop(key, why, stop, engineKey=engine.engine_key)
+
+    async def _custom_node_stop(self, key: PolicyKey, why: str, stop: Awaitable[Any], **what: str) -> None:
+        """
+        Run one stop of the cleanup pass as a task of its own, and wait for it.
+
+        The pass has a time limit. A stop it would cut part way goes on to its
+        end and is recorded all the same; only the wait for it is given up.
+
+        Args:
+            key: Whose policy it ran on.
+            why: ``custom_nodes_off`` or ``custom_node_hours``.
+            stop: The stop.
+            **what: What is stopped: ``engineKey`` or ``boxId``.
+        """
+        stops: Set[asyncio.Task] = self.__dict__.setdefault('_custom_node_stops', set())
+        task = asyncio.ensure_future(self._stop_custom_node(key, why, stop, **what))
+        stops.add(task)
+        task.add_done_callback(stops.discard)
+        await asyncio.shield(task)
 
     def _holders_of(self, engine: TaskEngine) -> List[TaskControl]:
         """The registered controls whose spec runs on ``engine``: not one that only finishes requests there."""

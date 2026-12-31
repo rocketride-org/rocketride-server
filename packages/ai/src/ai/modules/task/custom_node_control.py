@@ -71,6 +71,9 @@ CONST_USAGE_MAX_KEYS = 64
 #: Seconds a stopping server waits for the last counts to be written
 CONST_USAGE_FLUSH_SECONDS = 2.0
 
+#: Seconds one read of an organization's counts may take; after that the last figures read stay
+CONST_USAGE_READ_SECONDS = 5.0
+
 #: Characters of one line of a box's output that are written to the run's log; the rest of it is dropped
 CONST_BOX_LINE_CHARS = 8192
 
@@ -291,15 +294,16 @@ class CustomNodeControl:
         """
         Read what every replica counted for ``org_id``, for the gate that follows.
 
-        A store that does not answer refuses nobody: the last figures read,
-        and what this process added since, still hold the limits.
+        A store that does not answer, or not in ``CONST_USAGE_READ_SECONDS``,
+        refuses nobody and holds no start up: the last figures read, and what
+        this process added since, still hold the limits.
         """
         for what in CONST_USAGE_WINDOWS:
             key, count = self._usage_key(org_id, what), self._count(org_id, what)
             try:
-                total = int(await state_store().get(key) or 0)
+                total = int(await asyncio.wait_for(state_store().get(key), CONST_USAGE_READ_SECONDS) or 0)
             except Exception as e:
-                # An error of the store's client too, as for a write: the last figures stay
+                # An error of the store's client too, as for a write, and no answer in time: the last figures stay
                 self.log('usage_unreadable', error=type(e).__name__)
                 return
             # A write under way answers with the total itself; read now, it could be counted twice
