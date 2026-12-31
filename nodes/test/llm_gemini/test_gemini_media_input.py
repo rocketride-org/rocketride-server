@@ -194,61 +194,6 @@ def test_the_system_prompt_is_the_system_instruction():
     assert 'You describe pictures for a catalogue.' in request['config']['system_instruction']
 
 
-def test_a_tool_loop_sends_the_tools_and_each_call_back_under_its_signature():
-    """Gemini refuses a request whose first call of a reply lacks its signature, or holds one on another part."""
-    signed = {
-        'function_call': {'id': 'c1', 'name': 'files__read', 'args': {'path': 'a'}},
-        'thought_signature': b'\xfbsig',
-    }
-    unsigned = {'function_call': {'id': 'c2', 'name': 'files__read', 'args': {'path': 'b'}}}
-    chat = _chat(
-        gtypes.GenerateContentResponse.model_validate(
-            {'candidates': [{'content': {'role': 'model', 'parts': [signed, unsigned]}, 'finish_reason': 'STOP'}]}
-        )
-    )
-    chat._control_call.settings['thinking_level'] = 'low'
-    schema = {'type': 'object', 'properties': {'path': {'type': 'string'}}}
-    tools = [{'name': 'files.read', 'inputSchema': schema}]
-    foreign = {'type': 'toolCall', 'value': {'id': 'x1', 'name': 'files.read', 'args': {}}}
-
-    def result(call_id: str) -> Dict[str, Any]:
-        return {'type': 'toolResult', 'value': {'callId': call_id, 'content': 'text'}}
-
-    history = [
-        {'role': 'user', 'content': 'Read both.'},
-        {'role': 'assistant', 'content': [foreign]},
-        {'role': 'user', 'content': [result('x1')]},
-    ]
-    answer = chat.chat(Question.model_validate({'history': history, 'tools': tools}))
-    assert answer.stopReason == 'tool_use'
-    items = [item.model_dump() for item in answer.items()]
-    assert [i['value']['name'] for i in items if i['type'] == 'toolCall'] == ['files.read', 'files.read']
-
-    history += [{'role': 'assistant', 'content': items}, {'role': 'user', 'content': [result('c1'), result('c2')]}]
-    chat.chat(Question.model_validate({'history': history, 'tools': tools}))
-
-    request = chat._client.models.requests[-1]
-    [declaration] = request['config']['tools'][0]['function_declarations']
-    assert (declaration['name'], declaration['parameters_json_schema']) == ('files__read', schema)
-    assert request['config']['thinking_config'] == {'thinking_level': 'low'}
-    calls = [part for content in request['contents'] if content.role == 'model' for part in content.parts]
-    # A call Gemini did not write carries the signature Google documents for one
-    assert [part.thought_signature for part in calls] == [b'skip_thought_signature_validator', b'\xfbsig', None]
-    results = [part.function_response for part in request['contents'][-1].parts]
-    assert [(r.id, r.name, r.response) for r in results] == [
-        ('c1', 'files__read', {'output': 'text'}),
-        ('c2', 'files__read', {'output': 'text'}),
-    ]
-
-
-def test_a_2x_model_is_not_sent_the_thinking_level():
-    """The 2.x models take a thinking budget and refuse a request that carries a level."""
-    chat = _chat(_response('ok'))
-    settings = {**chat._control_call.settings, 'model': 'models/gemini-2.5-flash', 'thinking_level': 'low'}
-    chat._control_call = chat.resolve_call(settings)
-    assert 'thinking_config' not in chat._request_config()
-
-
 def test_the_documented_models_take_image_audio_and_video_and_the_others_text_only():
     definition = IJson.toDict(getServiceDefinition('rocketride.llm_gemini'))
     selector = next(p for p in definition['properties'] if isinstance(p, dict) and p.get('name') == 'model')

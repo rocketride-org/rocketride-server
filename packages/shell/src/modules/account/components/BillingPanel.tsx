@@ -842,13 +842,6 @@ export const BillingPanel: React.FC<BillingPanelProps> = ({ isConnected, subscri
 					plans={allPlans.filter((p) => p.appId === upgradeTarget.appId)}
 					currentPriceId={upgradeTarget.stripePriceId}
 					currentPlanName={upgradeTarget.planNickname}
-					appId={upgradeTarget.appId}
-					renewsAt={upgradeTarget.currentPeriodEnd}
-					currentInterval={upgradeTarget.billingInterval}
-					status={upgradeTarget.status}
-					cancelAtPeriodEnd={upgradeTarget.cancelAtPeriodEnd}
-					plansError={pricesError}
-					onRetryPlans={onRetryPrices}
 					onUpgrade={(newPriceId) => onUpgradeSubscription(upgradeTarget.appId, newPriceId)}
 					onClose={() => setUpgradeTarget(null)}
 				/>

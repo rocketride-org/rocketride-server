@@ -35,10 +35,9 @@
  * draws nothing there; nor while the server could not read the org's plan
  * (`shownPlan`).
  *
- * Three parts: `PlanTokensCardView` is props in, callbacks out (what the
- * tests draw), `usePlanState` reads the signed-in user and wires the shell's
- * events, and `PlanBox` draws the one with the other.
- * `PlanTokensCard` is the box a host places with no fold.
+ * Two parts: `PlanTokensCardView` is props in, callbacks out (what the tests
+ * draw), and `PlanBox` reads the signed-in user and wires the shell's
+ * events to the view. `PlanTokensCard` is the box a host places with no fold.
  */
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
@@ -55,7 +54,6 @@ import type { PlatformPlan } from '../platform';
 import type { CreditBalance } from '../types';
 import type { CheckoutPlan } from '../../checkout';
 import { purchaseTopupPack } from '../topupPurchase';
-import { beginPlanCheckout, endPlanCheckout, usePlanCheckout } from '../planCheckout';
 import { useLiveCredits } from '../useLiveCredits';
 import { useTokenBalance } from '../useTokenBalance';
 import { PlanRing } from './PlanRing';
@@ -110,8 +108,6 @@ export interface PlanTokensCardViewProps {
 	popAlert?: boolean;
 	/** True to fold or open at once, without the morph (default false). */
 	instant?: boolean;
-	/** Tokens a purchase just added, said under the caption; null or absent for none. */
-	added?: number | null;
 	/** Takes the box's element, for its motion. */
 	boxRef?: React.Ref<HTMLElement>;
 	/** Takes the fold button. */
@@ -127,7 +123,7 @@ export interface PlanTokensCardViewProps {
  * @param props - The plan, the balance, whether to offer the actions, and the actions.
  * @returns The box.
  */
-export function PlanTokensCardView({ plan, tokens, isAdmin, onChoosePlan, onOpenBilling, onBuyTokens, minimised = false, minimisable = false, onMinimise, popAlert = false, instant = false, added = null, boxRef, foldRef }: PlanTokensCardViewProps): React.ReactElement {
+export function PlanTokensCardView({ plan, tokens, isAdmin, onChoosePlan, onOpenBilling, onBuyTokens, minimised = false, minimisable = false, onMinimise, popAlert = false, instant = false, boxRef, foldRef }: PlanTokensCardViewProps): React.ReactElement {
 	const held = holdsPlatformPlan(plan);
 	const status = held ? STATUS_WORDS[plan.status] : undefined;
 	const allowance = plan.allowance?.tokens ?? null;
@@ -156,7 +152,6 @@ export function PlanTokensCardView({ plan, tokens, isAdmin, onChoosePlan, onOpen
 								<span className={PB.name}>{name}</span>
 								{status && <span className={`${PB.badge} ${status.tone}`}>{status.word}</span>}
 								<span className={PB.cap}>{allowanceCaption(plan.allowance)}</span>
-								{added != null && <span className={PB.added} role="status">+{formatCount(added)} added</span>}
 							</div>
 						</div>
 					</div>
@@ -226,9 +221,6 @@ const popped = new Set<string>();
 
 /** How long the ring's arrival takes, in ms. */
 const ARRIVE_MS = 700;
-
-/** How long "+N added" stays in the box after a purchase, in ms. */
-const ADDED_MS = 4000;
 
 /** Whether the person asks for less motion. */
 function reducedMotion(): boolean {
@@ -308,23 +300,14 @@ export interface PlanBoxProps {
 	foldRef?: React.Ref<HTMLButtonElement>;
 }
 
-/** The org's plan, its balance and what can be done about them, for a view to draw. */
-export interface PlanState extends Pick<PlanTokensCardViewProps, 'plan' | 'tokens' | 'isAdmin' | 'onChoosePlan' | 'onOpenBilling' | 'onBuyTokens'> {
-	/** Tokens a purchase just added, or null for none. */
-	added: number | null;
-	/** True while the purchase dialog or the checkout covers the view. */
-	covered: boolean;
-	/** The purchase dialog while it is open, drawn on the page; the view renders it beside itself. */
-	dialog: React.ReactNode;
-}
-
 /**
- * The org's plan and tokens with their actions wired to the shell: what the
- * Desktop's box draws. Shell-internal, not on the api.ts surface.
+ * The org's plan and tokens, folded as the Desktop says. Draws nothing when
+ * nobody is signed in or the server sells no plans.
  *
- * @returns The state, or null when nobody is signed in or the server sells no plans.
+ * @param props - {@link PlanBoxProps}.
+ * @returns The box, or null.
  */
-export function usePlanState(): PlanState | null {
+export function PlanBox({ minimised = false, onMinimise, instant = false, foldRef }: PlanBoxProps): React.ReactElement | null {
 	const user = useAuthUser();
 	const { client: shellClient, isConnected } = useShellConnection();
 	const client = isConnected ? shellClient : null;
@@ -333,38 +316,21 @@ export function usePlanState(): PlanState | null {
 	const plan = shownPlan(user?.platformPlan);
 	const orgId = user?.organization?.id ?? '';
 	const held = holdsPlatformPlan(plan);
-	// The balance of the sign-in reply, then the one read after each credit or debit
+	injectPlanBoxStyles();
+
+	// The fold and open morph is the stylesheet's; the ring's arrival is drawn here
+	const boxRef = useRef<HTMLElement>(null);
+	const poppedNow = useRef('');
+
+	// The balance of the sign-in reply, then the one read after each credit or debit; the ring sweeps in once per balance
 	const tokens = useTokenBalance(useLiveCredits(client, orgId, (user as { credits?: CreditBalance } | null)?.credits), orgId);
-	// A first plan being bought from this box
-	const checkout = usePlanCheckout();
-	const covered = packs !== null || (!!checkout && !checkout.paid);
-
-	// What the last purchase added, shown in the box for a moment
-	const [added, setAdded] = useState<number | null>(null);
-	useEffect(() => {
-		if (added == null) return undefined;
-		const timer = setTimeout(() => setAdded(null), ADDED_MS);
-		return () => clearTimeout(timer);
-	}, [added]);
-
-	// A first plan's tokens come with Stripe's confirmation, soon after the checkout closes: said when they are here
-	useEffect(() => {
-		if (!checkout?.paid || checkout.orgId !== orgId || tokens <= checkout.tokens) return;
-		setAdded(tokens - checkout.tokens);
-		endPlanCheckout();
-	}, [checkout, orgId, tokens]);
-
-	/** Asks for the checkout of a first plan, whose tokens this box then shows. */
-	const choosePlan = useCallback(() => {
-		beginPlanCheckout(orgId, tokens);
-		choosePlatformPlan();
-	}, [orgId, tokens]);
+	const sweepKey = `${user?.userId ?? ''}|${orgId}|${tokens}|${ringPercent(tokens, plan?.allowance?.tokens ?? null)}`;
+	const hasPlan = !!plan;
+	useEffect(() => (hasPlan && boxRef.current ? arrive(boxRef.current, sweepKey) : undefined), [sweepKey, hasPlan]);
 
 	/** Opens the token purchase dialog with the platform app's packs. */
 	const buyTokens = useCallback(async () => {
 		if (!client) return;
-		// These tokens say their own "added"; an earlier plan purchase must not count them as its own
-		endPlanCheckout();
 		const { plans, error } = await settleProductPrices(client.billing.getProductPrices(PLATFORM_APP_ID));
 		if (error) ConnectionManager.getInstance().emit('shell:statusMessage', { message: error });
 		else setPacks(plans as unknown as CheckoutPlan[]);
@@ -380,48 +346,10 @@ export function usePlanState(): PlanState | null {
 	);
 
 	if (!user || !plan) return null;
-	return {
-		plan,
-		tokens,
-		// The test the account pages use for an org admin (AccountView's isOrgAdmin)
-		isAdmin: user.organization?.permissions?.includes('org.admin') ?? false,
-		onChoosePlan: choosePlan,
-		onOpenBilling: openBillingSettings,
-		onBuyTokens: buyTokens,
-		added,
-		covered,
-		// On the page, not in the box: the box's layer would trap the dialog under the Desktop
-		dialog: packs && createPortal(<TopUpModal plans={packs} onPurchase={purchase} onPurchased={setAdded} onClose={() => setPacks(null)} />, document.body),
-	};
-}
-
-/**
- * The org's plan and tokens, folded as the Desktop says. Draws nothing when
- * nobody is signed in or the server sells no plans.
- *
- * @param props - {@link PlanBoxProps}.
- * @returns The box, or null.
- */
-export function PlanBox({ minimised = false, onMinimise, instant = false, foldRef }: PlanBoxProps): React.ReactElement | null {
-	const user = useAuthUser();
-	const state = usePlanState();
-	injectPlanBoxStyles();
-
-	// The fold and open morph is the stylesheet's; the ring's arrival is drawn here
-	const boxRef = useRef<HTMLElement>(null);
-	const poppedNow = useRef('');
-
-	// The ring sweeps in once per balance. Held while the purchase dialog or the checkout covers the box: the new balance is
-	// pushed before the charge answers, so the sweep would otherwise play unseen behind the dialog. It runs when that is gone.
-	const allowance = state?.plan.allowance?.tokens ?? null;
-	const sweepKey = state ? `${user?.userId ?? ''}|${user?.organization?.id ?? ''}|${state.tokens}|${ringPercent(state.tokens, allowance)}` : '';
-	const covered = state?.covered ?? false;
-	useEffect(() => (sweepKey && !covered && boxRef.current ? arrive(boxRef.current, sweepKey) : undefined), [sweepKey, covered]);
-
-	if (!user || !state) return null;
-	const { plan, tokens, isAdmin, onChoosePlan, onOpenBilling, onBuyTokens, added, dialog } = state;
+	// The test the account pages use for an org admin (AccountView's isOrgAdmin)
+	const isAdmin = user.organization?.permissions?.includes('org.admin') ?? false;
 	// The "!" pops in the first time it shows for this person and reason
-	const alert = planAlert(holdsPlatformPlan(plan), plan.status, tokens, allowance);
+	const alert = planAlert(held, plan.status, tokens, plan.allowance?.tokens ?? null);
 	const popKey = `${user.userId}|${alert}`;
 	const popAlert = !!alert && (!popped.has(popKey) || poppedNow.current === popKey);
 	if (popAlert) {
@@ -434,19 +362,19 @@ export function PlanBox({ minimised = false, onMinimise, instant = false, foldRe
 				plan={plan}
 				tokens={tokens}
 				isAdmin={isAdmin}
-				onChoosePlan={onChoosePlan}
-				onOpenBilling={onOpenBilling}
-				onBuyTokens={onBuyTokens}
+				onChoosePlan={choosePlatformPlan}
+				onOpenBilling={openBillingSettings}
+				onBuyTokens={buyTokens}
 				minimised={minimised}
 				minimisable={!!onMinimise}
 				onMinimise={onMinimise}
 				popAlert={popAlert}
 				instant={instant}
-				added={added}
 				boxRef={boxRef}
 				foldRef={foldRef}
 			/>
-			{dialog}
+			{/* On the page, not in the box: the box's layer would trap the dialog under the Desktop */}
+			{packs && createPortal(<TopUpModal plans={packs} onPurchase={purchase} onClose={() => setPacks(null)} />, document.body)}
 		</>
 	);
 }

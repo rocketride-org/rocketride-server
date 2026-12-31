@@ -296,12 +296,9 @@ export function Modal({
 			// Only the top-of-stack overlay reacts, so a stacked dialog doesn't
 			// collapse every layer on a single keypress.
 			if (!isTopOverlayLayer(layer)) return;
-			if (e.key === 'Escape') {
-				// Stopped here even when this dialog declines to close (a request in flight),
-				// or the layer under it (Settings) would take the key and close with the dialog still working.
-				e.stopPropagation();
-				if (!closeOnEscapeRef.current) return;
+			if (e.key === 'Escape' && closeOnEscapeRef.current) {
 				e.preventDefault();
+				e.stopPropagation();
 				onCloseRef.current();
 			} else if (e.key === 'Tab' && dialog) {
 				trapFocus(e, dialog);

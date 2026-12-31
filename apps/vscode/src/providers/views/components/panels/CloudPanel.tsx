@@ -19,7 +19,7 @@ import { settingsStyles as S } from '../../settings/SettingsWebview';
 import { useTheme } from '../../hooks/useTheme';
 import { useStripeKey } from '../../hooks/useStripeKey';
 import { CheckoutUnavailableNotice } from '../CheckoutUnavailableNotice';
-import { Banner, Button, CheckoutModal, PLATFORM_APP_ID } from 'shell';
+import { Banner, Button, CheckoutModal } from 'shell';
 import { RefusedCredentialNotice } from './RefusedCredentialNotice';
 import type { CheckoutPlan } from 'shell';
 
@@ -341,7 +341,6 @@ export const CloudPanel: React.FC<CloudPanelProps> = ({ cloudSignedIn, cloudUser
 			{showCheckout && stripeKey && onFetchPlans && onCreateCheckout && onConfirmPending && (
 				<CheckoutModal
 					appName="RocketRide"
-					appId={PLATFORM_APP_ID}
 					appDescription="RocketRide's plans and token packs."
 					stripePublishableKey={stripeKey}
 					onFetchPlans={onFetchPlans}

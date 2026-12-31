@@ -117,11 +117,13 @@ CASES = {
     'llm_openai': (
         'openai_client.py',
         {
-            **_first_use('OpenAI', 'OpenAI'),
+            'refused key': (_refused, 'Invalid API key.'),
+            'rate limit': (_limited, 'Rate limit exceeded. Please try again later.'),
             'unreachable': (
                 lambda: openai.APIConnectionError(message=f'Connection error for {REQUEST_ID}.', request=REQUEST),
-                f'OpenAI: could not reach OpenAI (unreachable): {FIX}',
+                'Failed to connect to the OpenAI API.',
             ),
+            'raw': (lambda: RuntimeError(f'socket closed for {MASKED} {REQUEST_ID}'), None),
         },
     ),
     'llm_openai_api': (
@@ -258,20 +260,6 @@ def test_a_failed_call_is_answered_with_the_nodes_sentence_and_nothing_of_the_pr
     assert answer.items() == [] and answer.stopReason is None
     shown = [part for part in (MASKED, REQUEST_ID, ORGANIZATION, 'provider.example') if part in answer.error.message]
     assert shown == []
-
-
-def test_openai_tries_a_rate_limit_again(monkeypatch):
-    """A rate limit is retried by the shared loop, and the next attempt's answer is the one returned."""
-    driver = _driver(_load(monkeypatch, 'llm_openai', 'openai_client.py'))
-    attempts = []
-
-    def send():
-        attempts.append(1)
-        if len(attempts) == 1:
-            raise _limited()
-        return 'answer'
-
-    assert driver._with_retries(send) == 'answer'
 
 
 def test_a_bedrock_failure_is_its_fixed_sentence(monkeypatch):

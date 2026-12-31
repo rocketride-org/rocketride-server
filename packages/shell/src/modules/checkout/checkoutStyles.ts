@@ -67,9 +67,6 @@ const L = {
 };
 
 /** The sheet's text. */
-/** A filled disc with a check cut out, as a CSS mask, so the mark takes the text color in every theme. */
-const CHECK_MASK = `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Cpath fill-rule='evenodd' d='M10 0a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm4.7 7.7-5.4 5.6a1 1 0 0 1-1.4 0L5.3 10.7a1 1 0 0 1 1.4-1.4l1.9 1.8 4.7-4.8a1 1 0 0 1 1.4 1.4Z'/%3E%3C/svg%3E")`;
-
 const CHECKOUT_CSS = [
 	// The Desktop's geometry and type (no colours: those are the theme's in every look)
 	`.rr-co.is-desk{--rr-co-card-r:12px;--rr-co-card-bw:1px;--rr-co-btn-r:8px;--rr-co-small-r:8px;--rr-co-shadow:0 0 0 1px var(--rr-border),0 2px 6px var(--rr-shadow-widget),0 24px 60px var(--rr-shadow-widget);--rr-co-frame:0;--rr-co-title:800 24px/1.2 ${F};--rr-co-big:600 13px/1 ${F}}`,
@@ -89,7 +86,7 @@ const CHECKOUT_CSS = [
 	// The big button (Continue, Subscribe)
 	`.rr-co-go{display:block;width:100%;padding:13px 0;border:0;border-radius:${L.btnR};background:${L.ink};color:${L.onInk};font:${L.big};cursor:pointer;transition:background-color .15s,opacity .15s}`,
 	`.rr-co-go.is-pay{margin-top:20px}`,
-	`.rr-co-go[disabled]{background:${L.off};color:var(--rr-text-disabled);cursor:not-allowed}`,
+	`.rr-co-go[disabled]{background:${L.off};cursor:not-allowed}`,
 	`.rr-co.is-desk .rr-co-go{height:40px;padding:0}`,
 	`.rr-co.is-desk .rr-co-go:not([disabled]):hover{opacity:.88}`,
 	`.rr-co.is-desk .rr-co-go[disabled]{opacity:.5}`,
@@ -162,55 +159,14 @@ const CHECKOUT_CSS = [
 	`.rr-co-cta{display:block;width:calc(100% - 24px);margin:6px 12px 12px;padding:8px 0;border:0;border-radius:${L.smallR};background:${L.ink};color:${L.onInk};font-size:12px;font-weight:700;text-align:center;cursor:pointer;transition:opacity .15s}`,
 	`.rr-co-cta[disabled]{border:1px solid var(--rr-border);background:transparent;color:var(--rr-text-secondary);cursor:default}`,
 
-	// The plan rows: a plan a line, with what choosing it does said below
-	`.rr-co-rows{font-size:14px;line-height:1.5;color:var(--rr-text-primary)}`,
-	`.rr-co-note{margin:0 0 14px;font-size:13px;line-height:20px;text-wrap:pretty;color:var(--rr-text-secondary)}`,
-	`.rr-co-rows-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 16px;margin-bottom:12px}`,
-	`.rr-co-rows-bar .rr-co-note{margin:0}`,
-	`.rr-co-rows-bar button[disabled]{cursor:default}`,
-	`.rr-co-rows-list{min-width:0;margin:0;padding:0;overflow:hidden;border:1px solid var(--rr-border);border-radius:12px;background:var(--rr-bg-default)}`,
-	`.rr-co-row{position:relative;box-sizing:border-box;display:grid;grid-template-columns:16px minmax(0,1.25fr) minmax(0,1fr) auto;align-items:center;column-gap:12px;min-height:60px;padding:10px 16px;overflow:hidden;cursor:pointer;transition:background-color .15s,opacity .2s}`,
-	`.rr-co-row + .rr-co-row{border-top:1px solid var(--rr-border)}`,
-	`.rr-co-row:hover{background:var(--rr-bg-toolbar-hover)}`,
-	`.rr-co-row.is-on{background:var(--rr-bg-toolbar-hover)}`,
-	`.rr-co-row:has(input:focus-visible){outline:2px solid var(--rr-border-focus);outline-offset:-3px;border-radius:11px}`,
-	`.rr-co-row input{appearance:none;-webkit-appearance:none;box-sizing:border-box;width:16px;height:16px;margin:0;border:1.5px solid var(--rr-text-secondary);border-radius:50%;outline:0;background:transparent;cursor:inherit}`,
-	`.rr-co-row input:checked{border:5px solid ${L.mark};background:${L.onInk}}`,
-	`.rr-co-row-who{display:flex;flex-wrap:wrap;align-items:baseline;column-gap:8px;min-width:0;overflow-wrap:anywhere}`,
-	`.rr-co-row-name{font-weight:600}`,
-	`.rr-co-row-mark{font-size:12px;color:var(--rr-text-secondary)}`,
-	`.rr-co-row-tokens{font-size:13px;font-variant-numeric:tabular-nums;color:var(--rr-text-secondary)}`,
-	`.rr-co-row-price{min-width:120px;text-align:right;line-height:1.35;font-variant-numeric:tabular-nums}`,
-	`.rr-co-row-price b{font-weight:600}`,
-	`.rr-co-row-price small{display:block;font-size:12px;color:var(--rr-text-secondary)}`,
-	// Room for the longest line, so the dialog keeps its height as the choice changes
-	`.rr-co-note.is-line{min-height:40px;margin:14px 0 0}`,
-	`.rr-co-modal.is-rows{max-width:600px}`,
-	`.rr-co-modal.is-rows .rr-co-note.is-line{margin-bottom:14px}`,
-	// Continue says what it is doing while disabled, so its words stay readable
-	`.rr-co-modal.is-rows .rr-co-go[disabled]{color:var(--rr-text-primary)}`,
-
 	// Buying tokens: the stock dialog, its buttons, and the Desktop's frame over it
 	`.rr-co-tu-body{max-height:60vh;overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--rr-bg-scrollbar-thumb) transparent}`,
-// The receipt: ink words beside a check mark, read as a line of the dialog and not an alert
-	`.rr-co-tu-ok{display:flex;align-items:flex-start;gap:10px;padding:6px 0 10px;text-align:left;font-size:15px;line-height:1.5;font-weight:500;color:var(--rr-text-primary);text-wrap:pretty}`,
-	`.rr-co-tu-ok::before{content:"";flex:none;width:20px;height:20px;margin-top:1px;background:currentColor;-webkit-mask:${CHECK_MASK} center/contain no-repeat;mask:${CHECK_MASK} center/contain no-repeat}`,
-	`.rr-co-done.is-receipt{padding:6px 0 0;text-align:left}`,
-	`.rr-co-done.is-receipt .rr-co-go,.rr-co.is-desk .rr-co-done.is-receipt .rr-co-go{display:flex;align-items:center;justify-content:center;width:fit-content;margin:14px 0 0 auto}`,
+	`.rr-co-tu-ok{padding:16px;text-align:center;font-size:14px;font-weight:600;color:var(--rr-color-success)}`,
 	`.rr-co-tu-owed{margin-top:8px}`,
 	`.rr-co-tu-error{margin-top:8px;padding:10px;border-radius:8px;background:var(--rr-bg-toolbar-hover);box-shadow:inset 0 0 0 1px var(--rr-color-error);color:var(--rr-color-error);font-size:13px}`,
 	`.rr-co-btn{padding:6px 16px;border:1px solid var(--rr-border);border-radius:${L.smallR};background:var(--rr-bg-paper);color:var(--rr-text-secondary);font-size:var(--rr-font-size-widget);font-weight:500;cursor:pointer;transition:opacity .15s}`,
 	`.rr-co-btn.is-primary{border:0;background:${L.ink};color:${L.onInk}}`,
 	`.rr-co-btn.is-wait{opacity:.5;cursor:default}`,
-	`.rr-co-btn.is-retry{margin-top:12px}`,
-	// A purchase or plan change in flight: the other packs or plans step back, and a line runs along the foot of the chosen one until the server answers
-	`.rr-co-tu-body.is-buying .rr-co-card,.rr-co-rows.is-buying .rr-co-row{pointer-events:none}`,
-	`.rr-co-tu-body.is-buying .rr-co-card{transition:opacity .2s}`,
-	`.rr-co-tu-body.is-buying .rr-co-card:not(.is-on),.rr-co-rows.is-buying .rr-co-row:not(.is-on){opacity:.4}`,
-	`.rr-co-tu-body.is-buying .rr-co-card.is-on{position:relative;overflow:hidden}`,
-	`.rr-co-tu-body.is-buying .rr-co-card.is-on::after,.rr-co-rows.is-buying .rr-co-row.is-on::after{content:'';position:absolute;left:0;bottom:0;width:40%;height:3px;border-radius:3px;background:var(--rr-text-primary);animation:rr-co-buy 1.1s cubic-bezier(.4,0,.2,1) infinite}`,
-	`@keyframes rr-co-buy{from{transform:translateX(-100%)}to{transform:translateX(250%)}}`,
-	`@media (prefers-reduced-motion:reduce){.rr-co-tu-body.is-buying .rr-co-card.is-on::after,.rr-co-rows.is-buying .rr-co-row.is-on::after{animation:none;width:100%;opacity:.6}}`,
 	`.rr-co.is-desk .rr-co-btn{box-sizing:border-box;height:36px;padding:0 14px;font:600 13px/1 ${F}}`,
 	// The stock dialog draws its frame inline; the Desktop's look takes it over
 	`.rr-co-dlg.is-desk{border:0 !important;border-radius:16px !important;box-shadow:0 0 0 1px var(--rr-border),0 2px 6px var(--rr-shadow-widget),0 24px 60px var(--rr-shadow-widget) !important}`,
@@ -261,10 +217,6 @@ const CHECKOUT_CSS = [
 	// A phone: the window takes the screen and the buttons sit side by side
 	`@media (max-width:600px){.rr-co.is-desk .rr-co-go{width:100%;height:44px;margin-left:0}.rr-co.is-desk .rr-co-card-head{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:12px;align-items:baseline;padding-top:14px}.rr-co.is-desk .rr-co-current,.rr-co.is-desk .rr-co-card-trial{grid-column:1 / -1}.rr-co.is-desk .rr-co-price{grid-column:2;grid-row:span 2;margin:0;font:${T.heading};text-align:right}.rr-co.is-desk .rr-co-interval{grid-column:1;margin:0}.rr-co.is-desk .rr-co-feats{padding:8px 16px 14px}}`,
 	`@media (max-width:600px){.rr-co-scrim.is-desk .rr-co-modal{max-width:none;height:100%;border-radius:0;box-shadow:none;overflow-y:auto}.rr-co-scrim.is-desk .rr-co-body{padding:20px}.rr-co-scrim.is-desk .rr-co-head{padding:24px 20px 8px}.rr-co.is-desk .rr-co-grid{grid-template-columns:1fr !important}.rr-co-dlg.is-desk .rr-co-btn{flex:1 1 0;min-width:0}}`,
-	`.rr-co.is-desk .rr-co-modal.is-rows .rr-co-head{padding-bottom:16px}`,
-	// The rows on a phone: the tokens go under the name, and a long button takes the room it needs
-	`@media (max-width:600px){.rr-co-dlg.is-rows.is-desk .rr-co-btn{flex:1 1 auto;white-space:nowrap}}`,
-	`@media (max-width:600px){.rr-co-row{grid-template-columns:16px minmax(0,1fr) auto;row-gap:2px;padding:12px 10px;column-gap:9px}.rr-co-row input{grid-row:1 / 3}.rr-co-row-who{grid-column:2;grid-row:1}.rr-co-row-tokens{grid-column:2;grid-row:2;font-size:12px}.rr-co-row-price{grid-column:3;grid-row:1 / 3;min-width:0}.rr-co-note.is-line{min-height:80px}}`,
 	`@media (prefers-reduced-motion:reduce){.rr-co *{transition:none !important}}`,
 ].join('\n');
 

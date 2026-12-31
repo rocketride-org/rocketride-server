@@ -1249,10 +1249,14 @@ class ChatBase:
             question.checkTurn()
         except ValueError as e:
             raise InvalidTurn(str(e)) from e
-        # The driver's one way of sending a conversation, so a driver on its own SDK takes turns too
-        items, stop = self.reply_items(
-            question, question.getSystemPrompt(), question.getTurnMessages(), on_chunk, on_reasoning_chunk
-        )
+        names = ToolNames.build(question.tools, question.messages)
+        llm = self._turn_llm()
+        origin = model_origin(llm)
+        cache = bool(self.SUPPORTS_PROMPT_CACHE_PREFIX and question.cachePrefix)
+        history = to_langchain(question.getSystemPrompt(), question.getTurnMessages(), origin, cache)
+        message = self._converse(llm, history, question.tools, on_chunk, on_reasoning_chunk)
+
+        items, stop = from_langchain(message, names, origin)
         if on_finish is not None:
             on_finish(stop)
         return Answer(message=turn_message(items), stopReason=stop)

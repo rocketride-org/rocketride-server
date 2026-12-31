@@ -7,12 +7,8 @@
  * CheckoutModal — host-agnostic Stripe Elements checkout.
  *
  * Two-step modal:
- *   1. **Plan picker** — delegates to the shared ``PlanPicker`` component, or
- *      to ``PlanRows`` for RocketRide's own plans.
+ *   1. **Plan picker** — delegates to the shared ``PlanPicker`` component.
  *   2. **Payment form** — Stripe Elements collects and confirms payment.
- *
- * RocketRide's own plans end on a receipt, since the plan and its tokens come
- * only when Stripe confirms the payment.
  *
  * All server communication flows through callback props — no SDK imports.
  */
@@ -23,9 +19,7 @@ import { loadStripe } from '@stripe/stripe-js/pure';
 import type { PaymentWalletsOption } from '@stripe/stripe-js';
 import { Elements, PaymentElement, useStripe, useElements } from '@stripe/react-stripe-js';
 import { commonStyles } from '../../themes/styles';
-import { PlanPicker, PlanRows, formatPrice, planAmount, plansFitRows } from './PlanPicker';
-import { PLATFORM_APP_ID } from '../billing/platform';
-import { purchaseLine, purchaseReceipt } from '../billing/planChange';
+import { PlanPicker, planAmount } from './PlanPicker';
 import { grantSuccessLabel } from './successLabel';
 import { postTrialPrice, trialDaysOf, trialSentence } from './trial';
 import { Banner } from '../../components/banner/Banner';
@@ -53,6 +47,13 @@ function discountedCents(plan: CheckoutPlan, promo: PromoValidation): number {
 	if (promo.percentOff) return Math.max(0, Math.round(cents * (1 - promo.percentOff / 100)));
 	if (promo.amountOffCents) return Math.max(0, cents - promo.amountOffCents);
 	return cents;
+}
+
+/** Format cents as a display price string (e.g. 2175 → "$21.75"). */
+function formatCents(cents: number, currency?: string | null): string {
+	const symbol = currency?.toUpperCase() === 'EUR' ? '€' : '$';
+	const amount = cents / 100;
+	return amount === Math.floor(amount) ? `${symbol}${amount}` : `${symbol}${amount.toFixed(2)}`;
 }
 
 /** Short interval suffix for a plan ("/mo", "/yr", or ""). */
@@ -88,15 +89,13 @@ interface PaymentFormProps {
 	intentType: 'payment' | 'setup';
 	/** The trial length in days; 0 when the plan starts paid. */
 	trialDays: number;
-	/** Told when a submit begins and ends. */
-	onPaying: (paying: boolean) => void;
 }
 
 /**
  * Stripe Elements payment form shown after the user has selected a plan.
  * Must be rendered inside an ``<Elements>`` provider with a valid ``clientSecret``.
  */
-const PaymentForm: React.FC<PaymentFormProps> = ({ plan, subscriptionId, promo, onConfirmPending, onSuccess, onError, onBack, intentType, trialDays, onPaying }) => {
+const PaymentForm: React.FC<PaymentFormProps> = ({ plan, subscriptionId, promo, onConfirmPending, onSuccess, onError, onBack, intentType, trialDays }) => {
 	const stripe = useStripe();
 	const elements = useElements();
 	const [submitting, setSubmitting] = useState(false);
@@ -108,7 +107,6 @@ const PaymentForm: React.FC<PaymentFormProps> = ({ plan, subscriptionId, promo, 
 			if (!stripe || !elements) return;
 
 			setSubmitting(true);
-			onPaying(true);
 			try {
 				// Step 1: Confirm with Stripe. A trial hands back a SetupIntent
 				// secret (the card is saved, nothing is charged), and a payment
@@ -134,10 +132,9 @@ const PaymentForm: React.FC<PaymentFormProps> = ({ plan, subscriptionId, promo, 
 				onError(err.message ?? 'An unexpected error occurred.');
 			} finally {
 				setSubmitting(false);
-				onPaying(false);
 			}
 		},
-		[stripe, elements, subscriptionId, plan, intentType, onConfirmPending, onSuccess, onError, onPaying]
+		[stripe, elements, subscriptionId, plan, intentType, onConfirmPending, onSuccess, onError]
 	);
 
 	// A trial charges nothing today: the form says what it costs after, and when.
@@ -145,7 +142,7 @@ const PaymentForm: React.FC<PaymentFormProps> = ({ plan, subscriptionId, promo, 
 
 	// Discounted first-payment display when a discount code is applied
 	const discounted = promo ? discountedCents(plan, promo) : null;
-	const payLabel = discounted !== null ? formatPrice(discounted, plan.currency) : planAmount(plan);
+	const payLabel = discounted !== null ? formatCents(discounted, plan.currency) : planAmount(plan);
 	// The trial notice states the price the code leaves after the trial; a code that lowers nothing (a grant) leaves the list price.
 	const afterTrial = postTrialPrice(`${planAmount(plan)}${intervalSuffix(plan)}`, discounted !== null && discounted < (plan.amountCents || 0) ? `${payLabel}${intervalSuffix(plan)}` : null, promo?.duration);
 
@@ -215,8 +212,6 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 	stripePublishableKey,
 	preselectedPlan,
 	preselectedPromo,
-	planNote,
-	noReceipt = false,
 	onFetchPlans,
 	onCreateCheckout,
 	onConfirmPending,
@@ -243,16 +238,6 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 	const [intent, setIntent] = useState<{ type: 'payment' | 'setup'; trialDays: number }>({ type: 'payment', trialDays: 0 });
 	const [loadingSecret, setLoadingSecret] = useState(false);
 	const [error, setError] = useState<string | null>(null);
-	// True once Continue was pressed: the rows then stay while the checkout is prepared
-	const [continued, setContinued] = useState(false);
-	// True while the payment is being confirmed
-	const [paying, setPaying] = useState(false);
-	// What was bought, kept on screen until it is dismissed
-	const [receipt, setReceipt] = useState<string | null>(null);
-
-	// RocketRide's own plans: rows, and a receipt. Until they load, the app alone says so
-	const platform = appId === PLATFORM_APP_ID;
-	const rows = platform && (plans.length === 0 || plansFitRows(appId, plans));
 
 	// ── Promo code state ─────────────────────────────────────────────────
 	const promoEnabled = Boolean(onValidatePromoCode);
@@ -268,7 +253,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 	} | null>(null);
 
 	// ── Fetch plans on mount ─────────────────────────────────────────────
-	const loadPlans = useCallback(() => {
+	useEffect(() => {
 		onFetchPlans()
 			.then((fetched) => {
 				// Filter out top-up packs (handled by the TopUpModal) and hidden
@@ -285,13 +270,6 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 			.catch((err) => setError(err.message ?? 'Failed to load subscription plans.'))
 			.finally(() => setPlansLoading(false));
 	}, [onFetchPlans]);
-	useEffect(loadPlans, [loadPlans]);
-
-	/** Ends a purchase: a receipt for RocketRide's own plans, unless the host shows the result; else the host's own ending. */
-	const finish = useCallback((charged: boolean) => {
-		if (!noReceipt && selectedPlan && plansFitRows(appId, [selectedPlan])) setReceipt(purchaseReceipt(selectedPlan, charged));
-		else onSuccess();
-	}, [noReceipt, selectedPlan, appId, onSuccess]);
 
 	/** Creates a Stripe subscription and advances to payment. */
 	const handleContinue = useCallback(async () => {
@@ -311,7 +289,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 				} catch {
 					// Non-fatal — the webhook will still update the DB
 				}
-				finish(false);
+				onSuccess();
 				return;
 			}
 			// Set with the secret, so the form never confirms a secret as the wrong kind.
@@ -323,7 +301,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 		} finally {
 			setLoadingSecret(false);
 		}
-	}, [selectedPlan, appliedPromo, promoBusy, onCreateCheckout, onConfirmPending, finish]);
+	}, [selectedPlan, appliedPromo, promoBusy, onCreateCheckout, onConfirmPending, onSuccess]);
 
 	/** Resets back to the plan picker. */
 	const handleBack = useCallback(() => {
@@ -404,21 +382,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 		}
 	}, [preselectedPlan, clientSecret, loadingSecret, handleContinue]);
 
-	// The checkout or the payment is under way: nothing closes the window, as with a token purchase
-	const busy = rows && (paying || (loadingSecret && continued));
 
-	// Escape ends the receipt as Done does, and while busy reaches nothing (the Settings under this window would close)
-	useEffect(() => {
-		if (!busy && !receipt) return undefined;
-		const onKeyDown = (e: KeyboardEvent): void => {
-			if (e.key !== 'Escape') return;
-			e.preventDefault();
-			e.stopPropagation();
-			if (receipt) onSuccess(true);
-		};
-		document.addEventListener('keydown', onKeyDown, true);
-		return () => document.removeEventListener('keydown', onKeyDown, true);
-	}, [busy, receipt, onSuccess]);
 
 	// ── Render ───────────────────────────────────────────────────────────
 	// The active app picks the look, as it does for Settings
@@ -441,82 +405,17 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 		};
 	}, [desk]);
 	injectCheckoutStyles();
-
-	// The rows are on screen
-	const picking = rows && !receipt && !grantResult && !clientSecret && !(loadingSecret && !continued);
-	const promoLine = selectedPlan && appliedPromo ? { cents: discountedCents(selectedPlan, appliedPromo), duration: appliedPromo.duration } : null;
-
-	/** Under the plans: the promo code (when the host wires it) and Continue. */
-	const footer = (
-		<>
-			{promoEnabled && (appliedPromo ? (
-				<div className="rr-co-applied">
-					<span className="rr-co-applied-code">{appliedPromo.code}</span>
-					<span className="rr-co-applied-desc">
-						{appliedPromo.description}
-						{/* The line under the rows says the price instead */}
-						{selectedPlan && !rows && (
-							<>
-								{' · '}
-								<b>
-									{formatPrice(discountedCents(selectedPlan, appliedPromo), selectedPlan.currency)}{intervalSuffix(selectedPlan)}
-								</b>
-								{appliedPromo.duration !== 'forever' && `, then ${planAmount(selectedPlan)}${intervalSuffix(selectedPlan)}`}
-							</>
-						)}
-					</span>
-					<button type="button" className="rr-co-remove" onClick={handleRemovePromo} disabled={busy}>Remove</button>
-				</div>
-			) : (
-				<>
-					<div className="rr-co-promo">
-						<span className="rr-co-promo-label">Promo Code</span>
-						<input
-							className="rr-co-promo-input"
-							value={promoInput}
-							placeholder="Enter code"
-							onChange={(e) => { setPromoInput(e.target.value); setPromoError(null); }}
-							onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) { e.preventDefault(); void handleApplyPromo(); } }}
-							disabled={promoBusy || busy}
-							aria-label="Promo code"
-						/>
-						<button
-							type="button"
-							className="rr-co-apply"
-							disabled={promoBusy || busy || !promoInput.trim()}
-							onClick={() => void handleApplyPromo()}
-						>
-							{promoBusy ? 'Applying…' : 'Apply'}
-						</button>
-					</div>
-					{promoError && <p className="rr-co-promo-error">{promoError}</p>}
-				</>
-			))}
-			<button
-				type="button"
-				className="rr-co-go"
-				disabled={!selectedPlan || !!selectedPlan.metadata?.action || promoBusy || busy}
-				onClick={() => {
-					setContinued(true);
-					void handleContinue();
-				}}
-			>
-				{!rows ? 'Continue' : busy ? 'Preparing checkout…' : selectedPlan ? `Continue with ${selectedPlan.nickname}` : 'Continue'}
-			</button>
-		</>
-	);
-
 	return (
 		/* Backdrop is inert: dismissal is deliberate-only (close button) per the
 		   2026-07-08 design decision — clicking outside must NOT close. */
 		<div className={lookClass(desk, 'rr-co-scrim')} style={commonStyles.modalOverlay} data-rr-look={desk ? 'desktop' : 'vscode'}>
-			<div className={rows ? 'rr-co-modal is-rows' : 'rr-co-modal'}>
-				<button type="button" className="rr-co-x" onClick={receipt ? () => onSuccess(true) : onClose} disabled={busy} aria-label="Close">&times;</button>
+			<div className="rr-co-modal">
+				<button type="button" className="rr-co-x" onClick={onClose} aria-label="Close">&times;</button>
 
 				{/* Header banner */}
 				<div className="rr-co-head">
-					<h2 className="rr-co-name">{picking ? 'Choose a plan' : appName}</h2>
-					{appDescription && !picking && <p className="rr-co-desc">{appDescription}</p>}
+					<h2 className="rr-co-name">{appName}</h2>
+					{appDescription && <p className="rr-co-desc">{appDescription}</p>}
 					{team && <p className="rr-co-desc">Then it goes on the Desktops of {team}.</p>}
 				</div>
 
@@ -524,14 +423,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 				<div className="rr-co-body">
 					{error && <p className="rr-co-error">{error}</p>}
 
-					{receipt ? (
-						/* The receipt: the plan itself comes with Stripe's confirmation */
-						<div className="rr-co-done is-receipt">
-							<div className="rr-co-tu-ok" role="status">{receipt}</div>
-							<button type="button" className="rr-co-go" onClick={() => onSuccess(true)} autoFocus>Done</button>
-						</div>
-
-					) : grantResult ? (
+					{grantResult ? (
 						/* Grant/hackathon code redeemed — no plan, no payment */
 						<div className="rr-co-done">
 							<div className="rr-co-done-mark">{'✓'}</div>
@@ -560,48 +452,16 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 								subscriptionId={subscriptionId}
 								promo={appliedPromo}
 								onConfirmPending={onConfirmPending}
-								onSuccess={() => finish(true)}
+								onSuccess={onSuccess}
 								onError={setError}
 								onBack={handleBack}
 								intentType={intent.type}
 								trialDays={intent.trialDays}
-								onPaying={setPaying}
 							/>
 						</Elements>
 
-					) : loadingSecret && !(rows && continued) ? (
+					) : loadingSecret ? (
 						<p className="rr-co-status">Preparing checkout&hellip;</p>
-
-					) : rows && plans.length === 0 && !plansLoading ? (
-						/* The plans did not load (the error is above), or none are sold */
-						<>
-							{!error && <p className="rr-co-status">No plans available.</p>}
-							<button
-								type="button"
-								className="rr-co-btn"
-								onClick={() => {
-									setError(null);
-									setPlansLoading(true);
-									loadPlans();
-								}}
-							>
-								Try again
-							</button>
-						</>
-
-					) : rows ? (
-						<PlanRows
-							plans={plans}
-							loading={plansLoading}
-							selectedPlan={selectedPlan}
-							onSelectPlan={handleSelectPlan}
-							defaultInterval={selectedPlan?.interval === 'year' ? 'year' : 'month'}
-							autoSelectDefault
-							busy={busy}
-							intro={planNote}
-							consequence={selectedPlan && purchaseLine(selectedPlan, promoLine)}
-							footer={footer}
-						/>
 
 					) : (
 						/* Step 1: plan picker (+ promo code box when the host wires it) */
@@ -612,7 +472,60 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 							onSelectPlan={handleSelectPlan}
 							onActionClick={onActionClick}
 							autoSelectDefault
-							footer={footer}
+							footer={
+								<>
+									{promoEnabled && (appliedPromo ? (
+										<div className="rr-co-applied">
+											<span className="rr-co-applied-code">{appliedPromo.code}</span>
+											<span className="rr-co-applied-desc">
+												{appliedPromo.description}
+												{selectedPlan && (
+													<>
+														{' · '}
+														<b>
+															{formatCents(discountedCents(selectedPlan, appliedPromo), selectedPlan.currency)}{intervalSuffix(selectedPlan)}
+														</b>
+														{appliedPromo.duration !== 'forever' && `, then ${planAmount(selectedPlan)}${intervalSuffix(selectedPlan)}`}
+													</>
+												)}
+											</span>
+											<button type="button" className="rr-co-remove" onClick={handleRemovePromo}>Remove</button>
+										</div>
+									) : (
+										<>
+											<div className="rr-co-promo">
+												<span className="rr-co-promo-label">Promo Code</span>
+												<input
+													className="rr-co-promo-input"
+													value={promoInput}
+													placeholder="Enter code"
+													onChange={(e) => { setPromoInput(e.target.value); setPromoError(null); }}
+													onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) { e.preventDefault(); void handleApplyPromo(); } }}
+													disabled={promoBusy}
+													aria-label="Promo code"
+												/>
+												<button
+													type="button"
+													className="rr-co-apply"
+													disabled={promoBusy || !promoInput.trim()}
+													onClick={() => void handleApplyPromo()}
+												>
+													{promoBusy ? 'Applying…' : 'Apply'}
+												</button>
+											</div>
+											{promoError && <p className="rr-co-promo-error">{promoError}</p>}
+										</>
+									))}
+									<button
+										type="button"
+										className="rr-co-go"
+										disabled={!selectedPlan || !!selectedPlan.metadata?.action || promoBusy}
+										onClick={handleContinue}
+									>
+										Continue
+									</button>
+								</>
+							}
 						/>
 					)}
 				</div>
