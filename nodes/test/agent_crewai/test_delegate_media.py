@@ -7,10 +7,10 @@
 
 """A file a crew member's tool made is in the CrewAI manager's answer.
 
-The manager's own tools decide nothing when the media tool is a crew member's: the manager names
-each crew member's tools to the base (``CrewManager.answer_tools``), so its final reply is asked for,
-and read, as the list of items, and the file the delegate's tool made, which every delegate's
-context shares with the run, is kept.
+The manager's own tools decide nothing when the media tool is a crew member's: the file the
+delegate's tool made, which every delegate's context shares with the run, is kept in the manager's
+answer. The manager also names each crew member's tools to the base (``CrewManager.file_tools``),
+which is what offers ``get_file`` to the run.
 
 The real ``CrewManager`` runs through ``AgentBase.run_agent``, with its real describe fan-out and
 each crew member's real tool discovery (``AgentHostServices.Tools``). CrewAI is not installed with
@@ -28,7 +28,18 @@ from typing import Any, List
 
 import pytest
 
-from .._agent_answer_kit import Delegate, DelegatingLane, Invoker, NoTools, Run, draw_on_delegate, image, made, text
+from .._agent_answer_kit import (
+    Delegate,
+    DelegatingLane,
+    Invoker,
+    NoTools,
+    Run,
+    delegate_context,
+    draw_on_delegate,
+    image,
+    made,
+    text,
+)
 from .test_structured_answer import _drop_crewai_node_modules
 
 _NODES_DIR = Path(__file__).resolve().parents[2] / 'src' / 'nodes'
@@ -101,6 +112,60 @@ def test_a_file_a_crew_members_tool_made_is_in_the_managers_answer(manager_class
     assert run.types == ['text', 'image']
     assert run.media_paths == [made(1)]
     assert [i.subtitle for i in questions[0].instructions] == ['Answer Format']
+
+
+class _Model:
+    """A model channel that records the media each request carried, and answers ``ok``."""
+
+    def __init__(self) -> None:
+        self.carried: List[List[str]] = []
+
+    def invoke(self, ask: Any) -> Any:
+        from ai.common.schema import Answer, is_media_item
+
+        self.carried.append([item.value.path for item in ask.question.items if is_media_item(item)])
+        answer = Answer()
+        answer.setAnswer('ok')
+        return answer
+
+
+def test_a_crew_member_that_was_never_sent_the_questions_picture_gets_it_by_asking(manager_class):
+    """
+    The manager's first request took the question's picture; the crew member that takes over can ask for it.
+
+    The crew's kickoff is stood in for. The crew member's context is built as the manager builds one, its
+    tools passed through the manager's ``run_tools``: it is told of ``get_file``, and the file it asks for
+    goes with its own next request, not the manager's.
+    """
+    from ai.common.agent._internal.host import FILE_TOOL
+    from ai.common.schema import ImageItem, MediaValue
+
+    picture = '.tmp/question.png'
+    manager_model, member_model = _Model(), _Model()
+    told: List[List[str]] = []
+
+    class _Crew(manager_class):
+        def _run(self, *, context: Any, question: Any) -> Any:
+            self.call_llm(context, 'Plan the work.')
+            for d in self._describe_delegates(context):
+                member = delegate_context(self, context, d.invoke, llm=member_model)
+                told.append([tool['name'] for tool in member.tools.list])
+                self.call_llm(member, 'Describe the picture.')
+                self.call_tool(member, FILE_TOOL, {'path': picture})
+                self.call_llm(context, 'Anything else?')
+                self.call_llm(member, 'Describe the picture.')
+            return 'A tiger.', None
+
+    invoker = _manager_invoker(NoTools())
+    invoker._agent_host.llm = manager_model
+    question = _question()
+    question.addItem(ImageItem(value=MediaValue(mimeType='image/png', path=picture)))
+
+    _Crew.__new__(_Crew).run_agent(invoker, question)
+
+    assert told and told[0][-1] == FILE_TOOL
+    assert member_model.carried == [[], [picture]]
+    assert manager_model.carried == [[picture], []]
 
 
 def test_with_a_media_tool_of_its_own_the_manager_does_not_describe_its_crew_to_decide(manager_class):

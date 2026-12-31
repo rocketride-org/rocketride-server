@@ -18,6 +18,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from ai.common.agent._internal.answer import MediaRegistry
+
 
 class FakeMemory:
     """The memory channel's get and clear calls over a dict."""
@@ -169,7 +171,7 @@ def test_notes_from_an_unusable_reply_are_kept(wave, retry, kept):
 
     When both tries are unusable the run falls back, and the notes must reach that answer.
     """
-    context = SimpleNamespace(tools=SimpleNamespace(list=[]))
+    context = SimpleNamespace(tools=SimpleNamespace(list=[]), media=MediaRegistry())
     model = _Replies(UNUSABLE, retry)
 
     result = wave.planner.plan(
@@ -199,7 +201,7 @@ def test_a_finished_answer_reports_done(driver):
 
 def test_a_failed_retry_raises_its_error(wave):
     """The retry of an unusable reply raised: plan raises that error, and the driver ends the run on it."""
-    context = SimpleNamespace(tools=SimpleNamespace(list=[]))
+    context = SimpleNamespace(tools=SimpleNamespace(list=[]), media=MediaRegistry())
     model = _Replies(UNUSABLE, RuntimeError('Rate limit exceeded.'))
 
     with pytest.raises(RuntimeError, match='Rate limit exceeded.'):

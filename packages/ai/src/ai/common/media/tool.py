@@ -33,7 +33,7 @@ so the node's id tells two media nodes apart, and the description says what this
   says ``"tool": false``). Each is offered with its type, its words and its bounds.
 - **Output.** The Answer's wire form, ``{"answer": [{"type": "image", "value": {"mimeType", "path",
   "url", "urlExpires"}}, ...], ...}``: the shape the agent base registers as produced media. Its
-  ``mimeType`` property is what makes the agent ask its model for the list of items (``has_media_tools``).
+  ``mimeType`` property is what tells the agent base that this tool makes files (``makes_files``).
 """
 
 from __future__ import annotations
@@ -55,7 +55,7 @@ _PURPOSE = {
 }
 
 #: The tool's output: the Answer's wire form, each item a text or a stored media file. The ``mimeType``
-#: property is what the agent base reads as "this tool makes media" (``has_media_tools``).
+#: property is what the agent base reads as "this tool makes media" (``makes_files``).
 MEDIA_TOOL_OUTPUT_SCHEMA: Dict[str, Any] = {
     'type': 'object',
     'properties': {

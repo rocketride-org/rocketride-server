@@ -122,6 +122,26 @@ class MediaTools:
         }
 
 
+class CancelledDuringTheTool(MediaTools):
+    """
+    The image generator on a request the person stops while it generates.
+
+    Its first call marks the request cancelled, as the engine does, and fails as a node's failure reaches
+    an agent across the engine's invoke: a plain ``Exception`` with the node's words, nothing that says
+    it was a cancel. An ``Invoker`` built with it gives it the request's lane (``lane``).
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.lane: Any = None
+
+    def invoke(self, tool_name: str, args: Dict[str, Any]) -> Dict[str, Any]:
+        """Cancel the request and fail; a call after the cancel is recorded too, and is a test's failure."""
+        self.invocations.append((tool_name, args))
+        self.lane.cancelled = True
+        raise Exception('the request was cancelled')
+
+
 class TmpFiles:
     """The invoker's files door (``self.files``): its ``.tmp`` folder makes links, and records any delete."""
 
@@ -187,12 +207,17 @@ class Settings(dict):
 
 
 class Lane:
-    """Stands in for ``iInstance.instance``: the answers lane, the status stream, no controller nodes."""
+    """Stands in for ``iInstance.instance``: the answers lane, the status stream, the request's cancel flag, no controller nodes."""
 
     def __init__(self) -> None:
         self.pipeId = 7
         self.written: List[Any] = []
         self.sse: List[Any] = []
+        self.cancelled = False
+
+    def isRequestCancelled(self) -> bool:
+        """Whether the caller cancelled the request (the engine's flag)."""
+        return self.cancelled
 
     def writeAnswers(self, answer: Any) -> None:
         """Record an answer written to the answers lane."""
@@ -226,6 +251,9 @@ class Invoker:
         self._agent_host.tools = self.tools
         self._agent_host.memory = memory
         self.instance = Lane()
+        if isinstance(self.tools, CancelledDuringTheTool):
+            # The tool cancels the request it is called on: this one
+            self.tools.lane = self.instance
         self.settings = Settings(settings or {})
         self.files = TmpFiles()
 
@@ -303,25 +331,26 @@ class DelegatingLane(Lane):
         param.agents.append(self.describe(component_id, self.delegates[component_id]))
 
 
-def draw_on_delegate(driver: Any, context: Any, delegate: Any) -> None:
+def delegate_context(driver: Any, context: Any, delegate: Any, llm: Any = None) -> Any:
     """
-    Call the media tool on a delegate, as the CrewAI manager's crew member or a Deep Agent's sub-agent does.
+    A delegate's context, built as the CrewAI manager builds a crew member's and the Deep Agent a sub-agent's.
 
-    The delegate's context is built as those drivers build one: its own tools channel, the run's tally and
-    the run's files shared, so the file its tool makes is the run's.
+    Its own tools channel, passed through the driver's ``run_tools`` (so it is offered the run's ``get_file``),
+    and the run's tally, produced files and question media shared.
 
     Args:
         driver: The agent driver running.
         context: The run's context.
         delegate: The delegate's node instance.
+        llm: The delegate's model channel, when the case asks its model.
     """
     from ai.common.agent import AgentContext
     from ai.common.agent._internal.host import AgentHostServices
 
-    sub_context = AgentContext(
+    return AgentContext(
         invoker=delegate,
-        llm=None,
-        tools=AgentHostServices.Tools(delegate),
+        llm=llm,
+        tools=driver.run_tools(context, AgentHostServices.Tools(delegate)),
         memory=None,
         run_id=context.run_id,
         pipe_id=context.pipe_id,
@@ -331,7 +360,20 @@ def draw_on_delegate(driver: Any, context: Any, delegate: Any) -> None:
         media=context.media,
         question_media=context.question_media,
     )
-    driver.call_tool(sub_context, MEDIA_TOOL, {'prompt': 'a tiger'})
+
+
+def draw_on_delegate(driver: Any, context: Any, delegate: Any) -> None:
+    """
+    Call the media tool on a delegate, as the CrewAI manager's crew member or a Deep Agent's sub-agent does.
+
+    The file its tool makes is the run's: the delegate's context shares the run's files (``delegate_context``).
+
+    Args:
+        driver: The agent driver running.
+        context: The run's context.
+        delegate: The delegate's node instance.
+    """
+    driver.call_tool(delegate_context(driver, context, delegate), MEDIA_TOOL, {'prompt': 'a tiger'})
 
 
 class Run:
@@ -384,10 +426,13 @@ class AgentAnswerContract:
     """
     The cases every agent driver passes. A driver's test class subclasses this and defines:
 
-    - ``run(replies, *, question=None, settings=None) -> Run``: run the real driver through
-      ``run_agent`` on an ``Invoker`` with the model scripted to send ``replies``;
+    - ``run(replies, *, question=None, settings=None, tools=None) -> Run``: run the real driver through
+      ``run_agent`` on an ``Invoker`` with the model scripted to send ``replies``; ``tools`` replaces
+      the image generator as the host's tools channel;
     - ``call(prompt)``: the reply in which its framework's model calls ``MEDIA_TOOL`` once;
     - ``final(answer)``: the reply in which its model gives ``answer`` (text, or JSON text) as the final answer;
+    - ``again(answer)`` and ``never_mended(answer)``, only when its driver sends a refused answer back itself
+      (the wave agent, through its plan check): what its model says when it is asked again;
     - ``limit_replies()``: replies that run the driver into its step limit while it still answers,
       or None when the driver has no such limit (the case is then skipped, saying why), and
       ``limit_settings()`` when the limit is a setting to lower for the case.
@@ -398,7 +443,14 @@ class AgentAnswerContract:
 
     # Hooks -----------------------------------------------------------------
 
-    def run(self, replies: Sequence[Any], *, question: Any = None, settings: Optional[Dict[str, Any]] = None) -> Run:
+    def run(
+        self,
+        replies: Sequence[Any],
+        *,
+        question: Any = None,
+        settings: Optional[Dict[str, Any]] = None,
+        tools: Any = None,
+    ) -> Run:
         """Run the driver; defined by the driver's test class."""
         raise NotImplementedError
 
@@ -409,6 +461,20 @@ class AgentAnswerContract:
     def final(self, answer: str) -> Any:
         """The reply that gives the final answer; defined by the driver's test class."""
         raise NotImplementedError
+
+    def again(self, answer: str) -> Any:
+        """
+        The reply in which the model, asked again for an answer that was refused, gives ``answer``.
+
+        The base asks through ``call_llm`` with the question, the refused reply and the reason, and none of
+        the framework's own conversation, so the model answers with the answer alone: no "Final Answer:",
+        no envelope. A driver that sends a refused answer back itself overrides this.
+        """
+        return answer
+
+    def never_mended(self, answer: str) -> List[Any]:
+        """What the model says, call after call, when it gives the same refused ``answer`` every time it is asked."""
+        return [self.again(answer)]
 
     def limit_replies(self) -> Optional[List[Any]]:
         """Replies that reach the step limit, or None; defined by the driver's test class."""
@@ -444,9 +510,10 @@ class AgentAnswerContract:
         assert value.mimeType == 'image/png'
         assert value.url == f'https://files.test/gen1.png?ttl={LINK_SECONDS}'
         assert value.urlExpires and value.urlExpires.endswith('Z')
-        assert run.answer.getText() == 'Here is the tiger.It is orange.'
+        # Read as text, the two text items stand a blank line apart
+        assert run.answer.getText() == 'Here is the tiger.\n\nIt is orange.'
         assert run.invoker.files.links == [('gen1.png', LINK_SECONDS)]
-        # A media tool is wired, so the base asked the model for the list: the instruction reached it
+        # Every run is told how to answer: the instruction reached the model
         assert any('JSON array of items' in str(prompt) for prompt in run.prompts)
 
     def test_a_file_made_and_not_listed_is_absent_and_stays_in_tmp(self) -> None:
@@ -467,20 +534,69 @@ class AgentAnswerContract:
 
         assert run.media_paths == [made(2), made(1)]
 
-    def test_a_file_this_run_did_not_make_is_dropped(self) -> None:
-        """An entry naming a path no tool returned in this run is dropped; the rest of the list stands."""
-        run = self.run([self.call('a tiger'), self.final(items_json(text('Look:'), image(FORGED), image(made(1))))])
+    def test_a_list_naming_a_file_this_run_did_not_make_is_sent_back_with_the_reason(self) -> None:
+        """An entry names a path no tool returned: the list is not the answer; the model is told why and answers again."""
+        forged = items_json(text('Look:'), image(FORGED), image(made(1)))
+        mended = items_json(text('Look:'), image(made(1)))
 
+        run = self.run([self.call('a tiger'), self.final(forged), self.again(mended)])
+
+        assert run.answer.error is None
         assert run.types == ['text', 'image']
         assert run.media_paths == [made(1)]
+        # What was wrong reached the model, with the files it may list
+        assert any(
+            'entry 1 names a file no tool of this run returned' in str(prompt)
+            and f'The files the tools of this run returned: {made(1)}' in str(prompt)
+            for prompt in run.prompts
+        )
+
+    def test_a_list_that_is_not_clean_json_is_never_shown_as_text(self) -> None:
+        """The comma between two entries is missing: the person does not get the JSON as written; the model mends it."""
+        broken = items_json(text('Here.'), image(made(1))).replace('}, {', '} {')
+
+        run = self.run(
+            [self.call('a tiger'), self.final(broken), self.again(items_json(text('Here.'), image(made(1))))]
+        )
+
+        assert run.answer.error is None
+        assert run.types == ['text', 'image']
+        assert run.answer.getText() == 'Here.'
+        assert any('is not valid JSON' in str(prompt) for prompt in run.prompts)
+
+    def test_a_list_that_is_never_mended_is_the_answer_as_written_and_never_an_empty_one(self) -> None:
+        """Every entry names a file no tool made, however often the model is asked: the reply is the answer, as text."""
+        forged = items_json(image(FORGED))
+
+        run = self.run([self.call('a tiger'), self.final(forged), *self.never_mended(forged)])
+
+        # The run does not fail on its answer's form, and the answer is not an empty one
+        assert run.answer.error is None
+        assert run.types == ['text']
+        assert run.answer.getText() == forged
+        assert run.answer.stopReason == 'end_turn'
 
     def test_a_reply_that_is_not_a_list_is_one_text_item(self) -> None:
-        """A model that ignores the format still answers: its reply is one text item, as written."""
+        """Plain text is an answer: one text item, as written, and the model is asked nothing more for it."""
+        listed = self.run([self.call('a tiger'), self.final(items_json(text('I drew a tiger for you.')))])
+
         run = self.run([self.call('a tiger'), self.final('I drew a tiger for you.')])
 
         assert run.types == ['text']
         assert run.answer.getText() == 'I drew a tiger for you.'
         assert run.answer.stopReason == 'end_turn'
+        # As many model calls as the same answer written as a list takes
+        assert len(run.prompts) == len(listed.prompts)
+
+    def test_a_list_is_its_items_with_no_file_tool_wired(self) -> None:
+        """No tool that makes files, and the model answers with two text items: two items, not the JSON as written."""
+        run = self.run([self.final(items_json(text('Step one.'), text('Step two.')))], tools=NoTools())
+
+        assert run.answer.error is None
+        assert run.types == ['text', 'text']
+        assert run.answer.getText() == 'Step one.\n\nStep two.'
+        # The run was told how to answer although nothing it has makes a file
+        assert any('JSON array of items' in str(prompt) for prompt in run.prompts)
 
     def test_a_json_question_is_answered_with_a_json_item(self) -> None:
         """expectJson: the reply's JSON value is one json item."""
@@ -527,6 +643,25 @@ class AgentAnswerContract:
         assert run.answer.items() == []
         assert run.answer.stopReason is None
         assert run.payload['meta']['stop_reason'] == 'error'
+
+    def test_a_request_cancelled_during_a_tool_ends_the_run(self) -> None:
+        """
+        The person stops the request while the media tool generates: the run ends there.
+
+        The driver takes the tool's failure for an observation, and its model, asked what next, calls the
+        tool again and then answers. None of that happens to the person's request: the tool is not invoked
+        a second time, no answer is written, and ``run_agent`` raises the cancel, which the engine fails
+        as the cancelled request it is.
+        """
+        from ai.common.agent import AgentCancelled
+
+        tools = CancelledDuringTheTool()
+
+        with pytest.raises(AgentCancelled):
+            self.run([self.call('a tiger'), self.call('a tiger again'), self.final('I drew it.')], tools=tools)
+
+        assert len(tools.invocations) == 1
+        assert tools.lane.written == []
 
     def test_the_step_limit_stops_with_max_tokens(self) -> None:
         """A run that reaches its step limit and still answers maps to max_tokens."""

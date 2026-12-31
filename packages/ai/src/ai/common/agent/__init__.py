@@ -15,12 +15,13 @@ Public surface:
 Schemas and contracts remain importable from `ai.common.agent.types`.
 """
 
-from .agent import AgentBase, AgentRunError, ToolCallRequiredError
+from .agent import AgentBase, AgentCancelled, AgentRunError, ToolCallRequiredError
 from ._internal.host import AgentContext, QuestionMedia, binding_of
 from ._internal.utils import extract_text
 
 __all__ = [
     'AgentBase',
+    'AgentCancelled',
     'AgentContext',
     'AgentRunError',
     'QuestionMedia',

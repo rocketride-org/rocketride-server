@@ -56,7 +56,14 @@ class TestDeepAgentAnswer(AgentAnswerContract):
         """The adapter module."""
         self.adapter = adapter
 
-    def run(self, replies: Sequence[Any], *, question: Any = None, settings: Optional[Dict[str, Any]] = None) -> Run:
+    def run(
+        self,
+        replies: Sequence[Any],
+        *,
+        question: Any = None,
+        settings: Optional[Dict[str, Any]] = None,
+        tools: Any = None,
+    ) -> Run:
         """Run the real driver with the host model scripted, on the engine's process API."""
         # Built without __init__, which needs an engine IGlobal and its config
         driver = self.adapter.DeepAgentDriver.__new__(self.adapter.DeepAgentDriver)
@@ -64,7 +71,7 @@ class TestDeepAgentAnswer(AgentAnswerContract):
         prompts: List[Any] = []
         driver.call_llm = scripted(replies, prompts)
 
-        invoker = Invoker(settings=settings)
+        invoker = Invoker(settings=settings, tools=tools)
         payload = driver.run_agent(invoker, question if question is not None else self.question())
         return Run(payload, prompts, invoker)
 

@@ -47,6 +47,7 @@ from typing import Any, Callable, List
 import pytest
 
 from ai.common.agent import QuestionMedia
+from ai.common.agent._internal.host import FILE_TOOL, RunTools
 
 from .._real_langchain import DEEPAGENT_SYMBOLS, load_adapter
 
@@ -111,14 +112,25 @@ def deepagents_stand_in(monkeypatch):
     monkeypatch.setitem(sys.modules, 'deepagents.middleware.subagents', subagents)
 
 
-def _orchestrator(answers: Callable[[Any, str], None], node_ids: List[str]) -> SimpleNamespace:
-    """An orchestrator's context whose ``deepagent`` channel reaches ``node_ids``; ``answers`` plays each sub-agent."""
+def _orchestrator(
+    answers: Callable[[Any, str], None], node_ids: List[str], *, has_a_file: bool = False
+) -> SimpleNamespace:
+    """
+    An orchestrator's context whose ``deepagent`` channel reaches ``node_ids``; ``answers`` plays each sub-agent.
+
+    Args:
+        answers: Plays each sub-agent's describe answer.
+        node_ids: The sub-agents on the channel.
+        has_a_file: The run has a file to fetch (its question carries one), so its tools offer ``get_file``.
+    """
     instance = SimpleNamespace(
         getControllerNodeIds=lambda channel: list(node_ids) if channel == 'deepagent' else [],
         invoke=lambda req, component_id: answers(req, component_id),
     )
     return SimpleNamespace(
         invoker=SimpleNamespace(instance=instance),
+        # The run's tools channel, as run_agent builds it: no tool of its own here
+        tools=RunTools(SimpleNamespace(list=[]), has_a_file),
         run_id='run-1',
         pipe_id=0,
         framework='deepagent',
@@ -172,6 +184,33 @@ def test_every_described_subagent_becomes_a_delegate(adapter, delegates):
     built = _driver(adapter)._collect_subagents(_orchestrator(answers, ['research', 'writer']))
 
     assert [(d['name'], d['model']) for d in built] == [('research', 'llm:research'), ('writer', 'llm:writer')]
+
+
+@pytest.mark.parametrize('has_a_file, offered', [(True, [FILE_TOOL]), (False, [])], ids=['a file', 'no file'])
+def test_a_subagent_is_offered_the_runs_get_file_when_the_run_has_a_file(
+    adapter, delegates, monkeypatch, has_a_file, offered
+):
+    """
+    A sub-agent that takes over was never sent the question's picture: it can ask for it, as the orchestrator can.
+
+    The driver builds each sub-agent's context itself, from the sub-agent's own tools. It passes them through
+    the run's ``run_tools``, so the tools the sub-agent's model is told of end with the agent's ``get_file``
+    when the run has a file to fetch, and with nothing more when it has none.
+    """
+    told: dict = {}
+
+    def build_tools(driver, context, descriptors):
+        told[context.invoker.name] = [descriptor['name'] for descriptor in descriptors]
+        return []
+
+    monkeypatch.setattr(adapter, '_build_deepagent_tools', build_tools)
+
+    def answers(req, component_id):
+        req.agents.append(_descriptor(component_id))
+
+    _driver(adapter)._collect_subagents(_orchestrator(answers, ['research', 'writer'], has_a_file=has_a_file))
+
+    assert told == {'research': offered, 'writer': offered}
 
 
 def test_a_subagent_whose_describe_raises_fails_the_run_naming_it(adapter, delegates):

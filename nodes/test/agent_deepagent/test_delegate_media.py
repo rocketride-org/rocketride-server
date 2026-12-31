@@ -7,10 +7,10 @@
 
 """A file a sub-agent's tool made is in the Deep Agent's answer.
 
-The orchestrator's own tools decide nothing when the media tool is a sub-agent's: the driver names
-each sub-agent's tools to the base (``DeepAgentDriver.answer_tools``), so its final reply is asked
-for, and read, as the list of items, and the file the sub-agent's tool made, which every sub-agent's
-context shares with the run, is kept.
+The orchestrator's own tools decide nothing when the media tool is a sub-agent's: the file the
+sub-agent's tool made, which every sub-agent's context shares with the run, is kept in the
+orchestrator's answer. The driver also names each sub-agent's tools to the base
+(``DeepAgentDriver.file_tools``), which is what offers ``get_file`` to the run.
 
 The real ``DeepAgentDriver`` runs through ``AgentBase.run_agent``, with its real describe fan-out and
 each sub-agent's real tool discovery (``AgentHostServices.Tools``). ``deepagents`` is not installed

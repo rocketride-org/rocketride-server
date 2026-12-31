@@ -145,7 +145,7 @@ AGENT_TOOL_OUTPUT_SCHEMA: Dict[str, Any] = {
         },
         'stack': {'type': 'array', 'items': {'type': 'object'}, 'description': 'Run trace stack'},
         # A file's value declares mimeType: an agent's answer can hold the files its own tools made, so a
-        # parent agent counts it a media tool (has_media_tools), asks for the list and keeps those files.
+        # parent agent counts it a tool that makes files (makes_files) and keeps those files.
         # Only an image, audio or video item's value is held to a file's fields: a JSON item's value is
         # whatever JSON the agent answered, a path or mimeType key of its own included
         'items': {

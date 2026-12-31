@@ -11,11 +11,19 @@ builds an agent's Answer from:
 
 - `MediaRegistry`: the files tools produced during one run, filled at the
   `call_tool` choke point from tool results that carry media values.
-- `has_media_tools`: whether a wired tool declares media in its output schema,
-  which is when the base asks the model for the structured reply.
-- `ANSWER_FORMAT`: the instruction that asks for it.
-- `items_reply` / `reply_items`: read the model's final reply as that list and
-  turn it into Answer items, in the list's order.
+- `makes_files`: whether a wired tool declares media in its output schema.
+- `ANSWER_FORMAT`: the instruction every agent run gets: answer normally, and
+  give the list of items only to hand over a file.
+- `read_items`: read the model's final reply. A reply is a list only when the
+  whole reply is the list of our items: a valid one gives the Answer's items, in
+  the list's order; a broken one is refused with the reason, for the model to be
+  asked again. Any other reply is prose (None), whatever it holds.
+- `meant_as_items` / `items_of`: the two halves of that, for a caller that
+  holds the JSON value already (the wave agent's plan).
+- `Refused` / `files_hint`: the reason a list is refused, safe to log, and the
+  files the model may list, for the model alone.
+- `items_reply`: a reply that is a well-formed list, or None, with no reason
+  (the CrewAI manager joins its delegates' lists with it).
 - `json_reply`: read the final reply of a JSON question.
 
 A framework only ever carries text: a tool's result on the way in, and the
@@ -44,21 +52,15 @@ _SCAN_BUDGET = 20000
 #: The longest tool result text that is parsed as JSON to look for media values in it.
 _SCAN_TEXT_MAX = 1 << 20
 
-#: The instruction the base adds to the agent's question when a media tool is wired.
+#: The instruction the base adds to the question of every agent run that is not a JSON question.
 ANSWER_FORMAT = """\
-Your final answer is a JSON array of items, in the order the person should see them.
-Give the array wherever you are told to give your final answer: it is the whole answer.
-Each item is one of:
-  {"type": "text", "text": "<what you say to the person>"}
-  {"type": "image", "path": "<the path a tool returned for the image>"}
-  {"type": "audio", "path": "<the path a tool returned for the audio>"}
-  {"type": "video", "path": "<the path a tool returned for the video>"}
-  {"type": "json", "value": <a JSON object or array>}
-- List a file only when the person should receive it, by the exact path a tool returned during this task.
-  A file you only passed on to another tool stays out of the list.
-- Never invent a path, and never put a file's content, base64 data or a link in a text item.
-- Text before and after a file are two text items.
-Example: [{"type": "text", "text": "Here is the chart."}, {"type": "image", "path": ".tmp/3f9c2a.png"}]"""
+Answer the person normally, in plain text. Only when you give them a file a tool made, write your
+whole answer as a JSON array of items instead, in the order they should see them:
+  {"type": "text", "text": "<what you say>"}
+  {"type": "image", "path": "<the exact path the tool returned>"}  (also "audio", "video")
+  {"type": "json", "value": <JSON data to hand over>}
+List a file only if the person should receive it, and never paste a file's link or content into
+text. A web address is ordinary text."""
 
 
 # ---------------------------------------------------------------------------
@@ -192,6 +194,26 @@ class MediaRegistry:
             found += 1
         return found
 
+    def at(self, path: str) -> Optional[Dict[str, str]]:
+        """
+        The registered file at exactly this path, with no other way to name it.
+
+        Args:
+            path: The path a tool returned for the file.
+
+        Returns:
+            A copy of the entry, ``{type, mimeType, path, url?, urlExpires?}``; None when this
+            run produced no file at that path.
+        """
+        with self._lock:
+            entry = self._files.get(path) if isinstance(path, str) else None
+            return dict(entry) if entry else None
+
+    def paths(self) -> List[str]:
+        """The paths of the registered files, in the order they were produced."""
+        with self._lock:
+            return list(self._files)
+
     def find(self, ref: Any) -> Optional[Dict[str, str]]:
         """
         The registered file a final reply names, by its path (or the link a tool gave for it).
@@ -234,9 +256,12 @@ def _declares_media(schema: Any, depth: int = 0) -> bool:
     return False
 
 
-def has_media_tools(tools: Any) -> bool:
+def makes_files(tools: Any) -> bool:
     """
-    Whether a media tool is wired: one whose ``outputSchema`` declares a ``mimeType`` property.
+    Whether a tool that makes files is wired: one whose ``outputSchema`` declares a ``mimeType`` property.
+
+    A run with such a tool can come to hold a file its model has to look at again, so the agent
+    offers its own ``get_file`` there (``RunTools``).
 
     Args:
         tools: The run's tools channel (its ``list`` of descriptors).
@@ -352,46 +377,195 @@ def _entry_ref(entry: Dict[str, Any]) -> Any:
     return entry.get('url')
 
 
-def reply_items(entries: List[Dict[str, Any]], registry: MediaRegistry) -> Tuple[List[Dict[str, Any]], List[str]]:
-    """
-    Turn the entries of a final reply into item dicts, in the list's order.
+#: A reply that opens as an array of objects (CrewAI's task text doubles the brace, which this matches too).
+_LIST_OPEN = re.compile(r'\A\[\s*\{')
 
-    A text entry gives a text item (``text``, or ``value`` when that is a
-    string); a json entry a json item (``value`` an object or an array). A
-    media entry gives the item of the file this run produced under that path,
-    its type and MIME type from what the tool reported (the url is added by the
-    caller). An entry naming a file this run did not produce, and an entry with
-    nothing usable in it, is dropped.
+#: An item's type as a model writes it in a list: ``"type": "text"``.
+_ITEM_TYPE = re.compile(r'"type"\s*:\s*"(?:' + '|'.join(ENTRY_TYPES) + r')"')
+
+#: A web address, which a model may give where a file's path belongs.
+_WEB_ADDRESS = re.compile(r'\Ahttps?://', re.I)
+
+
+class Refused(ValueError):
+    """
+    A list of items that cannot be the answer. Its message is the reason, and holds nothing of the run's data.
+
+    The reason names entries by their place and quotes neither what the model wrote nor a file's name,
+    so it can go to the engine log and into the Answer's error. What the model needs beside it to mend
+    a file it named wrongly, the files it may list, is ``files_hint``: for the model alone.
 
     Args:
-        entries: The list `items_reply` returned.
+        reason: Why, in words the model can act on.
+        unknown_file: An entry names a file no tool of the run returned.
+    """
+
+    def __init__(self, reason: str, unknown_file: bool = False) -> None:
+        super().__init__(reason)
+        self.unknown_file = unknown_file
+
+
+def files_hint(registry: MediaRegistry) -> str:
+    """
+    The files a run's answer may list, as a sentence for the run's model (see ``Refused``).
+
+    Args:
         registry: The run's produced files.
+    """
+    made = registry.paths()
+    if made:
+        return 'The files the tools of this run returned: ' + ', '.join(made)
+    return 'No tool of this run returned a file, so the answer lists none'
+
+
+def is_items_value(value: Any) -> bool:
+    """
+    Whether a JSON value is the list of items, well formed or not.
+
+    It is, when it is an array with an entry of ours in it: an object whose ``type`` is an item type
+    (``ENTRY_TYPES``). Any other JSON is data the model answered with, and is the answer as written:
+    an array of numbers, an empty one, an array of objects of the model's own
+    (``{"type": "file", "path": "/docs/a.md"}``, ``{"company": "Acme", "type": "supplier"}``), and
+    any object, one item outside a list among them.
+
+    Args:
+        value: A JSON value.
+    """
+    return isinstance(value, list) and any(
+        isinstance(entry, dict) and entry.get('type') in ENTRY_TYPES for entry in value
+    )
+
+
+def meant_as_items(text: Any) -> Any:
+    """
+    The JSON value a final reply gives as its list of items, or None for a reply that is not that list.
+
+    A reply is a list only when the whole reply is the list: nothing around it but white space, a
+    leading reasoning block, or one enclosing markdown fence. No list is ever read out of other
+    words. So:
+
+    - The whole reply is the list (``is_items_value``): the value is returned as the model wrote it,
+      well formed or not (an entry with no type, a file no tool made), and ``items_of`` says what is
+      wrong with it. A whole reply written as a list of items that is not valid JSON is refused here.
+    - Anything else is prose, the answer as written, whatever it holds: a list with words before or
+      after it, a file item among words, JSON shown as a sample, data.
+
+    Args:
+        text: The model's final reply.
 
     Returns:
-        ``(items, dropped)``: wire-form item dicts (a media item's value is the
-        registry entry without ``type``), and a short reason per dropped entry.
+        The list, or None.
+
+    Raises:
+        Refused: The whole reply is written as a list of items and is not valid JSON.
+    """
+    if not isinstance(text, str) or not text.strip():
+        return None
+    body = _THINK.sub('', text).strip()
+    fenced = _ENCLOSING_FENCE.match(body)
+    if fenced:
+        body = fenced.group(1).strip()
+
+    # CrewAI's task text doubles every brace, and a model may copy that
+    for spelling in [body, body.replace('{{', '{').replace('}}', '}')] if '{{' in body else [body]:
+        try:
+            value = json.loads(spelling)
+        except ValueError:
+            continue
+        return value if is_items_value(value) else None
+
+    # Written as a list of items from its first character on, and not one that parses with words
+    # after it (those words make it prose): a list that is broken
+    if _LIST_OPEN.match(body) and _ITEM_TYPE.search(body):
+        try:
+            json.JSONDecoder().raw_decode(body)
+        except ValueError as exc:
+            raise Refused(f'it is a list of items that is not valid JSON ({exc})') from exc
+    return None
+
+
+def items_of(value: Any, registry: Optional[MediaRegistry]) -> List[Dict[str, Any]]:
+    """
+    The item dicts of a list of items, in the list's order, or the reason the list cannot be the answer.
+
+    A text entry gives a text item (``text``, or ``value`` when that is a string); a json entry a json
+    item (``value`` an object or an array). A media entry gives the item of the file this run produced
+    under that path, its type and MIME type from what the tool reported (the url is added by the
+    caller). Nothing is dropped: a list with any entry that cannot be used is refused whole, and the
+    reason names every such entry by its place, in words the model can act on. It quotes nothing the
+    model wrote and names no file (``Refused``).
+
+    Args:
+        value: What ``meant_as_items`` returned (or a list a caller holds that ``is_items_value``).
+        registry: The run's produced files. None leaves the files unchecked (the wave agent, for a
+            reply whose own calls have not run yet): the list is then only validated, and a media
+            entry gives no item.
+
+    Returns:
+        Wire-form item dicts; a media item's value is the registry entry without ``type``.
+
+    Raises:
+        Refused: An entry cannot be used; the message is the reason.
     """
     items: List[Dict[str, Any]] = []
-    dropped: List[str] = []
-    for index, entry in enumerate(entries):
-        kind = entry['type']
-        if kind == 'text':
+    problems: List[str] = []
+    unknown_file = False
+    for index, entry in enumerate(value):
+        kind = entry.get('type') if isinstance(entry, dict) else None
+        if not isinstance(entry, dict):
+            problems.append(f'entry {index} is not an object')
+        elif not isinstance(kind, str) or not kind:
+            problems.append(f'entry {index} has no type')
+        elif kind not in ENTRY_TYPES:
+            problems.append(f'entry {index} has an unknown type (the types are text, image, audio, video and json)')
+        elif kind == 'text':
             text = entry.get('text', entry.get('value'))
             if isinstance(text, str) and text:
                 items.append({'type': 'text', 'value': text})
             else:
-                dropped.append(f'entry {index}: a text entry with no text')
+                problems.append(f'entry {index} is a text entry with no text')
         elif kind == 'json':
-            value = entry.get('value', entry.get('json'))
-            if isinstance(value, (dict, list)):
-                items.append({'type': 'json', 'value': value})
+            data = entry.get('value', entry.get('json'))
+            if isinstance(data, (dict, list)):
+                items.append({'type': 'json', 'value': data})
             else:
-                dropped.append(f'entry {index}: a json entry whose value is not an object or an array')
+                problems.append(f'entry {index} is a json entry whose value is not an object or an array')
         else:
-            found = registry.find(_entry_ref(entry))
-            if found is None:
-                dropped.append(f'entry {index}: names a file this run did not produce')
+            ref = _entry_ref(entry)
+            if not isinstance(ref, str) or not ref.strip():
+                problems.append(f'entry {index} names no path')
+            elif registry is None:
                 continue
-            media_type = found.pop('type')
-            items.append({'type': media_type, 'value': found})
-    return items, dropped
+            else:
+                found = registry.find(ref)
+                if found is not None:
+                    items.append({'type': found.pop('type'), 'value': found})
+                elif _WEB_ADDRESS.match(ref.strip()):
+                    problems.append(
+                        f'entry {index} gives a web address as a file: write a web address in the text of a text entry'
+                    )
+                else:
+                    unknown_file = True
+                    problems.append(f'entry {index} names a file no tool of this run returned')
+    if not problems:
+        return items
+    raise Refused('; '.join(problems), unknown_file)
+
+
+def read_items(text: Any, registry: MediaRegistry) -> Optional[List[Dict[str, Any]]]:
+    """
+    Read a final reply: None for prose, the item dicts for a valid list of items.
+
+    Args:
+        text: The model's final reply.
+        registry: The run's produced files.
+
+    Returns:
+        None when the reply is not a list of items (it is the answer as written); else the list's
+        items (``items_of``).
+
+    Raises:
+        Refused: The reply is meant as the list and cannot be the answer; the message is the reason.
+    """
+    value = meant_as_items(text)
+    return None if value is None else items_of(value, registry)

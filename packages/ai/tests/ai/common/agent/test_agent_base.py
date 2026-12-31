@@ -33,6 +33,7 @@ import pytest
 
 import ai.common.agent.agent as agent_module
 from ai.common.agent import AgentBase, AgentContext
+from ai.common.agent._internal.answer import ANSWER_FORMAT
 from ai.common.llm_adapter import report_llm_tokens
 from ai.common.schema import Question
 from ai.common.utils import parse_bool
@@ -91,9 +92,8 @@ class _FakeIInstance:
         self.settings = {'require_tool_call': require_tool_call, 'instructions': list(instructions)}
 
 
-class _FakeQuestion:
-    def addInstruction(self, *args: Any, **kwargs: Any) -> None:
-        pass
+class _FakeQuestion(Question):
+    """An empty question. A real one: the base copies the question it is given and adds its instructions to the copy."""
 
 
 RunImpl = Callable[[AgentBase, AgentContext, Any], Tuple[str, Any]]
@@ -223,7 +223,8 @@ def test_each_call_adds_its_own_instructions():
     driver.run_agent(_FakeIInstance(instructions=('be brief',)), Question(), emit_answers_lane=False)
     driver.run_agent(_FakeIInstance(instructions=('cite sources', 'be formal')), Question(), emit_answers_lane=False)
 
-    assert seen == [['be brief'], ['cite sources', 'be formal']]
+    # Each call's own, then how to answer, which every run is told
+    assert seen == [['be brief', ANSWER_FORMAT], ['cite sources', 'be formal', ANSWER_FORMAT]]
 
 
 def test_a_driver_that_places_its_instructions_itself_gets_a_question_without_them():
@@ -240,7 +241,8 @@ def test_a_driver_that_places_its_instructions_itself_gets_a_question_without_th
     asked.addInstruction('Caller', 'keep it short')
     driver.run_agent(_FakeIInstance(instructions=('Always answer in French',)), asked, emit_answers_lane=False)
 
-    assert seen == [['keep it short']]
+    # The node's own are left to the driver; how to answer is the base's, and every run is told it
+    assert seen == [['keep it short', ANSWER_FORMAT]]
 
 
 def test_instructions_do_not_reach_the_next_agent_on_the_lane():
@@ -257,7 +259,7 @@ def test_instructions_do_not_reach_the_next_agent_on_the_lane():
     driver.run_agent(_FakeIInstance(instructions=('Always answer in French',)), shared, emit_answers_lane=False)
     driver.run_agent(_FakeIInstance(), shared, emit_answers_lane=False)
 
-    assert seen == [['keep it short', 'Always answer in French'], ['keep it short']]
+    assert seen == [['keep it short', 'Always answer in French', ANSWER_FORMAT], ['keep it short', ANSWER_FORMAT]]
     assert [i.instructions for i in shared.instructions] == ['keep it short']
 
 

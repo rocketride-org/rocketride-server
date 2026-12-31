@@ -36,6 +36,14 @@ from typing import Any, Dict, List, Optional, Tuple
 from rocketlib import debug
 
 from ai.common.agent import AgentBase, AgentContext
+from ai.common.agent._internal.answer import (
+    MediaRegistry,
+    Refused,
+    files_hint,
+    is_items_value,
+    items_of,
+    meant_as_items,
+)
 from ai.common.schema import Question
 
 from ai.common.utils import safe_str
@@ -374,8 +382,9 @@ def _build_wave_question(
           directly. Bulk or tabular data that was never loaded into scratch must be
           referenced with {{memory.ref:key:format}} or {{memory.ref:key:format:path}} —
           the system will fetch, extract, and format it before delivering the answer.
-          When an Answer Format instruction is given, answer is that JSON array itself
-          (not a string holding it); memory refs go inside its text items.""",
+          When your answer is the JSON array of items the Answer Format describes,
+          answer is that array itself (not a string holding it); memory refs go inside
+          its text items.""",
     )
 
     # ------------------------------------------------------------------
@@ -475,7 +484,7 @@ def _build_wave_question(
 # ---------------------------------------------------------------------------
 
 
-def normalize_plan(reply: Any) -> Tuple[Dict[str, Any], List[str]]:
+def normalize_plan(reply: Any, produced: Optional[MediaRegistry] = None) -> Tuple[Dict[str, Any], List[str]]:
     """Check one planning reply and repair what can be repaired safely.
 
     Models get the reply format wrong in small, regular ways. Each is handled here,
@@ -492,9 +501,18 @@ def normalize_plan(reply: Any) -> Tuple[Dict[str, Any], List[str]]:
       an object is dropped and reported. So is a ``remove`` entry that is not a key.
     - ``done`` is not done when the answer is blank, or when any of the reply's
       calls had to be dropped: the work it described did not all happen.
+    - ``done`` is not done either when the answer is a list of items that cannot be
+      the answer (``produced`` given, ``_broken_list``): the reason is one of the
+      problems, as the base would say it, so the model is asked again here and the
+      base finds nothing left to refuse. The problem names no file; a plan whose
+      list names a file no tool made carries ``unknown_file``, for ``plan`` to tell the
+      model the files it may list.
 
     Args:
         reply: The parsed JSON the model sent.
+        produced: The files this run's tools produced, for a question that is answered
+            with text or a list of items; None for a JSON question, whose answer is any
+            JSON, and for a caller that checks the plan's shape alone.
 
     Returns:
         ``(plan, problems)``. ``plan`` is a copy of the reply with a bool ``done``, a
@@ -579,6 +597,14 @@ def normalize_plan(reply: Any) -> Tuple[Dict[str, Any], List[str]]:
     if plan['done'] and not safe_str(plan.get('answer', '')).strip():
         problems.append('it set done=true without an answer')
         plan['done'] = False
+    if plan['done'] and produced is not None:
+        broken = _broken_list(plan.get('answer'), produced, files_known=not calls)
+        if broken is not None:
+            problems.append(f'its answer is not a valid list of items ({broken})')
+            plan['done'] = False
+            if broken.unknown_file:
+                # For the retry's instruction (``plan``): the model is told the files it may list
+                plan['unknown_file'] = True
     if plan['done'] and dropped:
         # The reply described work that did not all happen, so its answer cannot stand.
         plan['done'] = False
@@ -587,6 +613,45 @@ def normalize_plan(reply: Any) -> Tuple[Dict[str, Any], List[str]]:
     if not plan['done'] and not calls and all(p.startswith('remove') for p in problems):
         problems.append('it had neither done=true nor any tool_calls')
     return plan, problems
+
+
+def _broken_list(answer: Any, produced: MediaRegistry, *, files_known: bool) -> Optional[Refused]:
+    """Why a finished plan's answer is a list of items that cannot be the answer, or None.
+
+    The one reader the base uses (``meant_as_items``, ``items_of``), so both say the same of
+    the same answer: plain text and JSON data are answers as written, a list of items is
+    checked entry by entry. The answer is read as the model gave it: the array itself, or
+    text that is one as a whole. No list is read out of other words: such an answer is text.
+
+    What is filled in only when the answer is built cannot be checked yet, and is left to
+    the base: an answer with a memory ref in it is checked for its entries but not its
+    files (a text answer with one is not read at all, since the ref may hold anything),
+    and so is the answer of a reply whose own calls have not run.
+
+    Args:
+        answer: The plan's ``answer``.
+        produced: The files this run's tools produced so far.
+        files_known: The reply has no calls of its own left to run.
+
+    Returns:
+        The refusal, its message the reason in words the model can act on, or None.
+    """
+    try:
+        if isinstance(answer, str):
+            if '{{' in answer:
+                return None
+            value = meant_as_items(answer)
+            if value is None:
+                return None
+        elif is_items_value(answer):
+            value = answer
+            files_known = files_known and '{{' not in json.dumps(answer, default=str)
+        else:
+            return None
+        items_of(value, produced if files_known else None)
+    except Refused as exc:
+        return exc
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -646,7 +711,9 @@ def plan(
     # schema layer parses the response as JSON.
     reply = agent_base.call_llm_json(context, wave_prompt)
     debug(f'plan: result {_reply_shape(reply)}')
-    result, problems = normalize_plan(reply)
+    # A JSON question is answered with any JSON; every other answer is text or a list of items
+    produced = None if question.expectJson else context.media
+    result, problems = normalize_plan(reply, produced)
 
     # Nothing to run and not finished (normalize_plan clears done when the reply's
     # answer or calls were unusable): ask once more, saying exactly what was wrong,
@@ -656,15 +723,20 @@ def plan(
         # The retry is asked only to fix its shape, so notes this reply wrote are
         # kept unless the retry writes new ones.
         first_scratch = result.get('scratch')
+        # The files the answer may list are for the model alone: the problems, which the
+        # line above logs, name none
+        files = f'. {files_hint(context.media)}' if result.pop('unknown_file', False) else ''
         wave_prompt.addInstruction(
             'CRITICAL',
             'Your previous reply was not usable: '
             + '; '.join(problems)
+            + files
             + '. Reply with exactly one of the two shapes in Response Format.',
         )
         reply = agent_base.call_llm_json(context, wave_prompt)
         debug(f'plan: retry result {_reply_shape(reply)}')
-        result, problems = normalize_plan(reply)
+        result, problems = normalize_plan(reply, produced)
+        result.pop('unknown_file', None)
         if first_scratch and not safe_str(result.get('scratch', '')).strip():
             result['scratch'] = first_scratch
 

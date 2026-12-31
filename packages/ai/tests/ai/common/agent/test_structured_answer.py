@@ -31,15 +31,20 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import pytest
 
+import ai.common.agent.agent as agent_module
 from ai.common.agent import AgentBase, AgentContext
 from ai.common.agent._internal.answer import (
     ANSWER_FORMAT,
     MediaRegistry,
-    has_media_tools,
+    Refused,
+    files_hint,
+    items_of,
     items_reply,
     json_reply,
+    makes_files,
+    meant_as_items,
     media_values,
-    reply_items,
+    read_items,
 )
 from ai.common.llm_tools import tmp_location
 from ai.common.schema import Answer, ImageItem, MediaValue, Question, Tool
@@ -82,9 +87,30 @@ class _Tools:
         return self.results.pop(0) if self.results else {'ok': True}
 
 
+class _Model:
+    """The model channel: one reply per call, in order, the last one repeating, each with why the model stopped on it.
+
+    A reply is its text, or ``(text, stop reason)``. Every question asked is kept in ``asked``.
+    """
+
+    def __init__(self, *replies: Any) -> None:
+        self._replies = [reply if isinstance(reply, tuple) else (reply, 'end_turn') for reply in replies]
+        self.asked: List[Question] = []
+
+    def invoke(self, ask: Any) -> Answer:
+        self.asked.append(ask.question)
+        assert self._replies, 'the model was asked, and the test gave it nothing to say'
+        text, stop = self._replies[min(len(self.asked), len(self._replies)) - 1]
+        answer = Answer()
+        answer.setAnswer(text)
+        answer.stopReason = stop
+        return answer
+
+
 class _Host:
-    def __init__(self, tools: _Tools) -> None:
-        self.llm = object()
+    def __init__(self, tools: _Tools, model: Optional[_Model] = None) -> None:
+        # With no replies the model must not be asked: a test that expects no model call gets one
+        self.llm = model if model is not None else _Model()
         self.tools = tools
         self.memory = None
 
@@ -129,8 +155,10 @@ class _Files:
 
 
 class _IInstance:
-    def __init__(self, tools: _Tools, *, files: Optional[_Files] = None, **settings: Any) -> None:
-        self._agent_host = _Host(tools)
+    def __init__(
+        self, tools: _Tools, *, files: Optional[_Files] = None, model: Optional[_Model] = None, **settings: Any
+    ) -> None:
+        self._agent_host = _Host(tools, model)
         self.instance = _Lane()
         self.settings = dict(settings)
         self.files = files if files is not None else _Files()
@@ -313,9 +341,9 @@ def test_a_sub_context_shares_the_parents_registry():
 
 
 def test_a_tool_whose_output_declares_a_mime_type_is_a_media_tool():
-    assert has_media_tools(_Tools((PLAIN_TOOL, MEDIA_TOOL))) is True
-    assert has_media_tools(_Tools((PLAIN_TOOL,))) is False
-    assert has_media_tools(object()) is False
+    assert makes_files(_Tools((PLAIN_TOOL, MEDIA_TOOL))) is True
+    assert makes_files(_Tools((PLAIN_TOOL,))) is False
+    assert makes_files(object()) is False
 
 
 def test_an_agent_wired_as_a_tool_is_a_media_tool():
@@ -329,7 +357,7 @@ def test_an_agent_wired_as_a_tool_is_a_media_tool():
         'outputSchema': AGENT_TOOL_OUTPUT_SCHEMA,
     }
 
-    assert has_media_tools(_Tools((PLAIN_TOOL, agent_tool))) is True
+    assert makes_files(_Tools((PLAIN_TOOL, agent_tool))) is True
 
 
 def test_the_agent_tool_output_schema_holds_a_file_to_its_fields_and_nothing_else():
@@ -360,18 +388,26 @@ def _record_question(seen: List[Question]) -> RunImpl:
     return run
 
 
-def test_the_answer_format_is_asked_for_only_when_a_media_tool_is_wired():
+def test_every_run_is_given_the_answer_format_whatever_its_tools():
+    """No tool's schema decides how a run answers: with a media tool or without, the instruction is the same."""
     seen: List[Question] = []
     shared = _question()
     _driver(_record_question(seen)).run_agent(_IInstance(_Tools((MEDIA_TOOL,))), shared)
     _driver(_record_question(seen)).run_agent(_IInstance(_Tools((PLAIN_TOOL,))), shared)
+    _driver(_record_question(seen)).run_agent(_IInstance(_Tools(())), shared)
 
-    with_media, without = seen
-    assert [(i.subtitle, i.instructions) for i in with_media.instructions] == [('Answer Format', ANSWER_FORMAT)]
-    assert without.instructions == []
+    for question in seen:
+        assert [(i.subtitle, i.instructions) for i in question.instructions] == [('Answer Format', ANSWER_FORMAT)]
+        assert 'JSON array of items' in question.getPrompt()
     # The lane hands this one Question to every listener: it is not changed
     assert shared.instructions == []
-    assert 'JSON array of items' in with_media.getPrompt()
+
+
+def test_the_answer_format_says_to_answer_normally_and_stays_short():
+    """It is on every prompt of every run, so it is short; and it does not say the answer is a list."""
+    assert ANSWER_FORMAT.startswith('Answer the person normally')
+    assert 'Only when you give them a file' in ANSWER_FORMAT
+    assert len(ANSWER_FORMAT) < 700
 
 
 def test_a_json_question_is_not_asked_for_the_list():
@@ -385,15 +421,15 @@ def _delegating_driver(delegate_tools: _Tools, reply: str, seen: List[Question])
     """
     A driver whose delegate holds the media tool, as a CrewAI manager's crew member or a Deep Agent's sub-agent does.
 
-    Its ``answer_tools`` adds the delegate's tools to the run's own; its ``_run`` calls the media tool through a
+    Its ``file_tools`` adds the delegate's tools to the run's own; its ``_run`` calls the media tool through a
     sub-context that shares the run's registry, as those drivers build one per delegate, and gives ``reply``.
     """
 
     class _Delegating(AgentBase):
         FRAMEWORK = 'stub'
 
-        def answer_tools(self, context: AgentContext) -> Any:
-            yield from super().answer_tools(context)
+        def file_tools(self, context: AgentContext) -> Any:
+            yield from super().file_tools(context)
             yield delegate_tools
 
         def _run(self, *, context: AgentContext, question: Any) -> Tuple[str, Any]:
@@ -430,15 +466,25 @@ def test_a_file_a_delegates_media_tool_made_is_kept_when_the_driver_names_its_to
     assert [i.subtitle for i in seen[0].instructions] == ['Answer Format']
 
 
-def test_by_default_only_the_runs_own_tools_decide():
-    """The base's ``answer_tools`` is the run's own channel: a media tool a driver does not name is not looked for."""
-    reply = json.dumps([{'type': 'text', 'text': 'hi'}])
+def test_a_valid_list_is_its_items_with_no_media_tool_wired():
+    """Two text items from an agent with no file tool are two items, never the JSON as written."""
+    reply = json.dumps([{'type': 'text', 'text': 'Step one.'}, {'type': 'text', 'text': 'Step two.'}])
     ii = _IInstance(_Tools((PLAIN_TOOL,)))
     driver = _driver(lambda d, c, q: (reply, None))
 
-    driver.run_agent(ii, _question())
+    payload = driver.run_agent(ii, _question())
 
-    assert ii.instance.written[0].getText() == reply
+    answer = ii.instance.written[0]
+    assert [item.type for item in answer.items()] == ['text', 'text']
+    assert answer.getText() == 'Step one.\n\nStep two.'
+    assert payload['content'] == 'Step one.\n\nStep two.'
+    # Reading the list asked the model nothing
+    assert ii._agent_host.llm.asked == []
+
+
+def test_by_default_the_tools_channels_of_a_run_are_its_own():
+    """The base's ``file_tools`` is the run's own channel: a driver names its delegates' itself."""
+    ii = _IInstance(_Tools((PLAIN_TOOL,)))
     context = AgentContext(
         invoker=None,
         llm=None,
@@ -449,7 +495,7 @@ def test_by_default_only_the_runs_own_tools_decide():
         framework='s',
         started_at='',
     )
-    assert list(driver.answer_tools(context)) == [ii._agent_host.tools]
+    assert list(_driver(lambda d, c, q: ('', None)).file_tools(context)) == [ii._agent_host.tools]
 
 
 # ---------------------------------------------------------------------------
@@ -471,7 +517,8 @@ def test_a_listed_file_is_in_the_answer_at_its_place_with_a_fresh_link():
     assert ii.files.links == [('', 'a.png', 3600)]
     assert answer.stopReason == 'end_turn' and answer.error is None
     # The parent agent's tool result: the text, and the items so its registry finds the file
-    assert payload['content'] == 'Here it is:Enjoy.'
+    # The text a parent agent reads: the two text items, a blank line apart
+    assert payload['content'] == 'Here it is:\n\nEnjoy.'
     assert payload['items'][1] == {'type': 'image', 'value': image.model_dump()}
 
 
@@ -516,14 +563,6 @@ def test_a_file_made_and_not_listed_is_not_in_the_answer():
     assert [item.value.path for item in answer.media()] == [A]
 
 
-def test_an_entry_naming_a_file_this_run_did_not_make_is_dropped():
-    reply = json.dumps([{'type': 'text', 'text': 'Look'}, {'type': 'image', 'path': '.tmp/forged.png'}])
-
-    _, answer, _ = _run(_generate_then_reply(1, reply), results=[_image_result(A)])
-
-    assert [item.type for item in answer.items()] == ['text']
-
-
 def test_an_entry_in_wire_form_or_by_link_names_its_file_too():
     result = {'type': 'image', 'value': {'mimeType': 'image/png', 'path': A, 'url': 'https://tool/a'}}
     reply = json.dumps(
@@ -535,22 +574,281 @@ def test_an_entry_in_wire_form_or_by_link_names_its_file_too():
     assert [item.value.path for item in answer.media()] == [A, A]
 
 
-def test_a_reply_that_is_not_the_list_is_one_text_item_as_written():
-    for reply in ('A tiger, as asked.', '[{"company": "Acme"}]', '[]', '{"type": "image", "path": "x"}'):
-        _, answer, _ = _run(_generate_then_reply(1, reply), results=[_image_result(A)])
+def test_text_items_stand_apart_for_whatever_reads_the_answer_as_text():
+    """
+    Discord, text to speech and a parent agent read the answer with ``getText``, which joins the text items.
 
+    Each item is a thing of its own for the person, so the agent puts a blank line after every text item
+    another one follows; "Step one." and "Step two." never reach a reader as "Step one.Step two.".
+    """
+    reply = json.dumps(
+        [
+            {'type': 'text', 'text': 'Step one.'},
+            {'type': 'image', 'path': A},
+            {'type': 'text', 'text': 'Step two.'},
+            {'type': 'text', 'text': 'Ends on its own line break.\n'},
+            {'type': 'text', 'text': 'Last.'},
+        ]
+    )
+
+    payload, answer, _ = _run(_generate_then_reply(1, reply), results=[_image_result(A)])
+
+    assert answer.getText() == 'Step one.\n\nStep two.\n\nEnds on its own line break.\nLast.'
+    # The tool result a parent agent's model reads is the same text
+    assert payload['content'] == answer.getText()
+    # The items are the list's, in its order: nothing merged, and the last text as written
+    assert [item.type for item in answer.items()] == ['text', 'image', 'text', 'text', 'text']
+    assert answer.items()[-1].value == 'Last.'
+
+
+def test_one_text_item_is_as_written():
+    reply = json.dumps([{'type': 'image', 'path': A}, {'type': 'text', 'text': 'Here it is.'}])
+
+    _, answer, _ = _run(_generate_then_reply(1, reply), results=[_image_result(A)])
+
+    assert answer.getText() == 'Here it is.'
+
+
+PROSE = [
+    'A tiger, as asked.',
+    # JSON the model answered with, which is not the list: data, as written
+    '[{"company": "Acme"}]',
+    '[1, 2, 3]',
+    '{"company": "Acme", "type": "supplier"}',
+    # Data whose objects have a "type" of their own: not an item's type, so not a list of items
+    '[{"company": "Acme", "type": "supplier"}, {"company": "Bolt", "type": "customer"}]',
+    # An explanation that shows a list of items as a code sample is the explanation, sample and all
+    'Send the reply like this:\n```json\n[{"type": "text", "text": "hi"}]\n```\nThe client shows each item.',
+    'A reply is a list such as [{"type": "text", "text": "hi"}], one entry per item.',
+    'Build it in code: [{"type": "text", "text": greeting}] and send it.',
+    # A sample that does not parse, before a list that does not hand over a file: still the explanation
+    'In code: [{"name": user}] and then [{"type": "text", "text": "hi"}] for the reply.',
+    # A list of text items with words around it is not the whole reply: no list is read out of it
+    'Final Answer: [{"type": "text", "text": "Hi."}] Done.',
+    'Sure.\n```json\n[{"type": "text", "text": "Hi."}]\n```',
+    'Final Answer: [{"type": "text", "text": "Hi."} {"type": "text", "text": "Bye."}]',
+    '[{"type": "text", "text": "Hi."}]\nEnjoy!',
+    # ... whatever it holds: a file item among words is words too, a sample of one included
+    'Here is my answer:\n[{"type": "text", "text": "Hi."}, {"type": "image", "path": ".tmp/a.png"}]',
+    'Sure.\n```json\n[{"type": "text", "text": "Hi."}, {"type": "image", "path": ".tmp/a.png"}]\n```',
+    'Final Answer: [{{"type": "text", "text": "Hi."}}, {{"type": "image", "path": ".tmp/a.png"}}]',
+    'Data: [{"company": "Acme"}]\nFinal: [{"type": "image", "path": ".tmp/a.png"}',
+    'A file is listed like this: {"type": "image", "path": "<the path>"}',
+    # A whole reply that is JSON and not a list of our items is data: types of the model's own, one
+    # item outside a list, an empty array
+    '[{"type": "file", "path": "/docs/a.md"}, {"type": "dir", "path": "/docs/img"}]',
+    '[{"type": "picture", "path": ".tmp/a.png"}]',
+    '[{"kind": "video", "title": "Cats", "views": 10}]',
+    '{"type": "text", "lang": "en", "words": 120}',
+    '{"type": "text", "text": "Hi."}',
+    '[]',
+    # An ordinary answer that shows some JSON
+    'Here is the config you asked for:\n```json\n{"retries": 3}\n```\nSet it in settings.',
+    'The rows:\n```json\n[{"name": "a"}, {"name": "b"}]\n```',
+    '[1] According to the report, sales rose.',
+    'Use a list such as [ {"name": "a"} ] in the request body.',
+]
+
+
+@pytest.mark.parametrize('reply', PROSE)
+def test_prose_is_one_text_item_as_written_and_costs_no_model_call(reply):
+    """A reply that is not a list of items is the answer: nothing is asked again, whatever tools are wired."""
+    for descriptors in ((MEDIA_TOOL,), (PLAIN_TOOL,)):
+        ii = _IInstance(_Tools(descriptors))
+
+        payload = _driver(lambda d, c, q: (reply, None)).run_agent(ii, _question())
+
+        answer = ii.instance.written[0]
+        assert answer.error is None
         assert [item.type for item in answer.items()] == ['text']
-        assert answer.getText() == reply
+        assert answer.getText() == reply and payload['content'] == reply
+        assert ii._agent_host.llm.asked == []
 
 
-def test_without_a_media_tool_a_list_is_text_as_written():
-    """The list is read only when the base asked for it."""
-    reply = json.dumps([{'type': 'text', 'text': 'hi'}])
-    ii = _IInstance(_Tools((PLAIN_TOOL,)))
+# ---------------------------------------------------------------------------
+# A broken list is sent back; one that stays broken is the answer as written
+# ---------------------------------------------------------------------------
 
-    _driver(lambda d, c, q: (reply, None)).run_agent(ii, _question())
+GOOD = json.dumps([{'type': 'text', 'text': 'Here it is.'}, {'type': 'image', 'path': A}])
 
-    assert ii.instance.written[0].getText() == reply
+#: A list of items that is not clean JSON: the comma between its entries is missing.
+NOT_JSON = '[{"type": "text", "text": "Here it is."} {"type": "image", "path": ".tmp/a.png"}]'
+
+#: A list whose every entry names a file no tool of the run returned.
+ALL_FORGED = json.dumps([{'type': 'image', 'path': '.tmp/forged.png'}])
+
+BROKEN = [
+    (NOT_JSON, 'is not valid JSON'),
+    # The same fault whatever the order of an entry's keys
+    ('[{"text": "Here it is.", "type": "text"} {"path": ".tmp/a.png", "type": "image"}]', 'is not valid JSON'),
+    # A list that never closes is refused whole: a list of files nested in it is not an answer of its own
+    ('[{"type": "json", "value": [{"type": "image", "path": ".tmp/a.png"}]}', 'is not valid JSON'),
+    # A broken list of text items is refused too, when it is the whole reply
+    ('[{"type": "text", "text": "Hi."} {"type": "text", "text": "Bye."}]', 'is not valid JSON'),
+    # In its one enclosing fence the reply is still the list, held to the same rules
+    ('```json\n["Hi", {"type": "image", "path": ".tmp/a.png"}]\n```', 'entry 0 is not an object'),
+    (
+        '<think>plan</think>\n[{"type": "text", "text": "Hi."} {"type": "image", "path": ".tmp/a.png"}]',
+        'is not valid JSON',
+    ),
+    ('[{"type": "text", "text": "Hi."}, {"text": "no type"}]', 'entry 1 has no type'),
+    ('[{"type": "text", "text": "Hi."}, {"type": "picture", "path": ".tmp/a.png"}]', 'entry 1 has an unknown type'),
+    ('[{"type": "text", "text": ""}]', 'entry 0 is a text entry with no text'),
+    ('[{"type": "text", "text": "Hi."}, {"type": "json", "value": 5}]', 'entry 1 is a json entry'),
+    ('[{"type": "text", "text": "Hi."}, {"type": "image"}]', 'entry 1 names no path'),
+    (
+        '[{"type": "text", "text": "Look"}, {"type": "image", "path": ".tmp/forged.png"}]',
+        'entry 1 names a file no tool of this run returned. The files the tools of this run returned: .tmp/a.png',
+    ),
+    (
+        '[{"type": "image", "path": "https://example.com/cat.png"}]',
+        'entry 0 gives a web address as a file: write a web address in the text',
+    ),
+]
+
+
+@pytest.mark.parametrize(('reply', 'reason'), BROKEN)
+def test_a_broken_list_is_sent_back_with_its_reason_and_the_next_reply_is_the_answer(reply, reason):
+    """The person never sees the broken list: the model gets it back with what is wrong, and answers again."""
+    model = _Model(GOOD)
+    payload, answer, ii = _run(_generate_then_reply(1, reply), results=[_image_result(A)], model=model)
+
+    assert answer.error is None
+    assert [item.type for item in answer.items()] == ['text', 'image']
+    assert payload['content'] == 'Here it is.'
+    # One more model call, and it carried the question, the refused reply and the specific reason
+    assert len(model.asked) == 1
+    again = model.asked[0]
+    assert again.expectJson is False and not again.tools
+    assert again.questions[0].text == 'Draw a tiger.'
+    said = again.getPrompt()
+    assert reason in said
+    assert f'Previous reply:\n{reply}' in said
+    assert 'JSON array of items' in said
+
+
+@pytest.mark.parametrize('reply', [NOT_JSON, ALL_FORGED])
+def test_a_list_still_broken_after_three_is_the_answer_as_written_and_never_fails_the_run(reply, monkeypatch):
+    """
+    The reader never ends a run: a reply that only resembles a list is an answer too.
+
+    The model is asked again twice. A third reply that still cannot be read is the answer, one text
+    item as written: never an Answer with no items, and never an error. The log says it was refused.
+    """
+    logged: List[str] = []
+    monkeypatch.setattr(agent_module, 'warning', lambda message, *args, **kwargs: logged.append(str(message)))
+    model = _Model(reply)
+    payload, answer, _ = _run(_generate_then_reply(1, reply), results=[_image_result(A)], model=model)
+
+    # Three replies in all: the run's own, and two asked again
+    assert len(model.asked) == 2
+    assert answer.error is None and answer.stopReason == 'end_turn'
+    assert [item.type for item in answer.items()] == ['text']
+    assert answer.getText() == reply and payload['content'] == reply
+    assert 'stop_reason' not in payload['meta']
+    assert sum('refused' in line for line in logged) == 3
+    assert 'it is the answer as written' in logged[-1]
+
+
+def test_the_files_a_run_made_are_told_to_the_model_and_to_nothing_else(monkeypatch):
+    """A file's name is the run's data: the model needs it to mend its list; the engine log does not hold it."""
+    logged: List[str] = []
+    for level in ('debug', 'warning', 'error'):
+        monkeypatch.setattr(agent_module, level, lambda message, *args, **kwargs: logged.append(str(message)))
+    model = _Model(ALL_FORGED)
+
+    payload, answer, _ = _run(_generate_then_reply(1, ALL_FORGED), results=[_image_result(A)], model=model)
+
+    # The model was told, each time it was asked again
+    assert all(f'The files the tools of this run returned: {A}' in asked.getPrompt() for asked in model.asked)
+    # The refusals were logged; none of them names the file
+    assert any('refused' in line and 'names a file no tool of this run returned' in line for line in logged)
+    assert all(A not in line for line in logged)
+    assert answer.error is None and A not in payload['content']
+
+
+def test_the_second_reply_asked_again_can_be_the_answer_and_prose_is_accepted_there():
+    """Asked again, the model may answer in plain text: that is an answer too."""
+    model = _Model(NOT_JSON, 'I drew a tiger for you.')
+    _, answer, _ = _run(_generate_then_reply(1, NOT_JSON), results=[_image_result(A)], model=model)
+
+    assert answer.error is None and answer.getText() == 'I drew a tiger for you.'
+    assert len(model.asked) == 2
+
+
+def test_a_broken_list_the_model_cut_off_is_not_asked_again():
+    """The model ran out of output inside its list: the same budget would cut it again, so it fails at once and says so."""
+    cut_off = '[{"type": "text", "text": "Here it is."}, {"type": "image", "pa'
+    model = _Model((cut_off, 'max_tokens'))
+    ii = _IInstance(_Tools((MEDIA_TOOL,)), model=model)
+
+    _driver(lambda d, c, q: (d.call_llm(c, 'Draw.'), {'stop_reason': 'done'})).run_agent(ii, _question())
+
+    error = ii.instance.written[0].error
+    assert error is not None and 'cut off at its output limit' in error.message
+    assert 'not a valid list of items' in error.message
+    # The run's own call, and no other
+    assert len(model.asked) == 1
+
+
+def test_a_broken_list_at_the_step_limit_is_not_asked_again():
+    model = _Model(GOOD)
+    _, answer, _ = _run(
+        _generate_then_reply(1, NOT_JSON, {'stop_reason': 'max_iterations'}), results=[_image_result(A)], model=model
+    )
+
+    assert answer.error is not None and 'stopped at its step limit (max_iterations)' in answer.error.message
+    assert model.asked == []
+
+
+def test_a_reply_is_read_as_prose_a_list_or_a_broken_list():
+    registry = MediaRegistry()
+    registry.add('image', {'mimeType': 'image/png', 'path': A})
+
+    assert read_items('A tiger.', registry) is None
+    assert read_items(GOOD, registry) == [
+        {'type': 'text', 'value': 'Here it is.'},
+        {'type': 'image', 'value': {'mimeType': 'image/png', 'path': A}},
+    ]
+    with pytest.raises(Refused, match='not valid JSON') as broken:
+        read_items(NOT_JSON, registry)
+    assert broken.value.unknown_file is False
+    # A file no tool made: the reason names no file; what the model may list is said apart, for the model
+    with pytest.raises(Refused, match='entry 0 names a file no tool of this run returned') as forged:
+        read_items(ALL_FORGED, registry)
+    assert forged.value.unknown_file is True and A not in str(forged.value)
+    assert files_hint(registry) == f'The files the tools of this run returned: {A}'
+    assert files_hint(MediaRegistry()) == 'No tool of this run returned a file, so the answer lists none'
+
+
+def test_every_fault_of_a_list_is_named_at_once_and_nothing_the_model_wrote_is_quoted():
+    with pytest.raises(ValueError) as refused:
+        items_of(
+            [
+                {'type': 'text', 'text': ''},
+                {'type': 'json', 'value': 5},
+                {'type': 'json', 'value': {'a': 1}},
+                {'type': 'text', 'value': 'kept'},
+                {'type': 'secret-kind', 'path': '.tmp/private-name.png'},
+                'loose words',
+            ],
+            MediaRegistry(),
+        )
+
+    reason = str(refused.value)
+    for said in ('entry 0 is a text entry with no text', 'entry 1 is a json entry', 'entry 4 has an unknown type'):
+        assert said in reason
+    assert 'entry 5 is not an object' in reason
+    assert 'secret-kind' not in reason and 'private-name' not in reason and 'loose words' not in reason
+
+
+def test_a_list_can_be_checked_before_its_files_exist():
+    """The wave agent checks a reply whose own calls have not run yet: its files are left for later."""
+    assert items_of([{'type': 'text', 'text': 'Hi.'}, {'type': 'image', 'path': '.tmp/later.png'}], None) == [
+        {'type': 'text', 'value': 'Hi.'}
+    ]
+    with pytest.raises(ValueError, match='entry 0 has no type'):
+        items_of([{'text': 'Hi.'}, {'type': 'image', 'path': '.tmp/later.png'}], None)
 
 
 @pytest.mark.parametrize(
@@ -563,6 +861,7 @@ def test_without_a_media_tool_a_list_is_text_as_written():
 )
 def test_the_list_is_read_in_a_fence_after_reasoning_and_with_doubled_braces(reply):
     assert items_reply(reply) == [{'type': 'text', 'text': 'fenced'}]
+    assert meant_as_items(reply) == [{'type': 'text', 'text': 'fenced'}]
 
 
 def test_reasoning_tags_inside_a_json_string_are_the_replys_own():
@@ -572,21 +871,6 @@ def test_reasoning_tags_inside_a_json_string_are_the_replys_own():
     assert items_reply('[{"type": "text", "text": "a <think>b</think> c"}]') == [
         {'type': 'text', 'text': 'a <think>b</think> c'}
     ]
-
-
-def test_a_text_or_json_entry_with_nothing_usable_is_dropped():
-    items, dropped = reply_items(
-        [
-            {'type': 'text', 'text': ''},
-            {'type': 'json', 'value': 5},
-            {'type': 'json', 'value': {'a': 1}},
-            {'type': 'text', 'value': 'kept'},
-        ],
-        MediaRegistry(),
-    )
-
-    assert items == [{'type': 'json', 'value': {'a': 1}}, {'type': 'text', 'value': 'kept'}]
-    assert len(dropped) == 2
 
 
 # ---------------------------------------------------------------------------
@@ -605,16 +889,181 @@ def test_a_json_question_is_answered_with_one_json_item():
     assert answer.expectJson is True and answer.stopReason == 'end_turn'
 
 
-def test_a_json_question_whose_reply_is_not_json_fails():
-    ii = _IInstance(_Tools())
+def test_a_json_question_whose_reply_is_never_json_fails_after_three():
+    """The model is asked again twice, with the reason; a third reply that is still not JSON is the failure."""
+    model = _Model('A tiger.')
+    ii = _IInstance(_Tools(), model=model)
 
     payload = _driver(lambda d, c, q: ('A tiger.', None)).run_agent(ii, _question(expect_json=True))
 
     answer = ii.instance.written[0]
     assert answer.error is not None and answer.error.code == 'provider_error'
-    assert 'not valid JSON' in answer.error.message
+    assert 'not valid JSON' in answer.error.message and '(asked 3 times)' in answer.error.message
     assert answer.items() == []
     assert payload['meta']['stop_reason'] == 'error'
+    assert len(model.asked) == 2
+
+
+def test_a_json_question_whose_reply_is_not_json_is_asked_again_with_the_reason():
+    """An agent's own JSON answer is repaired as an LLM node's is: the second reply is the answer."""
+    model = _Model('{"animal": "tiger"}')
+    ii = _IInstance(_Tools(), model=model)
+
+    payload = _driver(lambda d, c, q: ('It is a tiger.', None)).run_agent(ii, _question(expect_json=True))
+
+    answer = ii.instance.written[0]
+    assert answer.error is None and answer.expectJson is True
+    assert [item.type for item in answer.items()] == ['json']
+    assert answer.getJson() == {'animal': 'tiger'}
+    assert payload['content'] == '{"animal": "tiger"}'
+    # One more call. It is not a JSON question itself, so the model node does not repair it again on its own
+    assert len(model.asked) == 1
+    again = model.asked[0]
+    assert again.expectJson is False
+    said = again.getPrompt()
+    assert "the agent's final reply is not valid JSON" in said
+    assert 'Previous reply:\nIt is a tiger.' in said
+    assert 'Reply with one JSON object or array and nothing else' in said
+
+
+def test_a_json_reply_that_is_json_asks_the_model_nothing_more():
+    ii = _IInstance(_Tools())
+
+    _driver(lambda d, c, q: ('{"animal": "tiger"}', None)).run_agent(ii, _question(expect_json=True))
+
+    assert ii.instance.written[0].getJson() == {'animal': 'tiger'}
+    assert ii._agent_host.llm.asked == []
+
+
+@pytest.mark.parametrize('reason', ['max_iterations', 'max_waves', 'max_steps'])
+def test_a_json_reply_the_run_stopped_on_at_its_step_limit_says_so(reason):
+    """The run ran out of steps mid-way: its last reply is half a reply, not badly formatted JSON."""
+    ii = _IInstance(_Tools())
+
+    _driver(lambda d, c, q: ('{"animal": "ti', {'stop_reason': reason})).run_agent(ii, _question(expect_json=True))
+
+    error = ii.instance.written[0].error
+    assert error is not None and error.code == 'provider_error'
+    assert f'stopped at its step limit ({reason})' in error.message
+    # What was wrong with the reply is still said
+    assert 'not valid JSON' in error.message
+
+
+def _json_run_with(model: _Model) -> Answer:
+    """A JSON question answered by a run whose final reply is the model's one reply."""
+    ii = _IInstance(_Tools())
+    ii._agent_host.llm = model
+
+    _driver(lambda d, c, q: (d.call_llm(c, 'Answer in JSON.'), {'stop_reason': 'done'})).run_agent(
+        ii, _question(expect_json=True)
+    )
+
+    return ii.instance.written[0]
+
+
+def test_a_json_reply_the_model_cut_off_at_its_output_limit_says_so():
+    """The model ran out of output mid-object: the reply is incomplete, and the error names that."""
+    error = _json_run_with(_Model(('{"animals": ["tiger", "li', 'max_tokens'))).error
+
+    assert error is not None and error.code == 'provider_error'
+    assert 'cut off at its output limit' in error.message
+    assert 'not valid JSON' in error.message
+
+
+def test_a_complete_reply_that_is_not_json_is_only_that():
+    """The model finished its reply and it is not JSON: nothing was cut short, and nothing says so."""
+    error = _json_run_with(_Model('A tiger.')).error
+
+    assert error is not None and 'not valid JSON' in error.message
+    assert 'cut off' not in error.message and 'step limit' not in error.message
+
+
+def _json_run_with_a_late_call(final: Tuple[str, str], late: Tuple[str, str]) -> Answer:
+    """
+    A JSON question whose final reply is the run's first model reply, with another model call returning after it.
+
+    As when a tool argument the model formats outlives its tool's time limit: the driver waits for that
+    call before it returns, so it is the run's last model reply, and it is not the final reply.
+    """
+    ii = _IInstance(_Tools())
+    # After the two calls of the run, the model is asked again for a final reply that is not JSON, and says the same
+    ii._agent_host.llm = _Model(final, late, final)
+
+    def run(driver: AgentBase, context: AgentContext, _question: Any) -> Tuple[str, Any]:
+        reply = driver.call_llm(context, 'Answer in JSON.')
+        driver.call_llm(context, 'Format this value for the tool.')
+        return reply, {'stop_reason': 'done'}
+
+    _driver(run).run_agent(ii, _question(expect_json=True))
+    return ii.instance.written[0]
+
+
+def test_a_later_call_that_was_cut_off_does_not_make_a_complete_final_reply_cut_off():
+    """The final reply was complete and is not JSON. A call that returned after it was cut off: that is not its reason."""
+    error = _json_run_with_a_late_call(('A tiger.', 'end_turn'), ('{"formatted": "va', 'max_tokens')).error
+
+    assert error is not None and 'not valid JSON' in error.message
+    assert 'cut off' not in error.message
+
+
+def test_a_cut_off_final_reply_stays_cut_off_when_a_later_call_was_not():
+    """The final reply was cut off. A complete reply to a later call does not take that away."""
+    error = _json_run_with_a_late_call(('{"animals": ["tiger", "li', 'max_tokens'), ('formatted', 'end_turn')).error
+
+    assert error is not None and 'cut off at its output limit' in error.message
+    assert 'not valid JSON' in error.message
+
+
+def test_a_final_reply_that_is_part_of_a_cut_off_reply_is_cut_off():
+    """A driver keeps the part after its marker ("Answer:"): the reply it came from is still the one cut off."""
+    ii = _IInstance(_Tools())
+    ii._agent_host.llm = _Model(('Thought: done.\nAnswer: {"animals": ["tiger", "li', 'max_tokens'))
+
+    def run(driver: AgentBase, context: AgentContext, _question: Any) -> Tuple[str, Any]:
+        reply = driver.call_llm(context, 'Answer in JSON.')
+        return reply.split('Answer:', 1)[1], {'stop_reason': 'done'}
+
+    _driver(run).run_agent(ii, _question(expect_json=True))
+
+    assert 'cut off at its output limit' in ii.instance.written[0].error.message
+
+
+def test_a_final_reply_read_out_of_a_cut_off_envelope_is_cut_off():
+    """
+    The model answers in an envelope and is cut off inside its content: the driver hands on the content it salvaged.
+
+    That content is the reply's text with the JSON string's escapes read, so it is no part of the reply as the
+    model wrote it. It is still that reply's, and the error still says the reply was cut off.
+    """
+    ii = _IInstance(_Tools())
+    ii._agent_host.llm = _Model(('{"type":"final","content":"{\\"animals\\": [\\"tiger\\",\\n \\"li', 'max_tokens'))
+
+    def run(driver: AgentBase, context: AgentContext, _question: Any) -> Tuple[str, Any]:
+        driver.call_llm(context, 'Answer in JSON.')
+        # What the Deep Agent delivers: the envelope's content, unescaped
+        return '{"animals": ["tiger",\n "li', {'stop_reason': 'done'}
+
+    _driver(run).run_agent(ii, _question(expect_json=True))
+
+    message = ii.instance.written[0].error.message
+    assert 'cut off at its output limit' in message and 'not valid JSON' in message
+
+
+def test_an_unescaped_late_reply_does_not_make_a_complete_final_reply_cut_off():
+    """Reading the escapes of a late cut-off reply does not make an unrelated final reply part of it."""
+    late = ('{"formatted": "a \\"quoted\\" va', 'max_tokens')
+
+    error = _json_run_with_a_late_call(('A tiger, "quoted".', 'end_turn'), late).error
+
+    assert error is not None and 'not valid JSON' in error.message
+    assert 'cut off' not in error.message
+
+
+def test_a_cut_off_reply_that_is_still_json_is_the_answer():
+    """Why the model stopped matters only for a reply that cannot be the answer."""
+    answer = _json_run_with(_Model(('{"animal": "tiger"}', 'max_tokens')))
+
+    assert answer.error is None and answer.getJson() == {'animal': 'tiger'}
 
 
 @pytest.mark.parametrize('reply', ['5', '"text"', 'null'])
