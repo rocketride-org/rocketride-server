@@ -78,7 +78,8 @@ class _MetricsProcessMeter:
         return _metrics._current()
 
     def add_time_to(self, request: int, timers: Dict[str, float]) -> None:
-        _metrics._add_time_to(request, timers)
+        # A thread may outlive its request by any number of deliveries: only a tracked one is booked
+        _metrics._add_time_to(request, timers, tracked_only=True)
 
     def hold(self, request: int) -> None:
         _metrics._hold_trace_open(request)
