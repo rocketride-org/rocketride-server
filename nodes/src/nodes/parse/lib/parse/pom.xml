@@ -9,7 +9,7 @@
 	<properties>
 		<project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
 		<maven.compiler.release>13</maven.compiler.release>
-		<tika.version>3.2.3</tika.version>
+		<tika.version>3.3.2</tika.version>
 		<rocketride.build.dir>${project.basedir}/target</rocketride.build.dir>
 	</properties>
 	<dependencies>
