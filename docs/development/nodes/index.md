@@ -1030,9 +1030,12 @@ the first has stopped.
   container already holds (the message names both). The answer's `box` says how
   the node runs: `light`, in a container of its own beside the pipeline, or
   `whole`, in a container that runs its whole pipeline, with the `reasons`: an
-  `IEndpoint`, storage or GPU work, a `writeTag` hook, `currentObject.response`,
-  a model's token counter (`GetTokenCounter`), an import that fails there, or
-  packages over 500 MB, 60,000 files or 150 packages. In a pipeline with one `whole` node its
+  `IEndpoint`, storage or GPU work, a pipe of its own (`getPipe`, `putPipe`), a
+  `writeTag` or `validateConfig` hook, `currentObject.response`,
+  `self.instance.isRequestCancelled()`, the engine's own `self.instance.open`
+  and the like, a model's token counter (`GetTokenCounter`), an import that
+  fails there, compiled packages on a server that is not x86-64, or packages
+  over 500 MB, 60,000 files or 150 packages. In a pipeline with one `whole` node its
   other published nodes run in that container too. After a server upgrade that
   changes the packages its containers hold, a `light` node with packages runs
   `whole` until it is uploaded again. A node with an `IEndpoint` is not
@@ -1064,8 +1067,9 @@ the first has stopped.
   - One request takes 32 MB out of the node, in one message or many, counted
     again from each object it opens. Past that the request fails and the node
     goes on. The server's operator may set another size.
-  - `self.instance.currentObject.metadata`, `engLib.getVersion()` and
-    `engLib.isCancelled()` are not carried: the last always answers `False`.
+  - `self.instance.currentObject.metadata` is not carried,
+    `engLib.getVersion()` raises, and `engLib.isCancelled()` always answers
+    `False`.
   - One request's calls on the engine go one after another: threads of the
     node that call tools at the same time get their answers in turn.
   - `endGlobal` has two minutes.

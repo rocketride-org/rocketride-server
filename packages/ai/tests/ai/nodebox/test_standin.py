@@ -212,11 +212,14 @@ def test_the_node_of_node_secrets_md_reads_its_key_in_a_container_of_its_own(key
     # A name another object has set makes no storage of the node's own fit
     (keyed.folder / 'jobs.py').write_text("job.state = 'done'\nself.state.incr('n')\n")
     assert 'the storage of self.state' in keyed.nodehost.unfit('keyed_node')[0]
-    # What does not cross: the tags lane, the answer's own fields, a model's token counter and the caller's cancel.
-    # A web reply's does
+    # What does not cross: the tags lane, the answer's own fields, a model's token counter, the caller's cancel, a
+    # pipe of the node's own and a hook the engine would never call. A web reply's does
     (keyed.folder / 'jobs.py').write_text('reply.response.read()\n')
     assert keyed.nodehost.unfit('keyed_node') == []
     for line in (
+        'pipe = self.getPipe()',
+        'self.putPipe(pipe)',
+        'def validateConfig(config): pass',
         'def writeTag(self, tag): pass',
         'self.instance.currentObject.response[1] = 2',
         'obj = self.instance.currentObject\nobj.response[1] = 2',
@@ -231,6 +234,17 @@ def test_the_node_of_node_secrets_md_reads_its_key_in_a_container_of_its_own(key
     (keyed.folder / 'jobs.py').write_text(helper + "class IInstance:\n    def work(self): self.state.incr('n')\n")
     assert 'the storage of self.state' in keyed.nodehost.unfit('keyed_node')[0]
     (keyed.folder / 'jobs.py').write_text(helper + 'class IInstance(Helper):\n    def work(self): self.state()\n')
+    assert keyed.nodehost.unfit('keyed_node') == []
+    # So is what it makes as a coroutine, or sets in its own body; a name only a method's own lines set is not
+    made = 'class IInstance:\n    state = {}\n    async def files(self): pass\n'
+    (keyed.folder / 'jobs.py').write_text(made + '    def work(self): return self.state, self.files()\n')
+    assert keyed.nodehost.unfit('keyed_node') == []
+    (keyed.folder / 'jobs.py').write_text(
+        "class IInstance:\n    def work(self):\n        state = 1\n        self.state.incr('n')\n"
+    )
+    assert 'the storage of self.state' in keyed.nodehost.unfit('keyed_node')[0]
+    # A logger taken in the call crosses: its events go over the request's own connection
+    (keyed.folder / 'jobs.py').write_text("class IInstance:\n    def work(self): self.logger().sendSSE('thinking')\n")
     assert keyed.nodehost.unfit('keyed_node') == []
     # What the engine's instance alone answers is named once; a file's ``open`` and the node's own hook are not
     (keyed.folder / 'jobs.py').write_text('self.instance.open(entry)\nself.instance.close()\n')
@@ -267,6 +281,10 @@ def test_what_a_node_cannot_do_in_a_container_of_its_own_is_read_from_its_whole_
     # A file that is no Python, such as a template: read as one that names nothing
     (keyed.folder / 'sample.py').write_text('def {{ name }}(:\n')
     assert keyed.nodehost.unfit('keyed_node') == []
+    # Nor is a generated table that no Python compiles, one sum of a hundred thousand terms
+    (keyed.folder / 'sample.py').write_text('TABLE = ' + '1 + ' * 100_000 + '1\n')
+    assert keyed.nodehost.unfit('keyed_node') == []
+    (keyed.folder / 'sample.py').unlink()
     # A file is read as the import reads it: with a byte order mark, or in the coding its first line names
     for source in (
         b"\xef\xbb\xbfself.state.incr('n')\n",
@@ -312,7 +330,9 @@ class IInstance(IInstanceBase):
     def writeText(self, text):
         endpoint, logger = self.IEndpoint.endpoint, self.logger()
         endpoint.bag['node'] = endpoint.jobConfig['nodeId']
+        logger.sendSSE('thinking', step=1)
         with ThreadPoolExecutor(1) as pool:
+            pool.submit(logger.sendSSE, 'thinking', step=2).result(5)
             key = pool.submit(lambda: self.server.credentials(text).fields['apikey']).result(5)
         self.IGlobal.apikey = key, endpoint.bag, logger.pipeId
 """
@@ -320,14 +340,20 @@ class IInstance(IInstanceBase):
 
 def test_a_node_written_as_the_catalogs_are_runs_in_a_container_of_its_own(keyed):
     (keyed.folder / 'IInstance.py').write_text(CATALOG)
+    # The upload's own check sends it there: nothing it uses keeps it with the whole pipeline
+    assert keyed.nodehost.unfit('keyed_node') == []
     keyed.server.answers[:] = [KEY, 'asked-from-a-thread']
+    sent = []
     made, request = keyed.Global(), keyed.Instance()
     made.IEndpoint = SimpleNamespace(endpoint=SimpleNamespace(jobConfig={'nodeId': 'node-7'}))
     made.beginGlobal()
     request.IGlobal, request._caller = made, {'correlationId': 'request'}
     request.instance = SimpleNamespace(currentObject=None, pipeId=3, traceId=9)
+    request.instance.sendSSE = lambda kind, **data: sent.append((kind, data))
     request.writeText('DEV_NAME')
     assert keyed.keeper.host.node_global.apikey == ('asked-from-a-thread', {'node': 'node-7'}, 3)
+    # The logger's events reach the request's own engine instance, from the call's thread and from the node's own
+    assert sent == [('thinking', {'step': 1}), ('thinking', {'step': 2})]
 
 
 @pytest.mark.full

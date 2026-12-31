@@ -56,7 +56,6 @@ BRINGS = ('bundle', 'build', 'piece', 'fetch')
 UNFIT_NAMES = {
     **dict.fromkeys(('state', 'files', 'database', 'vector', 'graph'), 'the storage of self.{0}'),
     **dict.fromkeys(('getPipe', 'putPipe'), 'a pipe of its own (self.{0})'),
-    'logger': 'self.logger() for a thread of its own',
     'validateConfig': 'validateConfig, which the engine would never call',
     'writeTag': 'the tags lane (writeTag), which does not cross to a container',
     'GetTokenCounter': "the model's token counter (GetTokenCounter), a function that does not cross to a container",
@@ -207,8 +206,9 @@ def unfit(module):
             try:
                 # The bytes, read as the import reads them: a byte order mark and a coding line count
                 tree = ast.parse(source)
-            except (SyntaxError, ValueError):
-                # No Python the node could import (a template, a sample): it uses none of those names
+            except (SyntaxError, ValueError, RecursionError, MemoryError):
+                # No Python the node could import (a template, a sample, a table too deep or too large to
+                # compile): it uses none of those names
                 continue
             nodes = list(ast.walk(tree))
             held = {  # the names the object is kept under: ``obj = self.instance.currentObject``
@@ -240,9 +240,19 @@ def unfit(module):
                     and n.attr == 'response'
                     and (getattr(n.value, 'attr', '') == 'currentObject' or getattr(n.value, 'id', None) in held)
                 }
-                # Not a name the class makes itself: ``self.logger = ...`` and ``def graph`` are its own. A hook is
-                # the engine's name
-                own = {n.name for n in inside if isinstance(n, ast.FunctionDef)} - {'validateConfig', 'writeTag'}
+                # Not a name the class makes itself: ``self.state = ...``, ``def graph`` and ``async def files``
+                # are its own, and so is ``state = {}`` in the class's own body. A hook is the engine's name
+                defs = (ast.FunctionDef, ast.AsyncFunctionDef)
+                own = {n.name for n in inside if isinstance(n, defs)}
+                if isinstance(scope, ast.ClassDef):
+                    own |= {
+                        target.id
+                        for n in scope.body
+                        if isinstance(n, (ast.Assign, ast.AnnAssign))
+                        for target in (n.targets if isinstance(n, ast.Assign) else [n.target])
+                        if isinstance(target, ast.Name)
+                    }
+                own -= {'validateConfig', 'writeTag'}
                 own |= {
                     n.attr
                     for n in inside
