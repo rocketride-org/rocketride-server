@@ -25,6 +25,7 @@ heavy dependencies stubbed, and a recording double stands in for the model.
 
 import importlib.util
 import os
+import re
 import sys
 import threading
 import time
@@ -98,6 +99,9 @@ class _MarkerModel:
     predict() is responsible for turning them into absolute positions.
     """
 
+    # What the GLiNER loader reports for the shipped profiles but the Korean one
+    metadata = {'max_len': 384, 'words_splitter_type': 'whitespace'}
+
     def __init__(self, marker='ACME', label='organization', delay=0.0):
         self.marker = marker
         self.label = label
@@ -147,6 +151,10 @@ def make_recognizer(model):
     """Build a recognizer with only what predict() touches."""
     instance = GliNERRecognizer.__new__(GliNERRecognizer)
     instance.model = model
+    instance.model_name = 'test-model'
+    instance._max_words, instance._word_ends = recognizer_module._word_limit(
+        model.metadata, getattr(model, 'words_splitter', None)
+    )
     instance._predict_lock = threading.Lock()
     instance._process = _Process()
     return instance
@@ -154,7 +162,7 @@ def make_recognizer(model):
 
 def build_text(marker_positions, marker='ACME', total_length=4000):
     """Filler text with the marker placed at each requested absolute offset."""
-    body = ['.'] * total_length
+    body = [' '] * total_length
     for position in marker_positions:
         for index, character in enumerate(marker):
             body[position + index] = character
@@ -246,6 +254,137 @@ def test_empty_text_yields_no_results():
 
     assert make_recognizer(model).predict('', ['organization']) == []
     assert model.calls == 0
+
+
+class _TruncatingModel(_MarkerModel):
+    """Reads only the first ``max_len`` words of a chunk, as GLiNER does."""
+
+    # gliner.data_processing.tokenizer.WhitespaceTokenSplitter
+    WORD = re.compile(r'\w+(?:[-_]\w+)*|\S')
+
+    def __init__(self, max_len=384, splitter_type='whitespace'):
+        super().__init__()
+        self.max_len = max_len
+        self.metadata = {'max_len': max_len, 'words_splitter_type': splitter_type}
+        self.word = self.WORD if splitter_type == 'whitespace' else _SYLLABLE
+
+    def predict_entities(self, chunk, labels):
+        words = list(self.word.finditer(chunk))
+        if len(words) > self.max_len:
+            chunk = chunk[: words[self.max_len - 1].end()]
+        return super().predict_entities(chunk, labels)
+
+
+# Like MeCab on Korean: each syllable is a word, where the whitespace splitter sees one per space-separated run
+_SYLLABLE = re.compile(r'[A-Za-z]+|\S')
+_KOREAN_TEXT = '가나다라 ' * 150 + 'ACME' + ' 끝' * 100
+
+
+def _syllable_splitter(text):
+    """Stands in for the loaded Korean model's MeCab splitter, as the facade's ``words_splitter`` gives it."""
+    for match in _SYLLABLE.finditer(text):
+        yield match.group(), match.start(), match.end()
+
+
+def test_dense_text_past_the_word_limit_is_still_read():
+    """A chunk of 1024 one-character words holds more than GLiNER reads; the tail must still be seen (#4318)."""
+    position = 900
+    text = '.' * position + 'ACME' + '.' * 1100
+
+    results = make_recognizer(_TruncatingModel()).predict(text, ['organization'])
+
+    assert [(r['start'], r['end']) for r in results] == [(position, position + 4)]
+
+
+def test_words_are_counted_in_the_chunk_gliner_reads():
+    """A hyphenated word cut at a chunk's start is two words to GLiNER; the count must see it the same way."""
+    text = 'x ' * 320 + 'p-q' + ' y' * 382 + ' ACME'
+    position = text.index('ACME')
+
+    results = make_recognizer(_TruncatingModel()).predict(text, ['organization'])
+
+    assert [(r['start'], r['end']) for r in results] == [(position, position + 4)]
+
+
+def test_a_model_with_a_smaller_max_len_reads_every_chunk_whole():
+    """A custom model reading 300 words gets chunks of at most 300 words."""
+    position = 310
+    text = '.' * position + 'ACME' + '.' * 800
+
+    results = make_recognizer(_TruncatingModel(max_len=300)).predict(text, ['organization'])
+
+    assert [(r['start'], r['end']) for r in results] == [(position, position + 4)]
+
+
+def test_words_are_counted_with_the_models_own_splitter():
+    """The Korean profile splits with MeCab, finer than the whitespace splitter; chunks follow MeCab's count."""
+    model = _TruncatingModel(splitter_type='mecab')
+    model.words_splitter = _syllable_splitter
+    position = _KOREAN_TEXT.index('ACME')
+
+    results = make_recognizer(model).predict(_KOREAN_TEXT, ['organization'])
+
+    assert [(r['start'], r['end']) for r in results] == [(position, position + 4)]
+    # The splitter is used: counting every character would end each chunk at 384 characters
+    assert max(len(chunk) for chunk in model.chunks_seen) > 384
+
+
+def test_without_the_models_splitter_each_character_counts_as_a_word():
+    """Under a model server the facade gives no splitter; the count cannot fall short of MeCab's."""
+    position = _KOREAN_TEXT.index('ACME')
+
+    results = make_recognizer(_TruncatingModel(splitter_type='mecab')).predict(_KOREAN_TEXT, ['organization'])
+
+    assert [(r['start'], r['end']) for r in results] == [(position, position + 4)]
+
+
+class _SpacyLikeModel(_TruncatingModel):
+    """spaCy's splitter also yields whitespace runs as words."""
+
+    def __init__(self):
+        super().__init__(splitter_type='spacy')
+        self.word = re.compile(r'\s+|[A-Za-z]+|\S')
+
+
+def test_without_the_models_splitter_whitespace_words_are_counted_too():
+    """'.  ' is two spaCy words in three characters; counting only non-space characters packs ACME past max_len."""
+    text = '.  ' * 300 + 'ACME'
+    position = text.index('ACME')
+
+    results = make_recognizer(_SpacyLikeModel()).predict(text, ['organization'])
+
+    assert [(r['start'], r['end']) for r in results] == [(position, position + 4)]
+
+
+def test_a_model_server_that_does_not_name_its_splitter_counts_every_character():
+    """A model server older than #4318 reports no words_splitter_type; it may be the Korean model's MeCab."""
+    model = _TruncatingModel(splitter_type='mecab')
+    model.metadata = {'max_len': 384}
+    position = _KOREAN_TEXT.index('ACME')
+
+    results = make_recognizer(model).predict(_KOREAN_TEXT, ['organization'])
+
+    assert [(r['start'], r['end']) for r in results] == [(position, position + 4)]
+
+
+def test_a_model_reading_fewer_than_twice_the_overlap_is_rejected():
+    """Chunks of 255 one-character words would move only 127 characters each."""
+    with pytest.raises(RuntimeError, match='reads 255 words'):
+        make_recognizer(_TruncatingModel(max_len=255)).predict('.' * 2000, ['organization'])
+
+
+def test_a_call_with_no_labels_is_not_refused_for_the_word_limit():
+    """With classifier matches only, the model is never asked, so its word limit does not matter."""
+    model = _TruncatingModel(max_len=128)
+
+    assert make_recognizer(model).predict('.' * 2000, []) == []
+    assert model.calls == 0
+
+
+def test_a_model_reading_no_more_than_the_overlap_is_rejected():
+    """Chunks of 128 one-character words would never move past the overlap."""
+    with pytest.raises(RuntimeError, match='reads 128 words'):
+        make_recognizer(_TruncatingModel(max_len=128)).predict('.' * 2000, ['organization'])
 
 
 # -----------------------------------------------------------------------------

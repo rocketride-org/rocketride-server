@@ -22,6 +22,7 @@ class _FakeGLiNERModel:
     """Stand-in for the upstream gliner.GLiNER class."""
 
     last_from_pretrained: tuple = ()
+    config = types.SimpleNamespace(max_len=384, words_splitter_type='whitespace')
 
     @classmethod
     def from_pretrained(cls, model_name, **kwargs):
@@ -213,6 +214,25 @@ def test_per_call_override_beats_the_instance_default(monkeypatch):
 
     _, args = _FakeClient.captured['infer']
     assert args['threshold'] == 0.9
+
+
+def test_a_local_facade_gives_the_loaded_models_own_word_splitter(monkeypatch):
+    """The node counts words with the splitter the model reads with, so it never imports gliner itself."""
+
+    def splitter(text):
+        yield text, 0, len(text)
+
+    model = types.SimpleNamespace(data_processor=types.SimpleNamespace(words_splitter=splitter))
+    shared = types.SimpleNamespace(model=model, metadata={}, lock=None)
+    monkeypatch.setattr(glinermod, 'get_model_server_address', lambda: None)
+    monkeypatch.setattr(glinermod, 'acquire', lambda *a, **k: shared)
+
+    assert GLiNER(MODEL, device='cpu').words_splitter is splitter
+
+
+def test_a_model_server_facade_gives_no_word_splitter(monkeypatch):
+    """The model server holds the model: the node falls back to its own count."""
+    assert _proxy_gliner(monkeypatch).words_splitter is None
 
 
 @pytest.mark.skipif(not _REQUIREMENTS.exists(), reason='needs the source tree')

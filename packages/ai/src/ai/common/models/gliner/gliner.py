@@ -11,7 +11,7 @@ This module provides:
 import logging
 import os
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from ai.web.metrics import _metrics  # the engine's own reference, never the public name
 from ai.common.utils.cuda_utils import model_gpu_gb as _model_gpu_gb
@@ -129,6 +129,9 @@ class GLiNERLoader(BaseLoader):
             'model_name': model_name,
             'loader': 'gliner',
             'estimated_memory_gb': memory_gb,
+            # How many words the model reads and how it splits them: callers chunk text to fit
+            'max_len': getattr(model.config, 'max_len', None),
+            'words_splitter_type': getattr(model.config, 'words_splitter_type', None),
         }
 
         return model, metadata, gpu_index
@@ -549,3 +552,9 @@ class GLiNER:
     def metadata(self) -> Dict:
         """Get model metadata."""
         return self._metadata
+
+    @property
+    def words_splitter(self) -> Optional[Callable[[str], Iterable[Tuple[str, int, int]]]]:
+        """The splitter the loaded model reads words with, yielding (word, start, end); None under a model server."""
+        # Built by the loaded model itself, after GLiNERLoader.load has patched MeCab
+        return getattr(getattr(self._model, 'data_processor', None), 'words_splitter', None)
