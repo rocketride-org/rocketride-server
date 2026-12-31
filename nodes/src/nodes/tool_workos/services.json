@@ -1,0 +1,99 @@
+{
+	"title": "WorkOS",
+	"version": "1.0.0",
+	"protocol": "rocketride.tool_workos://",
+	"permission": "read",
+	"classType": ["tool"],
+	"capabilities": ["invoke", "experimental"],
+	"register": "filter",
+	"node": "python",
+	"path": "nodes.tool_workos",
+	"prefix": "workos",
+	"icon": "workos.svg",
+	"documentation": "https://docs.rocketride.ai/nodes/tool_workos",
+	"description": [
+		"Exposes read-only WorkOS operations (users, organizations, memberships, directory users, and SSO connections) as agent tools.",
+		"Use it to answer support and admin questions such as which organization a user belongs to, whether an organization's SSO connection is active, or whether a directory user is provisioned.",
+		"Credentials live on the node's WorkOS connection in Agent Connections; optional settings scope the node to an organization allowlist and cap list results."
+	],
+	"tile": [],
+	"lanes": {},
+	//
+	// Optional:
+	//		Local property definitions. The first two are the fields of the
+	//		node's WorkOS connection (see "credentials"). The remaining three
+	//		are the node's own guardrails.
+	//
+	"propertyDefinitions": {
+		"workos.apiKey": {
+			"type": "string",
+			"title": "API key",
+			"description": "The WorkOS API key from the Dashboard (sk_test_... for staging, sk_live_... for production). Staging is free and isolated from production.",
+			"secret": true,
+			"required": true
+		},
+		"workos.clientId": {
+			"type": "string",
+			"title": "Client ID",
+			"description": "The WorkOS Client ID (client_...) for the same environment as the API key.",
+			"required": true
+		},
+		"workos.readOnly": {
+			"type": "boolean",
+			"title": "Read-only mode",
+			"description": "When enabled (the default), any write operation is refused. Version 1 ships only the eight read-only lookup tools.",
+			"default": true,
+			"enum": [
+				[true, "Yes: read only"],
+				[false, "No: allow writes"]
+			]
+		},
+		"workos.organizations": {
+			"type": "string",
+			"title": "Allowed organizations",
+			"description": "Comma-separated WorkOS organization IDs (org_...) this node may access. Empty means all organizations reachable by the API key. When set, unscoped user searches are refused and out-of-scope membership, directory, and SSO lookups return empty lists.",
+			"default": "",
+			"optional": true
+		},
+		"workos.maxResults": {
+			"type": "integer",
+			"title": "Max results",
+			"description": "Default and maximum number of items returned by list tools (clamped to 1-100; default 25).",
+			"default": 25,
+			"minimum": 1,
+			"maximum": 100,
+			"optional": true
+		}
+	},
+	"properties": ["type", "workos.readOnly", "workos.organizations", "workos.maxResults"],
+	//
+	// Optional:
+	//		The node's WorkOS connection, defined above. beginGlobal reads
+	//		apiKey and clientId with self.server.credentials('workos').
+	//
+	"credentials": {
+		"type": "workos",
+		"label": "WorkOS",
+		"description": "The WorkOS REST API (api.workos.com), with an API key (sk_test_... for staging, sk_live_... for production) and Client ID (client_...). All eight v1 tools are read-only.",
+		"properties": ["workos.apiKey", "workos.clientId"]
+	},
+	//
+	// Optional:
+	//		Test configuration for automated node testing. Placeholder values
+	//		only start the node; unit tests use httpx.MockTransport.
+	//
+	"test": {
+		"profiles": ["default"],
+		"connection": {
+			"fields": { "clientId": "client_mock_placeholder_for_tests" },
+			"secretFields": { "apiKey": "sk_test_mock_placeholder_for_tests" } // gitleaks:allow
+		},
+		"outputs": [],
+		"cases": [
+			{
+				"name": "WorkOS smoke test (placeholder connection)",
+				"text": "test query"
+			}
+		]
+	}
+}
