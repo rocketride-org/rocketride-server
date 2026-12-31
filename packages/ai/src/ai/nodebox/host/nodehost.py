@@ -196,15 +196,17 @@ def unfit(module):
     for at, _, names in os.walk(folder):
         # Every services file an upload may hold: services*.json, in any case
         for name in sorted(n for n in names if n.endswith('.py') or re.fullmatch(r'services.*\.json', n.casefold())):
-            with open(os.path.join(at, name), encoding='utf-8', errors='replace') as file:
-                text = file.read()
+            with open(os.path.join(at, name), 'rb') as file:
+                source = file.read()
             if not name.endswith('.py'):
+                text = source.decode('utf-8', errors='replace')
                 # As JSON5 writes it too: the key bare or quoted, the value in either quote
                 if re.search(r"""["']?capabilities["']?\s*:\s*\[[^\]]*["']gpu["']""", text):
                     found['gpu'] = 'GPU work, which does not reach a container of its own'
                 continue
             try:
-                nodes = list(ast.walk(ast.parse(text)))
+                # The bytes, read as the import reads them: a byte order mark and a coding line count
+                nodes = list(ast.walk(ast.parse(source)))
             except (SyntaxError, ValueError):
                 # No Python the node could import (a template, a sample): it uses none of those names
                 continue

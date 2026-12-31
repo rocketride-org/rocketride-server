@@ -146,6 +146,12 @@ def split(published: Dict[str, Dict[str, Any]], boxes: bool) -> Tuple[Dict[str, 
     return dict(published), {}
 
 
+def has_endpoint(module: str, data: bytes) -> bool:
+    """Whether the package holds an IEndpoint: such a node runs with the whole pipeline, and nothing is built for it."""
+    with zipfile.ZipFile(io.BytesIO(data)) as package:
+        return bool({f'{module}/IEndpoint.py', f'{module}/IEndpoint/__init__.py'} & set(package.namelist()))
+
+
 def require_no_build(org_id: str) -> None:
     """
     Refuse while another upload of ``org_id`` is being built.
@@ -180,10 +186,9 @@ async def build_bundle(
     global _slots
     if getattr(launcher, 'isolated', None) is not True:
         return None, None
-    with zipfile.ZipFile(io.BytesIO(data)) as package:
-        if {f'{module}/IEndpoint.py', f'{module}/IEndpoint/__init__.py'} & set(package.namelist()):
-            _refuse_moved(module, data)
-            return _whole(['the node has an IEndpoint: it runs with the whole pipeline']), None
+    if has_endpoint(module, data):
+        _refuse_moved(module, data)
+        return _whole(['the node has an IEndpoint: it runs with the whole pipeline']), None
     require_no_build(org_id)
     _slots = _slots or asyncio.Semaphore(MAX_BUILDS)
     _building.add(org_id)

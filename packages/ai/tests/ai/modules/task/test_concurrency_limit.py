@@ -665,6 +665,11 @@ async def test_what_an_org_used_outlives_the_server_and_a_store_that_does_not_an
     await second.read_usage('org-1')
     assert second.starts_in_hour('org-1') == 4
 
+    # An error of the store's client is no answer either: the last figures hold
+    monkeypatch.setattr(state_store(), 'get', AsyncMock(side_effect=ConnectionError('reset')))
+    await second.read_usage('org-1')
+    assert second.starts_in_hour('org-1') == 4
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('error', [ConnectionError('reset'), asyncio.CancelledError()])

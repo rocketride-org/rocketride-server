@@ -49,7 +49,7 @@ from urllib.parse import quote
 
 from rocketlib import warning
 
-from ai.account.state_store import StateError, state_store
+from ai.account.state_store import state_store
 from ai.constants import CONST_NODE_BOX_LOG_BYTES
 
 #: Seconds an account's answer is used before it must have been read again (three cleanup passes)
@@ -295,7 +295,8 @@ class CustomNodeControl:
             key, count = self._usage_key(org_id, what), self._count(org_id, what)
             try:
                 total = int(await state_store().get(key) or 0)
-            except StateError as e:
+            except Exception as e:
+                # An error of the store's client too, as for a write: the last figures stay
                 self.log('usage_unreadable', error=type(e).__name__)
                 return
             # A write under way answers with the total itself; read now, it could be counted twice

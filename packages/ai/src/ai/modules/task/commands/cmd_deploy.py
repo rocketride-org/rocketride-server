@@ -1002,7 +1002,7 @@ class DeployCommands(_DeployBase):
         Where nodes run in containers of their own, the answer waits for the node's packages to be prepared
         (``node_bundle.build_bundle``, some minutes at most), and its ``box`` says how the node will run.
         """
-        from ai.account.node_bundle import build_bundle, require_no_build, write_bundle
+        from ai.account.node_bundle import build_bundle, has_endpoint, require_no_build, write_bundle
         from ai.account.node_deploy import (
             inspect_package,
             summary_record,
@@ -1086,8 +1086,10 @@ class DeployCommands(_DeployBase):
                     f'This account starts custom nodes {policy.starts_per_hour} times an hour, uploads included, and '
                     'that is used up. Nothing was added. Try again later.'
                 )
-            # An upload refused because another is being built starts nothing, and is not counted
-            require_no_build(self._org_id())
+            # An upload refused because another is being built starts nothing, and is not counted. A node with an
+            # IEndpoint has no build to wait for
+            if not has_endpoint(node['module'], data):
+                require_no_build(self._org_id())
             used.note_start(self._org_id())
 
         # The node's packages, before the version exists: one whose packages cannot be prepared adds none

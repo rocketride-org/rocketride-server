@@ -70,3 +70,7 @@ async def test_an_upload_refused_while_another_is_built_is_not_one_of_the_hours_
 
     assert used.starts_in_hour('org-1') == 0
     assert await _versions() == []
+
+    # A node with an IEndpoint has nothing built: it is added while the other build goes on
+    added = await _add(conn, _package(files={'IEndpoint.py': ''}))
+    assert added['body']['box']['route'] == 'whole' and len(await _versions()) == 1

@@ -84,8 +84,9 @@ limit, for bots that must never be interrupted. Docker has no disk limit for a c
 
 A custom node can also run in a small container of its own, one for each caller,
 while its pipeline stays in the engine. `RR_NODE_BOX_MAX` (20 by default) is how
-many of those run at once on a server; one more is refused
-until another has ended. The CPU such a container uses is added to its
+many of those callers hold at once on a server; one more is refused
+until another has ended. An empty one kept waiting (`RR_NODE_BOX_READY`) takes
+no place until a caller takes it. The CPU such a container uses is added to its
 caller's run.
 
 Each start, refusal and end of a pipeline with custom nodes writes one line to
@@ -319,8 +320,8 @@ folder it can write to; `/tmp` and `/var/tmp` are links to it. Docker keeps that
 | `RR_NODE_BOX_START_TIMEOUT`      | `180`                          | Seconds a box may take to run before its start fails.                                                                                                                                                 |
 | `RR_NODE_BOX_MAX_LIFETIME`       | `14400`                        | Seconds a box may live, besides the time it waited for a caller.                                                                                                                                      |
 | `RR_NODE_BOX_IDLE`               | `60`                           | Seconds a box is kept after its last open request. The next request starts a new one.                                                                                                                 |
-| `RR_NODE_BOX_READY`              | `0`                            | Empty boxes kept waiting, so that a first request does not wait for a start. Each one is used once and replaced. Never more than `RR_NODE_BOX_MAX`.                                                   |
-| `RR_NODE_BOX_READY_SECONDS`      | `600`                          | Seconds an empty box waits before it is replaced.                                                                                                                                                     |
+| `RR_NODE_BOX_READY`              | `0`, `3` with `--saas`         | Empty boxes kept waiting, so that a first request does not wait for a start. Each one is used once and replaced. Never more than `RR_NODE_BOX_MAX`, and besides the boxes that callers hold.          |
+| `RR_NODE_BOX_READY_SECONDS`      | `600`                          | Seconds an empty box waits before it ends. Its replacement starts at 80% of that time, so up to twice `RR_NODE_BOX_READY` wait together for the rest of it.                                           |
 | `RR_NODE_BOX_MAX_OUTPUT`         | `33554432`                     | Bytes of one message a box may send the engine. A larger one fails its request.                                                                                                                       |
 | `RR_NODE_BOX_MAX_REQUEST_OUTPUT` | `33554432`                     | Bytes one request may take out of a box in all, counted again from each object it opens. More fails that request: the engine holds what a node sends it.                                              |
 | `RR_NODE_BOX_LOG_BYTES`          | `262144`                       | Bytes of a box's output kept in the run's log. It crosses the box's link, so neither `docker logs` nor a pod's log holds what a node printed.                                                         |

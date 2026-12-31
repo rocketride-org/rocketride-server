@@ -252,6 +252,13 @@ def test_what_a_node_cannot_do_in_a_container_of_its_own_is_read_from_its_whole_
     # A file that is no Python, such as a template: read as one that names nothing
     (keyed.folder / 'sample.py').write_text('def {{ name }}(:\n')
     assert keyed.nodehost.unfit('keyed_node') == []
+    # A file is read as the import reads it: with a byte order mark, or in the coding its first line names
+    for source in (
+        b"\xef\xbb\xbfself.state.incr('n')\n",
+        "# coding: latin-1\nself.state.incr('\xe9')\n".encode('latin-1'),
+    ):
+        (keyed.folder / 'jobs.py').write_bytes(source)
+        assert 'the storage of self.state' in keyed.nodehost.unfit('keyed_node')[0]
 
 
 def test_a_refusal_reaches_the_node_in_the_servers_words(keyed):
