@@ -6125,7 +6125,7 @@ async def test_a_boxs_count_adds_no_more_than_its_cores_could_do_in_the_time(fak
     tm.add_box('rr-box-1', sampler, 'ctl-a', 0.5, 4.0)
     meter = tm._boxes['rr-box-1']
     await tm.read_box('rr-box-1')
-    assert meter.cpu_ms == pytest.approx(500, abs=1)  # an honest count is billed as it is
+    assert meter.cpu_ms == pytest.approx(500, abs=1)  # an honest count is counted as it is
 
     # 2 s later the count has jumped: half a core did one second's work at most in them
     meter.read_at -= 2
@@ -6147,7 +6147,7 @@ async def test_a_boxs_count_adds_no_more_than_its_cores_could_do_in_the_time(fak
 
 
 @pytest.mark.parametrize('how', ['unread', 'error', 'given_up', 'percentage'])
-async def test_a_last_reading_that_does_not_come_is_billed_as_all_the_box_may_use(fake_psutil, how):
+async def test_a_last_reading_that_does_not_come_is_counted_as_all_the_box_may_use(fake_psutil, how):
     """What it used after its last good reading is not lost; a reading in the middle leaves its time to the next."""
     tm, _status, _posts = _engine_metrics(fake_psutil, {}, shared=False)
     tm.sample_interval = 3600
@@ -6179,7 +6179,7 @@ async def test_a_last_reading_that_does_not_come_is_billed_as_all_the_box_may_us
     else:
         assert await tm.read_box('rr-box-1', 0.5) is False
     assert meter.cpu_ms == pytest.approx(read_ms + 1000, abs=100)
-    # No more than that: the time is billed, and a reading after it adds nothing
+    # No more than that: the time is counted, and a reading after it adds nothing
     counts.append(50.0)
     await tm.read_box('rr-box-1', 0.5)
     tm.end_box('rr-box-1')
@@ -6188,8 +6188,8 @@ async def test_a_last_reading_that_does_not_come_is_billed_as_all_the_box_may_us
 
 
 @pytest.mark.parametrize('answer', [1.5, None], ids=['read', 'unread'])
-async def test_a_reading_under_way_when_its_box_ends_is_billed_once_when_it_is_over(fake_psutil, answer):
-    """The box is kept until then; a reading that does not come is billed up to the box's end and no further."""
+async def test_a_reading_under_way_when_its_box_ends_is_counted_once_when_it_is_over(fake_psutil, answer):
+    """The box is kept until then; a reading that does not come is counted up to the box's end and no further."""
     tm, _status, _posts = _engine_metrics(fake_psutil, {}, shared=False)
     tm.sample_interval = 3600
     tm._attribute_control = _owned_by

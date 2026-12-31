@@ -1150,7 +1150,7 @@ class BoxMeter:
         started: When its container began at the earliest (``time.time``): its counter read zero then.
         read_at: When the last reading that counted began; ``started`` before the first.
         asked: How many readings asked for at once (``read_box``) are under way. An ended box is kept until
-            they are over, so what they read is billed.
+            they are over, so what they read is counted.
         ended: When the box ended (``end_box``); None while it is read. No reading counts time after it.
     """
 
@@ -2811,10 +2811,10 @@ class TaskMetrics:
         """
         Stop reading a box that ended or stopped working for its control, and bill what was read.
 
-        The time since its last reading is not billed: ``read_box`` takes one
+        The time since its last reading is not counted: ``read_box`` takes one
         more while the container is there. A reading asked for that way and
         still under way keeps the box here until it is over, and what it reads
-        is billed then, once. Safe to call twice, and for a box that was never
+        is counted then, once. Safe to call twice, and for a box that was never
         added.
 
         Args:
@@ -2836,13 +2836,13 @@ class TaskMetrics:
         Read a box once, now. Called before a box is told to end: its container, and its count, go with it.
 
         A last reading that does not come would leave the time since the one
-        before it unread for good. With ``unread_cpus`` that time is billed as
-        ``bill_box_unread`` bills it, also when this call is given up while
+        before it unread for good. With ``unread_cpus`` that time is counted as
+        ``bill_box_unread`` counts it, also when this call is given up while
         it waits: no more than the box could have used, and never nothing.
 
         Args:
             box_id: The box's id; one that is not metered is not read.
-            unread_cpus: For the last reading of a box: the CPUs it may use. None bills nothing for a reading
+            unread_cpus: For the last reading of a box: the CPUs it may use. None counts nothing for a reading
                 that does not come, and leaves its time to the next.
 
         Returns:
@@ -2857,7 +2857,7 @@ class TaskMetrics:
             read = await self._read_box_once(meter)
         finally:
             if not read and unread_cpus is not None:
-                self._bill_unread(meter, unread_cpus)
+                self._count_unread(meter, unread_cpus)
             meter.asked -= 1
             if meter.reading is None and not meter.asked:
                 # The box ended while it was read: it was kept for this, and goes with what was read
@@ -2880,12 +2880,12 @@ class TaskMetrics:
         """
         meter = self._boxes.get(box_id)
         if meter is not None and meter.reading is not None:
-            self._bill_unread(meter, cpus)
+            self._count_unread(meter, cpus)
 
     @staticmethod
-    def _bill_unread(meter: BoxMeter, cpus: float) -> None:
+    def _count_unread(meter: BoxMeter, cpus: float) -> None:
         """
-        Bill a box for the time since its last reading as if it had used all of ``cpus``; no reading adds after it.
+        Count the time since a box's last reading as if it had used all of ``cpus``; no reading adds after it.
 
         Args:
             meter: The box's meter.
@@ -2940,7 +2940,7 @@ class TaskMetrics:
             meter: The box's meter.
 
         Returns:
-            Whether the time up to now is read, or billed already (``unread_billed``): False for a reading that
+            Whether the time up to now is read, or counted already (``unread_billed``): False for a reading that
             did not come, whose time waits for the next.
         """
         count = getattr(meter.sampler, 'cpu_seconds', None)
@@ -2981,7 +2981,7 @@ class TaskMetrics:
 
     def _bill_boxes(self) -> None:
         """
-        Charge what was read of each box since the last time, once, and forget the boxes that ended and are read no more.
+        Count what was read of each box since the last time, once, and forget the boxes that ended and are read no more.
 
         A shared engine posts it to the box's control beside that control's
         share of the engine's CPU, and outside the bound on that share: it is

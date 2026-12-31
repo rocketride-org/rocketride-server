@@ -209,7 +209,7 @@ async def test_a_box_is_read_once_more_before_it_is_ended(keeper):
 
 
 async def test_a_last_reading_is_asked_with_what_the_box_may_use_unless_its_engine_stops(keeper, monkeypatch):
-    """The reading may not come: the time since the one before is then billed in full, as for a box that ended itself."""
+    """The reading may not come: the time since the one before is then counted in full, as for a box that ended itself."""
     monkeypatch.setenv('RR_NODE_BOX_CPUS', '0.5')
     engine, asked = Engine(), []
 

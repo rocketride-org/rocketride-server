@@ -86,8 +86,9 @@ A custom node can also run in a small container of its own, one for each caller,
 while its pipeline stays in the engine. `RR_NODE_BOX_MAX` (20 by default) is how
 many of those callers hold at once on a server; one more is refused
 until another has ended. An empty one kept waiting (`RR_NODE_BOX_READY`) takes
-no place until a caller takes it. The CPU such a container uses is added to its
-caller's run.
+no place until a caller takes it. One that has ended keeps its place while the
+runtime could not yet remove its container, so the server never runs more than
+that many. The CPU such a container uses is added to its caller's run.
 
 Each start, refusal and end of a pipeline with custom nodes writes one line to
 the engine's log, beginning `[custom-node] event=`: `started` (on an engine

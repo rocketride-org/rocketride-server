@@ -504,7 +504,7 @@ class NodeBoxes:
 
     async def _read_and_kill(self, box: NodeBox, metrics: Any) -> None:
         """End a box after one last reading of its CPU: the bill ends where the container does."""
-        # A last reading that does not come leaves the time since the one before unread: it is billed in full then,
+        # A last reading that does not come leaves the time since the one before unread: it is counted in full then,
         # as for a box that ended by itself. Not as its engine stops: its boxes were read as it was told to
         unread = _cpus() if box.engine.is_live else None
         try:
