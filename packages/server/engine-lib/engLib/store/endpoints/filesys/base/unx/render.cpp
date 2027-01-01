@@ -225,6 +225,10 @@ Error IBaseSysInstance<LvlT>::renderStandardFile(ServicePipe &target,
     // if it's a directory we are done
     if (stat.isDir) return {};
 
+    // Opening anything other than a regular file or link (a FIFO, socket or
+    // device) can block indefinitely
+    if (!stat.isRegular && !stat.isLink) return {};
+
     // omit corner case when scanning system files on linux (like /sys/devices
     // etc) actually this case perfectly handled by global excludes but just in
     // case it wasn`t applied for some reason leave this check here to not to
