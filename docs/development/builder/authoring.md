@@ -1,3 +1,7 @@
+---
+description: "How to write build tasks for the RocketRide builder: the scripts/tasks.js contract, actions, control flow, shared state and patterns that scale."
+---
+
 # Build System Authoring
 
 How to **write** build tasks: the `scripts/tasks.js` contract, actions, control-flow

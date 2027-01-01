@@ -61,6 +61,42 @@ export interface IDataGridPersistence {
 }
 
 // =============================================================================
+// SAVING A LAYOUT TABULATOR MEASURED
+// =============================================================================
+
+/**
+ * Save one blob Tabulator asks to persist, unless it is a column layout
+ * measured with no width to measure.
+ *
+ * Tabulator saves the column widths after EVERY layout, not only after a
+ * user's resize. A grid laid out inside a display:none panel measures 0
+ * wide and crushes every column to its minimum; saved, that became the
+ * user's layout, and a saved width is a fixed width, so the redraw at the
+ * reveal could not heal it. Such a save is dropped and what is stored stays
+ * as it was; the layout made at the reveal is saved as usual. Sort, page
+ * and the other blobs do not depend on the width and are always saved.
+ *
+ * The limits: a layout already saved crushed stays as it is until Reset
+ * layout (this stops new ones), and a layout measured at a small width that
+ * is not zero (a panel part-way through opening) is saved like any other.
+ *
+ * The container is taken whole, not its width, so the caller decides
+ * nothing: a grid whose container is gone counts as having no width.
+ *
+ * @internal Used by DataGrid's Tabulator writer; not exported from the barrel.
+ *
+ * @param persistence - The grid's store.
+ * @param tableId - The grid's stable persistence key.
+ * @param type - Tabulator persistence type ('sort' | 'columns' | 'page' ...).
+ * @param data - The blob Tabulator wants stored.
+ * @param container - The grid's container element at the time of the save (its `clientWidth` is read), or null when it is gone.
+ */
+export function writeMeasuredLayout(persistence: IDataGridPersistence, tableId: string, type: string, data: unknown, container: Pick<HTMLElement, 'clientWidth'> | null): void {
+	if (type === 'columns' && (container?.clientWidth ?? 0) <= 0) return;
+	persistence.write(tableId, type, data);
+}
+
+// =============================================================================
 // WORKSPACE ADAPTER
 // =============================================================================
 
@@ -129,4 +165,17 @@ export function createWorkspaceGridPersistence(
 			flush();
 		},
 	};
+}
+
+/**
+ * Copies a stored layout: its lists and plain objects are new, and any other
+ * value (a custom store may keep more than JSON holds) is passed on as it is.
+ *
+ * @param value - The layout as the store answered it.
+ * @returns The copy, for Tabulator to write into.
+ */
+export function copyLayout(value: unknown): unknown {
+	if (Array.isArray(value)) return value.map(copyLayout);
+	if (value === null || typeof value !== 'object' || Object.getPrototypeOf(value) !== Object.prototype) return value;
+	return Object.fromEntries(Object.entries(value).map(([key, child]) => [key, copyLayout(child)]));
 }

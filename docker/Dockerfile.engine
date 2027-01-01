@@ -38,4 +38,6 @@ EXPOSE 5565
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD curl -f http://localhost:5565/version || exit 1
 
-ENTRYPOINT ["./engine", "./ai/eaas.py", "--host=0.0.0.0"]
+# tini (from engine-base) is PID 1: it forwards SIGTERM to the engine and reaps
+# the processes the engine starts (uv, task subprocesses) that exit orphaned.
+ENTRYPOINT ["/usr/bin/tini", "--", "./engine", "./ai/eaas.py", "--host=0.0.0.0"]

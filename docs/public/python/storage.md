@@ -1,5 +1,7 @@
 ---
-title: File Storage
+title: "File Storage (Python SDK)"
+sidebar_label: File Storage
+description: Read, write, browse, and manage files in your account's server-side store with the RocketRide Python SDK, including binary handles and direct URLs.
 sidebar_position: 6
 ---
 
@@ -133,7 +135,10 @@ Read mode's `fs_open` result also includes `'size'`; an empty `bytes` from
 HTTP(S) URL for direct browser access. Cloud backends (S3/Azure) return a
 presigned/SAS URL; the local filesystem backend returns a JWT-signed `/task/fetch`
 URL. Served **inline** by default — right for streaming and `<img>`/`<video>`
-sources:
+sources. A `/task/fetch` URL serves inline only a PDF, plain
+text, or one of a fixed set of image, audio and video formats other than SVG; any other type (HTML, SVG, XML and JavaScript
+among them, which would run on the engine's origin) is served as a download of its
+stored name, in a sandbox, and every answer carries `X-Content-Type-Options: nosniff`:
 
 ```python
 stream_url = await client.fs_get_url('uploads/video.mp4', expires_in=600)

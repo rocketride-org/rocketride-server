@@ -693,6 +693,20 @@ void defineInstanceApi(PyClass &cls) {
         .def("closing", m(&I::cb_closing))
         .def("cancel", m(&I::cb_cancel))
 
+        // Whether the caller cancelled the request this binding serves
+        // (cancel() above, the data path's cancel frame): one load of the
+        // pipe's request state, set by requestCancel(), and nothing else -
+        // no lock, no wait, the GIL kept - so a node waiting inside its own
+        // code (a provider's long job) can ask as often as it likes, from
+        // its own thread or a worker of the call. Not the engine-wide
+        // rocketlib.isCancelled(), which is the engine or its thread ending.
+        // Once true it stays true for the binding: the binder refuses every
+        // lane but close from then on. A filter never put on a pipe serves
+        // no request, so it answers false
+        .def("isRequestCancelled", f(+[](I &self) -> bool {
+                 return self.pipe && self.pipe->isCancelled();
+             }))
+
         // A real-time event for the binding this pipe is serving, stamped
         // by the engine with its slot and request tree. Omit py::arg("type")
         // so the event type stays positional-only without colliding with a
@@ -1459,8 +1473,9 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     ///		registered node's form of it, merged, and the forms the
     ///		caller's custom services declare, which only this call
     ///		sees. Each is {type, label, description, properties (the
-    ///		connection's top-level fields, expanded), oneOf when the
-    ///		type has it}. The engine is the one parser of the forms: the
+    ///		connection's fields, expanded: its top-level ones and, under
+    ///		its "credentialMode" selector, each credential mode's)}. The
+    ///		engine is the one parser of the forms: the
     ///		server reads them here.
     ///------------------------------------------------------------
     engLib.PYBIND_FUNCTION(

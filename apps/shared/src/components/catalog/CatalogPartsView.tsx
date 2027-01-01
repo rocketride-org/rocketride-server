@@ -355,7 +355,7 @@ export const CatalogParts: React.FC<ICatalogPartsProps> = (props) => {
 			body = (
 				<>
 					<div className="rr-dk-ct-empty">
-						<p className="rr-dk-ct-empty-t">Nothing matches {'\u201c'}{query.trim()}{'\u201d'}.</p>
+						<p className="rr-dk-ct-empty-t" data-rr-private="">Nothing matches {'\u201c'}{query.trim()}{'\u201d'}.</p>
 						<p>Try another word, or start with one of these.</p>
 						<button type="button" className="rr-dk-ct-btn" onClick={clearSearch}>Clear search</button>
 					</div>

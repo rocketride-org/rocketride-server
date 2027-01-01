@@ -1,22 +1,64 @@
 //
-// Common property definitions for the Google Workspace services - the Google
-// sign-in connection's field, and the user an (app) service acts for - merged
-// into the service definition as required by the service
+// Common property definitions for the Google connection - every field of the
+// one "google" credential type and its credential mode selector - merged into
+// the service definition as required by the service
 //
 {
 	"propertyDefinitions": {
 		//
-		//	THE GOOGLE CONNECTION'S FIELD. Every Google Workspace sign-in
-		//	service lists it in its "credentials" block, so the "google" type
-		//	has one form wherever it is declared.
+		//	THE GOOGLE CONNECTION'S FORM. Every node that takes a Google
+		//	connection lists "google.credentialMode" alone in its
+		//	"credentials" block, so the "google" type has one form wherever
+		//	it is declared; which modes a node takes is its own block's
+		//	"credentialModes". The connection states its mode, and each mode
+		//	holds its own fields:
 		//
-		//	"grant" is what Google's sign-in returned: the tokens, as JSON. It
-		//	is set by signing in on the connection screen, never typed, and
-		//	the server keeps it fresh: a node is served the access token alone.
-		//	What the connection allows is kept beside it, by each service's
-		//	access setting (gmailAccess, driveAccess, sheetsAccess, docsAccess,
-		//	calendarAccess), and the sign-in asks Google for exactly that.
+		//	- user: "grant" is what Google's sign-in returned: the tokens, as
+		//	  JSON. It is set by signing in on the connection screen, never
+		//	  typed, and the server keeps it fresh: a node is served the
+		//	  access token alone. What the connection allows is kept beside
+		//	  it, by each service's access setting (gmailAccess, driveAccess,
+		//	  sheetsAccess, docsAccess, calendarAccess), and the sign-in asks
+		//	  Google for exactly that.
+		//	- serviceAccount: a Google Cloud service account's JSON key, the
+		//	  Google Cloud project the Google Cloud nodes work in when it is
+		//	  not the key's own (Firestore, Cloud Storage and Vertex AI Vector
+		//	  Search), the Google Workspace user it acts for through its
+		//	  domain-wide delegation (the Workspace nodes only), and Cloud
+		//	  Storage's endpoint and its CA (the Cloud Storage node only). The
+		//	  endpoint and the user decide where the key's token is sent and
+		//	  whose data it reaches, so they are the connection owner's, never
+		//	  a node setting; a node that does not use one leaves it unused.
+		//	  The project is a fact of the account, so it is the connection's
+		//	  too, but it changes nothing of where the key or its token goes
+		//	  (Google's token endpoint and Google's own APIs, whatever the
+		//	  project), and the account's roles in Google Cloud bound what it
+		//	  reaches: it is no sending field ("sending": false), so changing
+		//	  it needs no key again.
+		//	- apiKey: a Gemini API key (Google AI Studio), for the Gemini
+		//	  model nodes.
 		//
+		"google.credentialMode": {
+			"name": "credentialMode",
+			"type": "string",
+			"title": "Credential",
+			"description": "How this connection reaches Google: a person's Google sign-in, a Google Cloud service account's JSON key, or a Gemini API key. Each node takes the ways it can use.",
+			"default": "user",
+			"enum": {
+				"user": {
+					"title": "Sign in as a user",
+					"properties": ["google.grant"]
+				},
+				"serviceAccount": {
+					"title": "Service account",
+					"properties": ["google.serviceAccountKey", "google.projectId", "google.actAsUser", "google.storageEndpoint", "google.storageCaCertificate"]
+				},
+				"apiKey": {
+					"title": "API key",
+					"properties": ["google.apikey"]
+				}
+			}
+		},
 		"google.grant": {
 			"type": "oauth2",
 			"title": "Google account",
@@ -24,18 +66,43 @@
 			"secret": true,
 			"required": true
 		},
-		//
-		//	THE (APP) SERVICES' USER. An (app) service signs in with the
-		//	service account key of its Google Cloud connection
-		//	(core/services.common.gcp.json) and, through the account's
-		//	domain-wide delegation, acts for the Google Workspace user named
-		//	here. A setting of the node, never of the connection: it is no
-		//	secret, and one key serves many users.
-		//
+		"google.serviceAccountKey": {
+			"type": "string",
+			"title": "Service account key",
+			"description": "The JSON key file of a Google Cloud service account: its whole text, as Google downloads it. Nodes using this connection sign in with it for short-lived tokens when the pipeline starts, in the project the key names unless the Project ID below names another.",
+			"format": "textarea",
+			"secret": true,
+			"required": true
+		},
+		"google.projectId": {
+			"type": "string",
+			"title": "Project ID (optional)",
+			"description": "Google Cloud nodes only (Firestore, Cloud Storage, Vertex AI Vector Search): the Google Cloud project they work in, such as my-data-project. Leave it empty to use the project of the key. Set it when the service account works in another project: one made in project A that holds its roles in project B. Other nodes ignore it.",
+			"sending": false
+		},
 		"google.actAsUser": {
 			"type": "string",
-			"title": "Act as user",
-			"description": "The email address of the Google Workspace user this node acts for, such as ana@example.com. The service account needs domain-wide delegation for this node's access in your Google Workspace Admin console. Empty, the node acts as the service account itself and reaches only what is shared with the service account's email."
+			"title": "Act as user (optional)",
+			"description": "Google Workspace nodes only: the email address of the Google Workspace user the service account acts for, such as ana@example.com. The service account needs domain-wide delegation for the nodes' access in your Google Workspace Admin console. Empty, the nodes act as the service account itself and reach only what is shared with its email; Gmail needs a user, since a service account has no mailbox. Other nodes ignore it."
+		},
+		"google.storageEndpoint": {
+			"type": "string",
+			"title": "Cloud Storage endpoint (optional)",
+			"description": "Cloud Storage nodes only: Cloud Storage's API at another address, such as a private deployment or an emulator (https://gcs.example.internal). Empty, Cloud Storage's usual endpoint. The key's token is sent there. Other nodes ignore it.",
+			"format": "url"
+		},
+		"google.storageCaCertificate": {
+			"type": "string",
+			"title": "Cloud Storage endpoint CA certificate (optional)",
+			"description": "The PEM certificate of the CA that issued the Cloud Storage endpoint's own certificate, for a private endpoint or an emulator behind a private CA or with a self-signed certificate; used only with a Cloud Storage endpoint. It is trusted beside the usual trusted roots and the server's outbound CA, never instead of them. At most 64 KB.",
+			"format": "textarea",
+			"role": "ca"
+		},
+		"google.apikey": {
+			"base": "llm.cloud.apikey",
+			"title": "API key",
+			"description": "The Gemini API key Google issued for this connection (Google AI Studio).",
+			"required": true
 		}
 	}
 }

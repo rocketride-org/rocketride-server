@@ -178,11 +178,11 @@ CALLBACK_PALETTES = {
         'error': '#f44336',
     },
     'light': {
-        'bg': '#f0efe9',
-        'paper': '#e8e7e1',
+        'bg': '#ffffff',
+        'paper': '#f1f1ef',
         'text': '#0a0a0a',
-        'muted': 'rgba(10,10,10,0.62)',
-        'border': 'rgba(10,10,10,0.08)',
+        'muted': 'rgba(10,10,10,0.72)',
+        'border': 'rgba(10,10,10,0.12)',
         'buttonBg': '#00a3d9',
         'buttonFg': '#0a0a0a',
         'success': '#229954',
@@ -816,14 +816,14 @@ async def run_init(args) -> int:
         # fetch stands alone, so one unreachable artifact cannot cost the
         # workspace its docs, its conventions, or its directories
         base = to_http_base(uri)
-        degraded = False
+        failed_downloads: Dict[str, str] = {}
 
         try:
             shell_tgz = fetch_artifact(base, 'client/shell', 'platform package (shell.tgz)')
             if write_if_changed(os.path.join(workspace_root, '.rocketride', 'shell', 'shell.tgz'), shell_tgz):
                 out.line('Vendored .rocketride/shell/shell.tgz.')
         except Exception as err:  # noqa: BLE001
-            degraded = True
+            failed_downloads['shell.tgz'] = str(err)
             out.line(f'warning: could not vendor the platform package (shell.tgz): {err}')
 
         try:
@@ -831,14 +831,14 @@ async def run_init(args) -> int:
             if write_if_changed(os.path.join(workspace_root, '.rocketride', 'client', 'rocketride.tgz'), client_tgz):
                 out.line('Vendored .rocketride/client/rocketride.tgz.')
         except Exception as err:  # noqa: BLE001
-            degraded = True
+            failed_downloads['rocketride.tgz'] = str(err)
             out.line(f'warning: could not vendor the client SDK package (rocketride.tgz): {err}')
 
         # step: agent docs bundle (sweep + stamp) and the CLAUDE.md stub
         try:
             install_docs_bundle(workspace_root, base, out.line)
         except Exception as err:  # noqa: BLE001
-            degraded = True
+            failed_downloads['docs.zip'] = str(err)
             out.line(f'warning: could not install the agent docs bundle: {err}')
         try:
             if install_stub(workspace_root, 'CLAUDE.md', 'CLAUDE.md'):
@@ -852,12 +852,20 @@ async def run_init(args) -> int:
             os.makedirs(os.path.join(workspace_root, dir_name), exist_ok=True)
 
         out.line('')
-        if degraded:
+        if failed_downloads:
             # Credentials and conventions are on disk; only the downloads
             # are missing, so the fix is to re-run once the server answers
             out.line(f'Workspace set up against {uri}, but some downloads failed.')
             out.line('Run `rocketride init` again once the server is reachable to finish provisioning.')
-            out.result({'uri': uri, 'workspaceRoot': workspace_root, 'initialized': False, 'catalog': catalog})
+            out.result(
+                {
+                    'uri': uri,
+                    'workspaceRoot': workspace_root,
+                    'initialized': False,
+                    'catalog': catalog,
+                    'downloads': {'failed': failed_downloads},
+                }
+            )
             return 1
         if catalog_degraded:
             # Everything else is on disk; the catalog said above what it could not do

@@ -197,6 +197,11 @@ class TestProfileListFormat:
             '1 process(es), 0 profiling',
         ]
 
+    def test_coerces_non_string_session_defensively(self):
+        entries = [{'token': None, 'name': None, 'status': {'active': True, 'runtime': 1.0, 'session': {'a': 1}}}]
+        lines = format_profile_list(entries)
+        assert any("{'a': 1}" in line for line in lines)
+
 
 class TestRunWaiting:
     @pytest.mark.asyncio
@@ -304,3 +309,38 @@ class TestNoData:
         captured = capsys.readouterr()
         assert NO_DATA in getattr(captured, stream)
         assert NO_DATA not in getattr(captured, other)
+
+
+class TestTimedRunSessionIdentity:
+    """Timed runs pass their started session to stop; standalone stop omits session."""
+
+    @pytest.mark.asyncio
+    async def test_run_passes_started_session_and_stop_omits_it(self, monkeypatch, capsys):
+        calls = []
+        stops = []
+
+        class _Client:
+            async def cprofile_start(self, target=None, session=None):
+                calls.append((target, session))
+                return {'status': 'started', 'session': 'timed-A', 'owner': 'data:1'}
+
+            async def cprofile_stop(self, target=None, session=None):
+                stops.append((target, session))
+                return {'status': 'completed', 'session': session or 'any', 'runtime': 0.05}
+
+        async def connect(uri, apikey):
+            return _Client()
+
+        monkeypatch.setattr('rocketride.cli.commands.profile.connect_client', connect)
+
+        run_args = setup_parser().parse_args(
+            ['profile', 'run', '--token', 'TOK-1', '--duration', '0.02', '--uri', 'http://127.0.0.1:9']
+        )
+        assert await run_profile(run_args) == 0
+        # A plain start: the server strips any engine-side owner key a client sends
+        assert calls == [('TOK-1', None)]
+        assert stops[0] == ('TOK-1', 'timed-A')
+
+        stop_args = setup_parser().parse_args(['profile', 'stop', '--token', 'TOK-1', '--uri', 'http://127.0.0.1:9'])
+        assert await run_profile(stop_args) == 0
+        assert stops[1] == ('TOK-1', None)

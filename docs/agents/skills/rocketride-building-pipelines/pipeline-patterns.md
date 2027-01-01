@@ -1,3 +1,7 @@
+---
+description: "Common pipeline shapes and their lane chains, so a plain-language request can be matched to a known RocketRide pipeline design."
+---
+
 # Common Pipeline Patterns
 
 **Load this when:** starting design — to match a plain-language request to a known pipeline shape

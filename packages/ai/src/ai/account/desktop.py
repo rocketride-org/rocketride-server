@@ -31,9 +31,10 @@
 #
 # A missing document means "never written": the account layer seeds it with
 # the caller's reachable inventory on the first read, so an existing user's
-# first sign-in after the upgrade shows the same desktop as before. The
-# document is the whole list, rewritten on every change (a desktop is a few
-# dozen ids at most); the raw store's atomic write keeps a failed write from
+# first sign-in after the upgrade shows the same desktop as before. A document
+# that is there but cannot be read (corrupt, or of a newer format) is not a
+# missing one: it is never seeded over or rewritten. The document is the whole
+# list, rewritten on every change (a desktop is a few dozen ids at most); the raw store's atomic write keeps a failed write from
 # leaving a torn file. SaaS keeps the same list in its ``app_desktop`` table.
 # =============================================================================
 
@@ -46,8 +47,8 @@ from rocketlib import error
 from .store import IStore, StorageNotFoundError
 
 # Document format, for a future shape change (a reader that meets a newer
-# version re-seeds). A published pipe's address rides the list as one more
-# name beside the app ids; its kind is looked up, never stored (plan 9.1, G2).
+# version leaves the document alone). A published pipe's address rides the list
+# as one more name beside the app ids; its kind is looked up, never stored (plan 9.1, G2).
 DESKTOP_FORMAT_VERSION = 1
 
 # An id that is safe as ONE path segment of the store key: no separators,
@@ -75,6 +76,13 @@ def _checked_id(kind: str, value: str) -> str:
     if not isinstance(value, str) or not _SAFE_ID.match(value):
         raise ValueError(f'Invalid {kind} id for the desktop store: {value!r}')
     return value
+
+
+class UnreadableDesktopError(Exception):
+    """
+    The user's desktop document exists but cannot be read: corrupt, the wrong
+    shape, or a newer format. The message is the one the user is shown.
+    """
 
 
 class FileDesktopBackend:
@@ -116,12 +124,15 @@ class FileDesktopBackend:
             user_id: The user.
 
         Returns:
-            The list of app ids, or ``None`` when no document exists yet. A
-            corrupt or newer-format document also reads as ``None`` (logged),
-            so the caller re-seeds instead of serving an empty desktop.
+            The list of app ids, or ``None`` when no document exists yet.
+
+        Raises:
+            UnreadableDesktopError: The document is corrupt or of a newer
+                format (logged). The caller must not write over it.
         """
+        path = self.path(org_id, user_id)
         try:
-            text = await self._store.read_file(self.path(org_id, user_id))
+            text = await self._store.read_file(path)
         except StorageNotFoundError:
             return None
         try:
@@ -134,8 +145,10 @@ class FileDesktopBackend:
             if not isinstance(apps, list) or not all(isinstance(a, str) for a in apps):
                 raise ValueError('desktop document "apps" is not a list of ids')
         except (ValueError, TypeError) as exc:
-            error(f'desktop: corrupt document for {org_id}/{user_id}: {exc}')
-            return None
+            error(f'desktop: cannot read {path}, left unchanged: {exc}')
+            raise UnreadableDesktopError(
+                f'Your desktop list could not be read, so it was not changed. Repair or delete {path} in the store.'
+            ) from exc
         # Stored order, duplicates folded (a hand-edited file may repeat an id).
         return list(dict.fromkeys(apps))
 

@@ -26,7 +26,8 @@
 // =============================================================================
 //
 // The one details page for a dev-tool catalog entry: icon, name, publisher ·
-// version meta line, description, Install / Remove, README markdown below.
+// version meta line, description, Install / Remove (Subscribe in place of
+// Install for a tool that needs a plan), README markdown below.
 // It was a ~150-line near-copy per host (down to the fallback string); the
 // hosts now supply only DATA and the two actions — the page is this file.
 //
@@ -81,6 +82,14 @@ export interface ToolDetailsViewProps {
 	onInstall: () => void;
 	/** Unpins the tool (the host also closes its open surfaces). */
 	onRemove: () => void;
+	/**
+	 * Opens the plan selector. A host gives it only when the tool needs a
+	 * plan the organization does not hold AND the viewer may choose one: the
+	 * page then offers Subscribe in place of Install, since installing a tool
+	 * the server will not serve only leads to its "needs a plan" tab. Once a
+	 * plan is held the host stops giving it and Install is back.
+	 */
+	onSubscribe?: () => void;
 	/**
 	 * Loads the README text behind its URL on hosts whose page origin cannot
 	 * fetch the server directly (the VS Code webview: the extension fetches
@@ -235,7 +244,7 @@ function useReadme(url: string | undefined, loadReadme: ((url: string) => Promis
  *
  * @param props - {@link ToolDetailsViewProps}.
  */
-export const ToolDetailsView: React.FC<ToolDetailsViewProps> = ({ tool, installed, connected, onInstall, onRemove, loadReadme }) => {
+export const ToolDetailsView: React.FC<ToolDetailsViewProps> = ({ tool, installed, connected, onInstall, onRemove, onSubscribe, loadReadme }) => {
 	const readme = useReadme(tool.readme, loadReadme);
 
 	// Step 1: the README body by fetch state
@@ -271,6 +280,8 @@ export const ToolDetailsView: React.FC<ToolDetailsViewProps> = ({ tool, installe
 					{tool.description && <p style={styles.description}>{tool.description}</p>}
 					{installed ? (
 						<Button variant="secondary" small disabled={!connected} onClick={onRemove}>Remove from modules</Button>
+					) : onSubscribe ? (
+						<Button variant="primary" small disabled={!connected} onClick={onSubscribe}>Subscribe</Button>
 					) : (
 						<Button variant="primary" small disabled={!connected} onClick={onInstall}>Install</Button>
 					)}

@@ -48,20 +48,43 @@ Advanced Usage:
     question.addExample("Revenue analysis", "Total revenue increased 15% year-over-year")
     question.addContext("This is quarterly financial data from 2024")
     question.addQuestion("What were the main revenue drivers?")
+
+Items:
+    # An answer is a list of items: text, JSON, images, audio, video, tool calls, reasoning
+    answer = Answer.fromResult(response)
+    print(answer.getText())
+    for item in answer.media():
+        print(item.value.mimeType, item.value.path)
+
+    # A question and a history entry can carry items too
+    question.addItem(ImageItem(value=MediaValue(mimeType="image/png", path="photos/cat.png")))
+    question.addHistory(QuestionHistory(role="assistant", content=answer.items()))
 """
 
 import json
 import textwrap
 from enum import Enum
-from typing import Annotated, Literal, Union, List, Dict, Optional, Any
-from pydantic import BaseModel, Field, TypeAdapter, field_validator, model_serializer, model_validator
+from typing import Annotated, Literal, Union, List, Dict, Optional, Any, TypeGuard, get_args
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Discriminator,
+    Field,
+    Tag,
+    TypeAdapter,
+    ValidationInfo,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 from .doc import Doc
 from .doc_filter import DocFilter
 
 
 class Tool(BaseModel):
     """
-    A tool the model may call in a turn-mode Question.
+    A tool the model may call, with the conversation in messages or in history.
 
     The same shape tool nodes publish. `name` is yours and may contain dots
     (`tool_github_1.create_issue`); the engine maps it to a name the provider
@@ -117,8 +140,70 @@ class ReasoningBlock(BaseModel):
     state: Any = None
 
 
+def _block_type(model: type) -> str:
+    """Return a block model's own tag: the one value of its `type` Literal."""
+    return get_args(model.model_fields['type'].annotation)[0]
+
+
+# The content block types this version knows, and those an assistant turn holds
+_BLOCK_TYPES = frozenset(_block_type(model) for model in (TextBlock, ToolCallBlock, ToolResultBlock, ReasoningBlock))
+_ASSISTANT_BLOCK_TYPES = frozenset(_block_type(model) for model in (TextBlock, ToolCallBlock, ReasoningBlock))
+
+
+class UnknownBlock(BaseModel):
+    """
+    A content block of an assistant turn of a type this version does not know.
+
+    Kept as it came, every field, so the message sent back with `addMessage` does not lose
+    it (the TypeScript SDK keeps it alike). `items()` gives it as an UnknownItem of type
+    `block` holding the block; `getText()` and `toolCalls()` skip it.
+    """
+
+    model_config = ConfigDict(extra='allow')
+
+    type: str
+
+    @field_validator('type')
+    @classmethod
+    def _type_is_unknown(cls, value: str) -> str:
+        """Refuse a known type here: it is validated by its own model, or does not belong in an assistant turn."""
+        if value in _ASSISTANT_BLOCK_TYPES:
+            raise ValueError(f'{value!r} is a known block type; use its own model')
+        if value in _BLOCK_TYPES:
+            raise ValueError(f'a {value} block does not belong in an assistant turn')
+        return value
+
+
+def _assistant_block_tag(raw: Any) -> str:
+    """Name the model to validate `raw` as: its own type, or 'unknown' for a type an assistant turn does not hold."""
+    kind = raw.get('type') if isinstance(raw, dict) else getattr(raw, 'type', None)
+    return kind if kind in _ASSISTANT_BLOCK_TYPES else 'unknown'
+
+
+def _block_shape(raw: Any) -> Any:
+    """Refuse a content block that is no object with a string `type`, in the TypeScript SDK's words."""
+    if isinstance(raw, dict):
+        kind = raw.get('type')
+    elif isinstance(raw, BaseModel):
+        kind = getattr(raw, 'type', None)
+    else:
+        kind = None
+    if not isinstance(kind, str):
+        raise ValueError('each content block must be an object with a string type')
+    return raw
+
+
 UserBlock = Annotated[Union[TextBlock, ToolResultBlock], Field(discriminator='type')]
-AssistantBlock = Annotated[Union[TextBlock, ToolCallBlock, ReasoningBlock], Field(discriminator='type')]
+AssistantBlock = Annotated[
+    Union[
+        Annotated[TextBlock, Tag('text')],
+        Annotated[ToolCallBlock, Tag('tool_call')],
+        Annotated[ReasoningBlock, Tag('reasoning')],
+        Annotated[UnknownBlock, Tag('unknown')],
+    ],
+    Discriminator(_assistant_block_tag),
+    BeforeValidator(_block_shape),
+]
 
 
 class UserMessage(BaseModel):
@@ -129,7 +214,12 @@ class UserMessage(BaseModel):
 
 
 class AssistantMessage(BaseModel):
-    """A model turn: text, tool calls and reasoning. Append it to Question.messages as is."""
+    """
+    A model turn: text, tool calls and reasoning. Append it to Question.messages as is.
+
+    A block of a type this version does not know is kept as an UnknownBlock, so the turn
+    goes back as it came. A `role` left out is `assistant`; any other role is refused.
+    """
 
     role: Literal['assistant'] = 'assistant'
     content: Union[str, List[AssistantBlock]]
@@ -138,7 +228,14 @@ class AssistantMessage(BaseModel):
 Message = Annotated[Union[UserMessage, AssistantMessage], Field(discriminator='role')]
 _MESSAGE = TypeAdapter(Message)
 
-StopReason = Literal['end_turn', 'tool_use', 'max_tokens', 'stop_sequence', 'refusal']
+# Why the model stopped: 'end_turn', 'tool_use', 'max_tokens', 'stop_sequence' or 'refusal' today.
+# A str, not a Literal: a newer server may add a reason, and a client keeps one it does not know as
+# it came (an addition stays within protocol 2), so compare it with the values above, never only them.
+StopReason = str
+
+# How generated media comes back: stored in the caller's file storage (`download`, the
+# default) or as base64 in the answer (`inline`, honoured only under 16 MiB)
+MediaReturn = Literal['download', 'inline']
 
 
 class AnswerError(BaseModel):
@@ -149,31 +246,572 @@ class AnswerError(BaseModel):
     they cost no tokens. `invalid_request` means two tool names become the same provider
     name, or a node changed the Question so it breaks a turn rule: fix it, do not retry.
     A Question sent with a broken turn rule is refused when the engine reads it.
-    `provider_error` gives only the exception type; the full text is in the engine log.
+    `provider_error` is a call the provider failed or refused: a refused key, a rate
+    limit, a model it lacks, an outage. Where the node knows the cause, `message` is the
+    node's own sentence for it, naming where to fix it; otherwise only the exception type.
+    Never the provider's own words: they are in the engine log.
     A value the node's connection does not allow (a model it does not list) is an
     `invalid_request` whose `reason` is `not_allowed`: it is refused before any provider
     call, and `message` is the server's sentence naming the connection.
+
+    `code` and `reason` are strings: a newer server may add a code or a reason, and a client
+    keeps one it does not know as it came (an addition stays within protocol 2). Treat an
+    unknown code as a failure, as any error is.
     """
 
-    code: Literal['tools_unsupported', 'invalid_request', 'provider_error']
+    code: str
     message: str
-    reason: Optional[Literal['not_allowed']] = None
+    reason: Optional[str] = None
+
+
+# ---------------------------------------------------------------------------
+# Items: the content of an Answer, of a Question and of a history entry
+# ---------------------------------------------------------------------------
+#
+# Every item is {"type": ..., "value": ...} on the wire. Attribute names are the
+# wire names (camelCase), as on every other model in this module, so a dump is
+# the wire form with no aliases.
+
+
+def check_local_file(file: Any) -> Any:
+    """
+    Return a media item's local file as given, refusing a string.
+
+    A string is never read as a local path: an item can come from someone else's JSON (an
+    app forwarding what it received), and the SDK must not upload whatever file it names.
+    A local file to upload is a `pathlib.Path`, bytes or an open binary file object; a file
+    already stored goes in `path`. `MediaValue` checks its `file` with this, and `chat()` /
+    `resolve_attachments()` check a dict question's items with it before anything is read.
+    The TypeScript SDK refuses a string `file` with the same sentence, naming its own kinds.
+
+    Args:
+        file: The value of a media item's `file`.
+
+    Returns:
+        The same value.
+
+    Raises:
+        ValueError: `file` is a string.
+    """
+    if isinstance(file, str):
+        raise ValueError(
+            "a media item's file cannot be a string: pass the local file as a pathlib.Path, its bytes "
+            'or an open binary file object, or name a stored file in path'
+        )
+    return file
+
+
+class MediaValue(BaseModel):
+    """
+    An image, audio or video file inside an item.
+
+    `path` is in the caller's file storage and is permanent. `url` is a signed HTTP GET
+    link to the same file; it expires at `urlExpires`, so anything that stores an item
+    keeps the path. `data` is the bytes as base64, when the item is sent or returned
+    inline. An item has at least one of `path`, `url`, `data` and `file`. Fields that are
+    not set are left out of the dump.
+
+    `file` is a local file not uploaded yet: a `pathlib.Path`, bytes or a binary file object.
+    A string is refused (`check_local_file`): it is never read as a local path, so an item
+    forwarded from someone else's JSON cannot name a file on this machine. `chat()` uploads
+    it to the caller's `.tmp/` and replaces the value with `{mimeType, path}` before anything
+    is sent. It is never dumped, and an item read from its wire form (a dict) has no `file`:
+    attach one by building a MediaValue, or with `addItem` / `setItems`, which keep it.
+    """
+
+    mimeType: str = Field(min_length=1)
+    path: Optional[str] = None
+    url: Optional[str] = None
+    urlExpires: Optional[str] = None
+    data: Optional[str] = None
+    file: Optional[Any] = Field(default=None, exclude=True)
+
+    @field_validator('file')
+    @classmethod
+    def _local_file(cls, value: Any) -> Any:
+        """Refuse a string `file`: a local file is never read from a string (`check_local_file`)."""
+        return check_local_file(value)
+
+    @model_validator(mode='after')
+    def _has_content(self) -> 'MediaValue':
+        """Refuse a media value that says where nothing is."""
+        if self.path is None and self.url is None and self.data is None and self.file is None:
+            raise ValueError('a media item needs a path, a url, data or a file')
+        return self
+
+    @model_serializer(mode='wrap')
+    def _omit_unset(self, handler):
+        """Leave unset fields out of the dump, as the TypeScript SDK does."""
+        return {key: value for key, value in handler(self).items() if value is not None}
+
+
+class ToolCallValue(BaseModel):
+    """
+    A call the model asked for. Answer it with a toolResult item carrying the same `id` as `callId`.
+
+    `args` is a dict when the provider returned valid JSON arguments, and the raw string
+    when it did not.
+    """
+
+    id: str = Field(min_length=1)
+    name: str = Field(min_length=1)
+    args: Union[Dict[str, Any], str]
+
+
+class ToolResultValue(BaseModel):
+    """The result of one tool call, sent back in the next user history entry."""
+
+    callId: str = Field(min_length=1)
+    content: str
+    isError: bool = False
+
+
+class ReasoningValue(BaseModel):
+    """
+    Model reasoning. `text` is for display; keep `state` unchanged when sending it back.
+
+    Fields that are not set are left out of the dump.
+    """
+
+    text: Optional[str] = None
+    state: Any = None
+
+    @model_serializer(mode='wrap')
+    def _omit_unset(self, handler):
+        """Leave unset fields out of the dump, as the TypeScript SDK does."""
+        return {key: value for key, value in handler(self).items() if value is not None}
+
+
+def _drop_wire_file(value: Any, info: ValidationInfo) -> Any:
+    """
+    Leave `file` out of a media value given in its wire form (a dict).
+
+    A local file never comes from the wire; a MediaValue built by the caller keeps it,
+    and so does a dict passed to `addItem` / `setItems` (they validate with `keep_file`).
+    """
+    if isinstance(value, dict) and 'file' in value and not (info.context or {}).get('keep_file'):
+        return {key: field for key, field in value.items() if key != 'file'}
+    return value
+
+
+_MediaField = Annotated[MediaValue, BeforeValidator(_drop_wire_file)]
+
+
+class TextItem(BaseModel):
+    """Text."""
+
+    type: Literal['text'] = 'text'
+    value: str
+
+
+class JsonItem(BaseModel):
+    """A JSON object or list: the answer to a Question with `expectJson`."""
+
+    type: Literal['json'] = 'json'
+    value: Union[dict, list]
+
+
+class ImageItem(BaseModel):
+    """An image."""
+
+    type: Literal['image'] = 'image'
+    value: _MediaField
+
+
+class AudioItem(BaseModel):
+    """An audio clip."""
+
+    type: Literal['audio'] = 'audio'
+    value: _MediaField
+
+
+class VideoItem(BaseModel):
+    """A video."""
+
+    type: Literal['video'] = 'video'
+    value: _MediaField
+
+
+class ToolCallItem(BaseModel):
+    """A tool call the model made."""
+
+    type: Literal['toolCall'] = 'toolCall'
+    value: ToolCallValue
+
+
+class ToolResultItem(BaseModel):
+    """The result of a tool call, sent back to the model."""
+
+    type: Literal['toolResult'] = 'toolResult'
+    value: ToolResultValue
+
+
+class ReasoningItem(BaseModel):
+    """The model's reasoning."""
+
+    type: Literal['reasoning'] = 'reasoning'
+    value: ReasoningValue
+
+
+# The item types this version knows, in the order of the union below
+ITEM_TYPES = ('text', 'json', 'image', 'audio', 'video', 'toolCall', 'toolResult', 'reasoning')
+
+
+class UnknownItem(BaseModel):
+    """
+    An item of a type this version does not know.
+
+    Kept as it came, so an Answer passed on does not lose it; `getText()`, `getJson()`,
+    `media()` and `toolCalls()` skip it.
+    """
+
+    type: str
+    value: Any = None
+
+    @field_validator('type')
+    @classmethod
+    def _type_is_unknown(cls, value: str) -> str:
+        """Refuse a known type here: it is validated by its own model."""
+        if value in ITEM_TYPES:
+            raise ValueError(f'{value!r} is a known item type; use its own model')
+        return value
+
+
+def _item_tag(raw: Any) -> str:
+    """Name the model to validate `raw` as: its own type, or 'unknown' for a type this version does not know."""
+    kind = raw.get('type') if isinstance(raw, dict) else getattr(raw, 'type', None)
+    return kind if kind in ITEM_TYPES else 'unknown'
+
+
+Item = Annotated[
+    Union[
+        Annotated[TextItem, Tag('text')],
+        Annotated[JsonItem, Tag('json')],
+        Annotated[ImageItem, Tag('image')],
+        Annotated[AudioItem, Tag('audio')],
+        Annotated[VideoItem, Tag('video')],
+        Annotated[ToolCallItem, Tag('toolCall')],
+        Annotated[ToolResultItem, Tag('toolResult')],
+        Annotated[ReasoningItem, Tag('reasoning')],
+        Annotated[UnknownItem, Tag('unknown')],
+    ],
+    Discriminator(_item_tag),
+]
+KnownItem = Union[TextItem, JsonItem, ImageItem, AudioItem, VideoItem, ToolCallItem, ToolResultItem, ReasoningItem]
+MediaItem = Union[ImageItem, AudioItem, VideoItem]
+# The items the prompt text cannot carry (see Question.hasStructuredContent)
+_STRUCTURED_ITEMS = (ImageItem, AudioItem, VideoItem, ToolCallItem, ToolResultItem, ReasoningItem)
+_ITEM = TypeAdapter(Item)
+
+# The keys each of the two forms this release writes is read from (`Answer.fromEntry`): every other key is ignored
+_ANSWER_KEYS = frozenset({'answer', 'expectJson', 'stopReason', 'error', 'tokens', 'message'})
+_TURN_KEYS = frozenset({'message', 'stopReason', 'error', 'tokens'})
+
+
+def parse_item(raw: Any) -> Item:
+    """
+    Validate one item from its wire form (or return an item model as it is).
+
+    Args:
+        raw: A dict `{"type": ..., "value": ...}`, or an item model.
+
+    A `file` key in a media value's dict is ignored: a local file never comes from the wire.
+
+    Returns:
+        Item: The item's model; `UnknownItem` for a type this version does not know.
+
+    Raises:
+        pydantic.ValidationError: If a known type's value has the wrong shape (a ValueError).
+    """
+    return _ITEM.validate_python(raw)
+
+
+def _caller_item(raw: Any) -> Item:
+    """Validate one item a caller hands to `addItem` / `setItems`: as `parse_item`, but a media dict keeps its `file`."""
+    return _ITEM.validate_python(raw, context={'keep_file': True})
+
+
+def is_text_item(item: Any) -> TypeGuard[TextItem]:
+    """Return True for a text item."""
+    return isinstance(item, TextItem)
+
+
+def is_json_item(item: Any) -> TypeGuard[JsonItem]:
+    """Return True for a JSON item."""
+    return isinstance(item, JsonItem)
+
+
+def is_image_item(item: Any) -> TypeGuard[ImageItem]:
+    """Return True for an image item."""
+    return isinstance(item, ImageItem)
+
+
+def is_audio_item(item: Any) -> TypeGuard[AudioItem]:
+    """Return True for an audio item."""
+    return isinstance(item, AudioItem)
+
+
+def is_video_item(item: Any) -> TypeGuard[VideoItem]:
+    """Return True for a video item."""
+    return isinstance(item, VideoItem)
+
+
+def is_media_item(item: Any) -> TypeGuard[MediaItem]:
+    """Return True for an image, audio or video item."""
+    return isinstance(item, (ImageItem, AudioItem, VideoItem))
+
+
+def is_tool_call_item(item: Any) -> TypeGuard[ToolCallItem]:
+    """Return True for a tool call item."""
+    return isinstance(item, ToolCallItem)
+
+
+def is_tool_result_item(item: Any) -> TypeGuard[ToolResultItem]:
+    """Return True for a tool result item."""
+    return isinstance(item, ToolResultItem)
+
+
+def is_reasoning_item(item: Any) -> TypeGuard[ReasoningItem]:
+    """Return True for a reasoning item."""
+    return isinstance(item, ReasoningItem)
+
+
+def is_known_item(item: Any) -> TypeGuard[KnownItem]:
+    """Return True for an item of a type this version knows; False for an UnknownItem."""
+    return isinstance(item, get_args(KnownItem))
+
+
+def _text_of(items: List[Any]) -> str:
+    """
+    Return the text of a list of items: the text items joined.
+
+    With no text item, the first JSON item serialised, so a JSON answer reads as text.
+    Every other item is skipped.
+    """
+    texts = [item.value for item in items if isinstance(item, TextItem)]
+    if texts:
+        return ''.join(texts)
+    for item in items:
+        if isinstance(item, JsonItem):
+            return json.dumps(item.value)
+    return ''
+
+
+# The item type a content block of a type this version does not know becomes in `items()`. Not the
+# block's own type: that may name an item type (an `image` block is no image item)
+_UNKNOWN_BLOCK_ITEM = 'block'
+
+
+def _message_items(message: 'AssistantMessage') -> List[Item]:
+    """
+    Return a turn-mode message's content as items, in its order.
+
+    A block of a type this version does not know is an UnknownItem of type `block` whose value is the block as it came.
+    """
+    content = message.content
+    if isinstance(content, str):
+        return [TextItem(value=content)] if content else []
+    items: List[Item] = []
+    for block in content:
+        if isinstance(block, TextBlock):
+            items.append(TextItem(value=block.text))
+        elif isinstance(block, ToolCallBlock):
+            items.append(ToolCallItem(value=ToolCallValue(id=block.id, name=block.name, args=block.args)))
+        elif isinstance(block, ReasoningBlock):
+            items.append(ReasoningItem(value=ReasoningValue(text=block.text or None, state=block.state)))
+        else:
+            items.append(UnknownItem(type=_UNKNOWN_BLOCK_ITEM, value=block.model_dump()))
+    return items
+
+
+def _is_item_list(value: Any) -> bool:
+    """Return True for a list of `{type, ...}` objects: the items of an Answer's dump, before each is read."""
+    return isinstance(value, list) and all(
+        isinstance(item, dict) and isinstance(item.get('type'), str) for item in value
+    )
+
+
+def _found(entry: Any) -> str:
+    """Name what an answers entry that is neither form of this release is, for the refusal: the TypeScript SDK's words."""
+    if isinstance(entry, str):
+        return 'a string'
+    if isinstance(entry, list):
+        return 'a list'
+    if entry is None:
+        return 'null'
+    if isinstance(entry, bool):
+        return 'a boolean'
+    if isinstance(entry, (int, float)):
+        return 'a number'
+    if isinstance(entry, dict):
+        if 'answer' in entry and 'expectJson' in entry:
+            return 'an object whose answer is not a list of items'
+        return 'an object with neither answer and expectJson nor a message object'
+    return f'a {type(entry).__name__}'
+
+
+def _not_an_answer(entry: Any) -> ValueError:
+    """Return the refusal of an answers entry that is neither form this release writes (`Answer.fromEntry`)."""
+    return ValueError(
+        'not an answer of this release: an answers entry is an Answer (answer, a list of items, and expectJson) '
+        f'or a turn (a message object), and this one is {_found(entry)}; an earlier version of RocketRide may have '
+        'saved it'
+    )
+
+
+def _check_assistant_block(block: Any) -> None:
+    """
+    Refuse a content block of an answer's message that is of the wrong kind, in the TypeScript SDK's sentence.
+
+    A block of a type this version does not know passes, and is kept as an UnknownBlock.
+
+    Raises:
+        ValueError: Naming the block and why.
+    """
+    if not isinstance(block, dict) or not isinstance(block.get('type'), str):
+        raise ValueError('invalid message.content: each content block must be an object with a string type')
+    kind = block['type']
+    if kind == 'text':
+        if not isinstance(block.get('text'), str):
+            raise ValueError('invalid message.content: a text block needs its text')
+    elif kind == 'tool_call':
+        for key in ('id', 'name'):
+            if not isinstance(block.get(key), str) or block[key] == '':
+                raise ValueError(f'invalid message.content: a tool_call block needs a non-empty {key}')
+        if not isinstance(block.get('args'), (str, dict)):
+            raise ValueError('invalid message.content: a tool_call block needs its args as an object or a string')
+    elif kind == 'reasoning':
+        if 'text' in block and not isinstance(block['text'], str):
+            raise ValueError("invalid message.content: a reasoning block's text must be a string")
+    elif kind in _BLOCK_TYPES:
+        raise ValueError(f'invalid message.content: a {kind} block does not belong in an assistant turn')
+
+
+def _check_message(message: Any) -> None:
+    """
+    Refuse an answer's `message` that is of the wrong kind, in the TypeScript SDK's sentence.
+
+    Raises:
+        ValueError: Naming the field and why.
+    """
+    if not isinstance(message, dict):
+        raise ValueError('invalid message: it must be an object')
+    if 'role' in message and message['role'] != 'assistant':
+        raise ValueError("invalid message.role: an answer's message is the assistant's turn")
+    content = message.get('content')
+    if isinstance(content, str):
+        return
+    if not isinstance(content, list):
+        raise ValueError('invalid message.content: it must be a string or a list of blocks')
+    for block in content:
+        _check_assistant_block(block)
+
+
+def _check_entry_fields(entry: Dict[str, Any]) -> None:
+    """
+    Refuse an answer entry whose own fields are of the wrong kind, in the TypeScript SDK's sentences and order.
+
+    `message` (and each of its content blocks), `stopReason`, `error` and `tokens` are checked here
+    before the models read them, so the caller hears the one sentence both SDKs give for each
+    refusal, never the models' own text. A key or a value this version does not know passes.
+
+    Args:
+        entry: The answer entry.
+
+    Raises:
+        ValueError: Naming the field and why.
+    """
+    if entry.get('message') is not None:
+        _check_message(entry['message'])
+    stop_reason = entry.get('stopReason')
+    if stop_reason is not None and not isinstance(stop_reason, str):
+        raise ValueError('invalid stopReason: it must be a string')
+    error = entry.get('error')
+    if error is not None:
+        if not isinstance(error, dict):
+            raise ValueError('invalid error: it must be an object with a code and a message')
+        for key in ('code', 'message'):
+            if not isinstance(error.get(key), str):
+                raise ValueError(f'invalid error.{key}: it must be a string')
+        if error.get('reason') is not None and not isinstance(error['reason'], str):
+            raise ValueError('invalid error.reason: it must be a string')
+    tokens = entry.get('tokens')
+    if tokens is not None and not isinstance(tokens, dict):
+        raise ValueError('invalid tokens: it must be an object')
+
+
+def _entry_fields(entry: Dict[str, Any], keys: frozenset) -> Dict[str, Any]:
+    """
+    Return the fields of an answer entry that its Answer is built from: the keys named, every other key ignored.
+
+    Args:
+        entry: The answer entry.
+        keys: The keys its form is read from.
+
+    Returns:
+        The fields, ready for `Answer.model_validate`.
+    """
+    return {key: entry[key] for key in keys if key in entry}
+
+
+def answer_items(entry: Any) -> List[Item]:
+    """
+    Return the items of one answer entry, in either form this release writes.
+
+    The same as `Answer.fromEntry(entry).items()`; see there for the forms read.
+
+    Args:
+        entry: One entry under a result's `answers` key.
+
+    Returns:
+        List[Item]: The answer's items, in order. Unknown item types are kept.
+
+    Raises:
+        ValueError: If the entry is neither form, or an item or the message is malformed.
+    """
+    return Answer.fromEntry(entry).items()
+
+
+def join_text_items(items: List[Item]) -> List[Item]:
+    """
+    Return items with each run of consecutive text items joined into one text item.
+
+    The same as the TypeScript SDK's `joinTextItems`: text split across items (markdown above
+    all) then reads as one piece. Every other item is kept as it is, in order, and ends the run
+    before it; a run of one text item is kept as it is. The list given is not changed. A caller
+    that draws only some item types filters them out first, so a skipped item does not split
+    the text around it.
+
+    Args:
+        items: The items, in order.
+
+    Returns:
+        List[Item]: A new list with the text runs joined.
+    """
+    joined: List[Item] = []
+    for item in items:
+        if isinstance(item, TextItem) and joined and isinstance(joined[-1], TextItem):
+            joined[-1] = TextItem(value=joined[-1].value + item.value)
+        else:
+            joined.append(item)
+    return joined
 
 
 class Answer(BaseModel):
     """
     Handles AI responses from RocketRide chat operations.
 
-    The Answer class manages both text and JSON responses from the AI,
-    providing automatic parsing and validation. You typically receive
-    Answer objects from chat operations rather than creating them directly.
-
-    Supports both simple text responses and structured JSON data,
-    with automatic format detection and conversion utilities.
+    The content of an Answer is a list of items (`answer`), in the order the model
+    issued them: text, JSON, images, audio, video, tool calls and reasoning. A text
+    answer is one text item; a JSON answer is one JSON item. `stopReason` says why the
+    model stopped; `error` is set when the call failed, and the Answer then has no
+    content. You typically receive Answer objects from chat operations rather than
+    creating them directly; read one from a result with `Answer.fromResult` or
+    `Answer.fromEntry`, which read the two forms this release writes and refuse anything else.
 
     Example:
-        response = await client.chat(token="chat_token", question=question)
-        answer = response['data']['answer']
+        result = await client.chat(token="chat_token", question=question)
+        answer = Answer.fromResult(result)
 
         # Get response as text
         text_response = answer.getText()
@@ -183,9 +821,13 @@ class Answer(BaseModel):
         if answer.isJson():
             data = answer.getJson()
             print(data['sales_total'])
+
+        # Images, audio and video
+        for item in answer.media():
+            print(item.type, item.value.mimeType, item.value.path)
     """
 
-    answer: Optional[Union[str, dict, list]] = None
+    answer: List[Item] = Field(default_factory=list)
     expectJson: bool = False
     # Turn-total LLM token usage (input/output/cache/model/calls) plus a per-call
     # `breakdown` list; surfaced in the Trace and the action history. Billing is
@@ -199,9 +841,11 @@ class Answer(BaseModel):
     @field_validator('answer', mode='before')
     @classmethod
     def prohibit_answer_on_creation(cls, value):
-        """Prevent setting answer during object creation - answers come from the AI."""
-        if value is not None:
-            raise ValueError("Field 'answer' cannot be set during creation")
+        """Take only a list of items here; a string or a JSON value is set with setAnswer(), which wraps it."""
+        if value is None:
+            return []
+        if not isinstance(value, list):
+            raise ValueError("Field 'answer' takes a list of items; use setAnswer() for a string or a JSON value")
         return value
 
     @model_serializer(mode='wrap')
@@ -215,39 +859,147 @@ class Answer(BaseModel):
 
     def toolCalls(self) -> List[ToolCallBlock]:
         """
-        Return the calls in this turn, in the order the model made them.
+        Return the calls in this answer, in the order the model made them.
 
-        Empty for a text answer and for a turn that made no calls.
+        For a turn-mode answer, the calls in `message`; otherwise the toolCall items, as
+        blocks. Empty for an answer that made no calls.
         """
-        if self.message is None or isinstance(self.message.content, str):
-            return []
-        return [block for block in self.message.content if isinstance(block, ToolCallBlock)]
+        if self.message is not None:
+            if isinstance(self.message.content, str):
+                return []
+            return [block for block in self.message.content if isinstance(block, ToolCallBlock)]
+        return [
+            ToolCallBlock(id=item.value.id, name=item.value.name, args=item.value.args)
+            for item in self.answer
+            if isinstance(item, ToolCallItem)
+        ]
+
+    def items(self) -> List[Item]:
+        """
+        Return the answer's items, in the order the model issued them.
+
+        For a turn-mode answer (`message` set), the message's content as items: text,
+        toolCall and reasoning, and a block of a type this version does not know as an
+        UnknownItem of type `block` holding the block as it came. Items of a type this
+        version does not know are kept as UnknownItem; skip them. The list is a copy.
+        """
+        if self.message is not None:
+            return _message_items(self.message)
+        return list(self.answer)
+
+    def media(self) -> List[MediaItem]:
+        """Return the image, audio and video items, in order."""
+        return [item for item in self.items() if is_media_item(item)]
+
+    def setItems(self, items: List[Union[Item, Dict[str, Any]]]):
+        """
+        Set the answer's items, replacing any it had (used by the node that makes the answer).
+
+        A turn answer's `message` is cleared: the items are its content now. `stopReason`
+        becomes `end_turn` when it is not set yet.
+
+        Args:
+            items: Item models, or their dicts (a media value's `file` is kept; a string `file` is refused).
+
+        Raises:
+            ValueError: If an item is malformed.
+        """
+        self.answer = [_caller_item(item) for item in items]
+        self.message = None
+        self._settle_stop_reason()
+
+    def addItem(self, item: Union[Item, Dict[str, Any]]):
+        """
+        Append one item to the answer (used by the node that makes the answer).
+
+        A turn answer's `message` becomes its items first, then is cleared, so the item follows
+        the message's content. `stopReason` becomes `end_turn` when it is not set yet.
+
+        Args:
+            item: An item model, or its dict (a media value's `file` is kept; a string `file` is refused).
+
+        Raises:
+            ValueError: If the item is malformed (the answer is left as it was).
+        """
+        added = _caller_item(item)
+        if self.message is not None:
+            self.answer = _message_items(self.message)
+            self.message = None
+        self.answer.append(added)
+        self._settle_stop_reason()
+
+    def _settle_stop_reason(self):
+        """Give an answer with content the stop reason of a complete reply, unless the node set one."""
+        if self.stopReason is None:
+            self.stopReason = 'end_turn'
+
+    @classmethod
+    def fromEntry(cls, entry: Any) -> 'Answer':
+        """
+        Read one entry under a result's `answers` key, in one of the two forms this release writes.
+
+        The forms read:
+            - the items form, an Answer's dump: `{"answer": [items], "expectJson", "tokens", "stopReason"?, "error"?}`;
+            - the turn form, for a turn-mode Question: `{"message", "stopReason"?, "error"?, "tokens"?}`;
+              `message` is set, and `items()` gives its content as items.
+
+        An entry holding `answer` and `expectJson` is the items form, and its `answer` must be a list
+        of `{type, ...}` items (a `message` beside them is read too); otherwise an entry holding a
+        `message` object is the turn form, which reads `message`, `stopReason`, `error` and `tokens`
+        alone. Anything else is refused, naming what it is: a string, a list, any other object (the
+        answers an earlier version wrote or saved). A key this version does not know is ignored
+        (inside `error` and a known content block too), and a value it does not know is kept as it
+        came: an item or a content block of an unknown type (an UnknownItem, an UnknownBlock sent
+        back with the message), and a `stopReason`, `error.code` or `error.reason`. A value of the
+        wrong kind (a `stopReason` that is no string, a block that is no object with a string `type`,
+        a block an assistant turn does not hold) and a `message` with no content are refused; a
+        `message` with no `role` is the assistant's.
+
+        Args:
+            entry: One entry under a result's `answers` key.
+
+        Returns:
+            Answer: The answer.
+
+        Raises:
+            ValueError: If the entry is neither form, or an item or the message is malformed.
+        """
+        if isinstance(entry, dict):
+            if 'answer' in entry and 'expectJson' in entry:
+                if not _is_item_list(entry['answer']):
+                    raise _not_an_answer(entry)
+                if not isinstance(entry['expectJson'], bool):
+                    raise ValueError('invalid expectJson: it must be true or false')
+                _check_entry_fields(entry)
+                return cls.model_validate(_entry_fields(entry, _ANSWER_KEYS))
+            if isinstance(entry.get('message'), dict):
+                # The turn form reads its four keys alone: an `answer` beside them is ignored
+                _check_entry_fields(entry)
+                return cls.model_validate(_entry_fields(entry, _TURN_KEYS))
+        raise _not_an_answer(entry)
 
     @classmethod
     def fromResult(cls, result: Dict[str, Any], key: str = 'answers') -> 'Answer':
         """
-        Read the answer a turn-mode `client.chat()` call returned.
+        Read the answer a `client.chat()` call returned: the last entry under `key`.
+
+        The entry is read with `fromEntry`, which reads the two forms this release writes.
 
         Args:
             result: The dict `client.chat()` returned.
             key: The result key the response node wrote to.
 
         Returns:
-            Answer: With `message` and `stopReason` set, or `error` set. A text entry
-            (an engine that predates turn mode answers as text) gives a text Answer.
+            Answer: The answer. A turn-mode entry gives `message` and `stopReason` set, or `error` set.
 
         Raises:
-            ValueError: If `result` has no entry under `key` (a blocked guardrail, or a wrong key).
+            ValueError: If `result` has no entry under `key` (a blocked guardrail, or a wrong key),
+                or as `fromEntry` raises.
         """
         entries = result.get(key) or []
         if not entries:
             raise ValueError(f"no '{key}' entry in the result")
-        entry = entries[-1]
-        if isinstance(entry, dict):
-            return cls.model_validate(entry)
-        answer = cls()
-        answer.setAnswer(entry)
-        return answer
+        return cls.fromEntry(entries[-1])
 
     def parsePython(self, value: str) -> Any:
         """
@@ -274,35 +1026,43 @@ class Answer(BaseModel):
         """
         Set the AI response value (used internally by the system).
 
+        The value becomes the answer's one item, replacing any it had. With `expectJson`,
+        a dict or a list (or a string holding one) becomes a JSON item; otherwise a string
+        becomes a text item, and a dict or a list a text item of its JSON. A turn answer's
+        `message` is cleared. `stopReason` becomes `end_turn` when it is not set yet.
+
         Args:
             value: The response from the AI - text, dict, or list
+
+        Raises:
+            ValueError: With `expectJson`, if the value is not a dict or a list, or a string holding one.
         """
         if self.expectJson:
-            if isinstance(value, (dict, list)):
-                self.answer = value
-                return
             if isinstance(value, str):
                 try:
-                    self.answer = json.loads(value)
-                    return
+                    value = json.loads(value)
                 except json.JSONDecodeError:
                     raise ValueError('Expected a JSON-compatible answer (dict or list).')
-            raise ValueError('Expected a JSON-compatible answer (dict or list).')
+            if not isinstance(value, (dict, list)):
+                raise ValueError('Expected a JSON-compatible answer (dict or list).')
+            # Built without validation, so the value stays the caller's own object
+            self.answer = [JsonItem.model_construct(value=value)]
         else:
             if isinstance(value, (dict, list)):
-                self.answer = json.dumps(value)
-                return
-            if isinstance(value, str):
-                self.answer = value
-                return
-            raise ValueError('Answer must be text, dict, or list.')
+                value = json.dumps(value)
+            elif not isinstance(value, str):
+                raise ValueError('Answer must be text, dict, or list.')
+            self.answer = [TextItem(value=value)]
+        self.message = None
+        self._settle_stop_reason()
 
     def getText(self) -> str:
         """
         Get the response as plain text.
 
         Returns:
-            str: Text representation of the answer. For a turn, the text of `message`.
+            str: The text items joined. With no text item, the JSON item serialised. For a
+            turn, the text of `message`. Media, tool calls and reasoning are not text.
 
         Example:
             response_text = answer.getText()
@@ -313,33 +1073,31 @@ class Answer(BaseModel):
             if isinstance(content, str):
                 return content
             return ''.join(block.text for block in content if isinstance(block, TextBlock))
-        if self.answer is None:
-            return ''
-        if isinstance(self.answer, (dict, list)):
-            return json.dumps(self.answer)
-        return str(self.answer)
+        return _text_of(self.answer)
 
     def getJson(self) -> Optional[Dict]:
         """
         Get the response as structured JSON data.
 
         Returns:
-            Dict or List: Parsed JSON structure, or None if not JSON
+            Dict or List: The JSON item's value; else the text parsed as JSON; None when
+            the answer has neither.
 
         Raises:
-            ValueError: If the answer is not valid JSON
+            ValueError: If the answer's text is not valid JSON
 
         Example:
             if answer.isJson():
                 data = answer.getJson()
                 sales_data = data['quarterly_sales']
         """
-        if self.answer is None:
+        for item in self.answer:
+            if isinstance(item, JsonItem):
+                return item.value
+        if not any(isinstance(item, TextItem) for item in self.answer):
             return None
-        if isinstance(self.answer, (dict, list)):
-            return self.answer
         try:
-            return json.loads(self.answer)
+            return json.loads(self.getText())
         except json.JSONDecodeError:
             raise ValueError('Answer is not in JSON format.')
 
@@ -348,9 +1106,9 @@ class Answer(BaseModel):
         Check if this answer contains JSON data.
 
         Returns:
-            bool: True if answer is expected to be JSON format
+            bool: True if the answer was made to be JSON (`expectJson`) or holds a JSON item
         """
-        return self.expectJson
+        return self.expectJson or any(isinstance(item, JsonItem) for item in self.answer)
 
 
 class QuestionHistory(BaseModel):
@@ -363,7 +1121,8 @@ class QuestionHistory(BaseModel):
 
     Attributes:
         role: Who sent this message ('user', 'system', or 'assistant')
-        content: The actual message content
+        content: The message content: a string, or a list of items (text, media, tool
+            calls and results, reasoning). A string is written into the prompt as text.
 
     Example:
         # Building conversation history
@@ -372,10 +1131,13 @@ class QuestionHistory(BaseModel):
             QuestionHistory(role="assistant", content="Machine learning is..."),
             QuestionHistory(role="user", content="Give me examples")
         ]
+
+        # An answer's items as the assistant's entry
+        question.addHistory(QuestionHistory(role="assistant", content=answer.items()))
     """
 
     role: str  # 'user', 'system', or 'assistant'
-    content: str  # The message content
+    content: Union[str, List[Item]]  # The message content: a string, or items
 
 
 class QuestionInstruction(BaseModel):
@@ -511,8 +1273,10 @@ class Question(BaseModel):
         context: Additional context information
         documents: Specific documents to reference
         questions: List of questions to ask
+        items: The question's own content as items, in order (text with an image, audio or video)
         messages: The conversation; non-empty switches the Question to turn mode
-        tools: Tools the model may call (turn mode only)
+        tools: Tools the model may call, with the conversation in messages or in history
+        mediaReturn: How generated media comes back: 'download' (the default when unset) or 'inline'
 
     Turn mode:
         A non-empty `messages` sends the conversation as real provider turns with
@@ -564,17 +1328,31 @@ class Question(BaseModel):
     questions: Optional[List[QuestionText]] = Field(
         default_factory=list, description='List of questions to ask (usually just one).'
     )
+    items: List[Item] = Field(
+        default_factory=list,
+        description="The question's own content as items, in order: text with an image, audio or video.",
+    )
     messages: List[Message] = Field(
         default_factory=list,
         description='The conversation, sent as real provider turns. Non-empty switches the Question to turn mode.',
     )
-    tools: List[Tool] = Field(default_factory=list, description='Tools the model may call. Turn mode only.')
+    tools: List[Tool] = Field(
+        default_factory=list,
+        description='Tools the model may call, with the conversation in messages or in history.',
+    )
+    mediaReturn: Optional[MediaReturn] = Field(
+        None,
+        description=(
+            'How generated media comes back: download (stored in your file storage; the default when unset) '
+            'or inline (base64 in the answer, honoured only under 16 MiB).'
+        ),
+    )
 
     @model_serializer(mode='wrap')
     def _omit_empty_turn_fields(self, handler):
-        """Leave empty messages and tools out of the dump, so a legacy Question's JSON stays as it was."""
+        """Leave empty items, messages and tools, and an unset mediaReturn, out of the dump, so a legacy Question's JSON stays as it was."""
         data = handler(self)
-        for key in ('messages', 'tools'):
+        for key in ('items', 'messages', 'tools', 'mediaReturn'):
             if not data.get(key):
                 data.pop(key, None)
         return data
@@ -588,16 +1366,37 @@ class Question(BaseModel):
         """Return True when this Question is in turn mode (non-empty `messages`)."""
         return bool(self.messages)
 
+    def hasStructuredContent(self) -> bool:
+        """
+        Return True when the question's items or a history entry hold something that is not text.
+
+        That is an image, audio, video, tool call, tool result or reasoning item. `getPrompt()`
+        writes only text, so such a question must be sent to the model as structured messages,
+        not as the prompt text. Text and JSON items, string history entries and items of a type
+        this version does not know do not count. `messages` (turn mode) and `tools` are not
+        looked at: a caller checks `isTurn()` and `tools` for those.
+
+        Returns:
+            bool: True when the prompt text would leave content out.
+        """
+        # `history` is Optional: None is no history
+        history = self.history or []
+        lists = [self.items, *(entry.content for entry in history if not isinstance(entry.content, str))]
+        return any(isinstance(item, _STRUCTURED_ITEMS) for items in lists for item in items)
+
+    def _tools_repeat(self) -> bool:
+        """Return True when two tools share a name."""
+        names = [tool.name for tool in self.tools]
+        return len(names) != len(set(names))
+
     def _turn_conflict(self) -> Optional[str]:
-        if self.tools and not self.messages:
-            return 'tools need messages: put the conversation in messages'
+        # Without messages, tools go with the conversation in history (items); only their names are checked
         if not self.messages:
-            return None
-        for name in ('history', 'questions', 'expectJson'):
+            return 'tool names must be unique' if self._tools_repeat() else None
+        for name in ('history', 'questions', 'expectJson', 'items'):
             if getattr(self, name):
                 return f'{name} cannot be used with messages'
-        names = [tool.name for tool in self.tools]
-        if len(names) != len(set(names)):
+        if self._tools_repeat():
             return 'tool names must be unique'
         for i, msg in enumerate(self.messages):
             if msg.role != 'user' or isinstance(msg.content, str):
@@ -794,6 +1593,30 @@ class Question(BaseModel):
         """
         self.questions.append(QuestionText(text=question))
 
+    def addItem(self, item: Union[Item, Dict[str, Any]]):
+        """
+        Add an item to the question's own content: text, or an image, audio or video.
+
+        Items are sent in the order they were added. Text items are written into the
+        prompt after the questions; media is sent to the model beside the prompt.
+
+        Args:
+            item: An item model, or its dict (a media value's `file` is kept, to be uploaded by `chat()`;
+                a string `file` is refused, never read as a local path).
+
+        Raises:
+            ValueError: If the item is malformed, or the Question is in turn mode.
+
+        Example:
+            question.addItem(TextItem(value='What is in this picture?'))
+            question.addItem(ImageItem(value=MediaValue(mimeType='image/png', path='photos/cat.png')))
+        """
+        self.items.append(_caller_item(item))
+        problem = self._turn_conflict()
+        if problem:
+            self.items.pop()
+            raise ValueError(problem)
+
     def addDocuments(self, documents: Union[Doc, List[Doc]]):
         """
         Add specific documents for the AI to reference.
@@ -832,39 +1655,38 @@ class Question(BaseModel):
             str: Complete formatted prompt text
         """
         crlf = '\r\n'
-        parts = self._system_parts(has_previous_json_failed)
+        system = self.getSystemPrompt(has_previous_json_failed)
+        parts = [system] if system else []
 
         # --- Conversation history ---
+        # An entry whose content is items is written as its text; its media is not text
         if self.history:
             lines = ['### Conversation History:']
             for item in self.history:
-                lines.append(f'    {item.role}: {item.content}')
+                content = item.content if isinstance(item.content, str) else _text_of(item.content)
+                lines.append(f'    {item.role}: {content}')
             lines.append('')  # blank line after
             parts.append(crlf.join(lines))
 
-        parts.extend(self._material_parts())
+        material = self.getMaterialPrompt()
+        if material:
+            parts.append(material)
 
         # --- Questions ---
-        if self.questions:
+        # The question's own text items follow the questions, as one line
+        items_text = _text_of(self.items)
+        if self.questions or items_text:
             lines = ['### Current Task:']
-            for q in self.questions:
+            # None as no questions: a question may hold items alone
+            for q in self.questions or []:
                 lines.append(f'    {q.text}')
+            if items_text:
+                lines.append(f'    {items_text}')
             lines.append('')  # blank line after
             parts.append(crlf.join(lines))
 
         parts.append('')  # blank line after
         return crlf.join(parts)
-
-    def getSystemPrompt(self) -> str:
-        """
-        Return the system prompt of a turn: role, instructions and examples.
-
-        Rendered exactly as the start of getPrompt().
-
-        Returns:
-            str: The system prompt, or '' when the Question has none of the three.
-        """
-        return '\r\n'.join(self._system_parts(False))
 
     def getTurnMessages(self) -> List[Union[UserMessage, AssistantMessage]]:
         """
@@ -876,14 +1698,28 @@ class Question(BaseModel):
         Returns:
             List: The messages to send.
         """
-        material = '\r\n'.join(self._material_parts()).strip()
+        material = self.getMaterialPrompt().strip()
         if not material:
             return list(self.messages)
         last = self.messages[-1]
         content = [TextBlock(text=last.content)] if isinstance(last.content, str) else list(last.content)
         return [*self.messages[:-1], UserMessage(content=[*content, TextBlock(text=material)])]
 
-    def _system_parts(self, has_previous_json_failed: bool) -> List[str]:
+    def getSystemPrompt(self, has_previous_json_failed: bool = False) -> str:
+        """
+        Return the system prompt: role, instructions and examples.
+
+        Rendered exactly as the start of getPrompt(), which is built from it. With
+        expectJson the instructions start with the JSON response format, and with
+        has_previous_json_failed they add the repair instruction a reply that was not
+        valid JSON is sent again with.
+
+        Args:
+            has_previous_json_failed: Whether a previous reply failed to parse as JSON.
+
+        Returns:
+            str: The system prompt, or '' when the Question has none of the three.
+        """
         crlf = '\r\n'
         parts: List[str] = []
 
@@ -948,9 +1784,18 @@ class Question(BaseModel):
                 lines.append(f'        **Expected output**: {json_begin}{ex.result.strip()}{json_end}')
             lines.append('')  # blank line after
             parts.append(crlf.join(lines))
-        return parts
+        return crlf.join(parts)
 
-    def _material_parts(self) -> List[str]:
+    def getMaterialPrompt(self) -> str:
+        """
+        Return the material the question is asked about: its context, documents and goals.
+
+        Rendered exactly as getPrompt() writes them, which is built from it. A turn adds it
+        to its last user message (getTurnMessages), and a structured question to its own.
+
+        Returns:
+            str: The material, or '' when the Question has none of the three.
+        """
         crlf = '\r\n'
         parts: List[str] = []
 
@@ -979,4 +1824,4 @@ class Question(BaseModel):
                 lines.append(f'    {i}) {goal.strip()}')
             lines.append('')  # blank line after
             parts.append(crlf.join(lines))
-        return parts
+        return crlf.join(parts)

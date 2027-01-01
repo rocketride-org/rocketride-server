@@ -35,6 +35,8 @@ import argparse
 import importlib
 import json
 import os
+import urllib.error
+import urllib.request
 
 import pytest
 
@@ -125,6 +127,7 @@ async def test_init_writes_each_nodes_full_definition_and_reports_the_catalog(in
     }
     assert code == 0
     assert result.get('initialized') is True
+    assert 'downloads' not in result
     assert result.get('catalog') == {
         'fetched': 2,
         'kept': 0,
@@ -154,6 +157,57 @@ async def test_a_node_that_cannot_be_fetched_makes_init_degraded_and_is_named(in
         'again to retry them.'
     ) in lines
     assert 'Workspace set up against http://127.0.0.1:9, but its service catalog is not complete.' in lines
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'route, file, label, warning',
+    [
+        (
+            'client/shell',
+            'shell.tgz',
+            'platform package (shell.tgz)',
+            'could not vendor the platform package (shell.tgz)',
+        ),
+        (
+            'client/typescript',
+            'rocketride.tgz',
+            'client SDK package (rocketride.tgz)',
+            'could not vendor the client SDK package (rocketride.tgz)',
+        ),
+        ('client/docs', 'docs.zip', 'agent docs bundle (docs.zip)', 'could not install the agent docs bundle'),
+    ],
+)
+async def test_a_download_the_server_does_not_serve_makes_init_degraded_and_is_named(
+    init, monkeypatch, route, file, label, warning
+):
+    # The TypeScript CLI stops at this download with an error naming it, so this case has no twin there
+    provision = importlib.import_module('rocketride_common.provision')
+
+    def urlopen(url, timeout):
+        if url.endswith(route):
+            raise urllib.error.HTTPError(url, 404, 'Not Found', {}, None)
+        raise AssertionError(f'only {route} is fetched for real here, not {url}')
+
+    def fetch_artifact(base, artifact_route, artifact_label, timeout=60):
+        if artifact_route == route:
+            return provision.fetch_artifact(base, artifact_route, artifact_label, timeout)
+        return b'placeholder'
+
+    monkeypatch.setattr(urllib.request, 'urlopen', urlopen)
+    monkeypatch.setattr(cli_auth, 'fetch_artifact', fetch_artifact)
+    if file == 'docs.zip':
+        monkeypatch.setattr(cli_auth, 'install_docs_bundle', provision.install_docs_bundle)
+
+    code, result, lines = await init(_FakeClient())
+
+    reason = f'http://127.0.0.1:9 does not serve the {label} (HTTP 404)'
+    assert code == 1
+    assert result.get('initialized') is False
+    assert result.get('downloads') == {'failed': {file: reason}}
+    assert result['catalog']['failed'] == []
+    assert f'warning: {warning}: {reason}' in lines
+    assert 'Workspace set up against http://127.0.0.1:9, but some downloads failed.' in lines
 
 
 def _make_dir_link(target, link):

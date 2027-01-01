@@ -22,7 +22,7 @@ pytest.importorskip('engLib', reason='Run with engine -m pytest for native tool 
 from rocketlib import APERR, Ec  # noqa: E402
 
 from ._fake_github import FakeGitHub, connection_server, install, response  # noqa: E402
-from ._stubs import to_conn_config, to_connection  # noqa: E402
+from ._stubs import connection, to_conn_config, to_connection  # noqa: E402
 
 _PACKAGE = '_github_credentials_engine_test'
 TOKEN = 'ghp_sentinel_engine_2592pr3'
@@ -47,8 +47,8 @@ def node(monkeypatch):
 
         def build(cfg):
             # self.server is the engine's property: the node's class shadows it with the connection
-            # the flat config names (its pat, or its App), TOKEN as its token when it names none
-            served = connection_server(to_connection(cfg) or {'pat': TOKEN})
+            # the flat config names (its pat, or its App), TOKEN as its token on GitHub.com when it names none
+            served = connection_server(to_connection(cfg) or connection(pat=TOKEN))
             monkeypatch.setattr(iglobal.IGlobal, 'server', served, raising=False)
             # The engine's own resolver reads the stored, path-addressed config
             glb = iglobal.IGlobal()
@@ -116,7 +116,7 @@ def test_installation_repos_dispatches_with_a_per_repository_installation(node, 
     node.github.routes[('GET', '/installation/repositories')] = response(
         {'total_count': 1, 'repositories': [{'name': 'web', 'full_name': 'beta/web', 'private': False}]}
     )
-    inst = node.build({'appId': '111', 'privateKey': rsa_private_key_pem})
+    inst = node.build({'credentialMode': 'app', 'appId': '111', 'privateKey': rsa_private_key_pem})
     output = _invoke(inst, 'installation_repos', {'repo': 'beta/web'})
     assert output['status'] == 200
     assert output['data']['installation_id'] == 22

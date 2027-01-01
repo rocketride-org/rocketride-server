@@ -11,6 +11,7 @@ No engine imports, so node tests can load it by path as well
 
 from __future__ import annotations
 
+import contextlib
 import datetime
 import ipaddress
 import socket
@@ -19,7 +20,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Tuple
+from typing import Iterator, Tuple
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -55,6 +56,65 @@ def make_cert(directory: Path, common_name: str = '127.0.0.1') -> Tuple[str, str
         key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
     )
     return str(cert_path), str(key_path)
+
+
+@contextlib.contextmanager
+def os_trust_store(machine_cert: str) -> Iterator[None]:
+    """
+    Switch this process to the OS trust store, as an engine's entry point does, with one more root in that store.
+
+    The switch is truststore's own (``inject_into_ssl``), undone on exit (``extract_from_ssl``, and the context
+    requests preloads, which the switch replaces and does not put back). The machine's store is the real one plus
+    ``machine_cert`` (a certificate file), standing for a public CA every machine trusts: a test cannot add a root to
+    the real store, and needs a server whose certificate the OS store alone vouches for. On Windows and macOS
+    truststore asks the platform through ``truststore._api._verify_peercerts_impl`` after each handshake; that call
+    is wrapped so a chain whose leaf is ``machine_cert`` is trusted, and every other chain goes to the platform as
+    before. On Linux truststore's store is OpenSSL's default paths, which ``SSL_CERT_FILE`` names: it names
+    ``machine_cert`` while the switch is on (the default directory is still read).
+
+    Start the test servers BEFORE entering: built under the switch, a server's context asks every client for a
+    certificate chain and refuses it (truststore checks peers on both ends).
+
+    Args:
+        machine_cert: The PEM file of the certificate the machine's store trusts beside its own roots.
+    """
+    import os
+    import sys
+
+    import requests.adapters
+    import truststore
+    import truststore._api as platform_check
+
+    trusted = ssl.PEM_cert_to_DER_cert(Path(machine_cert).read_text(encoding='ascii'))
+    original = ssl.SSLContext
+    asked_platform = platform_check._verify_peercerts_impl
+    preloaded = getattr(requests.adapters, '_preloaded_ssl_context', None)
+    cert_file = os.environ.get('SSL_CERT_FILE')
+
+    def machine_store(context, chain, server_hostname=None):
+        """The platform's check, with ``machine_cert`` among its roots."""
+        if chain and chain[0] == trusted:
+            return
+        asked_platform(context, chain, server_hostname=server_hostname)
+
+    # Every change inside the try, so a switch that fails partway is undone too
+    try:
+        platform_check._verify_peercerts_impl = machine_store
+        if sys.platform not in ('win32', 'darwin'):
+            os.environ['SSL_CERT_FILE'] = machine_cert
+        truststore.inject_into_ssl()
+        assert ssl.SSLContext is truststore.SSLContext
+        yield
+    finally:
+        truststore.extract_from_ssl()
+        platform_check._verify_peercerts_impl = asked_platform
+        if preloaded is not None:
+            requests.adapters._preloaded_ssl_context = preloaded
+        if cert_file is None:
+            os.environ.pop('SSL_CERT_FILE', None)
+        else:
+            os.environ['SSL_CERT_FILE'] = cert_file
+        assert ssl.SSLContext is original
 
 
 class TrickleHandler(BaseHTTPRequestHandler):

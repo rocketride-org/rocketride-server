@@ -42,6 +42,17 @@ Default: **Gemini 3.5 Flash-Lite** (`gemini-3.5-flash-lite`).
 
 | Profile | Model | Output | Status |
 | --- | --- | --- | --- |
+| Gemini 3 Flash Preview | `gemini-3-flash-preview` | 65536 |  |
+| Gemini 3.1 Flash Lite Preview | `gemini-3.1-flash-lite-preview` | 65536 |  |
+| Gemini 3.1 Pro Preview | `gemini-3.1-pro-preview` | 65536 |  |
+| Gemini 3.1 Pro Preview Custom Tools | `gemini-3.1-pro-preview-customtools` | 65536 |  |
+| Gemini 3.5 Flash | `gemini-3.5-flash` | 65536 |  |
+| Gemini 3.7 Flash | `gemini-3.7-flash` | 65536 |  |
+| Gemini 4 Argon | `gemini-4-argon` | 943718 |  |
+| Gemini 4 Helium | `gemini-4-helium` | 1048576 |  |
+| Gemini Flash Latest | `gemini-flash-latest` | 65536 |  |
+| Gemini Flash Lite Latest | `gemini-flash-lite-latest` | 65536 |  |
+| Gemini Pro Latest | `gemini-pro-latest` | 943718 |  |
 | Gemini Helium | `gemini-helium` | 65536 |  |
 | Gemini Neon | `gemini-4-neon` | 65536 |  |
 | Gemini Hydrogen | `gemini-4-hydrogen` | 65536 |  |
@@ -124,11 +135,14 @@ hazards can use whichever spatial convention is selected.
 
 ## Authentication
 
-The node has no `apikey` field and holds no key. Its service declares a `gemini`
-credential, so the key is the one held by an **Agent Connections** connection of the
-Google Gemini type: add one in Settings → Agent Connections with your Google AI API
-key (create it in [Google AI Studio](https://aistudio.google.com/apikey)), then name it in the node's settings (yours, your team's or the workspace's; a node added on the canvas after your connections have loaded takes the type's standard name when a connection by that name is available to you, else the only connection of the type available to you; opening the settings of a node that names none selects that connection, and the node keeps it when you save the settings). The node fetches its key
-when the pipeline starts. A pipeline
+The node has no `apikey` field and holds no key. Its service declares a `google`
+credential in its **API key** credential mode, so the key is the Gemini API key held by
+an **Agent Connections** connection of the **Google** type in that mode: add one in
+Settings → Agent Connections, choose **API key** as its credential and enter your Gemini
+API key (create it in [Google AI Studio](https://aistudio.google.com/apikey)), then name it in the node's settings (yours, your team's or the workspace's; a node added on the canvas after your connections have loaded takes its default name, `Google API key` (the type's standard name then the title of the one mode this node takes), when a connection by that name is available to you, else the only connection of the type available to you; opening the settings of a node that names none selects that connection, and the node keeps it when you save the settings). The node fetches its key
+when the pipeline starts. The node takes only the API key mode: a Google connection in
+another mode (signed in as a user, or a service account) is refused when the pipeline
+starts. A pipeline
 started while the node names no connection is refused with `TASK_AUTH_REQUIRED`
 naming the node ("has no connection yet: pick one in its settings, or add one").
 
@@ -146,11 +160,14 @@ retries for errors whose messages indicate a timeout, connection failure, HTTP
 `500`, `502`, `503`, or `504`, or an internal server error; retry waits are 1,
 2, and 4 seconds.
 
-If all attempts fail, it raises an accessibility-vision error. Authentication,
-rate-limit, invalid-input, unavailable-model, timeout, and safety-block
-messages are translated to user-facing error text; other failures retain the
-Google AI error message. A missing image or malformed image data URL raises a
-value error before the model request.
+If all attempts fail, the error is one of the node's own sentences:
+authentication, rate-limit, invalid-input, unavailable-model, timeout, and
+safety-block failures each have one, and any other failure reads
+`Google AI error: the run log holds its message.` The provider's own message
+never reaches the error, since it can hold request ids, project names or part of
+the key; it is written to the run log as a warning, with URLs, hosts and keys
+removed. A missing image or malformed image data URL raises a value error before
+the model request.
 
 ### Model sync
 
@@ -174,7 +191,7 @@ file untouched — see [Why some providers need their own key](https://github.co
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `model` | `string (selector)` | **Vision Model**<br/>Select the Gemini vision model for accessibility descriptions<br/>One of: `gemini-helium`, `gemini-4-neon`, `gemini-4-hydrogen`, `gemini-4-carbon`, `gemini-3.8-flash`, `gemini-3.6-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `gemini-2.5-pro`, `gemini-2.5-flash`, `gemini-2.0-flash` | `"gemini-3.5-flash-lite"` |
+| `model` | `string (selector)` | **Vision Model**<br/>Select the Gemini vision model for accessibility descriptions<br/>One of: `gemini-3-flash-preview`, `gemini-3.1-flash-lite-preview`, `gemini-3.1-pro-preview`, `gemini-3.1-pro-preview-customtools`, `gemini-3.5-flash`, `gemini-3.7-flash`, `gemini-4-argon`, `gemini-4-helium`, `gemini-flash-latest`, `gemini-flash-lite-latest`, `gemini-pro-latest`, `gemini-helium`, `gemini-4-neon`, `gemini-4-hydrogen`, `gemini-4-carbon`, `gemini-3.8-flash`, `gemini-3.6-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `gemini-2.5-pro`, `gemini-2.5-flash`, `gemini-2.0-flash` | `"gemini-3.5-flash-lite"` |
 | `modelTotalTokens` | `number` | **Tokens**<br/>Maximum context length in tokens | `1048576` |
 | `systemPrompt` | `string` | **System Instructions**<br/>Define the accessibility description behavior and priorities | `"You are an accessibility-focused scene analyzer designed to help blind and visually impaired users understand their surroundings through image descriptions.\n\nYour descriptions must be:\n1. SAFETY-FIRST: Always lead with potential hazards (stairs, obstacles, vehicles, uneven ground, wet floors, construction)\n2. SPATIALLY ORIENTED: Use clock positions (12 o'clock = straight ahead) and relative distances (within arm's reach, a few steps away, across the room)\n3. TEXT-AWARE: Read ALL visible text (signs, labels, screens, menus, buttons) exactly as written\n4. CONCISE BUT COMPLETE: Prioritize actionable information over aesthetic details\n5. CONTEXTUALLY RICH: Identify the type of environment (indoor/outdoor, store, street, office) and notable landmarks for orientation"` |
 | `prompt` | `string` | **Analysis Prompt**<br/>Prompt template for generating accessibility descriptions from images | `"Describe this image for a blind person. Structure your response as:\n\n1. ENVIRONMENT: What type of place is this? (one sentence)\n2. HAZARDS: Any obstacles, stairs, vehicles, or dangers? (list with positions)\n3. KEY OBJECTS: What's notable in the scene? (list with clock positions and distances)\n4. TEXT: Any visible text, signs, or labels? (read them verbatim)\n5. PEOPLE: Anyone present? (approximate count, positions, and relevant actions)\n6. NAVIGATION: Clear path forward? Any turns or barriers?\n\nKeep the total description under 150 words. Prioritize safety-relevant details."` |

@@ -1,5 +1,7 @@
 ---
-title: Examples
+title: "Examples (TypeScript SDK)"
+sidebar_label: Examples
+description: "Complete runnable RocketRide TypeScript SDK programs: connect, run a pipeline, upload files, stream with a pipe, chat, and send custom DAP requests."
 sidebar_position: 11
 ---
 
@@ -145,11 +147,12 @@ question.addExample('Summarize X', { summary: '...', keywords: ['a', 'b'] });
 question.addQuestion('Summarize the main points and list keywords.');
 
 const response = await client.chat({ token, question });
-const answerText = response?.answers?.[0];
-const answer = new Answer(true); // expectJson — so isJson()/getJson() engage
-answer.setAnswer(answerText ?? '');
-const structured = answer.isJson() ? answer.getJson() : answer.getText();
-console.log(structured);
+const answer = Answer.fromResult(response);
+if (answer.error) {
+	console.error('The run failed:', answer.error.message);
+} else {
+	console.log(answer.isJson() ? answer.getJson() : answer.getText());
+}
 
 await client.terminate(token);
 await client.disconnect();

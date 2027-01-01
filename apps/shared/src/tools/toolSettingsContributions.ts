@@ -32,17 +32,28 @@
 // =============================================================================
 
 import { BUILTIN_PIN_PREFIX, type SettingsContribution } from 'shell';
-import { APPS_TOOL_SETTINGS, PIPELINES_TOOL_SETTINGS, TOOL_SETTINGS_GROUP, TOOL_SETTINGS_OWNER } from './toolSettings';
+import { AGENT_TOOL_SETTINGS, APPS_TOOL_SETTINGS, PIPELINES_TOOL_SETTINGS, TOOL_SETTINGS_GROUP, TOOL_SETTINGS_OWNER } from './toolSettings';
 
 /**
  * The builtin tools' settings CONTRIBUTIONS — the exact rows the cloud's
  * `registerBuiltinTool()` derives from the manifests, spelled once so a realm
  * that does not mount the tools (the VS Code settings webview) registers the
  * SAME sections: same appIds (`builtin.<tool>` — the pin spelling), same
- * RocketRide group, same product storage partition. Registration order
- * here matches builtins.tsx registration order (Apps before Pipelines).
+ * shells, same RocketRide group, same product storage partition. Registration
+ * order here matches builtins.tsx registration order (Assistant, then Apps,
+ * then Pipelines). The Assistant row serves the cloud shells only, as the
+ * Agent tool's manifest does, so the VS Code page registers it and draws
+ * nothing for it.
  */
 export const TOOL_SETTINGS_CONTRIBUTIONS: readonly SettingsContribution[] = [
+	{
+		appId: `${BUILTIN_PIN_PREFIX}agent`,
+		name: 'Agent',
+		shells: ['saas', 'oss'],
+		group: TOOL_SETTINGS_GROUP,
+		storageAppId: TOOL_SETTINGS_OWNER,
+		configuration: AGENT_TOOL_SETTINGS,
+	},
 	{
 		appId: `${BUILTIN_PIN_PREFIX}apps`,
 		name: 'Apps',

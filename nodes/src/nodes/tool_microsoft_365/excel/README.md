@@ -6,8 +6,10 @@ and charts; recalculate; and create new workbooks. Operates on `.xlsx` files
 in the acting user's OneDrive.
 
 **Excel** (`tool_excel`) acts as the person who signed in on its Microsoft
-365 connection. It has no (app) twin: Graph's workbook API does not support
-application-only tokens.
+365 connection. It takes the connection in its user mode only
+(`"credentialModes": ["user"]`), because Graph's workbook API documents
+application permissions as not supported. A connection in the app mode is
+refused.
 
 ## What it does
 
@@ -74,8 +76,10 @@ starts, a node whose `excelAccess` the connection does not allow is refused
 (reason `not_allowed`). The node acts as the person who signed in (`/me`).
 
 Graph's workbook API accepts only delegated `Files.ReadWrite` (not
-`Files.Read`) and documents application-only tokens as not supported. See the
-parent README's Authentication section for the connection.
+`Files.Read`) and documents application permissions as not supported, so
+Excel takes the connection's user mode only: the server refuses a connection
+in the app mode at validate, at the start, and at the credential fetch. See
+the parent README's Authentication section for the connection.
 
 ## Limits
 
@@ -112,6 +116,9 @@ excel_add_table_rows   { "file": "Reports/q3.xlsx", "table": "Table1",
   `excelAccess`.
 - **Start refused `sign_in_needed`:** Microsoft does not accept the
   connection's sign-in; sign in again on the connection screen.
+- **Connection refused for its mode:** the connection is in the app mode
+  (App registration); Excel takes the user mode only. Name a connection in
+  the user mode.
 - **`excelAccess` is read-only:** write tools raise `MicrosoftAccessError`;
   raise `excelAccess` to `write`.
 - **Empty `values`:** the range may be outside the used range, or the file

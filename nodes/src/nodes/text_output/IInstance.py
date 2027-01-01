@@ -36,8 +36,8 @@ class IInstance(IInstanceBase):
     Instance processor for the Text Output node.
 
     Collects one object's text and writes it as a UTF-8 ``.txt`` file on the
-    configured SMB share, keeping the source's directory structure under the
-    store path.
+    connection's SMB share, keeping the source's directory structure under the
+    connection's store path.
     """
 
     IGlobal: IGlobal

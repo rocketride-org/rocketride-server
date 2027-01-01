@@ -45,7 +45,9 @@ Asserts:
   (e) chat -> search -> prompt carries the documents the search put on the
       question, with the sent context and instructions,
   (f) a diamond fed by a sent question holds its parts once, then both
-      branches' instructions and the join's own.
+      branches' instructions and the join's own,
+  (g) a question's items, and a history entry whose content is items, are
+      carried whole and in order; a question holding only items is input.
 """
 
 from __future__ import annotations
@@ -92,20 +94,20 @@ def _enter(question_json, deliver):
         question_json: The client's question, as a JSON-serialisable dict.
         deliver: Called with the question the pipeline receives.
     """
-    from ai.modules.data.data_conn import DataConn
+    from ai.modules.data.data_conn import DataConn, DataConnPipe
 
     # A connection with its constructor bypassed: _write_sync reads only these
     conn = DataConn.__new__(DataConn)
     conn.debug_message = lambda *args, **kwargs: None
     conn._reset_pipe_activity = lambda conn_pipe: None
 
-    # The pipe stand-in hands the parsed question to the next node
-    conn_pipe = types.SimpleNamespace(
+    # The connection's own pipe record, whose engine pipe hands the parsed
+    # question to the next node; no caller, since these questions carry no
+    # inline media to store in a caller's .tmp
+    conn_pipe = DataConnPipe(
         pipe=types.SimpleNamespace(writeQuestions=deliver),
         lane='questions',
         mime_type='application/rocketride-question',
-        written=0,
-        has_failed=False,
     )
     conn._write_sync(conn_pipe, json.dumps(question_json).encode('utf-8'))
 
@@ -235,6 +237,62 @@ def test_an_item_a_question_holds_twice_is_held_twice(prompt_node):
         'the question was changed: what it holds twice is its own'
     )
     assert [doc.page_content for doc in merged.documents] == ['the quote', 'the quote']
+
+
+#: A question whose own content and conversation are items, as the SDKs' chat() sends it.
+SENT_ITEMS_QUESTION = {
+    'questions': [{'text': 'what is in the chart?'}],
+    'items': [
+        {'type': 'text', 'value': 'Here is the chart.'},
+        {'type': 'image', 'value': {'mimeType': 'image/png', 'path': '.tmp/run-1/chart.png'}},
+        {'type': 'text', 'value': 'And the legend.'},
+    ],
+    'history': [
+        {'role': 'user', 'content': 'draw the sales'},
+        {
+            'role': 'assistant',
+            'content': [
+                {'type': 'text', 'value': 'Drawn: '},
+                {'type': 'image', 'value': {'mimeType': 'image/png', 'path': '.tmp/run-0/sales.png'}},
+            ],
+        },
+    ],
+}
+
+
+def test_a_question_with_items_leaves_the_prompt_with_its_items_and_item_history(prompt_node):
+    """The question's items and a history entry whose content is items are carried whole, in order."""
+    node, captured = prompt_node(['Answer from the chart only.'])
+
+    node.open(None)
+    _enter(SENT_ITEMS_QUESTION, _into(node))
+    node.flush()
+
+    (merged,) = captured.questions
+    assert [(item.type, item.value if item.type == 'text' else item.value.path) for item in merged.items] == [
+        ('text', 'Here is the chart.'),
+        ('image', '.tmp/run-1/chart.png'),
+        ('text', 'And the legend.'),
+    ]
+    assert merged.history[0].content == 'draw the sales'
+    assert [item.type for item in merged.history[1].content] == ['text', 'image']
+    assert merged.history[1].content[1].value.path == '.tmp/run-0/sales.png'
+
+
+def test_a_question_holding_only_items_is_input(prompt_node):
+    """A question whose only content is items (an image) is something asked: the prompt emits it."""
+    from ai.common.schema import ImageItem, MediaValue, Question
+
+    node, captured = prompt_node(['Describe it.'])
+    built = Question()
+    built.addItem(ImageItem(value=MediaValue(mimeType='image/png', path='photos/cat.png')))
+
+    node.open(None)
+    _write(node, 'questions', built)
+    node.flush()
+
+    (merged,) = captured.questions
+    assert [item.value.path for item in merged.items] == ['photos/cat.png']
 
 
 # ---------------------------------------------------------------------------

@@ -54,13 +54,24 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 from urllib.parse import urlsplit, urlunsplit
 
-from rocketlib import debug, nodesSourceDir
+from rocketlib import debug, nodesSourceDir, warning
 
 from ai.common.utils.outbound import CA_FILE_VARIABLE
 from ai.constants import CONST_SUBPROCESS_BUFFER_LIMIT
 
 from .base import CONST_ENV_DIR_ENV, CONST_ENV_NODES_DIR
-from .base import Launch, Launcher, LaunchSpec, check_launch_line, finish_through_cancels, task_argv
+from .base import (
+    Launch,
+    Launcher,
+    LaunchSpec,
+    Leftovers,
+    OutputTooLong,
+    check_launch_line,
+    communicate_within,
+    drain_killed,
+    finish_through_cancels,
+    task_argv,
+)
 from .base import wait_through_cancels
 from .subprocess import write_launch_line
 
@@ -74,10 +85,19 @@ CONST_TASK_DATA_PORT_CONTAINER = 5570
 # never answers would otherwise hang every task start
 CONST_CLI_TIMEOUT = 60.0
 
+# Seconds the daemon may take for a container's CPU total: a reading is made while a task ends, and the end
+# waits for it. And the bytes of its answer, a few thousand on a machine with many cores
+STATS_TIMEOUT = 3.0
+STATS_LIMIT = 256 * 1024
+
 # After a create its CLI's timeout cut short, how long the rollback looks for what the runtime may still make, and how
 # often. The API server gives up a request after 60 s by default; the docker daemon has no such bound
 CONST_LATE_CREATE_WINDOW = CONST_CLI_TIMEOUT
 CONST_LATE_CREATE_POLL = 2.0
+
+# A container still not started this many seconds after its create has no start waiting for it: from the create to
+# docker start and its look, a start takes at most four commands of CONST_CLI_TIMEOUT each
+CONST_ABANDONED_AFTER = 600
 
 # Bytes of what a CLI attached to a starting task passed on that are masked; 4000 characters take at most 16000 bytes
 CONST_SAID_KEPT = 16000
@@ -376,9 +396,9 @@ def container_name(task_id: str) -> str:
     while the daemon may make the container all the same, and the rollback
     removes it by this name, looking for it for one more CLI timeout
     (``remove_made_late``). One the daemon makes later still is never
-    started, and stays until the engine's next start sweeps it. The id is cut
-    to what a name allows; the suffix tells two runs of one task, and two
-    engines on one daemon, apart.
+    started, and the sweep of abandoned starts removes it
+    (``_sweep_abandoned``). The id is cut to what a name allows; the suffix
+    tells two runs of one task, and two engines on one daemon, apart.
 
     Args:
         task_id: The task's id.
@@ -448,7 +468,7 @@ def masked_said(said: Union[bytes, bytearray], scrub: Callable[[str], str], cut:
     return scrub(text)
 
 
-async def remove_made_late(what: str, remove: Callable[[float], Awaitable[bool]]) -> bool:
+async def remove_made_late(what: str, remove: Callable[[float, bool], Awaitable[bool]], leftovers: Leftovers) -> bool:
     """
     Remove what a create its CLI's timeout cut short may still make: at once, then for ``CONST_LATE_CREATE_WINDOW``.
 
@@ -456,13 +476,16 @@ async def remove_made_late(what: str, remove: Callable[[float], Awaitable[bool]]
     not, so a removal right after the kill can find nothing, and the thing
     comes after it. ``remove`` is tried every ``CONST_LATE_CREATE_POLL``
     seconds until it removes something or the window ends, each try given
-    what is left of the window; what the runtime makes later still is the
-    engine's next start's sweep's. Failed tries are logged once, at the end.
+    what is left of the window; what the runtime makes later still is left to
+    the sweep of abandoned starts (``cleanup_leftovers``). Failed tries are
+    logged once, at the end. When the last one failed, nobody knows whether
+    the thing is there, and the leftovers go on trying.
 
     Args:
         what: What is looked for, for the log.
-        remove: Removes it by its name within the seconds given: True when there was something to remove, False
-            when there was nothing; raises when the try failed.
+        remove: Removes it by its name within the seconds given, and is told whether an earlier try failed: True when
+            there was something to remove, False when there was nothing; raises when the try failed.
+        leftovers: The runtime's leftovers.
 
     Returns:
         Whether something was removed.
@@ -470,20 +493,24 @@ async def remove_made_late(what: str, remove: Callable[[float], Awaitable[bool]]
     loop = asyncio.get_running_loop()
     deadline = loop.time() + CONST_LATE_CREATE_WINDOW
     failed, last = 0, ''
+    unanswered: Optional[Exception] = None
     while True:
         # No more than the window: with Python 3.12 the Windows clock ticks every 15.6 ms, and when it has not moved
         # since the deadline was set, deadline - now can round above the window
         left = max(min(deadline - loop.time(), CONST_LATE_CREATE_WINDOW), CONST_LATE_CREATE_POLL)
         try:
-            if await remove(left):
+            if await remove(left, failed > 0):
                 return True
+            unanswered = None
         except Exception as e:
-            failed, last = failed + 1, str(e)
+            failed, last, unanswered = failed + 1, str(e), e
         if loop.time() >= deadline:
             break
         await asyncio.sleep(CONST_LATE_CREATE_POLL)
     if failed:
         debug(f'{what}: {failed} looks for it after its create timed out failed, the last: {last}')
+    if unanswered is not None:
+        leftovers.hold(what, lambda: remove(CONST_CLI_TIMEOUT, True), unanswered)
     return False
 
 
@@ -946,6 +973,7 @@ class DockerCli:
         env: Optional[Mapping[str, str]] = None,
         check: bool = True,
         timeout: Optional[float] = CONST_CLI_TIMEOUT,
+        output_limit: Optional[int] = None,
     ) -> CliResult:
         """
         Run one command to completion.
@@ -956,12 +984,14 @@ class DockerCli:
             env: The CLI's environment; None inherits the engine's.
             check: Raise on a non-zero exit code.
             timeout: Seconds before the command is killed; None for one that lasts as long as a task.
+            output_limit: Bytes of stdout and of stderr taken before the command is killed; None takes all.
 
         Returns:
             Its exit code and output.
 
         Raises:
-            DockerError: If ``check`` and the command failed, or if it did not end within ``timeout``.
+            DockerError: If ``check`` and the command failed, or if it did not end within ``timeout`` or
+                ``output_limit``.
         """
         process = await asyncio.create_subprocess_exec(
             self.executable,
@@ -972,19 +1002,24 @@ class DockerCli:
             env=dict(env) if env is not None else None,
         )
         try:
-            stdout, stderr = await asyncio.wait_for(process.communicate(stdin), timeout)
+            output = (
+                process.communicate(stdin) if output_limit is None else communicate_within(process, output_limit, stdin)
+            )
+            stdout, stderr = await asyncio.wait_for(output, timeout)
         except BaseException as e:
             # A timeout or a cancel: the command does not go on alone, and its pipes are read to
-            # their end, or it is never reaped
+            # their end, or it is never reaped (but not for as long as a helper it left holds them)
             if process.returncode is None:
                 try:
                     process.kill()
                 except ProcessLookupError:
                     pass
-            await process.communicate()
+            await drain_killed(process)
             if isinstance(e, asyncio.TimeoutError):
                 # No exit code is coming: the caller learns it from the error, whatever check says
                 raise DockerError(f'docker {args[0]} timed out after {timeout:g} s') from None
+            if isinstance(e, OutputTooLong):
+                raise DockerError(f'docker {args[0]} was cut: {e}') from None
             raise
         result = CliResult(process.returncode, stdout.decode(errors='replace'), stderr.decode(errors='replace'))
         if check and result.returncode != 0:
@@ -1012,6 +1047,42 @@ class DockerCli:
         )
 
 
+def removed_without_us(said: str, *, again: bool = False) -> bool:
+    """
+    Whether a refused ``docker rm -f`` leaves nothing to do: the container is gone, or the daemon is removing it.
+
+    ``--rm`` starts that removal as the task exits, and it ends without us. After an earlier ``rm -f`` failed, 'already
+    in progress' means that this removal is stuck: the container is not gone yet.
+
+    Args:
+        said: What the daemon said.
+        again: An earlier removal of the container failed.
+
+    Returns:
+        True when it counts as removed.
+    """
+    said = said.lower()
+    return 'no such container' in said or (not again and 'already in progress' in said)
+
+
+async def remove_container(cli: DockerCli, container: str, *, again: bool = False) -> None:
+    """
+    ``docker rm -f``; a container already gone, or on its way (``removed_without_us``), counts as removed.
+
+    Args:
+        cli: The docker CLI.
+        container: The container.
+        again: An earlier removal of it failed.
+
+    Raises:
+        DockerError: If the daemon did not remove it, or the CLI did not end in time.
+    """
+    result = await cli.run(['rm', '-f', container], check=False)
+    if result.returncode == 0 or removed_without_us(result.stderr, again=again):
+        return
+    raise DockerError(f'docker rm failed (exit {result.returncode}): {result.stderr.strip()}')
+
+
 class DockerStatsSampler:
     """CPU and memory of one container, from ``docker stats``."""
 
@@ -1029,6 +1100,40 @@ class DockerStatsSampler:
         self._cli = cli
         self._container_id = container_id
         self._said = False
+        self._total_said = False
+
+    async def cpu_seconds(self) -> Optional[float]:
+        """
+        The CPU the container has used in all, as the daemon counts it.
+
+        ``docker stats`` prints a rate of the last second only. The API it
+        reads that from has the running total: the CPU of any stretch is one
+        difference, up to the moment of the reading, so what a task used just
+        before it ended can be read. The daemon measures it outside the
+        container. The CLI has no command that prints it, so the request goes
+        through ``docker system dial-stdio``, the CLI's own pipe to the daemon
+        (what it runs at the far end of an ``ssh://`` host).
+
+        Returns:
+            Seconds, or None when it cannot be read: the container is gone, or the CLI or daemon does not serve it.
+        """
+        request = f'GET /containers/{self._container_id}/stats?stream=false&one-shot=true HTTP/1.0\r\n\r\n'
+        try:
+            result = await self._cli.run(
+                ['system', 'dial-stdio'],
+                stdin=request.encode(),
+                timeout=STATS_TIMEOUT,
+                output_limit=STATS_LIMIT,
+            )
+            # The head and the body; the daemon's refusal is a body with a message and no total
+            total = json.loads(result.stdout.partition('\r\n\r\n')[2])['cpu_stats']['cpu_usage']['total_usage']
+        except (OSError, ValueError, KeyError, TypeError, DockerError) as e:
+            if not self._total_said:
+                self._total_said = True
+                debug(f'[docker] the CPU total of {self._container_id[:12]} was not read: {type(e).__name__}: {e}')
+            return None
+        # A container that has ended reads zero
+        return total / 1e9 if total else None
 
     async def sample(self) -> Optional[Tuple[float, int]]:
         """
@@ -1084,6 +1189,7 @@ class DockerLaunch(Launch):
         container_id: str,
         port: Optional[int],
         server: 'TaskServer',
+        leftovers: Leftovers,
     ) -> None:
         """
         Start watching for the container's exit.
@@ -1095,14 +1201,18 @@ class DockerLaunch(Launch):
             container_id: The container.
             port: The published port taken from the pool, or None.
             server: The server whose pool the port came from.
+            leftovers: Takes over a container ``cleanup`` could not remove.
         """
         super().__init__(process, address)
         self.container_id = container_id
         self._cli = cli
         self._port = port
         self._server = server
+        self._leftovers = leftovers
         self._returncode: Optional[int] = None
         self._removed = False
+        # A cleanup could not remove the container
+        self._kept = False
         self._signals: set = set()
         self._wait_task = asyncio.ensure_future(self._wait_for_exit())
         # The write of the launch line, while it runs (a reference keeps the task alive)
@@ -1191,8 +1301,26 @@ class DockerLaunch(Launch):
         task = asyncio.ensure_future(self._cli.run(args, check=False))
         self._signals.add(task)
         task.add_done_callback(self._signals.discard)
-        # A signal the daemon could not deliver has no one to tell: the exit watch reports the end
-        task.add_done_callback(lambda done: done.cancelled() or done.exception())
+
+        def report(done: asyncio.Future) -> None:
+            """A signal that was not delivered has no one to tell but the log: the exit watch reports the end."""
+            if done.cancelled():
+                return
+            failed = done.exception()
+            if failed is None and done.result().returncode != 0:
+                said = done.result().stderr.strip()
+                answer = said.lower()
+                # --rm: the daemon answers that the container already ended or is gone, nothing was left to stop; the
+                # CLI's own "the docker daemon is not running" is no answer of the daemon's and is still a failure
+                if 'error response from daemon:' in answer and (
+                    'no such container' in answer or 'is not running' in answer
+                ):
+                    return
+                failed = said or f'exit {done.result().returncode}'
+            if failed is not None:
+                warning(f'[docker] docker {" ".join(args[:-1])} of {self.container_id[:12]} failed: {failed}')
+
+        task.add_done_callback(report)
 
     def terminate(self) -> None:
         """SIGTERM to the container, an explicit command to the daemon."""
@@ -1202,20 +1330,6 @@ class DockerLaunch(Launch):
         """SIGKILL to the container."""
         self._signal(['kill', self.container_id])
 
-    async def _remove(self) -> None:
-        """
-        ``docker rm -f``; a container already gone, or one the daemon is already removing, counts as removed.
-
-        Raises:
-            DockerError: If the daemon did not remove it.
-        """
-        result = await self._cli.run(['rm', '-f', self.container_id], check=False)
-        said = result.stderr.lower()
-        # --rm: as the task exits the daemon removes it too, and that removal ends without us
-        if result.returncode != 0 and 'no such container' not in said and 'already in progress' not in said:
-            raise DockerError(f'docker rm failed (exit {result.returncode}): {result.stderr.strip()}')
-        self._removed = True
-
     def metrics(self) -> Dict[str, Any]:
         """CPU and memory from ``docker stats``; no local PID, so the GPU half reads zero."""
         return {'sampler': DockerStatsSampler(self._cli, self.container_id)}
@@ -1224,8 +1338,9 @@ class DockerLaunch(Launch):
         """
         Stop a launch line write still waiting, remove the container and give a published port back; safe to call twice.
 
-        A container the daemon refused to remove may still run, so it keeps its
-        port until the engine restarts; that start's sweep removes it.
+        A container the daemon did not remove may still run, so it keeps its
+        port: the launcher's leftovers try again until it is gone, and the port
+        goes back then.
 
         Raises:
             DockerError: If the container could not be removed.
@@ -1234,7 +1349,23 @@ class DockerLaunch(Launch):
             self._delivery.cancel()
         self._delivery = None
         if not self._removed:
-            await self._remove()
+            try:
+                await remove_container(self._cli, self.container_id, again=self._kept)
+            except BaseException as e:
+                # A cancel too: the CLI was killed, and what the daemon does with the request is not known
+                self._kept = True
+                self._leftovers.hold(
+                    f'[docker] container {self.container_id[:12]}',
+                    lambda: remove_container(self._cli, self.container_id, again=True),
+                    e,
+                    self._container_gone if self._port else None,
+                )
+                raise
+        self._container_gone()
+
+    def _container_gone(self) -> None:
+        """The container is gone: nothing is left to signal or remove, and its port goes back, once."""
+        self._removed = True
         if self._port:
             self._server.release_port(self._port)
             self._port = None
@@ -1269,6 +1400,10 @@ class DockerLauncher(Launcher):
         self._environ = environ if environ is not None else os.environ
         self.config = dict(config) if config is not None else docker_config(server._config, self._environ)
         self._cli = cli or DockerCli()
+        # The containers a cleanup, a rollback or the startup sweep could not remove
+        self._leftovers = Leftovers()
+        # prepare() found a daemon tasks can run on: only that one is swept
+        self._ready = False
         self._prepared: Optional[asyncio.Future] = None
         # Decided by prepare(): dial a published port (True) or the container IP (False)
         self.published: Optional[bool] = None
@@ -1280,12 +1415,19 @@ class DockerLauncher(Launcher):
         """The data directory inside the image."""
         return CONST_CONTAINER_DATA_PATH
 
+    def cleanup_leftovers(self) -> None:
+        """
+        Remove, in the background, the containers an earlier removal could not, and now and then the abandoned ones
+        (``_sweep_abandoned``).
+        """
+        self._leftovers.look(self._sweep_abandoned if self._ready else None)
+
     async def prepare(self) -> None:
         """
         ``docker info`` and the startup sweep, once per process.
 
         ``TaskServer`` runs this at start and every ``start()`` waits for it,
-        so the sweep happens before the first task and never again. A failure
+        so this sweep happens before the first task and never again. A failure
         (no daemon) is raised to each caller and retried by the next one.
 
         Raises:
@@ -1327,6 +1469,7 @@ class DockerLauncher(Launcher):
             f'tasks dialled at {"a published port" if self.published else "the container IP"}, running as {who}'
         )
         await self._sweep()
+        self._ready = True
 
     async def daemon_endpoint(self) -> str:
         """
@@ -1412,7 +1555,7 @@ class DockerLauncher(Launcher):
         return not local_engine
 
     async def _sweep(self) -> None:
-        """Remove the containers an earlier life of this engine instance left behind."""
+        """Remove the containers an earlier life of this engine instance left behind; one that stays is held."""
         result = await self._cli.run(['ps', '-aq', '--filter', f'label={LABEL_EAS}={self.config["instance"]}'])
         ids = result.stdout.split()
         if ids:
@@ -1422,12 +1565,72 @@ class DockerLauncher(Launcher):
                 # A removal that does not end in time, like a refused one, must not keep tasks from starting
                 removed = CliResult(-1, '', str(e))
             if removed.returncode != 0:
+                said = removed.stderr.strip()
                 debug(
                     f'[docker] could not remove all of {len(ids)} container(s) left by an earlier run of '
-                    f'{self.config["instance"]}: {removed.stderr.strip()}'
+                    f'{self.config["instance"]}: {said}'
                 )
+                # rm prints each container it removed; a CLI that timed out printed nothing that is known
+                gone = removed.stdout.split()
+                for container in ids:
+                    # The daemon's own words on it, if it has any: another one's say nothing of this one
+                    own = next((line for line in said.splitlines() if container in line), None)
+                    if container in gone or (own is not None and removed_without_us(own)):
+                        continue
+                    self._hold(container, DockerError(f'left by an earlier run: {(own or said)[:300]}'))
             else:
                 debug(f'[docker] removed {len(ids)} container(s) left by an earlier run of {self.config["instance"]}')
+
+    def _hold(self, container: str, why: BaseException, gone: Optional[Callable[[], None]] = None) -> None:
+        """
+        Leave a container that was not removed to the leftovers.
+
+        Args:
+            container: The container.
+            why: What its removal failed with.
+            gone: Called once when it is gone.
+        """
+        self._leftovers.hold(
+            f'[docker] container {container[:12]}',
+            lambda: remove_container(self._cli, container, again=True),
+            why,
+            gone,
+        )
+
+    async def _sweep_abandoned(self) -> None:
+        """
+        Remove the old task containers that do not run, of any engine instance.
+
+        The daemon may make a container after the start that asked for it gave up looking, or make it and lose the
+        answer: nobody will start it, and the instance it is labelled with may never start again. ``prune`` takes no
+        container that runs, and the daemon tells the age by its own clock. One that ran and was not removed as it
+        ended (``--rm``) goes the same way. The daemon does one prune at a time: while another engine's runs, this one
+        has nothing to do.
+
+        Raises:
+            DockerError: If the daemon refused, or the CLI did not end in time.
+        """
+        result = await self._cli.run(
+            [
+                'container',
+                'prune',
+                '--force',
+                '--filter',
+                f'label={LABEL_TASK}',
+                '--filter',
+                f'until={CONST_ABANDONED_AFTER}s',
+            ],
+            check=False,
+        )
+        if result.returncode != 0:
+            if 'prune operation is already running' in result.stderr.lower():
+                debug('[docker] the sweep of abandoned containers is left to a prune that runs already')
+                return
+            raise DockerError(f'docker container prune failed (exit {result.returncode}): {result.stderr.strip()}')
+        # One id a line, after a heading and before the space reclaimed
+        removed = [line for line in result.stdout.split() if re.fullmatch(r'[0-9a-f]{64}', line)]
+        if removed:
+            debug(f'[docker] removed {len(removed)} abandoned task container(s) that did not run')
 
     @staticmethod
     def task_args(spec: LaunchSpec, modelserver: Optional[str]) -> List[str]:
@@ -1692,7 +1895,11 @@ class DockerLauncher(Launcher):
         return mounts, overrides
 
     async def _wait_started(
-        self, container_id: str, process: asyncio.subprocess.Process, scrub: Callable[[str], str]
+        self,
+        container_id: str,
+        process: asyncio.subprocess.Process,
+        scrub: Callable[[str], str],
+        last_inspect: _LastInspect,
     ) -> None:
         """
         Poll until the daemon has started the container.
@@ -1705,12 +1912,15 @@ class DockerLauncher(Launcher):
             container_id: The container.
             process: The attached CLI, to stop polling if it already died.
             scrub: Masks what the CLI said (``LaunchSpec.scrub``).
+            last_inspect: Keeps why the last inspect failed, for a caller whose timeout cancels the polling.
 
         Raises:
-            DockerError: If the container does not start; with the daemon's reason when the CLI gave up.
+            DockerError: If the container does not start; with the daemon's reason when the CLI gave up, and
+                why the last inspect failed, unless it failed because the container is gone.
         """
         for _ in range(200):
             result = await self._cli.run(['inspect', '--format', '{{.State.Status}}', container_id], check=False)
+            last_inspect.note(result)
             status = result.stdout.strip()
             # --rm removes a task that ran and ended and a start the daemon refused alike: the CLI's exit tells which
             if (result.returncode == 0 and status == 'removing') or (
@@ -1727,17 +1937,22 @@ class DockerLauncher(Launcher):
                 # The daemon's reason, a port already allocated for one, is on the CLI's stderr
                 _, said = await process.communicate()
                 detail = masked_said(said, scrub).strip()[-4000:]
-                raise DockerError(f'Container {container_id[:12]} did not start: {detail or "no message"}')
+                raise DockerError(
+                    f'Container {container_id[:12]} did not start: {detail or "no message"}{last_inspect.suffix()}'
+                )
             await asyncio.sleep(0.05)
-        raise DockerError(f'Container {container_id[:12]} did not start')
+        raise DockerError(f'Container {container_id[:12]} did not start{last_inspect.suffix()}')
 
-    async def _container_address(self, container_id: str, process: asyncio.subprocess.Process) -> str:
+    async def _container_address(
+        self, container_id: str, process: asyncio.subprocess.Process, last_inspect: _LastInspect
+    ) -> str:
         """
         The container's IP on its network, polled until the daemon has started it.
 
         Args:
             container_id: The container.
             process: The attached CLI, to stop polling if it already died.
+            last_inspect: Keeps why the last inspect failed, for a caller whose timeout cancels the polling.
 
         Returns:
             ``ip:5570``.
@@ -1750,6 +1965,7 @@ class DockerLauncher(Launcher):
                 ['inspect', '--format', '{{json .NetworkSettings.Networks}}', container_id],
                 check=False,
             )
+            last_inspect.note(result)
             ip = _network_ip(result.stdout, self.config['network']) if result.returncode == 0 else ''
             if ip:
                 return f'{ip}:{CONST_TASK_DATA_PORT_CONTAINER}'
@@ -1760,6 +1976,8 @@ class DockerLauncher(Launcher):
             raise DockerError(
                 f'Container {container_id[:12]} exited (code {process.returncode}) before its address was read'
             )
+        if last_inspect.failed:
+            raise DockerError(f'Container {container_id[:12]} address could not be read{last_inspect.suffix()}')
         raise DockerError(
             f'Container {container_id[:12]} has no IPv4 address on network {self.config["network"]} '
             '(task containers need IPv4)'
@@ -1826,18 +2044,25 @@ class DockerLauncher(Launcher):
                 ['cp', '-', f'{container_id}:{CONST_CONTAINER_DATA_PATH}'],
                 stdin=task_tar(spec.task_file, *owner, files=staged),
             )
+            spec.hand_over()
             process = await self._cli.attach(['start', '-a', '-i', container_id])
+            # Why the last inspect failed, if it did: kept here so a timeout can still say
+            last_inspect = _LastInspect()
             try:
                 # Counted looks that each answer slowly would stretch a start without end
-                await asyncio.wait_for(self._wait_started(container_id, process, spec.scrub), CONST_CLI_TIMEOUT)
+                await asyncio.wait_for(
+                    self._wait_started(container_id, process, spec.scrub, last_inspect), CONST_CLI_TIMEOUT
+                )
                 address = (
                     f'127.0.0.1:{port}'
                     if port
-                    else await asyncio.wait_for(self._container_address(container_id, process), CONST_CLI_TIMEOUT)
+                    else await asyncio.wait_for(
+                        self._container_address(container_id, process, last_inspect), CONST_CLI_TIMEOUT
+                    )
                 )
             except asyncio.TimeoutError:
                 raise DockerError(
-                    f'Container {container_id[:12]} did not start within {CONST_CLI_TIMEOUT:g} s'
+                    f'Container {container_id[:12]} did not start within {CONST_CLI_TIMEOUT:g} s{last_inspect.suffix()}'
                 ) from None
         except BaseException:
             # A stop that comes while a failed start rolls back cancels it: the rollback runs to its end all the same,
@@ -1847,7 +2072,7 @@ class DockerLauncher(Launcher):
             )
             await finish_through_cancels(rollback)
             raise
-        launch = DockerLaunch(process, address, self._cli, container_id, port, self._server)
+        launch = DockerLaunch(process, address, self._cli, container_id, port, self._server, self._leftovers)
         if spec.launch_line is not None:
             launch.deliver(spec.launch_line)
         return launch
@@ -1866,7 +2091,8 @@ class DockerLauncher(Launcher):
         Undo a start that failed or was stopped: reap the attached CLI, remove the container, then give the port back.
 
         The port goes back once the container is gone, or when ``docker start`` never ran: one that started and could
-        not be removed may still hold it, as in ``DockerLaunch.cleanup``.
+        not be removed may still hold it. As in ``DockerLaunch.cleanup``, the leftovers take over a container that was
+        not removed, and its port with it.
 
         Args:
             task_id: The task's id, for the log.
@@ -1888,62 +2114,54 @@ class DockerLauncher(Launcher):
             if said:
                 written = masked_said(said, scrub)[-4000:]
                 debug(f'[docker] task {task_id} wrote before its start was undone: {written}')
+
+        def give_port_back() -> None:
+            """The port is free; called once, by the rollback or by the leftovers."""
+            if port:
+                self._server.release_port(port)
+
+        # A container docker start ran keeps its published port until it is gone, as in cleanup()
+        started = process is not None
         # The start's own failure is the one to report: what the rollback meets is logged
         if unanswered:
-            removed = await remove_made_late(
-                f'[docker] container {container_id}', lambda timeout: self._remove_if_made(container_id, timeout)
+            await remove_made_late(
+                f'[docker] container {container_id}',
+                lambda timeout, again: self._remove_if_made(container_id, timeout, again),
+                self._leftovers,
             )
-        else:
-            removed = await self._remove_quietly(container_id) if container_id else True
-        # A container docker start ran keeps its published port until it is gone, as in cleanup()
-        if port and (removed or process is None):
-            self._server.release_port(port)
+        elif container_id:
+            try:
+                await remove_container(self._cli, container_id)
+            except Exception as e:
+                self._hold(container_id, e, give_port_back if started and port else None)
+                if started:
+                    return
+        give_port_back()
 
-    async def _remove_if_made(self, name: str, timeout: float) -> bool:
+    async def _remove_if_made(self, name: str, timeout: float, again: bool) -> bool:
         """
         ``rm -f`` by name of a container a create cut short may have made.
 
         Args:
             name: The container's name.
             timeout: Seconds the CLI may take.
+            again: An earlier removal of it failed.
 
         Returns:
-            True when there was one, or the daemon is already removing it; False when there was none.
+            True when there was one, or the daemon is removing it (``removed_without_us``); False when there was none.
 
         Raises:
             DockerError: If the daemon refused, or the CLI did not end within ``timeout``.
         """
         result = await self._cli.run(['rm', '-f', name], check=False, timeout=timeout)
-        said = result.stderr.lower()
-        # It names the container it removed; from docker 20.10 an rm -f of none ends with 0 and says nothing
-        if (result.returncode == 0 and result.stdout.strip()) or 'already in progress' in said:
-            return True
-        if result.returncode == 0 or 'no such container' in said:
+        if result.returncode == 0:
+            # It names the container it removed; from docker 20.10 an rm -f of none ends with 0 and says nothing
+            return bool(result.stdout.strip())
+        if 'no such container' in result.stderr.lower():
             return False
+        if removed_without_us(result.stderr, again=again):
+            return True
         raise DockerError(f'docker rm failed (exit {result.returncode}): {result.stderr.strip()}')
-
-    async def _remove_quietly(self, container_id: str) -> bool:
-        """
-        ``rm -f`` for a start that failed, whose own failure is the one to report: an error here is logged.
-
-        The engine's next startup sweep removes what is left.
-
-        Args:
-            container_id: The container, or its name when its create was cut short.
-
-        Returns:
-            True when the container is gone, or the daemon is already removing it.
-        """
-        try:
-            result = await self._cli.run(['rm', '-f', container_id], check=False)
-            said = result.stderr.lower()
-            # Gone, or one the daemon is already removing (--rm)
-            if result.returncode == 0 or 'no such container' in said or 'already in progress' in said:
-                return True
-            debug(f'[docker] could not remove {container_id[:12]} after a failed start: {result.stderr.strip()}')
-        except Exception as e:
-            debug(f'[docker] could not remove {container_id[:12]} after a failed start: {e}')
-        return False
 
 
 async def _start_refusal(process: asyncio.subprocess.Process, scrub: Callable[[str], str]) -> str:
@@ -1968,6 +2186,27 @@ async def _start_refusal(process: asyncio.subprocess.Process, scrub: Callable[[s
     process.stderr.feed_data(said)
     process.stderr.feed_eof()
     return ''
+
+
+class _LastInspect:
+    """Why the last ``docker inspect`` of one start failed; '' when it answered, or before the first one."""
+
+    def __init__(self) -> None:
+        """Nothing failed yet."""
+        self.failed = ''
+
+    def note(self, result: CliResult) -> None:
+        """
+        Keep why this inspect failed, or forget the last failure when it answered: a message names the last one.
+
+        Args:
+            result: The inspect's result.
+        """
+        self.failed = (result.stderr.strip() or f'exit {result.returncode}') if result.returncode != 0 else ''
+
+    def suffix(self) -> str:
+        """``: docker inspect failed: <why>`` when the last inspect failed, else ''."""
+        return f': docker inspect failed: {self.failed}' if self.failed else ''
 
 
 def _network_ip(networks_json: str, network: str) -> str:

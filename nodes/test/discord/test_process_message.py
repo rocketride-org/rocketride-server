@@ -768,9 +768,55 @@ class TestMetadataAndEvents:
         module = sys.modules['_discord_node.IEndpoint']
         endpoint, _pipe = self._pipeline_endpoint()
         entry = mock.Mock()
-        entry.response.toDict.return_value = {'answers': ['ok']}
+        entry.response.toDict.return_value = {
+            'answers': [{'answer': [{'type': 'text', 'value': 'ok'}], 'expectJson': False, 'tokens': None}]
+        }
         with mock.patch.object(module, 'getObject', return_value=entry):
             assert endpoint._run_text_pipeline('hello', 44, 55, {}) == 'ok'  # no rocketlib.engine: still ingests
+
+    def test_an_answer_of_items_posts_its_text_only(self):
+        """The response node writes the full Answer: its text items are the reply; an image between them is not."""
+        module = sys.modules['_discord_node.IEndpoint']
+        endpoint, _pipe = self._pipeline_endpoint()
+        entry = mock.Mock()
+        entry.response.toDict.return_value = {
+            'answers': [
+                {
+                    'answer': [
+                        {'type': 'text', 'value': 'Here is '},
+                        {'type': 'image', 'value': {'mimeType': 'image/png', 'path': '.tmp/run-1/chart.png'}},
+                        {'type': 'text', 'value': 'the chart.'},
+                    ],
+                    'expectJson': False,
+                    'tokens': None,
+                    'stopReason': 'end_turn',
+                }
+            ]
+        }
+        meta = {}
+        with mock.patch.object(module, 'getObject', return_value=entry):
+            assert endpoint._run_text_pipeline('hello', 44, 55, meta) == 'Here is the chart.'
+        assert '_pipelineError' not in meta
+
+    def test_a_failed_model_call_posts_nothing_and_is_a_model_error(self):
+        """An LLM node's failure is the answer's error: no text is returned, and the failure is recorded by its code."""
+        module = sys.modules['_discord_node.IEndpoint']
+        endpoint, _pipe = self._pipeline_endpoint()
+        entry = mock.Mock()
+        entry.response.toDict.return_value = {
+            'answers': [
+                {
+                    'answer': [],
+                    'expectJson': False,
+                    'tokens': None,
+                    'error': {'code': 'provider_error', 'message': 'the model provider call failed (RateLimitError)'},
+                }
+            ]
+        }
+        meta = {}
+        with mock.patch.object(module, 'getObject', return_value=entry):
+            assert endpoint._run_text_pipeline('hello', 44, 55, meta) == ''
+        assert meta['_pipelineError'] == 'model_error'
 
     def test_message_metadata_contract(self):
         endpoint = IEndpoint.__new__(IEndpoint)
@@ -1192,7 +1238,9 @@ class TestThreadHistoryContext:
         target.getPipe.return_value = pipe
         endpoint.target = target
         entry = mock.Mock()
-        entry.response.toDict.return_value = {'answers': ['ok']}
+        entry.response.toDict.return_value = {
+            'answers': [{'answer': [{'type': 'text', 'value': 'ok'}], 'expectJson': False, 'tokens': None}]
+        }
 
         with mock.patch.object(module, 'getObject', return_value=entry):
             endpoint._run_text_pipeline(
@@ -1738,8 +1786,6 @@ class TestErrorReplies:
         [
             ERROR,
             "Error code: 401 - {'error': 'invalid key'}",
-            '**LLM error** — X: y',
-            'LLM error: y',
             # Pre-review of #2547: provider errors wrapped by an agent.
             "Deep agent invoke failed: RateLimitError: Error code: 429 - {'error': {'message': 'org-xyz quota'}}",
             "LangChain agent invoke failed: APIStatusError: Error code: 401 - {'error': 'bad key'}",
@@ -1752,7 +1798,7 @@ class TestErrorReplies:
         """Review of #2547: a raw provider error can carry account details.
 
         The check ran only inside ``sanitizeReplies``, which is off by default,
-        so with default settings the engine's ``**LLM error**`` text was posted.
+        so with default settings an error-shaped answer text was posted.
         """
         endpoint = self._endpoint([answer], sanitize=False, retries=0)
 
@@ -2596,6 +2642,43 @@ class TestNonAnswerRetry:
         assert endpoint._run_text_pipeline.call_count == 2, 'no retry after shutdown began'
         assert endpoint._send_response.await_count == 0
 
+    def test_a_retry_that_fails_on_the_model_stops_and_is_a_model_error(self):
+        """Review of #4933: a retry whose answer is the model's error ends the retries and is reported as model_error."""
+        module = sys.modules['_discord_node.IEndpoint']
+        endpoint = self._endpoint([], retries=2)
+        endpoint.target = mock.Mock()
+        # The real text pass, with only the engine object faked: the failure is recorded where the node records it
+        endpoint._run_text_pipeline = mock.Mock(side_effect=IEndpoint._run_text_pipeline.__get__(endpoint))
+        responses = [
+            {'answers': [{'answer': [{'type': 'text', 'value': 'Thought: one'}], 'expectJson': False, 'tokens': None}]},
+            {
+                'answers': [
+                    {
+                        'answer': [],
+                        'expectJson': False,
+                        'tokens': None,
+                        'error': {
+                            'code': 'provider_error',
+                            'message': 'the model provider call failed (RateLimitError)',
+                        },
+                    }
+                ]
+            },
+            {'answers': [{'answer': [{'type': 'text', 'value': 'never asked'}], 'expectJson': False, 'tokens': None}]},
+        ]
+        entries = []
+        for response in responses:
+            entry = mock.Mock()
+            entry.response.toDict.return_value = response
+            entries.append(entry)
+
+        with mock.patch.object(module, 'getObject', side_effect=entries):
+            asyncio.run(endpoint._process_message(_make_message(content='question')))
+
+        assert endpoint._run_text_pipeline.call_count == 2, 'no retry after the model failed'
+        assert endpoint._send_response.await_count == 0
+        assert endpoint._emit_no_reply_event.await_args.args[1] == 'model_error'
+
     def test_scratchpad_twice_gives_up_with_non_answer(self):
         endpoint = self._endpoint(['Thought: one', 'Thought: two'])
 
@@ -2662,7 +2745,9 @@ class TestNonAnswerRetry:
         target.getPipe.return_value = pipe
         endpoint.target = target
         entry = mock.Mock()
-        entry.response.toDict.return_value = {'answers': ['ok']}
+        entry.response.toDict.return_value = {
+            'answers': [{'answer': [{'type': 'text', 'value': 'ok'}], 'expectJson': False, 'tokens': None}]
+        }
 
         with mock.patch.object(module, 'getObject', return_value=entry):
             endpoint._run_text_pipeline('q', 44, 55, {'correlationId': '55'})

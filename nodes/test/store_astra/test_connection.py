@@ -19,6 +19,7 @@ DB: what is checked is which values reach the client, not what Astra answers.
 """
 
 import importlib.util
+import ssl
 import sys
 import types
 
@@ -254,11 +255,13 @@ def test_the_clients_astrapy_builds_are_held_to_the_connection_before_a_handle_i
 
         assert when_opened['httpx'] is not own_httpx, 'the handle was opened before its client was held to anything'
         held = astrapy.utils.api_commander.httpx
-        held.Client(verify='the-context')
+        # astrapy passes the SSL context it built (a string would be a CA file path, made a context of its own)
+        its_context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        held.Client(verify=its_context)
         sent = dict(own_httpx.Client.call_args.kwargs)
         # The store a client the caller shares keeps none with; its policy admits no domain
         assert sent.pop('cookies')._policy.allowed_domains() == ()
-        assert sent == {'verify': 'the-context', 'trust_env': False}
+        assert sent == {'verify': its_context, 'trust_env': False}
         held.AsyncClient()
         asynchronous = dict(own_httpx.AsyncClient.call_args.kwargs)
         assert asynchronous.pop('cookies')._policy.allowed_domains() == ()

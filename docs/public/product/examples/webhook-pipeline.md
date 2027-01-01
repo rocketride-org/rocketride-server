@@ -89,7 +89,10 @@ rocketride validate ./chat.pipe
 When the name finds no connection you may use, `validate` reports the file as
 `invalid`, exits with status 1, and names the node:
 `connection: llm_1: no OpenAI connection called "OpenAI" is available to you`.
-Add the connection, validate again (it reports `valid`), then start it:
+Add the connection in Settings > Agent Connections (in the RocketRide VS Code
+extension or the RocketRide web app; a local engine serves the web app at its
+own address, such as `http://localhost:5565/`, with Settings in the sidebar
+footer), validate again (it reports `valid`), then start it:
 
 ```bash
 rocketride start --pipeline ./chat.pipe
@@ -116,9 +119,13 @@ segment: the pipeline's `project_id` (`webhook-example`) and its source
 (`source_1`), under your developer id. On a local engine the developer id is
 `rocketride`, so this pipeline is `rocketride.webhook-example.source_1`; on
 RocketRide Cloud it is your organization's. The request must carry an API key
-as a bearer token, in the header only (a URL never carries a credential): on a
-local engine, the key the engine requires, which is the `ROCKETRIDE_APIKEY` you
-set for the CLI. A request without one is refused with 401. See
+as a bearer token, `Authorization: Bearer rr_...`, in the header only (a URL never
+carries a credential): on RocketRide Cloud, your `rr_` key; on a local engine, the
+key the engine was started with (`RR_APIKEY`), which is also the
+`ROCKETRIDE_APIKEY` you set for the CLI. A request without one is refused with 401.
+A query string that names `auth`, `token`, `teamId` or `runKind` is refused with
+HTTP 400; any other query-string name is passed to the pipeline as a per-call
+parameter. See
 [Endpoint authentication](/operate/security#endpoint-authentication).
 
 The LLM in this pipeline listens on the `questions` lane, so send the question
@@ -195,6 +202,15 @@ A call the server refuses answers `400` (other fields left out here):
   `400`.
 - A raw body sent without a length (in chunks or with gzip) that grows past
   250 MiB, as sent or once unpacked, answers `413`; nothing ran.
+- A form, with or without a question part, that comes to more than 250 MiB in
+  all, its files included (as sent and, with gzip, once unpacked too), answers
+  `413` as soon as it passes that; the rest is not read and nothing ran. Send a
+  larger file alone as the request's body.
+- In a form with files, a question part sent as a file part may be at most
+  4 MiB: a larger one answers `413` before any of it is read, and nothing is
+  stored or run. One sent as a plain field (no filename) may be at most 1 MiB,
+  as any field: a larger one answers `400`. Send the images, audio and video as
+  file parts of the form, not inside the question.
 - When the endpoint answers before a body sent in chunks has all arrived, the
   answer carries `Connection: close` and the rest is not read. The rest of a
   body with a length is read, so its sender gets the answer.
@@ -313,6 +329,37 @@ Give the LLM a persona by adding a `prompt` node:
 ```
 
 Then wire `llm_1` to receive from `prompt_1` instead of `source_1`.
+
+## Publish and share it
+
+To serve the pipeline by address without keeping a dev `rocketride start` run
+alive, deploy a version and publish it to yourself (`@me`) or a team
+(`@<team>`):
+
+```bash
+rocketride deploy add ./chat.pipe --comment "v1"
+rocketride deploy publish webhook-example 1 --team @me
+```
+
+Stop any dev run (`rocketride stop --token <token>`). The published pipeline
+finds `llm_1`'s connection by the name it names, `OpenAI`, as the dev run did. A
+run with no person behind it, such as a webhook call, starts at the level the
+pipeline was published on: published to `@me`, your own `OpenAI` connection
+serves it; published to a team, add a team or workspace connection of that name
+in **Settings > Agent Connections**.
+
+Once published, call the same webhook URL — the server starts the published
+pipeline on the first request:
+
+```bash
+curl -X POST "http://localhost:5565/webhook/rocketride.webhook-example.source_1" \
+  -H "Authorization: Bearer $ROCKETRIDE_APIKEY" \
+  -H "Content-Type: application/rocketride-question" \
+  -d '{"type":"question","questions":[{"text":"What is RocketRide?"}]}'
+```
+
+See [CLI reference: `deploy`](/connect/cli#deploy) for team targets,
+versioning, and schedules.
 
 ## Next steps
 

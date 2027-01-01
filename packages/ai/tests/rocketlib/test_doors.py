@@ -30,7 +30,7 @@ import threading
 from types import SimpleNamespace
 
 import pytest
-from rocketlib import doors
+from rocketlib import doors, filters
 from rocketlib.doors import DoorError, NodeFiles, NodeState, setNodeChannel
 from rocketlib.filters import IGlobalBase, IInstanceBase
 
@@ -544,6 +544,54 @@ def test_a_scoped_files_door_names_its_word_on_every_request_and_a_path_may_name
     assert recorder.requests[-1] == ('fs_put_json', {'correlationId': 'cid', 'path': '@team/x.json', 'value': 1}, None)
 
 
+def test_a_tmp_files_door_names_its_folder_on_every_request_and_the_default_door_names_none(channel):
+    recorder = channel(
+        ({'handle': 'h'}, None),
+        ({'bytesWritten': 4}, None),
+        ({'bytesWritten': 2}, None),
+        ({}, None),
+        ({'url': 'https://x/task/fetch?token=t'}, None),
+        ({'bytesWritten': 1}, None),
+    )
+    files = NodeFiles('cid')
+    files.tmp.write('2026-12/img.png', b'abcdef')
+    assert files.tmp.get_url('2026-12/img.png', expires_in=3600) == 'https://x/task/fetch?token=t'
+    # Every frame of the write, the handle frames included, and the link name the folder
+    assert [(r[0], r[1].get('folder')) for r in recorder.requests[:5]] == [
+        ('fs_open', '.tmp'),
+        ('fs_write', '.tmp'),
+        ('fs_write', '.tmp'),
+        ('fs_close', '.tmp'),
+        ('fs_geturl', '.tmp'),
+    ]
+    assert recorder.requests[4][1]['expires_in'] == 3600
+    # The default door's request names no folder
+    files.put_json('x.json', 1)
+    assert recorder.requests[-1] == ('fs_put_json', {'correlationId': 'cid', 'path': 'x.json', 'value': 1}, None)
+
+
+def test_a_scope_and_a_folder_combine_either_way_round_into_one_door(channel):
+    recorder = channel(({}, None))
+    files = NodeFiles('cid')
+    assert files.tmp is files.tmp and files.tmp is files.folder('.tmp')
+    assert files.tmp.at('@org') is files.at('@org').tmp is files.org.tmp
+    assert files.tmp.folder('.node-storage') is files and files.org.tmp.at('') is files.tmp
+    files.team.tmp.delete('a.png')
+    assert recorder.requests == [
+        ('fs_delete', {'correlationId': 'cid', 'path': 'a.png', 'scope': '@team', 'folder': '.tmp'}, None)
+    ]
+
+
+@pytest.mark.parametrize('folder', ['.logs', '.deployments', '.projects', 'tmp', '.tmp/', '../.tmp', '', None, 7])
+def test_a_files_folder_other_than_the_two_is_refused_before_anything_is_sent(channel, folder):
+    recorder = channel()
+    with pytest.raises(DoorError, match='a files folder is .node-storage or .tmp'):
+        NodeFiles('cid').folder(folder)
+    with pytest.raises(DoorError, match='a files folder is .node-storage or .tmp'):
+        NodeFiles('cid', folder=folder)
+    assert recorder.requests == []
+
+
 # ==== The doors on an instance ===================================================
 
 
@@ -605,6 +653,60 @@ def test_a_door_read_in_the_constructor_is_the_one_kept_and_names_the_binding_bo
         ('state.put', 'cid-a'),
         ('fs_put_json', 'cid-a'),
     ]
+
+
+def _first_read_held(monkeypatch, inst, name, door_class):
+    """
+    Start a thread that reads the property ``name`` of ``inst`` first, and hold it where it has built its door but not stored it.
+
+    Returns:
+        A function that lets the thread store its door and returns the door the thread got.
+    """
+    built, resume, got = threading.Event(), threading.Event(), []
+
+    class _Held(door_class):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            if threading.current_thread() is reader:
+                built.set()
+                assert resume.wait(10), 'the test never let the first reader go on'
+
+    def finish():
+        resume.set()
+        reader.join(10)
+        assert got, 'the first reader did not get its door'
+        return got[0]
+
+    monkeypatch.setattr(filters, door_class.__name__, _Held)
+    reader = threading.Thread(target=lambda: got.append(getattr(inst, name)), daemon=True)
+    reader.start()
+    assert built.wait(10), 'the first reader built no door'
+    return finish
+
+
+def test_a_state_write_names_its_lock_when_another_thread_reads_the_door_first_too(channel, monkeypatch):
+    # The lock's token lives in the door that took it: a second door stored
+    # between the lock and the write would send the write without it
+    recorder = channel(({'acquired': True, 'token': 't1'}, None))
+    inst = _Instance({'correlationId': 'cid-a', 'userId': 'alice'})
+    finish_other = _first_read_held(monkeypatch, inst, 'state', NodeState)
+    with inst.state.lock('k'):
+        others = finish_other()
+        inst.state.put('k', 1)
+    assert [(r[0], r[1].get('token')) for r in recorder.requests] == [
+        ('state.lock', None),
+        ('state.put', 't1'),
+        ('state.unlock', 't1'),
+    ]
+    assert others is inst.state
+
+
+def test_two_threads_reading_the_files_door_first_get_one_door(monkeypatch):
+    inst = _Instance({'correlationId': 'cid-a', 'userId': 'alice'})
+    finish_other = _first_read_held(monkeypatch, inst, 'files', NodeFiles)
+    mine = inst.files
+    assert finish_other() is mine
+    assert inst.files is mine
 
 
 def test_the_doors_name_the_binding_frozen_at_bind(channel):

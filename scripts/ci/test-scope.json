@@ -27,7 +27,7 @@
 		"area. `reads.suites` gives the folders of each suite's tests; `reads.scans` what tests read without naming",
 		"it (a walk over the whole checkout). In nodes:test the test that reads the file runs with its node."
 	],
-	"suites": ["nodes:test", "explorer-ui:test", "playground-ui:test", "rocket-ui:test", "shared:test", "sql-ui:test", "vscode:test", "docs:test", "ai:test", "client-mcp:test", "client-python:test", "client-typescript:test", "server:test", "shell:test", "check-externals:test", "mcp-widgets:test"],
+	"suites": ["nodes:test", "explorer-ui:test", "monitor-ui:test", "playground-ui:test", "rocket-ui:test", "shared:test", "sql-ui:test", "vscode:test", "docs:test", "ai:test", "client-mcp:test", "client-python:test", "client-typescript:test", "server:test", "shell:test", "check-externals:test", "mcp-widgets:test"],
 	"full": {
 		"labels": ["ci:full"],
 		"baseBranches": ["main", "stage", "release/**"]
@@ -64,6 +64,7 @@
 			"rocket-ui:test": ["apps/rocket-ui/src/**/*.test.{ts,tsx}"],
 			"vscode:test": ["apps/vscode/src/test"],
 			"explorer-ui:test": ["apps/explorer-ui/tests"],
+			"monitor-ui:test": ["apps/monitor-ui/src/**/*.test.ts"],
 			"playground-ui:test": ["apps/playground-ui/tests"],
 			"sql-ui:test": ["apps/sql-ui/tests"]
 		},
@@ -88,7 +89,7 @@
 		{
 			"name": "no-suite",
 			"$comment": "No suite of `builder test` tests these (a file a test reads, such as `.config`, still runs that suite through `reads`): editor and agent settings, other workflows' inputs (n8n-nodes, sync_models, the MCP registry), apps with no tests.",
-			"paths": [".github/**", ".agents/**", ".claude/**", ".claude-plugin/**", ".devcontainer/**", ".vscode/**", ".coderabbit.yaml", ".config", ".cursorrules", ".editorconfig", ".git-blame-ignore-revs", ".gitleaks.toml", ".gitleaksignore", ".prettierignore", ".prettierrc", "glama.json", "lefthook.yml", "LICENSE", "NOTICE", "renovate.json", "server.json", "user.template.json", "deploy/**", "test/**", "tools/dependabot-smoke/**", "tools/sync_models/**", "packages/client-init/**", "packages/n8n-nodes/**", "nodes/AGENTS.md", "nodes/ruff.toml", "apps/aparavi-ui/**", "apps/events-ui/**", "apps/hello-ui/**", "apps/monitor-ui/**", "apps/profiler-ui/**", "apps/test-ui/**", "apps/world-ui/**"]
+			"paths": [".github/**", ".agents/**", ".claude/**", ".claude-plugin/**", ".devcontainer/**", ".vscode/**", ".coderabbit.yaml", ".config", ".cursorrules", ".editorconfig", ".git-blame-ignore-revs", ".gitleaks.toml", ".gitleaksignore", ".prettierignore", ".prettierrc", "glama.json", "lefthook.yml", "LICENSE", "llms.txt", "NOTICE", "renovate.json", "server.json", "user.template.json", "deploy/**", "test/**", "changelog.d/**", "tools/dependabot-smoke/**", "tools/sync_models/**", "packages/client-init/**", "packages/n8n-nodes/**", "nodes/AGENTS.md", "nodes/ruff.toml", "apps/aparavi-ui/**", "apps/events-ui/**", "apps/hello-ui/**", "apps/profiler-ui/**", "apps/test-ui/**", "apps/world-ui/**"]
 		},
 		{
 			"name": "engine-tests",
@@ -180,10 +181,11 @@
 		{
 			"name": "shared",
 			"suites": ["shared:test"],
-			"usedBy": ["explorer-ui", "playground-ui", "rocket-ui", "sql-ui", "vscode"],
+			"usedBy": ["explorer-ui", "monitor-ui", "playground-ui", "rocket-ui", "sql-ui", "vscode"],
 			"paths": ["apps/shared/**"]
 		},
 		{ "name": "explorer-ui", "suites": ["explorer-ui:test"], "paths": ["apps/explorer-ui/**"] },
+		{ "name": "monitor-ui", "suites": ["monitor-ui:test"], "paths": ["apps/monitor-ui/**"] },
 		{ "name": "playground-ui", "suites": ["playground-ui:test"], "paths": ["apps/playground-ui/**"] },
 		{ "name": "rocket-ui", "suites": ["rocket-ui:test"], "paths": ["apps/rocket-ui/**"] },
 		{ "name": "sql-ui", "suites": ["sql-ui:test"], "paths": ["apps/sql-ui/**"] },

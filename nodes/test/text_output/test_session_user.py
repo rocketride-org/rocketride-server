@@ -5,13 +5,13 @@
 
 """Unit tests for the SMB user every text_output share call runs as (no live SMB server).
 
-The server, user name and password are the node's SMB share connection's, which
-the node fetches when it starts. smbclient keeps one connection pool for the
+The server, the store path, the user name and the password are the node's SMB
+share connection's, which the node fetches when it starts. smbclient keeps one connection pool for the
 whole process, and a call that names no user may run on any session already
 open to that server. These tests check that:
 
-* the node fetches its connection once, at start, and signs in with its server
-  and login: it has no code path for a server or login of its own;
+* the node fetches its connection once, at start, and signs in with its server,
+  store path and login: it has no code path for any of them of its own;
 * every smbclient call the node makes names the connection's user and password,
   so a call only ever runs as the global's own user;
 * an empty user name or password, or one of only whitespace, is refused at start
@@ -122,13 +122,13 @@ def recorded(monkeypatch):
 
 def node_config():
     """The node's resolved configuration: what ``self.config`` serves."""
-    return {'storePath': 'share/folder', 'anonymize': False}
+    return {'anonymize': False}
 
 
 def connection(user=USER_A, server=SERVER):
     """The SMB share connection of one user: its fields, as the server serves them."""
     username, password = user
-    return {'server': server, 'username': username, 'password': password}
+    return {'server': server, 'storePath': 'share/folder', 'username': username, 'password': password}
 
 
 def make_global(user=USER_A, config=None):
@@ -217,13 +217,21 @@ def assert_every_call_names(calls, user):
 
 
 def test_the_start_fetches_the_connection_once_and_signs_in_with_its_server_and_login(smb_calls, recorded):
-    # A config written by hand with a server and login of its own: the node has no code path for either
-    own = {**node_config(), 'server': 'own.example.com', 'username': 'OWN\\mallory', 'password': 'own-secret'}
+    # A config written by hand with a server, store path and login of its own: the node has no code path for any
+    own = {
+        **node_config(),
+        'server': 'own.example.com',
+        'storePath': 'own/folder',
+        'username': 'OWN\\mallory',
+        'password': 'own-secret',
+    }
     glb = make_global(USER_A, config=own)
     glb.beginGlobal()
 
     assert type(glb).server.fetches == ['smb']
     assert ('register_session', (SERVER,)) in [(name, args) for name, args, _k in smb_calls]
+    # The share and the folder checked are the connection's store path, never the config's
+    assert ('stat', (f'//{SERVER}/share/folder',)) in [(name, args) for name, args, _k in smb_calls]
     assert_every_call_names(smb_calls, USER_A)
 
 
@@ -418,23 +426,29 @@ def test_no_property_names_an_environment_variable():
     assert named == {}, f'properties naming an environment variable: {named}'
 
 
-def test_the_server_and_login_are_the_smb_share_connections():
-    """The node takes an SMB share connection, always; its own settings hold no server, user name or password."""
+def test_the_server_store_path_and_login_are_the_smb_share_connections():
+    """The node takes an SMB share connection, always; its own settings hold no server, store path or login."""
     definition = _service_definition()
     block = definition.get('credentials') or {}
     assert block.get('type') == 'smb' and block.get('label') == 'SMB share' and block.get('description')
     assert 'when' not in block
     assert block.get('properties') == [
         'text_output_connection.server',
+        'text_output_connection.storePath',
         'text_output_connection.username',
         'text_output_connection.password',
     ]
     definitions = definition['propertyDefinitions']
     password = definitions['text_output_connection.password']
     assert password['secret'] is True and password['trim'] is False and password['maxLength'] == 127
+    store_path = definitions['text_output_connection.storePath']
+    assert store_path['base'] == 'storePath' and store_path['required'] is True
     assert not {'text_output.server', 'text_output.username', 'text_output.password'} & set(definitions)
+    # The node's own settings: the anonymize switch alone, no store path
     (parameters,) = [group for group in definition['properties'] if isinstance(group, dict)]
-    assert [name for name in parameters['properties'] if isinstance(name, str)] == ['storePath']
+    assert [entry.get('base') if isinstance(entry, dict) else entry for entry in parameters['properties']] == [
+        'anonymize'
+    ]
 
 
 # -----------------------------------------------------------------------------

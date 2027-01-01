@@ -1,5 +1,6 @@
 ---
 title: Best Practices
+description: "Practical guidance for reliable RocketRide pipelines: keeping keys out of .pipe files, choosing preprocessors and memory, and lane typing."
 sidebar_position: 10
 ---
 

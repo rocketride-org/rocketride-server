@@ -67,7 +67,7 @@ _MAX_STALLS = 2
 # What an answer's sentence ends with when Weaviate gave no words of its own.
 _SEE_THE_LOG = 'the run log holds its message'
 
-# Where the address, the gRPC port and the key are set: the node's Weaviate connection.
+# Where the address, the host type, the gRPC port and the key are set: the node's Weaviate connection.
 _CONNECTION = 'the connection chosen for this node in Agent Connections'
 
 # The HTTP port a connection's URL with no port is reached on, as the node's own port field defaulted to.
@@ -76,8 +76,17 @@ _HTTP_PORT = 8080
 # The gRPC port of a connection that names none.
 _GRPC_PORT = 50051
 
-# The sentence a Weaviate Cloud host type on a connection with no key is refused with, before any client opens.
+# The connection's credential modes (its "credentialMode"): your own server, or Weaviate Cloud.
+OWN = 'own'
+CLOUD = 'cloud'
+
+# The sentence a Weaviate Cloud connection with no key is refused with, before any client opens.
 NO_CLOUD_KEY = f'Weaviate: Weaviate Cloud needs an API key: check {_CONNECTION}'
+
+# The sentence a connection that states neither host type is refused with, before any client opens.
+NO_HOST_TYPE = (
+    f'Weaviate: the connection states no type of Weaviate host (your own server or Weaviate Cloud): check {_CONNECTION}'
+)
 
 
 def _exception_names(e: BaseException) -> tuple[list[str], list]:
@@ -256,17 +265,17 @@ def _log_failed_start(e: BaseException) -> None:
     debug(f'Weaviate: the client start raised {type(e).__name__}: {said or "(no message)"}')
 
 
-def _first_use_message(profile: str, reason: str, e: BaseException) -> str:
+def _first_use_message(mode: str, reason: str, e: BaseException) -> str:
     """
     The sentence a failed client start raises: the cause, and the connection's field to fix.
 
-    The address, the gRPC port and the key are the fields of the node's
-    Weaviate connection, so the sentence points there. Never the host, the
-    key or the client's text: ``_log_failed_start`` writes the client's error
-    to the engine log, sanitized.
+    The address, the host type, the gRPC port and the key are the fields of
+    the node's Weaviate connection, so the sentence points there. Never the
+    host, the key or the client's text: ``_log_failed_start`` writes the
+    client's error to the engine log, sanitized.
 
     Args:
-        profile: The node's host type, ``'cloud'`` or ``'local'``.
+        mode: The connection's host type (its credential mode), ``'cloud'`` or ``'own'``.
         reason: What ``_first_use_reason`` returned.
         e: What the client raised (a gRPC failure names the gRPC port).
 
@@ -276,7 +285,7 @@ def _first_use_message(profile: str, reason: str, e: BaseException) -> str:
     if reason == 'refused the key':
         # Either host type: the key, or the lack of one, is the connection's
         return f'Weaviate: Weaviate refused the key: check the API key of {_CONNECTION}'
-    if profile != 'cloud' and any('grpc' in name for name in _exception_names(e)[0]):
+    if mode != CLOUD and any('grpc' in name for name in _exception_names(e)[0]):
         # Only an own server is reached on the connection's gRPC port
         return f'Weaviate: could not reach Weaviate ({reason}): check the gRPC port of {_CONNECTION}'
     return f'Weaviate: could not reach Weaviate ({reason}): check the URL of {_CONNECTION}'
@@ -348,10 +357,12 @@ def _endpoint(fields: Mapping) -> _Endpoint:
     own server's host and HTTP port are read from what is left, 8080 when it
     names no port. Whether the URL said ``https://`` is kept, so an own
     server named that way is reached over TLS. A connection naming no gRPC
-    port takes 50051.
+    port takes 50051 (a Weaviate Cloud connection has no gRPC port field).
 
     Args:
-        fields: The connection's fields (``creds.fields``), by their short names.
+        fields: The connection's fields (``creds.fields``), by their short names: the URL, and the
+            chosen host type's own fields (``grpcPort`` and ``apikey`` for your own server, ``apikey``
+            for Weaviate Cloud).
 
     Returns:
         The endpoint.
@@ -378,9 +389,9 @@ def _endpoint(fields: Mapping) -> _Endpoint:
     )
 
 
-def _connect(profile: str, endpoint: _Endpoint) -> WeaviateClient:
+def _connect(mode: str, endpoint: _Endpoint) -> WeaviateClient:
     """
-    Open the client for the node's host type at the connection's endpoint; the client connects as it opens.
+    Open the client for the connection's host type at its endpoint; the client connects as it opens.
 
     Weaviate Cloud with the connection's key; an own server with the
     connection's key or none. An own server whose URL said ``https://`` is
@@ -390,13 +401,13 @@ def _connect(profile: str, endpoint: _Endpoint) -> WeaviateClient:
     written, since a local server with a key commonly answers that way.
 
     Args:
-        profile: The node's host type, ``'cloud'`` or ``'local'``.
+        mode: The connection's host type (its credential mode), ``'cloud'`` or ``'own'``.
         endpoint: What the connection holds (``_endpoint``).
 
     Returns:
         The connected client.
     """
-    if profile == 'cloud':
+    if mode == CLOUD:
         return weaviate.connect_to_weaviate_cloud(
             cluster_url=endpoint.cluster,
             auth_credentials=Auth.api_key(endpoint.key),
@@ -429,40 +440,45 @@ def _connect(profile: str, endpoint: _Endpoint) -> WeaviateClient:
     )
 
 
-def open_client(config: Mapping, fields: Mapping) -> WeaviateClient:
+def open_client(fields: Mapping) -> WeaviateClient:
     """
     Open the caller's one client, once, when the pipeline starts (``IGlobal._build_client``).
 
-    The host type is the node's; the URL, the gRPC port and the key are the
-    connection's. Weaviate Cloud on a connection with no key is refused
-    before any client opens. Opening the client is the node's first call to
-    Weaviate (the save does not probe): a failure is named here, never in
-    the client's raw words, which can carry the address. An HTTP answer that
-    is not a refused key (a 403: the key's roles) shows Weaviate's own words,
-    sanitized, since they say which permission is missing.
+    Everything about the server is the connection's: its host type (its
+    credential mode, ``credentialMode``: your own server or Weaviate Cloud),
+    the URL, the gRPC port of your own server and the key. A connection that
+    states neither host type, and Weaviate Cloud on a connection with no
+    key, are refused before any client opens. Opening the client is the
+    node's first call to Weaviate (the save does not probe): a failure is
+    named here, never in the client's raw words, which can carry the
+    address. An HTTP answer that is not a refused key (a 403: the key's
+    roles) shows Weaviate's own words, sanitized, since they say which
+    permission is missing.
 
     Args:
-        config: The control's resolved config (``IGlobal.config``): the host type.
-        fields: The node's Weaviate connection (``creds.fields``).
+        fields: The node's Weaviate connection (``creds.fields``), by short name.
 
     Returns:
         The connected client; the IGlobal closes it in ``endGlobal``.
 
     Raises:
-        ValueError: Weaviate Cloud on a connection with no key, or a URL whose port is not a port.
+        ValueError: A connection that states no host type, Weaviate Cloud on a connection with no key, or a
+            URL whose port is not a port.
     """
-    profile = config['profile']
+    mode = fields.get('credentialMode')
+    if mode not in (OWN, CLOUD):
+        raise ValueError(NO_HOST_TYPE)
     endpoint = _endpoint(fields)
-    if profile == 'cloud' and not endpoint.key:
+    if mode == CLOUD and not endpoint.key:
         raise ValueError(NO_CLOUD_KEY)
     try:
-        return _connect(profile, endpoint)
+        return _connect(mode, endpoint)
     except Exception as e:
         reason = _first_use_reason(e)
         if reason is not None:
             # The engine keeps only the sentence's str(), not the chained error
             _log_failed_start(e)
-            raise RuntimeError(_first_use_message(profile, reason, e)) from e
+            raise RuntimeError(_first_use_message(mode, reason, e)) from e
         answered = _answered_message(e)
         if answered is not None:
             _log_failed_start(e)

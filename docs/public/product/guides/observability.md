@@ -60,6 +60,12 @@ gets recorded (and emitted live as flow events):
 | `summary` | Above, plus the final answers | Modest — the debugging sweet spot |
 | `full` | Payloads: text and table lanes cut at 2,000 UTF-8 bytes, audio, image and video as type and size only | Can slow runs and swell the log |
 
+The measured detail of each level, including the size limits of the run log,
+is in [Debug a pipeline](/guides/debugging#3-re-run-with-a-trace-level). A
+run's failure outside the trace (a provider error written as the answer, a
+blocked guardrail item) is covered in
+[Error Handling](/guides/error-handling#what-a-failed-run-returns).
+
 **The default depends on where you start the run** — each surface picks what
 its users typically want, so don't assume:
 
@@ -107,6 +113,12 @@ rather than returning partial silence.
   LLM tokens, and the block is a status total, not the amount debited from the owner. On a shared
   engine the block holds your control's own charges, not the engine total, and
   a run log read by anyone other than that control's user leaves it out.
+- **LLM token counts:** a `send()` or `chat()` result carries `tokens`, the
+  model's token counts, when the model reports them. A turn-mode answer (an
+  entry with `message`, `stopReason` or `error`) carries its counts in that
+  entry's `tokens` instead, and they are not in the result-level total (see
+  [What send() returns](/quickstart/sdk-integration#what-send-returns)). These
+  are the provider's tokens, separate from the compute credits above.
 - **OpenTelemetry export:** `rocketride otel` ships with the Python client
   (`pip install 'rocketride[otel]'`) and exports live traces and metrics from a
   running engine over OTLP to any collector, including Jaeger, Grafana Tempo,

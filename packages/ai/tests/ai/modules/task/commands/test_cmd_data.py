@@ -48,17 +48,18 @@ import pytest
 from ai.account.base import OutOfCreditsError
 from ai.account.models import AccountInfo, RequestContext
 from ai.account.store import Store
+from ai.constants import CONST_SPEND_ALLOW_MAX_SECONDS, CONST_SPEND_ALLOW_SECONDS
 from ai.modules.task import caller_stamp
 from ai.modules.task.commands.cmd_data import DataCommands
 from ai.modules.task.task_conn import TaskConn
 from ai.modules.task.task_control import DeploymentRef, is_control_id
 from ai.modules.task.task_engine import TaskEngine
 from ai.modules.task.task_server import Resolution, TaskServer
-from ai.modules.task.types import TaskError
+from ai.modules.task.types import EngineState, TaskError
 
 from .. import test_task_engine_sharing as sharing
 from ..test_task_conn import _make_conn
-from ..test_task_engine_sharing import _caller, _data_conn, _pipeline, _publish, _server, _start
+from ..test_task_engine_sharing import _caller, _data_conn, _pipeline, _publish, _server, _start, frame_written
 
 # The sharing module's fixtures, under their own names
 catalog = sharing.catalog
@@ -71,6 +72,10 @@ clock = sharing.clock
 
 EXPOSED = {'tone': 'prompt_1.instructions'}
 
+# The engine's real data path, read at import, before any fixture here (or the sharing module's ``serving``)
+# replaces TaskEngine._send_data with a recorded engine: a test of the data path itself calls this
+ENGINE_SEND_DATA = TaskEngine._send_data
+
 
 @pytest.fixture
 def engine_log(monkeypatch) -> List[Dict[str, Any]]:
@@ -78,7 +83,8 @@ def engine_log(monkeypatch) -> List[Dict[str, Any]]:
     sent: List[Dict[str, Any]] = []
     opened = {'count': 0}
 
-    async def send(self, request):
+    async def send(self, request, *, on_send=None):
+        frame_written(on_send)
         sent.append({'engine': self, **request['arguments']})
         if request['arguments'].get('subcommand') == 'open':
             opened['count'] += 1
@@ -305,7 +311,8 @@ async def test_a_binding_is_its_controls_from_before_its_first_frame_until_it_en
     """
     seen, used, callers = [], set(), []
 
-    async def send(self, request):
+    async def send(self, request, *, on_send=None):
+        frame_written(on_send)
         arguments = request['arguments']
         used.add(self)
         seen.append((arguments['subcommand'], self.binding_control(arguments['_caller']['correlationId'])))
@@ -341,7 +348,8 @@ async def test_every_frame_is_in_flight_on_its_engine_from_its_send_to_its_answe
     """
     events = []
 
-    async def send(self, request):
+    async def send(self, request, *, on_send=None):
+        frame_written(on_send)
         arguments = request['arguments']
         events.append(('send', arguments['subcommand']))
         if arguments.get('subcommand') == 'open':
@@ -386,7 +394,8 @@ async def _streaming(ts_control, monkeypatch):
     ts, control = ts_control
     sent: List[Dict[str, Any]] = []
 
-    async def send(self, request, *, stream=False):
+    async def send(self, request, *, stream=False, on_send=None):
+        frame_written(on_send)
         sent.append({'stream': stream, **request['arguments']})
         if request['arguments'].get('subcommand') == 'open':
             return {'body': {'pipeId': 1, 'traceId': '1.1.7'}}
@@ -488,9 +497,11 @@ async def test_a_rejected_stream_frame_settles_the_bracket_it_opened(catalog, en
     conn, slot, _sent, in_flight = await _streaming((ts, control), monkeypatch)
     record = control.open_pipes[slot][0]
 
-    async def fail_send(self, request, *, stream=False):
+    async def fail_send(self, request, *, stream=False, on_send=None):
+        # A stream frame refused before its write; any other is written and answered
         if stream:
             raise RuntimeError('Task is terminating, cannot process data requests')
+        frame_written(on_send)
         return {'body': {'ok': True}}
 
     monkeypatch.setattr(TaskEngine, '_send_data', fail_send)
@@ -532,7 +543,8 @@ async def test_a_bindings_tree_is_final_on_its_engine_when_the_binding_ends(cata
     before, the server ended no tree: the snapshot's own mark closed it.
     """
 
-    async def send(self, request):
+    async def send(self, request, *, on_send=None):
+        frame_written(on_send)
         subcommand = request['arguments']['subcommand']
         if subcommand == 'open':
             return {'body': {'pipeId': 1, 'traceId': self.trace_ref(7)}}
@@ -884,17 +896,27 @@ async def test_a_frame_on_a_slot_not_open_on_the_callers_control_is_refused_befo
 
 
 @pytest.mark.asyncio
-async def test_a_handle_whose_slot_a_later_open_took_is_refused_by_its_tree(catalog, engines, monkeypatch):
-    """The engine reaped a pipe and gave its slot to the control's next open: the old handle reaches nothing of it."""
+async def test_a_handle_whose_slot_a_later_open_took_is_refused_by_the_engine_that_ended_it(
+    catalog, engines, monkeypatch
+):
+    """The engine reaped a pipe and gave its slot to the control's next open: the old handle hears why from the engine."""
     # Every open answers slot 1, on a new tree each time: the slot of a reaped pipe, handed out again
     sent: List[Dict[str, Any]] = []
     trees = iter(['1.1.7', '1.1.8'])
+    reaped: List[str] = []
 
-    async def send(self, request):
-        """The engine's data path: one slot, a new tree per open."""
-        sent.append(dict(request['arguments']))
-        if request['arguments'].get('subcommand') == 'open':
+    class Reclaimed(ValueError):
+        code = 'PIPE_RECLAIMED'
+
+    async def send(self, request, *, on_send=None, **kwargs):
+        """The engine's data path: one slot, a new tree per open; a frame of a reaped request is refused by its id."""
+        frame_written(on_send)
+        arguments = dict(request['arguments'])
+        sent.append(arguments)
+        if arguments.get('subcommand') == 'open':
             return {'body': {'pipeId': 1, 'traceId': next(trees)}}
+        if arguments['_caller']['correlationId'] in reaped:
+            raise Reclaimed('it sat idle and the server took it back')
         return {'body': {'ok': True}}
 
     monkeypatch.setattr(TaskEngine, '_send_data', send)
@@ -903,21 +925,72 @@ async def test_a_handle_whose_slot_a_later_open_took_is_refused_by_its_tree(cata
     control = await _start(ts, _pipeline())
     conn = _data_conn(ts, control)
     await _opened(ts, conn)
+    reaped.append(sent[0]['correlationId'])
     await _opened(ts, conn)
-    opens = len(sent)
 
-    # The first handle's frames name its own tree: refused, nothing sent, and its close retires nothing
+    # The first handle's frames go out under its own request id, so the engine can refuse them with the reason;
+    # its close retires nothing
     for subcommand in ('write', 'tool', 'close'):
-        with pytest.raises(PermissionError, match='its slot now serves another request'):
+        with pytest.raises(ValueError) as refused:
             await _frame(conn, subcommand=subcommand, pipeId=1, traceId='1.1.7', data=b'x', tool='execute')
-    assert len(sent) == opens and [record.trace_id for record in control.open_pipes[1]] == ['1.1.8']
+        assert refused.value.code == 'PIPE_RECLAIMED'
+        assert sent[-1]['_caller']['correlationId'] == reaped[0]
+    assert [record.trace_id for record in control.open_pipes[1]] == ['1.1.8']
     # The reaped pipe's record went when its engine gave the slot out again: a binding that ended without its close
     assert (control.stats.totalCount, control.stats.failedCount) == (2, 1)
+    forwarded = len(sent)
+
+    # A stream frame, which no engine answers, and a tree the control never opened go nowhere
+    with pytest.raises(PermissionError, match='its slot now serves another request'):
+        await _frame(conn, subcommand='write_stream', pipeId=1, traceId='1.1.7', data=b'x', streamSeq=0)
+    with pytest.raises(PermissionError, match='its slot now serves another request'):
+        await _frame(conn, subcommand='write', pipeId=1, traceId='1.1.99', data=b'x')
+    # Nor does another caller's frame naming the ended pipe
+    with pytest.raises(PermissionError):
+        conn._attached_binding(control, 1, '1.1.7', ('user', 'someone-else', 'org'), answered=True)
+    assert len(sent) == forwarded
 
     # The handle the slot belongs to goes through, and so does a frame that names no tree (an older SDK)
     await _frame(conn, subcommand='write', pipeId=1, traceId='1.1.8', data=b'x')
     await _frame(conn, subcommand='write', pipeId=1, data=b'x')
-    assert len(sent) == opens + 2
+    assert len(sent) == forwarded + 2
+
+    # On protocol 2, a frame omitting traceId (or sending None) is refused when the open returned one
+    conn._protocol = 2
+    for subcommand in ('write', 'tool', 'cancel', 'close'):
+        with pytest.raises(PermissionError, match='requires the traceId'):
+            await _frame(conn, subcommand=subcommand, pipeId=1, data=b'x', tool='execute')
+    assert len(sent) == forwarded + 2
+    await _frame(conn, subcommand='write', pipeId=1, traceId='1.1.8', data=b'x')
+    assert len(sent) == forwarded + 3
+
+
+@pytest.mark.asyncio
+async def test_open_with_pipe_id_is_refused_without_retiring_live_pipe(catalog, engines, engine_log):
+    """An open naming a pipeId is refused before forwarding and leaves the live pipe and control counts untouched."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    conn = _data_conn(ts, control)
+    slot = await _opened(ts, conn)
+    record = control.open_pipes[slot][0]
+    await _frame(conn, subcommand='write', pipeId=slot, traceId=record.trace_id, data=b'abc')
+    sent_before = len(engine_log)
+
+    with pytest.raises(ValueError, match='An open request names no pipeId'):
+        await _frame(
+            conn,
+            subcommand='open',
+            pipeId=slot,
+            traceId=record.trace_id,
+            object={'name': 'x'},
+            mimeType='text/plain',
+        )
+
+    assert len(engine_log) == sent_before
+    assert control.open_pipes[slot] == [record]
+    assert (control.stats.totalCount, control.stats.failedCount) == (1, 0)
+    await _frame(conn, subcommand='close', pipeId=slot, traceId=record.trace_id)
+    assert (control.stats.totalCount, control.stats.completedCount, control.stats.failedCount) == (1, 1, 0)
 
 
 @pytest.mark.asyncio
@@ -1075,8 +1148,10 @@ async def test_the_node_schema_is_resolved_once_per_control(catalog, engines, en
 
 
 @pytest.mark.asyncio
-async def test_out_of_credit_is_refused_before_any_bytes_reach_the_engine(catalog, engines, engine_log, monkeypatch):
-    """The paying unit is asked on the open; a refusal is out_of_credits and nothing is forwarded."""
+async def test_out_of_credit_is_refused_before_any_bytes_reach_the_engine(
+    catalog, engines, engine_log, monkeypatch, clock
+):
+    """A request of an org the server holds as out of credit is refused out_of_credits; nothing of it is forwarded."""
     import ai.account
 
     check = AsyncMock(return_value=None)
@@ -1084,16 +1159,22 @@ async def test_out_of_credit_is_refused_before_any_bytes_reach_the_engine(catalo
     ts = _server()
     control = await _start(ts, _pipeline())
     conn = _data_conn(ts, control)
-    # The account ran dry after the start (which asked once, plan 0 S9)
+    # The account ran dry after the start (which asked once, plan 0 S9), and the sweep looked at the org again
     check.return_value = 'no credit left'
+    clock.advance(CONST_SPEND_ALLOW_MAX_SECONDS)
+    await asyncio.gather(*ts.sweep_credit())
+    await asyncio.gather(*ts._release_tasks)
     with pytest.raises(OutOfCreditsError):
         await _opened(ts, conn)
-    assert engine_log == []
+    # The engine was sent the one frame that makes its task forget its allows; nothing of the request reached it
+    assert engine_log == [{'engine': control.task}]
 
 
 @pytest.mark.asyncio
-async def test_an_allow_is_trusted_for_the_window_and_a_refusal_never_is(catalog, engines, engine_log, monkeypatch):
-    """One ledger question per control per allow window; a refusal is asked again on the next request."""
+async def test_the_account_is_asked_once_per_org_and_again_only_when_the_org_is_due(
+    catalog, engines, engine_log, monkeypatch, clock
+):
+    """The org's credit is the server's one record of it: requests read it, and only the org coming due asks the account."""
     import ai.account
 
     asked = AsyncMock(return_value=None)
@@ -1102,20 +1183,25 @@ async def test_an_allow_is_trusted_for_the_window_and_a_refusal_never_is(catalog
     control = await _start(ts, _pipeline())
     conn = _data_conn(ts, control)
 
-    # The start asked once for the dev run's org (plan 0 S9); the data path's
-    # own questions are what the window bounds
+    # The start asked once for the dev run's org (plan 0 S9): that answer stands for every request
     asked.reset_mock()
     for _ in range(3):
         await _opened(ts, conn)
-    assert asked.await_count == 1
+    assert asked.await_count == 0
 
-    # The window lapsed: asked again; a refusal is remembered by nobody
-    control.credit_allowed_at = time.monotonic() - 3600
+    # The org came due and the account now refuses: read once, and every request is refused from that
+    clock.advance(CONST_SPEND_ALLOW_MAX_SECONDS)
     asked.return_value = 'broke'
     for _ in range(2):
         with pytest.raises(OutOfCreditsError):
             await _opened(ts, conn)
-    assert asked.await_count == 3
+    assert asked.await_count == 1
+
+    # A refused org is read again after the shortest wait, so a topped up org is admitted
+    clock.advance(CONST_SPEND_ALLOW_SECONDS)
+    asked.return_value = None
+    await _opened(ts, conn)
+    assert asked.await_count == 2
 
 
 # =============================================================================
@@ -1204,6 +1290,606 @@ async def test_a_cancel_attaches_to_the_open_pipe_and_leaves_its_record_in_place
     assert slot in control.open_pipes
     await _frame(conn, subcommand='close', pipeId=slot)
     assert slot not in control.open_pipes
+
+
+# =============================================================================
+# cancel by request: a one-frame request (process) named by the seq it was sent under
+# =============================================================================
+
+
+@pytest.fixture
+def held_process(monkeypatch) -> SimpleNamespace:
+    """
+    The engine's data path with a ``process`` request held until a cancel reaches the engine (or the test lets it go).
+
+    Returns:
+        ``sent`` (every frame the engine got, with its engine), ``arrived`` (set once a process frame is at the
+        engine), ``release`` (lets the held process answer) and ``fail`` (set to make the process answer with an
+        error instead).
+    """
+    state = SimpleNamespace(sent=[], arrived=asyncio.Event(), release=asyncio.Event(), fail=None)
+
+    async def send(self, request, *, on_send=None):
+        """Hold a process frame until released; a cancel releases it, as the engine's cancel ends the request."""
+        arguments = request['arguments']
+        frame_written(on_send)
+        state.sent.append({'engine': self, **arguments})
+        if arguments.get('subcommand') == 'process':
+            state.arrived.set()
+            await state.release.wait()
+            if state.fail is not None:
+                raise state.fail
+            return {'body': {'answers': ['done']}}
+        if arguments.get('subcommand') == 'cancel':
+            state.release.set()
+            return {'body': {'cancelled': True}}
+        return {'body': {'ok': True}}
+
+    monkeypatch.setattr(TaskEngine, '_send_data', send)
+    monkeypatch.setattr(TaskEngine, 'wait_for_running', AsyncMock())
+    return state
+
+
+async def _process_as(conn, seq: int):
+    """A one-frame request sent under ``seq``, as a client sends it; the response."""
+    return await DataCommands.on_rrext_process(
+        conn,
+        {
+            'command': 'rrext_process',
+            'seq': seq,
+            'arguments': {'subcommand': 'process', 'object': {'name': 'x'}, 'mimeType': 'text/plain', 'data': b'x'},
+        },
+    )
+
+
+async def _cancel_seq(conn, seq: Any, **extra):
+    """A cancel naming the one-frame request sent under ``seq``; the response body."""
+    return await _frame(conn, subcommand='cancel', requestSeq=seq, **extra)
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_naming_a_running_process_by_its_seq_reaches_its_engine_under_its_id(
+    catalog, engines, held_process
+):
+    """The cancel goes where the request runs, stamped with the request's own id, and starts nothing of its own."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    conn = _data_conn(ts, control)
+    running = asyncio.ensure_future(_process_as(conn, 5))
+    await asyncio.wait_for(held_process.arrived.wait(), 10)
+    assert set(conn._one_frame_requests) == {5}
+    resolved, started = ts.resolve_target.await_count, len(engines)
+
+    body = await _cancel_seq(conn, 5, token=control.control_id)
+    await asyncio.wait_for(running, 10)
+
+    processed, cancelled = held_process.sent
+    assert cancelled['subcommand'] == 'cancel' and body == {'cancelled': True}
+    # The request's engine, under the request's own id, which the process frame carried in the clear
+    assert cancelled['engine'] is processed['engine']
+    assert cancelled['_caller']['correlationId'] == processed['correlationId'] == processed['_caller']['correlationId']
+    # A frame of an admitted request: no number for the engine, no config, no tree, no binding of its own
+    assert 'requestSeq' not in cancelled and 'pipeId' not in cancelled
+    assert 'config' not in cancelled['_caller'] and 'traceId' not in cancelled['_caller']
+    assert ts.resolve_target.await_count == resolved and len(engines) == started
+    conn.get_control.assert_not_called()
+    # The request answered: it is out of reach, and the control has no pipe left open
+    assert conn._one_frame_requests == {} and control.open_pipes == {}
+
+
+@pytest.mark.asyncio
+async def test_another_connections_seq_is_refused_and_nothing_is_sent(catalog, engines, held_process):
+    """A number is the connection's own: the same caller on another connection reaches nothing with it."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    mine = _conn_as(ts, control, _caller('user-a'), 1)
+    other = _conn_as(ts, control, _caller('user-a'), 2)
+    running = asyncio.ensure_future(_process_as(mine, 5))
+    await asyncio.wait_for(held_process.arrived.wait(), 10)
+    try:
+        with pytest.raises(PermissionError, match='not running on your control'):
+            await _cancel_seq(other, 5)
+        assert [frame['subcommand'] for frame in held_process.sent] == ['process']
+    finally:
+        held_process.release.set()
+    assert (await running)['body'] == {'answers': ['done'], 'controlId': control.control_id, 'address': control.address}
+
+
+@pytest.mark.asyncio
+async def test_another_callers_cancel_of_a_seq_on_the_same_connection_is_refused(catalog, engines, held_process):
+    """A request sent before the session changed answers only the caller who sent it: the next one is refused."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    conn = _conn_as(ts, control, _caller('user-a'), 1)
+    sender = conn._account_info
+    running = asyncio.ensure_future(_process_as(conn, 5))
+    await asyncio.wait_for(held_process.arrived.wait(), 10)
+    try:
+        conn._account_info = _caller('user-b')
+        with pytest.raises(PermissionError, match='not running on your control'):
+            await _cancel_seq(conn, 5)
+        assert [frame['subcommand'] for frame in held_process.sent] == ['process']
+        assert 5 in conn._one_frame_requests
+    finally:
+        conn._account_info = sender
+        held_process.release.set()
+    await running
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('seq', [6, None, '5', True])
+async def test_a_seq_no_process_runs_under_is_refused(catalog, engines, held_process, seq):
+    """A number nothing of this connection runs under (or none, or not a number) is refused before anything is sent."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    conn = _data_conn(ts, control)
+    running = asyncio.ensure_future(_process_as(conn, 5))
+    await asyncio.wait_for(held_process.arrived.wait(), 10)
+    try:
+        with pytest.raises(PermissionError, match='not running on your control'):
+            if seq is None:
+                await _frame(conn, subcommand='cancel')
+            else:
+                await _cancel_seq(conn, seq)
+        assert [frame['subcommand'] for frame in held_process.sent] == ['process']
+    finally:
+        held_process.release.set()
+    await running
+
+
+@pytest.mark.asyncio
+async def test_a_seq_is_refused_on_a_connection_that_never_sent_a_process(catalog, engines, held_process):
+    """No one-frame request has run on the connection at all: the cancel is refused, nothing is sent."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    conn = _data_conn(ts, control)
+
+    with pytest.raises(PermissionError, match='not running on your control'):
+        await _cancel_seq(conn, 1)
+    assert held_process.sent == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('fails', [False, True])
+async def test_the_entry_goes_when_the_request_ends_on_success_and_on_failure(catalog, engines, held_process, fails):
+    """The number is reachable only while its request is at the engine: a later cancel of it is refused."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    conn = _data_conn(ts, control)
+    held_process.release.set()
+    if fails:
+        held_process.fail = RuntimeError('the pipeline failed it')
+        with pytest.raises(RuntimeError, match='the pipeline failed it'):
+            await _process_as(conn, 5)
+    else:
+        await _process_as(conn, 5)
+
+    assert conn._one_frame_requests == {}
+    with pytest.raises(PermissionError, match='not running on your control'):
+        await _cancel_seq(conn, 5)
+    assert [frame['subcommand'] for frame in held_process.sent] == ['process']
+
+
+@pytest.mark.asyncio
+async def test_a_reused_seq_keeps_the_first_request_reachable(catalog, engines, monkeypatch):
+    """A client that sends two requests under one number: one entry holds it, the second never displaces it."""
+    sent: List[Dict[str, Any]] = []
+    release = asyncio.Event()
+    arrivals = []
+
+    async def send(self, request, *, on_send=None):
+        """Hold every process frame until released; record what arrives."""
+        arguments = request['arguments']
+        frame_written(on_send)
+        sent.append(arguments)
+        if arguments.get('subcommand') == 'process':
+            arrivals.append(arguments['correlationId'])
+            await release.wait()
+            return {'body': {'answers': ['done']}}
+        return {'body': {'cancelled': True}}
+
+    monkeypatch.setattr(TaskEngine, '_send_data', send)
+    monkeypatch.setattr(TaskEngine, 'wait_for_running', AsyncMock())
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    conn = _data_conn(ts, control)
+    first = asyncio.ensure_future(_process_as(conn, 5))
+    second = asyncio.ensure_future(_process_as(conn, 5))
+
+    async def both_at_the_engine():
+        """Until both requests are held at the engine."""
+        while len(arrivals) < 2:
+            await asyncio.sleep(0)
+
+    await asyncio.wait_for(both_at_the_engine(), 10)
+    try:
+        # One entry under the number: the request that took it first, never replaced by the second
+        (kept,) = conn._one_frame_requests.values()
+        await _cancel_seq(conn, 5)
+        assert sent[-1]['_caller']['correlationId'] == kept.correlation_id
+        assert kept.correlation_id in arrivals
+    finally:
+        release.set()
+    await first
+    await second
+    assert conn._one_frame_requests == {}
+
+
+def _hold_stage(stage: str, monkeypatch, ts, conn, control) -> SimpleNamespace:
+    """
+    Hold a one-frame request at one of its waits before it is forwarded, counting the engine starts and credit asks.
+
+    Args:
+        stage: ``address`` (the resolver), ``engine`` (the engine's start), ``credit`` (the credit question) or
+            ``running`` (the engine confirming it runs, inside the forward).
+        monkeypatch: pytest's monkeypatch.
+        ts: The test's server.
+        conn: The data connection.
+        control: The control every address resolves to.
+
+    Returns:
+        ``arrived`` (set once the request is at the held wait), ``release`` (lets it go on) and ``asked``
+        (``{'engine': n, 'credit': n}``: how often the engine was asked for and the credit asked).
+    """
+    held = SimpleNamespace(arrived=asyncio.Event(), release=asyncio.Event(), asked={'engine': 0, 'credit': 0})
+
+    # The counters, under whatever hold is put over them
+    ensure_engine = ts.ensure_engine
+
+    async def counted_engine(*args, **kwargs):
+        """The server's engine for the control, counted."""
+        held.asked['engine'] += 1
+        return await ensure_engine(*args, **kwargs)
+
+    async def counted_credit(checked):
+        """The connection's credit question, counted."""
+        held.asked['credit'] += 1
+        await DataCommands._require_credit(conn, checked)
+
+    ts.ensure_engine = counted_engine
+    conn._require_credit = counted_credit
+
+    async def wait_here():
+        """The held wait: the request is in it until the test lets it go."""
+        held.arrived.set()
+        await held.release.wait()
+
+    if stage == 'address':
+
+        async def resolve(*args, **kwargs):
+            """The resolver, held."""
+            await wait_here()
+            return Resolution(None, control, None, False)
+
+        ts.resolve_target = resolve
+    elif stage == 'engine':
+
+        async def ensure(*args, **kwargs):
+            """The engine's start, held."""
+            await wait_here()
+            return await counted_engine(*args, **kwargs)
+
+        ts.ensure_engine = ensure
+    elif stage == 'credit':
+
+        async def credit(checked):
+            """The credit question, held."""
+            await wait_here()
+            await counted_credit(checked)
+
+        conn._require_credit = credit
+    else:
+
+        async def running(self):
+            """The engine confirming it runs, held."""
+            await wait_here()
+
+        monkeypatch.setattr(TaskEngine, 'wait_for_running', running)
+    return held
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'stage, engine_asks, credit_asks',
+    [('address', 0, 0), ('engine', 1, 0), ('credit', 1, 1), ('running', 1, 1)],
+)
+async def test_a_cancel_before_the_request_is_forwarded_ends_it_cancelled_with_nothing_sent(
+    catalog, engines, held_process, monkeypatch, stage, engine_asks, credit_asks
+):
+    """
+    A cancel while the request still resolves, starts its engine, asks its credit or waits for the engine is acknowledged.
+
+    The request stops at the end of that wait: it takes no later step (no engine asked for after the address, no
+    credit asked after the engine), nothing reaches the engine, it answers TASK_CANCELLED as an engine-side cancel
+    does, and nothing it took is left held: no binding on the engine, no request counted in flight on the control,
+    no entry in the connection's table.
+    """
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    conn = _data_conn(ts, control)
+    held = _hold_stage(stage, monkeypatch, ts, conn, control)
+    running = asyncio.ensure_future(_process_as(conn, 5))
+    await asyncio.wait_for(held.arrived.wait(), 10)
+
+    # Acknowledged at once, from the server: nothing has gone to the engine to ask
+    assert await _cancel_seq(conn, 5) == {'cancelled': True}
+    assert held_process.sent == []
+
+    held.release.set()
+    with pytest.raises(TaskError) as refused:
+        await asyncio.wait_for(running, 10)
+
+    assert refused.value.code == TaskError.CANCELLED
+    assert held_process.sent == []
+    assert held.asked == {'engine': engine_asks, 'credit': credit_asks}
+    assert conn._one_frame_requests == {}
+    assert control.inflight == 0 and control.open_pipes == {}
+    assert control.task._bindings == {}
+
+    # The number is free again: a cancel of it now is refused
+    with pytest.raises(PermissionError, match='not running on your control'):
+        await _cancel_seq(conn, 5)
+
+
+@pytest.mark.asyncio
+async def test_a_request_not_yet_forwarded_is_cancelled_only_by_its_own_caller(
+    catalog, engines, held_process, monkeypatch
+):
+    """Before the frame goes, as after: another caller on the connection is refused, and the request runs on."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    conn = _conn_as(ts, control, _caller('user-a'), 1)
+    sender = conn._account_info
+    held = _hold_stage('address', monkeypatch, ts, conn, control)
+    running = asyncio.ensure_future(_process_as(conn, 5))
+    await asyncio.wait_for(held.arrived.wait(), 10)
+    try:
+        conn._account_info = _caller('user-b')
+        with pytest.raises(PermissionError, match='not running on your control'):
+            await _cancel_seq(conn, 5)
+        assert not conn._one_frame_requests[5].cancelled
+    finally:
+        conn._account_info = sender
+        held.release.set()
+
+    # Not cancelled: it reaches the engine, which answers it (released at once there)
+    held_process.release.set()
+    assert (await asyncio.wait_for(running, 10))['body']['answers'] == ['done']
+    assert [frame['subcommand'] for frame in held_process.sent] == ['process']
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_by_request_goes_out_on_a_draining_engine_while_its_request_runs(catalog, engines, held_process):
+    """
+    The frame a cancel by request is forwarded as passes an engine's drain while its request is admitted there.
+
+    A draining engine (STOPPING, before its teardown) takes only frames of the bindings it still runs. The cancel of
+    a one-frame request names no pipe: it is let through by the request's id in its stamp, and refused once that
+    request's binding has ended or the drain was aborted, as a pipe's frames are.
+    """
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    conn = _data_conn(ts, control)
+    running = asyncio.ensure_future(_process_as(conn, 5))
+    await asyncio.wait_for(held_process.arrived.wait(), 10)
+    # The bindings the request's engine had admitted while the request ran
+    admitted = dict(held_process.sent[0]['engine']._bindings)
+    await _cancel_seq(conn, 5)
+    await asyncio.wait_for(running, 10)
+
+    # The cancel frame exactly as the server forwarded it
+    processed, cancelled = held_process.sent
+    forwarded = {'command': 'rrext_process', 'arguments': {k: v for k, v in cancelled.items() if k != 'engine'}}
+    assert 'pipeId' not in forwarded['arguments'] and processed['correlationId'] in admitted
+
+    # The real data path of a draining engine whose channel is open; the client's request is the frame's write
+    order: List[str] = []
+
+    async def written(**_):
+        order.append('written')
+        return {'success': True, 'body': {'cancelled': True}}
+
+    client = SimpleNamespace(dap_request=AsyncMock(side_effect=written), did_fail=lambda _r: False)
+    draining = SimpleNamespace(
+        state=EngineState.STOPPING,
+        _is_terminating=False,
+        _drain_aborted=False,
+        _channel_signalled=False,
+        _data_lock=asyncio.Lock(),
+        _data_token='tok',
+        _data_client=client,
+        _bindings=admitted,
+        trace_ref=lambda _n: '1.1.0',
+    )
+    # The engine's real data path: held_process replaced TaskEngine._send_data with the held engine
+    sent = await ENGINE_SEND_DATA(draining, forwarded, on_send=lambda: order.append('on_send'))
+    assert sent['body'] == {'cancelled': True}
+    assert client.dap_request.await_args.kwargs['arguments'] == forwarded['arguments']
+    # The caller's last word came once, right before the write
+    assert order == ['on_send', 'written']
+
+    # Its request's binding ended, or the drain was aborted: refused, as a new request is, and on_send never called
+    for ended in ({'_bindings': {}}, {'_drain_aborted': True}):
+        refused = SimpleNamespace(**{**vars(draining), **ended})
+        with pytest.raises(RuntimeError, match='terminating'):
+            await ENGINE_SEND_DATA(refused, forwarded, on_send=lambda: order.append('on_send'))
+    assert client.dap_request.await_count == 1 and order == ['on_send', 'written']
+
+
+class DialingLock(asyncio.Lock):
+    """
+    An engine's ``_data_lock`` while a dial holds it: a send that reaches it is noted (``reached``), then waits.
+
+    Made held (``held``), as ``_open_data_channel`` holds it while it dials; ``release()`` ends the dial.
+    """
+
+    def __init__(self) -> None:
+        """A lock nobody waits on yet."""
+        super().__init__()
+        self.reached = asyncio.Event()
+
+    @classmethod
+    async def held(cls) -> 'DialingLock':
+        """A lock the dial holds, with no send noted yet."""
+        lock = cls()
+        await super(DialingLock, lock).acquire()
+        return lock
+
+    async def acquire(self) -> bool:
+        """Note the send that reached the lock, then wait for it as any acquirer does."""
+        self.reached.set()
+        return await super().acquire()
+
+
+def _channel_client() -> SimpleNamespace:
+    """
+    An engine's data client over which the real ``TaskEngine._send_data`` writes; ``written`` is every frame it wrote.
+
+    A process frame is held at the engine until a cancel of it is written (it then answers TASK_CANCELLED, as the
+    engine does) or ``answer`` is set; ``wrote`` is set at each write, and ``sent_at_write`` is whether the
+    request in ``entry`` was marked sent when its frame was written.
+    """
+    client = SimpleNamespace(
+        written=[], wrote=asyncio.Event(), answer=asyncio.Event(), cancelled=False, entry=None, sent_at_write=None
+    )
+
+    async def dap_request(command, arguments, token=None):
+        """The frame's write to the socket, then the engine's answer."""
+        client.written.append(dict(arguments))
+        client.wrote.set()
+        if arguments['subcommand'] == 'cancel':
+            client.cancelled = True
+            client.answer.set()
+            return {'success': True, 'body': {'cancelled': True}}
+        client.sent_at_write = client.entry.sent if client.entry is not None else None
+        await client.answer.wait()
+        if client.cancelled:
+            return {'success': False, 'code': TaskError.CANCELLED, 'message': 'Pipe 1: the request was cancelled'}
+        return {'success': True, 'body': {'answers': ['done']}}
+
+    client.dap_request = dap_request
+    client.did_fail = lambda response: response.get('success') is False
+    return client
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_while_the_frame_waits_for_its_channel_stops_it_with_nothing_written(
+    catalog, engines, monkeypatch
+):
+    """
+    The request is past its last server wait and in the engine's data path, which waits for the channel: not sent yet.
+
+    The cancel marks it and is acknowledged with nothing forwarded; when the channel frees, the request stops at the
+    write itself (InFlightRequest.sending) and answers TASK_CANCELLED. No frame of it, or of the cancel, is written,
+    and nothing it took is left held.
+    """
+    monkeypatch.setattr(TaskEngine, 'wait_for_running', AsyncMock())
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    conn = _data_conn(ts, control)
+    engine = control.task
+    client = _channel_client()
+    engine._data_client, engine._data_lock = client, await DialingLock.held()
+    try:
+        running = asyncio.ensure_future(_process_as(conn, 5))
+        await asyncio.wait_for(engine._data_lock.reached.wait(), 10)
+        entry = conn._one_frame_requests[5]
+        assert entry.engine is engine and not entry.sent
+
+        assert await _cancel_seq(conn, 5) == {'cancelled': True}
+        assert client.written == []
+
+        engine._data_lock.release()
+        with pytest.raises(TaskError) as refused:
+            await asyncio.wait_for(running, 10)
+    finally:
+        engine._data_client = None
+
+    assert refused.value.code == TaskError.CANCELLED
+    assert client.written == []
+    assert conn._one_frame_requests == {}
+    assert control.inflight == 0 and control.open_pipes == {} and engine._bindings == {}
+    assert (control.stats.totalCount, control.stats.failedCount) == (1, 1)
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_once_the_frame_is_written_follows_it_on_the_channel_and_lands(catalog, engines, monkeypatch):
+    """
+    The request is marked sent exactly at its write, after the channel's wait; a cancel then is written after it.
+
+    So the engine always has the request when its cancel arrives: the cancel is forwarded under the request's id,
+    lands, and the request answers TASK_CANCELLED; nothing is left held.
+    """
+    monkeypatch.setattr(TaskEngine, 'wait_for_running', AsyncMock())
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    conn = _data_conn(ts, control)
+    engine = control.task
+    client = _channel_client()
+    engine._data_client, engine._data_lock = client, await DialingLock.held()
+    try:
+        running = asyncio.ensure_future(_process_as(conn, 5))
+        await asyncio.wait_for(engine._data_lock.reached.wait(), 10)
+        client.entry = conn._one_frame_requests[5]
+        # Not sent while the channel is held, sent when written
+        assert not client.entry.sent
+        engine._data_lock.release()
+        await asyncio.wait_for(client.wrote.wait(), 10)
+        assert client.sent_at_write is True
+
+        assert await _cancel_seq(conn, 5) == {'cancelled': True}
+        with pytest.raises(TaskError) as cancelled:
+            await asyncio.wait_for(running, 10)
+    finally:
+        engine._data_client = None
+
+    assert cancelled.value.code == TaskError.CANCELLED
+    process, cancel = client.written
+    assert (process['subcommand'], cancel['subcommand']) == ('process', 'cancel')
+    assert cancel['_caller']['correlationId'] == process['correlationId'] and 'pipeId' not in cancel
+    assert conn._one_frame_requests == {}
+    assert control.inflight == 0 and control.open_pipes == {} and engine._bindings == {}
+
+
+@pytest.mark.asyncio
+async def test_a_request_written_and_answered_leaves_nothing_and_its_cancel_is_refused(catalog, engines, monkeypatch):
+    """Marked sent at its write, answered: out of the table, nothing held, and a cancel of its number is refused."""
+    monkeypatch.setattr(TaskEngine, 'wait_for_running', AsyncMock())
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    conn = _data_conn(ts, control)
+    engine = control.task
+    client = _channel_client()
+    client.answer.set()
+    engine._data_client = client
+    try:
+        body = (await _process_as(conn, 5))['body']
+    finally:
+        engine._data_client = None
+
+    assert body['answers'] == ['done']
+    assert [frame['subcommand'] for frame in client.written] == ['process']
+    assert conn._one_frame_requests == {}
+    assert control.inflight == 0 and control.open_pipes == {} and engine._bindings == {}
+    with pytest.raises(PermissionError, match='not running on your control'):
+        await _cancel_seq(conn, 5)
+    assert len(client.written) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_with_a_pipe_id_ignores_a_request_seq(catalog, engines, engine_log):
+    """A cancel naming a pipe is the pipe's cancel, as before, whatever else it names."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    conn = _data_conn(ts, control)
+    slot = await _opened(ts, conn)
+
+    await _frame(conn, subcommand='cancel', pipeId=slot, requestSeq=99)
+
+    opened, cancelled = engine_log
+    assert cancelled['pipeId'] == slot
+    assert cancelled['_caller']['correlationId'] == opened['correlationId']
+    assert slot in control.open_pipes
 
 
 # =============================================================================
@@ -1311,8 +1997,8 @@ def _signing_in_during(monkeypatch, conn, info, subcommand, error=None):
     """The engine answers ``subcommand`` (or fails with ``error``) once a second `auth` installed ``info``."""
     record = TaskEngine._send_data
 
-    async def send(self, request):
-        answer = await record(self, request)
+    async def send(self, request, *, on_send=None):
+        answer = await record(self, request, on_send=on_send)
         if request['arguments'].get('subcommand') == subcommand:
             conn._session_epoch = getattr(conn, '_session_epoch', 0) + 1
             conn._account_info = info
@@ -1334,8 +2020,8 @@ async def test_an_open_answered_after_its_run_moved_version_keeps_the_version_it
     conn = _data_conn(ts, control)
     record = TaskEngine._send_data
 
-    async def repointed_while_answering(self, request):
-        answer = await record(self, request)
+    async def repointed_while_answering(self, request, *, on_send=None):
+        answer = await record(self, request, on_send=on_send)
         if request['arguments'].get('subcommand') == 'open':
             control.version = 2
         return answer
@@ -1729,10 +2415,10 @@ async def test_an_open_granted_after_its_connection_closed_is_released_at_once(
     # The engine takes the open after the socket closed: the slot came free only once the caller had gone
     answer = TaskEngine._send_data
 
-    async def granted_after_the_drop(self, request):
+    async def granted_after_the_drop(self, request, *, on_send=None):
         if request['arguments'].get('subcommand') == 'open':
             conn._transport.is_connected.return_value = False
-        return await answer(self, request)
+        return await answer(self, request, on_send=on_send)
 
     monkeypatch.setattr(TaskEngine, '_send_data', granted_after_the_drop)
 
@@ -1747,6 +2433,41 @@ async def test_an_open_granted_after_its_connection_closed_is_released_at_once(
     assert session_end == [opened['correlationId']]
     assert ts.trace_owners.opened_by(1) == []
     # The engine got the release its idle reaper would have sent a minute later
+    record = SimpleNamespace(engine=opened['engine'], trace_id='1.1.7', correlation_id=opened['correlationId'])
+    _assert_released(engine_log[1:], record, 1)
+
+
+@pytest.mark.asyncio
+async def test_an_open_granted_after_its_control_was_terminated_is_released_at_once(
+    catalog, engines, engine_log, monkeypatch
+):
+    """An open whose control is terminated while waiting fails TASK_STOPPED and frees its slot."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    conn = _session_data_conn(ts, control)
+    conn._transport.is_connected = MagicMock(return_value=True)
+    failed = control.stats.failedCount
+    session_end: List[str] = []
+    monkeypatch.setattr(TaskEngine, 'end_binding', lambda self, correlation_id: session_end.append(correlation_id))
+
+    answer = TaskEngine._send_data
+
+    async def granted_after_terminate(self, request, **kwargs):
+        if request['arguments'].get('subcommand') == 'open':
+            ts._unregister_control(control, keep_hold=True)
+        return await answer(self, request, **kwargs)
+
+    monkeypatch.setattr(TaskEngine, '_send_data', granted_after_terminate)
+
+    with pytest.raises(TaskError) as excinfo:
+        await _opened(ts, conn)
+    await _engine_releases()
+
+    assert excinfo.value.code == TaskError.STOPPED
+    opened = engine_log[0]
+    assert control.open_pipes == {}
+    assert control.stats.failedCount == failed + 1
+    assert session_end == [opened['correlationId']]
     record = SimpleNamespace(engine=opened['engine'], trace_id='1.1.7', correlation_id=opened['correlationId'])
     _assert_released(engine_log[1:], record, 1)
 
@@ -1851,11 +2572,11 @@ async def test_an_open_in_flight_when_another_person_signs_in_answers_no_pipe_id
     engine_entered = asyncio.Event()
     engine_release = asyncio.Event()
 
-    async def held_send(self, request):
+    async def held_send(self, request, *, on_send=None):
         if request['arguments'].get('subcommand') == 'open':
             engine_entered.set()
             await engine_release.wait()
-        return await recorded_send(self, request)
+        return await recorded_send(self, request, on_send=on_send)
 
     monkeypatch.setattr(TaskEngine, '_send_data', held_send)
 
@@ -1949,8 +2670,9 @@ def results_log(monkeypatch) -> List[Dict[str, Any]]:
     sent: List[Dict[str, Any]] = []
     opened = {'count': 0}
 
-    async def send(self, request):
+    async def send(self, request, *, on_send=None):
         """The engine's data path: opens answer slots 1, 2, ... on trees 7, 8, ...; a close answers ``RESULTS``."""
+        frame_written(on_send)
         sent.append({'engine': self, **request['arguments']})
         subcommand = request['arguments'].get('subcommand')
         if subcommand == 'open':
@@ -2213,6 +2935,225 @@ async def test_the_same_user_in_another_org_is_another_caller(catalog, engines, 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('mode', ['exception', 'body_error'])
+async def test_request_failing_after_control_stopped_mid_flight_reports_task_stopped(
+    catalog, engines, monkeypatch, mode
+):
+    """Terminating a control mid-flight on a shared engine surfaces TASK_STOPPED instead of raw no_binding (R06-C04-02-b1)."""
+    ts = _server()
+    a = await _start(ts, _pipeline(), user='user-a')
+    b = await _start(ts, _pipeline(project_id='docBrainCopy'), user='user-a')
+    assert a.task is b.task
+    conn = _conn_as(ts, b, _caller('user-a'), 1)
+
+    async def fail_after_stop(self, request, **kwargs):
+        if request.get('arguments', {}).get('subcommand') == 'release':
+            return {'body': {}}
+        await ts.stop_task(b.key)
+        if mode == 'exception':
+            raise RuntimeError('Exception: no_binding: this request names no binding the server knows')
+        return {'body': {'error': 'Exception: no_binding: this request names no binding the server knows'}}
+
+    monkeypatch.setattr(TaskEngine, '_send_data', fail_after_stop)
+    with pytest.raises(TaskError) as err:
+        await _frame(conn, subcommand='process', token=b.control_id, data=b'hi')
+    assert err.value.code == TaskError.STOPPED
+    assert 'no_binding' not in str(err.value)
+    assert a.key in a.task.holds
+
+
+@pytest.mark.asyncio
+async def test_request_in_flight_when_its_connection_is_revoked_reports_the_revocation(catalog, engines, monkeypatch):
+    """A control stopped mid-flight for a revoked connection answers the coded revocation, not TASK_STOPPED."""
+    from ai.modules.task.task_server import CONST_CONNECTION_REVOKED_REASON
+
+    ts = _server()
+    a = await _start(ts, _pipeline(), user='user-a')
+    b = await _start(ts, _pipeline(project_id='docBrainCopy'), user='user-a')
+    assert a.task is b.task
+    conn = _conn_as(ts, b, _caller('user-a'), 1)
+
+    async def fail_after_revoke(self, request, **kwargs):
+        if request.get('arguments', {}).get('subcommand') == 'release':
+            return {'body': {}}
+        await ts.stop_task(b.key, reason=CONST_CONNECTION_REVOKED_REASON)
+        raise RuntimeError('Exception: no_binding: this request names no binding the server knows')
+
+    monkeypatch.setattr(TaskEngine, '_send_data', fail_after_revoke)
+    with pytest.raises(TaskError) as err:
+        await _frame(conn, subcommand='process', token=b.control_id, data=b'hi')
+    assert err.value.code == TaskError.ENGINE_UNAVAILABLE
+    assert err.value.reason == CONST_CONNECTION_REVOKED_REASON
+    assert 'no_binding' not in str(err.value)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_close_records_the_error_in_status_and_output_without_leaking_on_shared(
+    catalog, engines, monkeypatch
+):
+    """Failed close/process records on private status.errors + output, and on shared routes only to the owning control."""
+    from rocketride import EVENT_TYPE
+
+    from ai.modules.task.commands.cmd_data import record_object_error
+
+    ts = _server()
+    task_events = []
+    server_events = []
+
+    async def capture_task_event(event_type, key, event, *args, **kwargs):
+        task_events.append((event_type, key, event))
+
+    async def capture_server_event(event_type, event, *args, **kwargs):
+        server_events.append((event_type, event))
+
+    ts.broadcast_task_event = capture_task_event
+    ts.broadcast_server_event = capture_server_event
+
+    # A private engine: engines are shared unless the run asks for its own (#4551)
+    control = await _start(ts, _pipeline(), args=['--isolated'])
+    conn = _conn_as(ts, control, _caller('user-a'), 1)
+
+    mode = {'kind': 'close_err'}
+
+    async def send_data(self, data, *, stream=False, on_send=None):
+        frame_written(on_send)
+        sub = data['arguments']['subcommand']
+        if sub == 'open':
+            return {'body': {'pipeId': 1, 'traceId': '1.1.7'}}
+        if sub == 'close':
+            if mode['kind'] == 'cancelled':
+                raise TaskError(TaskError.CANCELLED, 'Request cancelled')
+            return {'body': {'name': 'doc', 'error': {'message': '1 validation error for Doc'}, 'traceId': '1.1.7'}}
+        if sub == 'process':
+            if mode['kind'] == 'process_exc':
+                raise RuntimeError('node failed in process')
+            return {'body': {'name': 'doc', 'error': {'message': 'process object error'}, 'traceId': '1.1.99'}}
+        return {'body': {}}
+
+    monkeypatch.setattr(TaskEngine, '_send_data', send_data)
+
+    # 1. Private engine close with error body: status.errors + live output event delivered to control
+    slot = await _opened(ts, conn)
+    await _frame(conn, **_attached('close', slot, '1.1.7'))
+    assert control.stats.failedCount == 1
+    assert any('1 validation error for Doc' in e for e in control.task._status.errors)
+    assert control.task._status_updated is True
+    assert any(
+        ev_type == EVENT_TYPE.OUTPUT
+        and key == control.key
+        and '1 validation error for Doc' in (ev.get('body') or {}).get('output', '')
+        for ev_type, key, ev in task_events
+    )
+    assert not any(ev_type == EVENT_TYPE.OPS for ev_type, _ in server_events)
+
+    # 2. TaskError(CANCELLED) on close is NOT recorded as a pipeline error
+    task_events.clear()
+    control.task._status.errors.clear()
+    mode['kind'] = 'cancelled'
+    slot_c = await _opened(ts, conn)
+    with pytest.raises(TaskError):
+        await _frame(conn, **_attached('close', slot_c, '1.1.7'))
+    assert control.task._status.errors == []
+    assert not any(ev_type == EVENT_TYPE.OUTPUT for ev_type, _, _ in task_events)
+
+    # 3. subcommand='process' plain RuntimeError records on private status + output
+    task_events.clear()
+    mode['kind'] = 'process_exc'
+    with pytest.raises(RuntimeError, match='node failed in process'):
+        await _frame(conn, subcommand='process', token=control.control_id, data=b'x')
+    assert any('node failed in process' in e for e in control.task._status.errors)
+    assert any(
+        ev_type == EVENT_TYPE.OUTPUT and 'node failed in process' in (ev.get('body') or {}).get('output', '')
+        for ev_type, _, ev in task_events
+    )
+
+    # 4. Shared engine real _forward_task_event/_route isolation with two controls:
+    #    never writes _status.errors, delivers ONLY to failing control (not other holder, not OPS),
+    #    and prefers claimed trace even if engine returns a different traceId ('1.1.99')
+    other = await _start(ts, _pipeline(), user='user-b')
+    control.task.shared = True
+    control.task._holds[other.key] = True
+    other.task = control.task
+    control.task._status.errors.clear()
+    task_events.clear()
+    server_events.clear()
+    mode['kind'] = 'process_body_err'
+    await _frame(conn, subcommand='process', token=control.control_id, data=b'x')
+    assert control.task._status.errors == []
+    outputs = [(key, ev) for ev_type, key, ev in task_events if ev_type == EVENT_TYPE.OUTPUT]
+    assert len(outputs) == 1 and outputs[0][0] == control.key
+    assert 'process object error' in (outputs[0][1].get('body') or {}).get('output', '')
+    assert not any(ev_type == EVENT_TYPE.OPS for ev_type, _ in server_events)
+
+    # 5. Unowned trace on shared engine emits nothing to OPS, and draining private engine does not mutate status.errors
+    task_events.clear()
+    server_events.clear()
+    await record_object_error(ts, control, control.task, 'orphan error', '1.1.9999')
+    assert task_events == [] and server_events == []
+
+    control.task.shared = False
+    control.task._status.errors.clear()
+    control.task._status_updated = False
+    monkeypatch.setattr(control.task, '_runs_here', lambda _k: False)
+    await record_object_error(ts, control, control.task, 'draining error', '')
+    assert control.task._status.errors == []
+    assert control.task._status_updated is False
+    assert server_events == []
+
+
+def test_caller_stamp_mint_carries_pipeline_tool_order_for_tool_subcommand():
+    """Tool frames carry the author's component order in _caller.toolOrder; non-tool frames do not."""
+    control = SimpleNamespace(
+        control_id='=control/1',
+        global_key='gk-1',
+        env_team='team-1',
+        orgId='org-1',
+        address='acme.p.chat_1',
+        rung='spec',
+        trace_level='none',
+        parameters={},
+        pipeline={'components': [{'id': 'chat_1'}, {'id': 'zz_db'}, {'id': 'aa_db'}]},
+        caller_config=lambda: [],
+    )
+    info = _caller('user-a')
+
+    standalone = caller_stamp.mint(info, control, correlation_id='c1', subcommand='tool', pipe_id=None)
+    attached = caller_stamp.mint(info, control, correlation_id='c2', subcommand='tool', pipe_id=7)
+    opened = caller_stamp.mint(info, control, correlation_id='c3', subcommand='open', pipe_id=None)
+
+    assert standalone['toolOrder'] == ['chat_1', 'zz_db', 'aa_db']
+    assert attached['toolOrder'] == ['chat_1', 'zz_db', 'aa_db']
+    assert 'toolOrder' not in opened
+
+
+def test_caller_stamp_mint_translates_tool_order_for_shared_engine():
+    """Under C.23 engine sharing, toolOrder translates author ids to the held engine's ids in author order."""
+    from ai.modules.task.engine_key import IndexMap
+    from ai.modules.task.task_control import TaskControl
+
+    # Engine was started with ids [chat_1, db_1, db_2] in canonical stack order
+    engine = SimpleNamespace(index_map=IndexMap(['chat_1', 'db_1', 'db_2'], stacked=3, engine_indexes=True))
+    # Sibling control wrote [chat_1, zz_db, aa_db] whose canonical stack puts aa_db at 1 (db_1) and zz_db at 2 (db_2)
+    control = TaskControl(
+        control_id='=control/2',
+        global_key='gk-2',
+        env_team='team-1',
+        orgId='org-1',
+        address='acme.p2.chat_1',
+        rung='spec',
+        trace_level='none',
+        pipeline={'components': [{'id': 'chat_1'}, {'id': 'zz_db'}, {'id': 'aa_db'}]},
+        task=engine,
+    )
+    control.index_cache = IndexMap(['chat_1', 'aa_db', 'zz_db'], stacked=3, engine_indexes=True)
+    info = _caller('user-a')
+
+    stamped = caller_stamp.mint(info, control, correlation_id='c1', subcommand='tool', pipe_id=None)
+
+    assert stamped['toolOrder'] == ['chat_1', 'db_2', 'db_1']
+
+
+@pytest.mark.asyncio
 async def test_protocol_1_pipe_opened_by_address_routes_followup_frames_and_clears_on_close(
     catalog, engines, engine_log
 ):
@@ -2295,7 +3236,8 @@ async def test_protocol_1_ambiguous_slot_across_controls_is_refused_and_restart_
     from ai.modules.task.task_control import OpenPipe
     from ai.modules.task import caller_stamp
 
-    async def send(self, request):
+    async def send(self, request, *, on_send=None):
+        frame_written(on_send)
         if request['arguments'].get('subcommand') == 'open':
             return {'body': {'pipeId': 0, 'traceId': f'1.{id(self)}.1'}}
         return {'body': {'ok': True}}
@@ -2351,7 +3293,8 @@ async def test_protocol_1_address_frame_is_refused_when_one_of_two_same_slot_con
     """An address frame never follows the surviving pipe once a sibling control ends server-side."""
     sent: List[Any] = []
 
-    async def send(self, request):
+    async def send(self, request, *, on_send=None):
+        frame_written(on_send)
         sent.append((self, request['arguments'].get('subcommand')))
         if request['arguments'].get('subcommand') == 'open':
             return {'body': {'pipeId': 0, 'traceId': f'1.{id(self)}.1'}}
@@ -2402,7 +3345,8 @@ async def test_protocol_1_revoked_control_preserves_coded_unavailable_after_remo
     """After revocation removes a protocol-1 address-opened control, follow-up frames still get TASK_ENGINE_UNAVAILABLE."""
     from ai.modules.task.types import TaskError, TaskPermissionDenied
 
-    async def send(self, request):
+    async def send(self, request, *, on_send=None):
+        frame_written(on_send)
         if request['arguments'].get('subcommand') == 'open':
             return {'body': {'pipeId': 0, 'traceId': '1.1.1'}}
         return {'body': {'ok': True}}

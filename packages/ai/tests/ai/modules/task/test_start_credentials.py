@@ -45,7 +45,7 @@ from ai.modules.task.task_engine import TaskEngine
 from . import test_request_rules as rules
 from .commands import test_cmd_submit as submit_tests
 from .test_request_rules import BRIEF, _published, _send
-from .test_task_engine_sharing import _pipeline, _server
+from .test_task_engine_sharing import _pipeline, _server, frame_written
 
 catalog = rules.catalog
 engines = rules.engines
@@ -158,7 +158,8 @@ async def test_a_submit_names_the_connections_its_frame_ran_on_after_a_restart_i
             waiting.set()
             await release.wait()
 
-    async def send_data(self, request) -> Dict[str, Any]:
+    async def send_data(self, request, *, on_send=None) -> Dict[str, Any]:
+        frame_written(on_send)
         # The submit's frame, and the connections its config carries as it goes out
         if request['arguments'].get('subcommand') == 'process':
             frames.append(control.connections())

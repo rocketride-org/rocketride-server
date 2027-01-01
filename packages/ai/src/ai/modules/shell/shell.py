@@ -57,26 +57,26 @@ derived from request headers.
 
 import hashlib
 import math
-import mimetypes
 import os
 import posixpath
 import re
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional, Tuple
 from urllib.parse import quote, urlsplit
 from xml.sax.saxutils import escape
 
 from fastapi import HTTPException
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 
 from ai.web import Request
-from ai.web.middleware import route_path
+from ai.web.middleware import is_editor_webview_origin, route_path
+from ai.web.served_files import SANDBOXED_DOWNLOAD_HEADERS, served_type
 
 from rocketlib import warning
 
-from . import public_pages
+from . import data_sources, public_pages
 from .contract import Page, own_title, page_instant
 from .settings import app_url
 
@@ -256,13 +256,16 @@ async def shell_static(request: Request):
     if file_path.exists() and file_path.is_file():
         if is_static:
             return FileResponse(file_path, headers={'Cache-Control': 'public, max-age=31536000, immutable'})
+        # A theme keeps its name when its colours change, so a kept copy would show the old ones
+        if segments[:1] == ['themes']:
+            return FileResponse(file_path, headers={'Cache-Control': 'no-cache'})
         return FileResponse(file_path)
 
     # SPA fallback: serve index.html for any unmatched route so that
     # client-side routing (React Router, etc.) can handle it.
     index_path = Path(_shell_root) / 'index.html'
     if index_path.exists() and index_path.is_file():
-        return FileResponse(index_path)
+        return FileResponse(index_path, headers={'Cache-Control': 'no-cache'})
 
     # Shell hasn't been built yet
     raise HTTPException(
@@ -491,6 +494,55 @@ _BUNDLE_CACHE = 'private, max-age=3600, immutable'
 # external fetches stay blocked by default-src 'none' and sandbox).
 _PIPE_CSP = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
 _PIPE_INLINE_TYPES = frozenset({'image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif'})
+
+# A version's serving tree is third-party content on the MAIN origin, for apps
+# and pipes alike. A page-type file (HTML, SVG, XML, PDF) renders as a page when
+# its URL is opened, and an HTML, SVG or XML page can run the developer's script
+# with the shell's origin and the signed-in user's storage. An app's own script
+# runs there anyway once the app is opened, so its page-type files open as pages
+# for the people the app is served to (the home page shows some in frames). The
+# exception is a file shown to people the app is withheld from: the icon and
+# readme of a subscription app (ServingGrant.previews). That one, a pipe's
+# page-type file, and any file whose extension ai.web.served_files does not list are
+# served as a download in an opaque-origin sandbox. The file keeps its real type,
+# so an <img> still shows an SVG icon. The inline types get no sandbox: a worker
+# takes its CSP from its script's response. nosniff comes from the server's
+# global middleware.
+_INLINE_BUNDLE_TYPES = frozenset(
+    {
+        'text/javascript',
+        'text/css',
+        'application/json',
+        'application/wasm',
+        'text/plain',
+    }
+)
+_INLINE_BUNDLE_PREFIXES = ('font/', 'audio/', 'video/', 'image/')
+_PAGE_BUNDLE_TYPES = frozenset(
+    {
+        'text/html',
+        'image/svg+xml',
+        'application/xml',
+        'application/xhtml+xml',
+        'application/pdf',
+    }
+)
+
+
+def _bundle_headers(media_type: str, pages_open: bool = False) -> dict:
+    """Response headers for one serving-tree file of the given type (see above); ``pages_open`` leaves a page a page."""
+    headers = {'Cache-Control': _BUNDLE_CACHE, 'Vary': 'Service-Worker'}
+    inline = media_type in _INLINE_BUNDLE_TYPES or (
+        media_type.startswith(_INLINE_BUNDLE_PREFIXES) and 'svg' not in media_type
+    )
+    if pages_open and media_type in _PAGE_BUNDLE_TYPES:
+        # Another caller may get the same file sandboxed: a browser keeps one answer per sign-in
+        headers['Vary'] = 'Service-Worker, Cookie'
+    elif not inline:
+        headers.update(SANDBOXED_DOWNLOAD_HEADERS)
+    return headers
+
+
 # sha256('<token>.<kind>.<id>') -> {'dirs': {version: serving_dir}, 'expiry',
 # 'resolvedAt', 'floor', 'appId', 'subscription', 'org'} — HARD expiry; every
 # deploy change also drops the artifact's entries (invalidate_app_serving,
@@ -519,7 +571,15 @@ _VERSION_MISS_REFRACTORY = 5.0
 async def _version_dirs_for(
     token: str, kind: str, artifact_id: str, want: Optional[int] = None, path: Optional[str] = None
 ) -> dict:
-    """Hard-expiry cached: registry version -> servable dir for a caller, per kind.
+    """Registry version -> servable dir for a caller, per kind: :func:`_verdict_for` without the previews."""
+    dirs, _previews = await _verdict_for(token, kind, artifact_id, want=want, path=path)
+    return dirs
+
+
+async def _verdict_for(
+    token: str, kind: str, artifact_id: str, want: Optional[int] = None, path: Optional[str] = None
+) -> Tuple[dict, Optional[dict]]:
+    """Hard-expiry cached: registry version -> servable dir for a caller, per kind, and the previews of that verdict.
 
     SaaS resolves the caller's entitled set (anonymous = public only);
     OSS resolves every servable version (open serving — single-tenant).
@@ -546,6 +606,11 @@ async def _version_dirs_for(
     ``path`` is the file the caller asks for under ``want`` (``/``-joined
     segments): a subscription version's icon and readme are served without
     the subscription (``ServingGrant.previews``).
+
+    The previews (version -> those files) come from the very verdict the dirs
+    do, never from a second look at the cache, which a deploy change may have
+    dropped or replaced meanwhile. None when the token could not be checked:
+    which files are previews is not known then.
     """
     key = hashlib.sha256(f'{token}.{kind}.{artifact_id}'.encode('utf-8')).hexdigest()
     now = time.time()
@@ -557,7 +622,7 @@ async def _version_dirs_for(
         # key's current floor answers stale to keep the miss path from
         # becoming a per-request walk.
         if want is None or want in hit['dirs'] or now - hit['resolvedAt'] < hit['floor']:
-            return await _subscribed_dirs(hit, artifact_id, want, path)
+            return await _subscribed_dirs(hit, artifact_id, want, path), hit.get('previews') or {}
 
     from ai.account.app_deploy import ServingGrant, entitled_serving, entitled_version_dirs, open_version_dirs
 
@@ -567,7 +632,7 @@ async def _version_dirs_for(
         except _AuthUnavailable:
             # Not a verdict: the anonymous (public only) map, uncached, so the
             # caller's own map is resolved again as soon as authentication answers
-            return await entitled_version_dirs(None, artifact_id, kind)
+            return await entitled_version_dirs(None, artifact_id, kind), None
         grant = await entitled_serving(info, artifact_id, kind)
     else:
         # OSS serving is open: no binding walk and no subscription
@@ -600,7 +665,7 @@ async def _version_dirs_for(
             overflow = len(_version_dir_cache) - 4096
             for k in sorted(_version_dir_cache, key=lambda k: _version_dir_cache[k]['expiry'])[:overflow]:
                 _version_dir_cache.pop(k, None)
-    return await _subscribed_dirs(entry, artifact_id, want, path)
+    return await _subscribed_dirs(entry, artifact_id, want, path), entry['previews']
 
 
 async def serving_dirs(token: str, kind: str, artifact_id: str, want: Optional[int] = None) -> dict:
@@ -744,6 +809,115 @@ async def read_store_object(path: str) -> bytes:
         await store.close_read(path, context)
 
 
+# One byte range (``bytes=0-99``, ``bytes=100-``, ``bytes=-100``); anything else is served whole
+_BYTE_RANGE = re.compile(r'bytes=([0-9]{0,18})-([0-9]{0,18})', re.IGNORECASE)
+
+
+def _byte_range(request: Request, etag: str = '') -> Optional[Tuple[Optional[int], Optional[int]]]:
+    """The one range a GET asks for as ``(first, last)``, either None when left out.
+
+    None means the whole file: no range, several, a malformed one, or an
+    ``If-Range`` that names anything but this file's ``etag``.
+    """
+    if request.method != 'GET' or request.headers.get('if-range', etag) != etag:
+        return None
+    match = _BYTE_RANGE.fullmatch(request.headers.get('range', '').strip())
+    if match is None:
+        return None
+    first, last = (int(group) if group else None for group in match.groups())
+    if first is None and last is None:
+        return None
+    if first is not None and last is not None and last < first:
+        return None
+    return first, last
+
+
+class _StoreRangeResponse(StreamingResponse):
+    """A 206 read from the store as it is sent; ``close`` runs however the send ends, a client that left included."""
+
+    def __init__(self, chunks: AsyncIterator[bytes], close: Callable[[], Awaitable[None]], **kwargs: Any) -> None:
+        """Send ``chunks``, then run ``close``; ``kwargs`` are StreamingResponse's own."""
+        super().__init__(chunks, **kwargs)
+        self._close = close
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        """Send the response, then close the store handle."""
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            await self._close()
+
+
+async def _open_store_range(
+    path: str, first: Optional[int], last: Optional[int]
+) -> Tuple[Optional[AsyncIterator[bytes]], Callable[[], Awaitable[None]], int, int, int]:
+    """Open one byte range of a store object; its bytes are read one chunk at a time, as they are sent.
+
+    The first chunk is read here, so an object that cannot be read raises
+    before any header is sent.
+
+    Args:
+        path: The store path.
+        first: The first byte, or None for a suffix (the final ``last`` bytes).
+        last: The last byte, inclusive, or None for the end of the object.
+
+    Returns:
+        ``(chunks, close, first byte, byte after the last, object size)``. The caller must run ``close``.
+        ``chunks`` is None when the range lies outside the object; nothing is open then.
+
+    Raises:
+        Exception: the object is missing or gave fewer bytes than its size promises.
+    """
+    from ai.account.store import Store, run_to_end
+
+    store = Store.instance()._store
+    opened = await store.open_read(path)
+    context = opened.get('context')
+
+    async def close() -> None:
+        await run_to_end(store.close_read(path, context))
+
+    async def read(offset: int) -> bytes:
+        chunk = await store.read_chunk(path, context, offset, min(stop - offset, 4_194_304))
+        if not chunk:
+            raise EOFError(path)
+        return chunk
+
+    async def chunks(chunk: bytes) -> AsyncIterator[bytes]:
+        offset = start
+        while True:
+            yield chunk
+            offset += len(chunk)
+            if offset >= stop:
+                return
+            chunk = await read(offset)
+
+    try:
+        size = opened['size']
+        if first is None:
+            start, stop = max(size - last, 0), size
+        else:
+            start, stop = first, size if last is None else min(last + 1, size)
+        opening = await read(start) if start < stop else b''
+    except BaseException:
+        await close()
+        raise
+    if not opening:
+        await close()
+        return None, close, start, stop, size
+    return chunks(opening), close, start, stop, size
+
+
+async def _store_object_size(path: str) -> int:
+    """The size of a store object, read without its bytes. Raises when it is missing."""
+    from ai.account.store import Store, run_to_end
+
+    store = Store.instance()._store
+    opened = await store.open_read(path)
+    await run_to_end(store.close_read(path, opened.get('context')))
+    return opened['size']
+
+
 async def _serve_versioned(request: Request, kind: str, artifact_id: str, version: int, rest: List[str]) -> Response:
     """Stream one immutable file of a version's serving tree, for either kind.
 
@@ -752,29 +926,60 @@ async def _serve_versioned(request: Request, kind: str, artifact_id: str, versio
     dir (``app_deploy.serving_dir_of``) is the only store surface reachable
     here: an app's ``source/`` and ``bundle/`` live outside every dir the
     resolvers return.
+
+    A single byte range is answered 206 (416 when it lies outside the file),
+    after the same access check; video players need it to start and to seek.
+    HEAD asks the store for the size only.
     """
     _safe_segments(rest)
-    dirs = await _version_dirs_for(
-        request.cookies.get(_APP_COOKIE, ''), kind, artifact_id, want=version, path='/'.join(rest)
+    # Never a service worker (the browser marks a registration fetch with
+    # `Service-Worker: script`): one would sit on the MAIN origin and intercept
+    # requests after the version is revoked. Same oracle-free 404 as a miss.
+    if 'service-worker' in request.headers:
+        raise HTTPException(status_code=404, detail='Not found', headers={'Vary': 'Service-Worker'})
+    path = '/'.join(rest)
+    dirs, previews = await _verdict_for(
+        request.cookies.get(_APP_COOKIE, ''), kind, artifact_id, want=version, path=path
     )
+    pages_open = kind == 'app' and previews is not None and path not in previews.get(version, ())
     serving_dir = dirs.get(version)
     if not serving_dir:
         # Never stored: what refuses a caller now (no binding yet, no
         # subscription yet) may serve them a moment later
+        if kind == 'app':
+            data_sources.drop_public_apps_naming(artifact_id, version)
         raise HTTPException(status_code=404, detail='Not found', headers={'Cache-Control': 'no-store'})
 
     from ai.account.store import Store
 
     # Each serving tree is read the way its one writer wrote it: a pipe's store/ files raw
     # (the file store's write), an app's dist/ through write_bytes, so through read_bytes
-    where = f'{serving_dir}/{"/".join(rest)}'
+    where = f'{serving_dir}/{path}'
+    media_type = served_type(rest[-1])
+    # A browser keeps a partial answer only with a strong validator. A version's files never change, so the
+    # version names them. Media only: other types are compressed on the way out, which is another representation.
+    etag = f'"{kind}-v{version}"' if media_type.startswith(('video/', 'audio/')) else ''
+    wanted = _byte_range(request, etag)
+    chunks, data = None, b''
     try:
-        data = await (read_store_object(where) if kind == 'pipe' else Store.instance()._store.read_bytes(where))
+        if request.method == 'HEAD':
+            size = await _store_object_size(where)
+        elif wanted is not None:
+            chunks, close, start, stop, size = await _open_store_range(where, *wanted)
+        elif kind == 'pipe':
+            data = await read_store_object(where)
+        else:
+            data = await Store.instance()._store.read_bytes(where)
     except Exception:
         raise HTTPException(status_code=404, detail='Not found')
-    guessed_type, encoding = mimetypes.guess_type(rest[-1])
-    media_type = (guessed_type or 'application/octet-stream').lower()
-    headers = {'Cache-Control': _BUNDLE_CACHE}
+    if wanted is not None and chunks is None:
+        return Response(status_code=416, headers={'Content-Range': f'bytes */{size}', 'Cache-Control': 'no-store'})
+    headers = {**_bundle_headers(media_type, pages_open), 'Accept-Ranges': 'bytes'}
+    if kind == 'app' and previews is None and media_type in _PAGE_BUNDLE_TYPES:
+        # A download only because the token could not be checked: not kept past the outage
+        headers['Cache-Control'] = 'no-store'
+    if etag:
+        headers['ETag'] = etag
     if media_type == 'text/html':
         # Pages reach search through the shell; an HTML file of the build (a snapshot's raw template, wherever
         # the manifest put it, .htm or any case included) is never one to index.
@@ -782,9 +987,21 @@ async def _serve_versioned(request: Request, kind: str, artifact_id: str, versio
     if kind == 'pipe':
         headers['Content-Security-Policy'] = _PIPE_CSP
         headers['X-Content-Type-Options'] = 'nosniff'
-        if encoding is not None or media_type not in _PIPE_INLINE_TYPES:
+        # A compressed name (.gz, .svgz) has no type in the fixed table, so it is already a download
+        if media_type not in _PIPE_INLINE_TYPES:
             headers['Content-Disposition'] = 'attachment'
-    return Response(content=data, media_type=media_type, headers=headers)
+    if chunks is not None:
+        headers['Content-Range'] = f'bytes {start}-{stop - 1}/{size}'
+        headers['Content-Length'] = str(stop - start)
+        return _StoreRangeResponse(chunks, close, status_code=206, media_type=media_type, headers=headers)
+    response = Response(content=data, media_type=media_type, headers=headers)
+    if request.method == 'HEAD':
+        # Media is never compressed, so its size is what a GET sends; for other types the length is left out
+        if etag:
+            response.headers['Content-Length'] = str(size)
+        else:
+            del response.headers['Content-Length']
+    return response
 
 
 async def artifacts_session(request: Request):
@@ -798,6 +1015,15 @@ async def artifacts_session(request: Request):
     this is defense in depth, not the only gate. Called by the shell right
     after a successful connect, so a valid session always mints cleanly. The
     cookie's path is '/': it rides /apps/* and /pipelines/* alike.
+
+    An editor webview (the VS Code extension's pages, ``is_editor_webview_origin``)
+    is not served by this server, so its bundle fetches are cross-site and a
+    ``SameSite=Lax`` cookie would never be sent with them: a gated app could not
+    load there at all. For that origin alone the cookie is ``SameSite=None``,
+    which a browser keeps only with ``Secure`` (and accepts ``Secure`` on
+    ``https`` and on ``localhost``). It is that webview's own cookie jar: a
+    website in the user's browser can neither send that origin nor reach that
+    jar, so every browser session keeps ``Lax`` exactly as before.
     """
     auth = request.headers.get('authorization', '')
     token = auth[7:].strip() if auth[:7].lower() == 'bearer ' else auth.strip()
@@ -816,14 +1042,15 @@ async def artifacts_session(request: Request):
     # comma-joined header (client, proxy1, proxy2).
     forwarded = request.headers.get('x-forwarded-proto', '').split(',')[0].strip().lower()
     secure = request.url.scheme == 'https' or forwarded == 'https'
+    webview = is_editor_webview_origin(request.headers.get('origin', ''))
     resp = JSONResponse({'ok': True})
     resp.set_cookie(
         key=_APP_COOKIE,
         value=token,
         path='/',
         httponly=True,
-        secure=secure,
-        samesite='lax',
+        secure=secure or webview,
+        samesite='none' if webview else 'lax',
     )
     return resp
 

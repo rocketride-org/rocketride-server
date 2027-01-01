@@ -3,7 +3,7 @@ The OSS per-user desktop list (plan 9.1, B41): ``ai/account/desktop.py``
 and the account-layer behaviour built on it.
 
 - ``FileDesktopBackend`` — one JSON document per user in the raw store:
-  round trip, missing/corrupt reads as "never written", id validation.
+  round trip, missing reads as "never written", unreadable raises, id validation.
 - ``AccountBase.desktop_app_ids`` / ``decorate_desktop`` — the first read
   seeds the inventory; later reads keep what the user chose.
 - ``handle_app`` desktop writes — change the list, push the account.
@@ -31,7 +31,7 @@ import pytest
 from ai.account import manifest_push
 from ai.account.base import AccountBase, InventoryUnavailableError
 from ai.account.deployment_backend import FileDeploymentBackend
-from ai.account.desktop import DESKTOP_FORMAT_VERSION, FileDesktopBackend
+from ai.account.desktop import DESKTOP_FORMAT_VERSION, FileDesktopBackend, UnreadableDesktopError
 from ai.account.store_providers.memory import MemoryStore
 
 
@@ -196,16 +196,40 @@ async def test_backend_document_path_and_shape():
     }
 
 
+#: Documents that are there but are not a desktop this version reads.
+_UNREADABLE = [
+    'not json{',
+    '',
+    'null',
+    '[]',
+    '{"version": 2, "apps": ["rocketride.sql"], "folders": {}}',
+    '{"version": "1", "apps": []}',
+    '{"version": 1, "apps": ["rocketride.sql", 5]}',
+]
+
+
 @pytest.mark.asyncio
-async def test_backend_corrupt_or_newer_document_reads_as_never_written():
-    store = MemoryStore()
-    backend = FileDesktopBackend(store)
-    await store.write_file(FileDesktopBackend.path('local', 'local'), 'not json')
-    assert await backend.read('local', 'local') is None
-    await store.write_file(FileDesktopBackend.path('local', 'local'), '{"version": 99, "apps": []}')
-    assert await backend.read('local', 'local') is None
-    await store.write_file(FileDesktopBackend.path('local', 'local'), '{"version": 1, "apps": [1]}')
-    assert await backend.read('local', 'local') is None
+@pytest.mark.parametrize('text', _UNREADABLE)
+async def test_an_unreadable_document_is_never_written_over(text, pushes):
+    """Reads list the apps with nothing on the desktop, changes are refused with the reason, and the file stays as it is."""
+    acct = _Account()
+    backend = acct._desktop_backend()
+    path = FileDesktopBackend.path('local', 'local')
+    await backend._store.write_file(path, text)
+
+    with pytest.raises(UnreadableDesktopError):
+        await backend.read('local', 'local')
+    listed = await acct.handle_app(_conn(), _req('list'))
+    assert [(a['appStatus'], a['onDesktop']) for a in listed['body']['apps']] == [('free', False), ('free', False)]
+    public = await acct.handle_public(_conn(), {'command': 'rrext_public_catalog', 'arguments': {}})
+    assert [a['onDesktop'] for a in public['body']['apps']] == [False, False]
+    for sub in ('desktop_add', 'desktop_remove'):
+        refused = await acct.handle_app(_conn(), _req(sub, appId='rocketride.sql'))
+        assert refused['success'] is False
+        assert 'could not be read' in refused['message'] and path in refused['message']
+
+    assert await backend._store.read_file(path) == text
+    assert pushes == []
 
 
 @pytest.mark.parametrize('bad', ['', '..', '../x', 'a/b', '.hidden', 'a\\b', 'x' * 129])
@@ -612,6 +636,68 @@ async def test_oss_login_assembly_empty_inventory_still_seeds(monkeypatch):
     assert await acct._desktop_backend().read('local', 'local') == []
 
 
+@pytest.mark.asyncio
+async def test_oss_assemble_apps_coalesces_concurrent_calls(monkeypatch):
+    import asyncio
+    from ai.account import app_deploy
+    from ai.account.oss import Account
+
+    calls = 0
+    started = asyncio.Event()
+    release = asyncio.Event()
+    fail_mode = {'fail': False}
+
+    async def pins(org_id, team_id, teams, strict=False):
+        nonlocal calls
+        calls += 1
+        started.set()
+        await release.wait()
+        if fail_mode['fail']:
+            raise RuntimeError('registry down')
+        return [{'id': 'rocketride.playground'}]
+
+    monkeypatch.setattr(app_deploy, 'resolve_app_pins', pins)
+    acct = Account.__new__(Account)
+    acct._desktop_backend_instance = FileDesktopBackend(MemoryStore())
+
+    # 1. Burst of 10 concurrent calls shares one resolve_app_pins walk.
+    t_first = asyncio.create_task(acct._assemble_apps())
+    await started.wait()
+    others = [asyncio.create_task(acct._assemble_apps()) for _ in range(9)]
+    # Cancelling the initiating caller must not break waiting callers.
+    t_first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await t_first
+    release.set()
+    results = await asyncio.gather(*others)
+    assert calls == 1
+    assert all(r == [{'id': 'rocketride.playground', 'appStatus': 'free', 'onDesktop': True}] for r in results)
+    # Waiters receive independent dict copies.
+    results[0][0]['id'] = 'mutated'
+    assert results[1][0]['id'] == 'rocketride.playground'
+
+    # 2. Follow-up call runs fresh and propagates InventoryUnavailableError without sticking.
+    fail_mode['fail'] = True
+    with pytest.raises(InventoryUnavailableError):
+        await acct._assemble_apps()
+    assert calls == 2
+    fail_mode['fail'] = False
+    fresh = await acct._assemble_apps()
+    assert calls == 3
+    assert fresh == [{'id': 'rocketride.playground', 'appStatus': 'free', 'onDesktop': True}]
+
+    # 3. Post-mutation get_apps_for_user() bypasses an older in-flight scan.
+    started.clear()
+    release.clear()
+    t_old = asyncio.create_task(acct._assemble_apps())
+    await started.wait()
+    t_refresh = asyncio.create_task(acct.get_apps_for_user('local', []))
+    await asyncio.sleep(0)
+    release.set()
+    await asyncio.gather(t_old, t_refresh)
+    assert calls == 5
+
+
 # ---------------------------------------------------------------------------
 # PR #3385 round 2: the REAL OSS account path (the _Account double bypasses
 # decoration): no deadlock on the writes, no seed from a failed inventory
@@ -644,12 +730,17 @@ async def test_oss_desktop_writes_do_not_deadlock_on_the_inventory_walk(monkeypa
     """desktop_add/remove gate on get_apps_for_user, which on OSS decorates
     through desktop_app_ids and takes the per-user lock itself: the walk
     must run outside the write's lock or both verbs hang.
+
+    The waits are for that hang alone: a minute, where two seconds also failed a slow machine.
     """
+    hang_guard = 60
     acct = _oss_account(monkeypatch, {'pins': [{'id': 'rocketride.playground'}, {'id': 'rocketride.sql'}]})
-    added = await asyncio.wait_for(acct.handle_app(_conn(), _req('desktop_add', appId='rocketride.sql')), timeout=2)
+    added = await asyncio.wait_for(
+        acct.handle_app(_conn(), _req('desktop_add', appId='rocketride.sql')), timeout=hang_guard
+    )
     assert added['body'] == {'added': True, 'appId': 'rocketride.sql'}
     removed = await asyncio.wait_for(
-        acct.handle_app(_conn(), _req('desktop_remove', appId='rocketride.playground')), timeout=2
+        acct.handle_app(_conn(), _req('desktop_remove', appId='rocketride.playground')), timeout=hang_guard
     )
     assert removed['body'] == {'removed': True, 'appId': 'rocketride.playground'}
     assert await acct._desktop_backend().read('local', 'local') == ['rocketride.sql']

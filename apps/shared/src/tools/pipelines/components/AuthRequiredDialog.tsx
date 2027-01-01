@@ -28,8 +28,9 @@
  * label (once, when the title is the label), why in the server's words, and
  * one button chosen from the reason (Add connection…, View connection, Edit
  * connection) that hands the host a connection pane request for that node.
- * A name nothing finds offers "Choose another…" in its place when the person
- * can see connections of the node's type: the shell's SelectMenu, as the
+ * A name nothing finds, or a connection in a credential mode the node does not
+ * take, offers "Choose another…" in its place when the person can see
+ * connections of the node's type in a mode it takes: the shell's SelectMenu, as the
  * node's Connection field lists them, with "Add connection…" as its last
  * row; a pick hands the host the name to write into the node. The host steps
  * through `playRefused.ts`: the dialog gives way to the pane

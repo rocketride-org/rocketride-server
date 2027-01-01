@@ -70,7 +70,7 @@
 
 import React, { createContext, useContext, useMemo } from 'react';
 import type { ReactNode } from 'react';
-import type { RocketRideClient } from 'rocketride';
+import type { PIPELINE_RESULT, RocketRideClient, SUBMIT_RESULT, SubmitOptions } from 'rocketride';
 
 // =============================================================================
 // TYPES
@@ -242,10 +242,16 @@ function createView(client: RocketRideClient, app: StampedApp): RocketRideClient
 		const refusal = unversionedAppPipe(options, app);
 		return refusal ? Promise.reject(refusal) : client.use(marked(stamped(options, app), app));
 	};
-	const submit: RocketRideClient['submit'] = (options) => {
-		const refusal = unversionedAppPipe(options, app);
-		return refusal ? Promise.reject(refusal) : client.submit(marked(stamped(options, app), app));
-	};
+	// By token, submit() sends data to a run that already has its app: nothing is stamped
+	function submit(options: SubmitOptions & { token: string }): Promise<PIPELINE_RESULT | undefined>;
+	// Every other form starts a run, and is stamped as use() is
+	function submit(options?: SubmitOptions & { token?: undefined }): Promise<SUBMIT_RESULT>;
+	function submit(options: SubmitOptions = {}): Promise<SUBMIT_RESULT | PIPELINE_RESULT | undefined> {
+		const { token, ...spec } = options;
+		if (token !== undefined) return client.submit({ ...spec, token });
+		const refusal = unversionedAppPipe(spec, app);
+		return refusal ? Promise.reject(refusal) : client.submit(marked(stamped(spec, app), app));
+	}
 	// validate() takes no appId and runs nothing: only an app pipe it names is stamped
 	const validate: RocketRideClient['validate'] = (options) => {
 		const refusal = unversionedAppPipe(options, app);

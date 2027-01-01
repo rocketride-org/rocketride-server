@@ -1,0 +1,9 @@
+# contract-check: skip-install  reason: diffusers (text-to-image) on top of the transformers baseline; the weights are 4-7 GB. PR lane skips, nightly --install-all verifies.
+# Text-to-image extras, installed after the shared requirements_vision.txt base.
+# diffusers 0.35.2 to 0.38.x: every one has StableDiffusionXLPipeline's callback_on_step_end and its
+# interrupt flag, and accepts huggingface-hub < 1.0, which transformers==4.53.3 requires. Their torch
+# extra states torch>=1.4 and their code guards the newer torch calls, so they serve the engine's torch
+# 2.10 and the model server's torch 2.3. 0.39 raises its torch floor to 2.6; 0.40 and later need
+# huggingface-hub >= 1.23.
+diffusers>=0.35.2,<0.39
+accelerate

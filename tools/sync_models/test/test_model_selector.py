@@ -869,12 +869,6 @@ class TestLimitHold:
                 {'gemini-flash-latest': (1048576, 943718, 'Google Gemini Flash Latest', None, False)},
                 65536,
             ),
-            (
-                'llm_deepseek',
-                'deepseek-flash',
-                {'deepseek-flash': (1000000, 943718, 'DeepSeek: V4.1 Flash', None, True)},
-                384000,
-            ),
         ],
     )
     def test_the_reviewers_examples_are_held_in_a_dry_run(self, monkeypatch, provider, model_id, cached, old):

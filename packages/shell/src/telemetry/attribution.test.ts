@@ -181,3 +181,11 @@ test('a consented report nested inside another keeps the outer event tagged', ()
 	const entries = host.peekQueuedCaptures();
 	assert.deepEqual(entries.map((e) => [e.event, e.props[consent.ATTRIBUTED_TAG]]), [['inner', true], ['outer', true]]);
 });
+
+test('a signed-in visitor who declined sends no agent events; other events still go out cookieless', () => {
+	bindConsented(false);
+	const event = (name: string) => transport.cookielessBeforeSend(asEvent({ event: name, props: {} }));
+	setConsent('rejected');
+	assert.equal(event('agent_turn:end'), null);
+	assert.ok(event('$pageview'));
+});

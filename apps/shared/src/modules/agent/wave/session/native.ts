@@ -25,16 +25,19 @@
 // =============================================================================
 
 /**
- * The adapter for nodes with native tool calling. The conversation is the client's turn-mode
- * `Message[]`: earlier turns as text, the request, then each assistant message exactly as the
- * engine returned it (the provider needs its reasoning back unchanged) and the user message that
- * answers it. The tools go as tool definitions, not in the instructions. A provider needs every
- * tool call answered in the next user message, so this file answers the calls the loop never sees:
- * arguments that were not JSON, and every call in a reply cut at the output limit, which may be cut
- * short and so never runs.
+ * The adapter for nodes with native tool calling. The conversation is the Question's `history`:
+ * earlier turns as text, the request, then each reply as an assistant entry holding the Answer's
+ * items exactly as the engine returned them (text, tool calls, and reasoning with its opaque state,
+ * which a thinking model needs back unchanged) and the user entry that answers it with `toolResult`
+ * items. Nothing here knows a provider's own shapes: the engine maps items to and from each provider.
+ * The tools go as tool definitions, not in the instructions. A provider needs every tool call
+ * answered in the next user entry, so this file answers the calls the loop never sees: arguments
+ * that were not JSON, and every call in a reply cut at the output limit, which may be cut short and
+ * so never runs.
  */
 
-import type { AssistantMessage, Message, TextBlock, Tool, ToolCallBlock, ToolResultBlock } from 'rocketride';
+import { isReasoningItem, isTextItem, isToolCallItem } from 'rocketride';
+import type { Item, QuestionHistory, TextItem, Tool, ToolResultItem } from 'rocketride';
 
 import type { ModelRequest, ModelResponse } from '../../model';
 import { NATIVE_RESPONSE_FORMAT } from '../../prompts';
@@ -58,19 +61,19 @@ export function nativeConversation(o: Opening): Conversation {
 	return new NativeConversation(o);
 }
 
-/** A call of the last reply until the next user message answers it: the loop's to run, or answered here with `own`. */
+/** A call of the last reply until the next user entry answers it: the loop's to run, or answered here with `own`. */
 type Pending = { readonly id: CallId; readonly own?: string };
 
 class NativeConversation implements Conversation {
 	readonly adapter = 'native' as const;
-	private readonly messages: Message[];
+	private readonly history: QuestionHistory[];
 	private readonly system: Extract<ModelRequest, { kind: 'turn' }>['system'];
 	private readonly tools: readonly Tool[];
 	private pending: Pending[] = [];
 	private concluding = false;
 
 	constructor(o: Opening) {
-		this.messages = openingMessages(o.history, o.request);
+		this.history = openingHistory(o.history, o.request);
 		this.system = { role: o.prefix.role, instructions: [...o.prefix.instructions, { title: 'Response Format', text: NATIVE_RESPONSE_FORMAT }] };
 		this.tools = o.prefix.tools.map(toTool);
 	}
@@ -78,16 +81,16 @@ class NativeConversation implements Conversation {
 	answer(round: Round): void {
 		const byId = new Map(round.results.map((result) => [result.id, result.entry]));
 		if (byId.size !== round.results.length) throw new Error('A call was answered twice.');
-		const results = this.pending.map((call): ToolResultBlock => {
-			if (call.own !== undefined) return { type: 'tool_result', callId: call.id, content: call.own, isError: true };
+		const results = this.pending.map((call): ToolResultItem => {
+			if (call.own !== undefined) return { type: 'toolResult', value: { callId: call.id, content: call.own, isError: true } };
 			const entry = byId.get(call.id);
 			if (!entry) throw new Error(`Call ${call.id} was left unanswered.`);
 			byId.delete(call.id);
-			return { type: 'tool_result', callId: call.id, content: contentOf(entry), isError: entry.error !== undefined };
+			return { type: 'toolResult', value: { callId: call.id, content: contentOf(entry), isError: entry.error !== undefined } };
 		});
 		if (byId.size) throw new Error(`The last reply made no call ${[...byId.keys()].join(', ')}.`);
 		this.pending = [];
-		this.addUser([...results, ...textBlocks(round.notes)]);
+		this.addUser([...results, ...textItems(round.notes)]);
 	}
 
 	retry(problems: readonly string[]): void {
@@ -105,27 +108,29 @@ class NativeConversation implements Conversation {
 
 	request(): ModelRequest {
 		// step: the tools stay on a conclusion, because a provider refuses tool calls in messages without their definitions
-		return { kind: 'turn', system: this.system, messages: [...this.messages], tools: this.tools };
+		return { kind: 'turn', system: this.system, history: [...this.history], tools: this.tools };
 	}
 
 	take(response: ModelResponse): Reading {
 		if (response.kind !== 'turn') throw new Error(`A native conversation got a ${response.kind} answer.`);
-		const { message, stop } = response;
-		const blocks = typeof message.content === 'string' ? [{ type: 'text' as const, text: message.content }] : message.content;
-		const text = blocks.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('');
-		const calls = blocks.filter((block): block is ToolCallBlock => block.type === 'tool_call');
+		const { items, stop } = response;
+		const text = items.flatMap((item) => (isTextItem(item) ? [item.value] : [])).join('');
+		const calls = items.filter(isToolCallItem).map((item) => item.value);
+		// step: the model's thinking, where the provider gives it as text, shows with the text it wrote beside its calls
+		const reasoning = items.flatMap((item) => (isReasoningItem(item) && item.value.text?.trim() ? [item.value.text] : []));
+		const thought = [...reasoning, ...(text.trim() ? [text] : [])].join('\n\n');
 		const cut = stop === 'max_tokens';
 		// step: a conclusion with calls is left out, so nothing is left to answer
 		if (this.concluding && calls.length) return { kind: 'unusable', thought: '', problems: ['it called tools'], cut: false };
-		this.append(message);
+		this.append(items);
 		if (!calls.length) {
 			// a blank reply at the output limit is not continued: an overflowing context also stops there, and would again
-			if (text.trim()) return { kind: 'answer', thought: '', answer: text, cut };
-			return { kind: 'unusable', thought: '', problems: ['it had neither tool calls nor an answer'], cut: false };
+			if (text.trim()) return { kind: 'answer', thought: reasoning.join('\n\n'), answer: text, cut };
+			return { kind: 'unusable', thought, problems: ['it had neither tool calls nor an answer'], cut: false };
 		}
 		if (cut) {
 			this.pending = calls.map((call) => ({ id: call.id as CallId, own: CUT_CALL }));
-			return { kind: 'unusable', thought: text, problems: ['it hit the output limit inside a tool call'], cut: true };
+			return { kind: 'unusable', thought, problems: ['it hit the output limit inside a tool call'], cut: true };
 		}
 		const planned: PlannedCall[] = [];
 		const problems: string[] = [];
@@ -139,33 +144,35 @@ class NativeConversation implements Conversation {
 			return { id };
 		});
 		const [first, ...rest] = planned;
-		return first ? { kind: 'calls', thought: text, calls: [first, ...rest] } : { kind: 'unusable', thought: text, problems, cut: false };
+		return first ? { kind: 'calls', thought, calls: [first, ...rest] } : { kind: 'unusable', thought, problems, cut: false };
 	}
 
-	/** Adds the model's message as the engine returned it, unless it holds nothing a provider would take back. */
-	private append(message: AssistantMessage): void {
-		const content = typeof message.content === 'string' ? [{ type: 'text' as const, text: message.content }] : message.content;
-		if (content.some((block) => block.type !== 'text' || block.text.trim())) this.messages.push(message);
+	/**
+	 * Adds the reply as the assistant's entry, its items exactly as the engine returned them (reasoning
+	 * state and types this version does not know included), unless it holds nothing a provider would take back.
+	 */
+	private append(items: readonly Item[]): void {
+		if (items.some((item) => !isTextItem(item) || item.value.trim())) this.history.push({ role: 'assistant', content: [...items] });
 	}
 
-	/** Adds blocks to the user's side: merged into a trailing user message, which is replaced, not changed, since an earlier request holds it. */
-	private addUser(blocks: Array<TextBlock | ToolResultBlock>): void {
-		if (!blocks.length) return;
-		const last = this.messages.at(-1);
+	/** Adds items to the user's side: merged into a trailing user entry, which is replaced, not changed, since an earlier request holds it. */
+	private addUser(items: Array<TextItem | ToolResultItem>): void {
+		if (!items.length) return;
+		const last = this.history.at(-1);
 		if (last?.role !== 'user') {
-			this.messages.push({ role: 'user', content: blocks });
+			this.history.push({ role: 'user', content: items });
 			return;
 		}
-		const earlier = typeof last.content === 'string' ? textBlocks([last.content]) : last.content;
-		this.messages[this.messages.length - 1] = { role: 'user', content: [...earlier, ...blocks] };
+		const earlier = typeof last.content === 'string' ? textItems([last.content]) : last.content;
+		this.history[this.history.length - 1] = { role: 'user', content: [...earlier, ...items] };
 	}
 }
 
 /**
- * Earlier turns, then the request, as alternating messages that start with the user's: a turn of the
- * same role as the one before merges into it, and a leading answer is dropped.
+ * Earlier turns, then the request, as alternating history entries of text that start with the
+ * user's: a turn of the same role as the one before merges into it, and a leading answer is dropped.
  */
-function openingMessages(history: readonly HistoryTurn[], request: string): Message[] {
+function openingHistory(history: readonly HistoryTurn[], request: string): QuestionHistory[] {
 	const turns: HistoryTurn[] = [];
 	for (const turn of [...history, { role: 'user' as const, content: request }]) {
 		if (!turn.content.trim()) continue;
@@ -176,9 +183,9 @@ function openingMessages(history: readonly HistoryTurn[], request: string): Mess
 	return turns;
 }
 
-/** Notes as text blocks; a blank one is left out, since providers refuse empty text. */
-function textBlocks(notes: readonly string[]): TextBlock[] {
-	return notes.filter((note) => note.trim()).map((text) => ({ type: 'text', text }));
+/** Notes as text items; a blank one is left out, since providers refuse empty text. */
+function textItems(notes: readonly string[]): TextItem[] {
+	return notes.filter((note) => note.trim()).map((value) => ({ type: 'text', value }));
 }
 
 /** A tool as the engine takes it; the engine maps dotted names (memory.peek) for the provider and back. */

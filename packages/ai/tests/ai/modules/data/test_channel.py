@@ -412,11 +412,9 @@ async def test_a_handler_past_its_deadline_in_an_operation_that_must_finish_free
     task, client = await _connect(task_side)
 
     # 1. Answered at the deadline, not when the backend returns
-    started = time.monotonic()
     with pytest.raises(ChannelError, match='timeout'):
         await ask('stall', timeout=60)
-    # The reply came at the 0.1 s deadline, far below the client's own 60 s timeout
-    assert time.monotonic() - started < 30
+    # The reply came from the deadline, not from the backend's return: the operation is still in its store call
     assert entered.is_set() and lock.locked()
 
     # 2. The only in-flight slot is free: the next request is answered, while the operation still holds its lock
@@ -703,11 +701,9 @@ async def test_a_reply_that_cannot_be_read_is_refused_at_once(task_side, command
     commands('gone', handler)
     task, client = await _connect(task_side)
 
-    started = time.monotonic()
+    # Refused by the task ("internal error"), not by the client's own 60 s wait, which would say "timeout"
     with pytest.raises(ChannelError, match='internal error'):
         await ask('gone', timeout=60)
-    # Refused at once, not by the client's 60 s timeout
-    assert time.monotonic() - started < 30
     await client.disconnect()
 
 

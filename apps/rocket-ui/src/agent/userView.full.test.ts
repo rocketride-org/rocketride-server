@@ -28,6 +28,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ConnectionManager, type RocketRideClient } from 'shell';
 import type { WatchStatus } from 'shared/tools/appdev';
+import type { BootApproval } from 'shared/modules/agent/host';
 import { AGENT_ORIGIN } from 'shared/modules/agent/toolkits/filesystem';
 import { createDocs, destroyDocs } from '../docs';
 import type { AtaEngine } from '../surfaces/preview/session/ata';
@@ -77,13 +78,16 @@ test("a builder restored from a by-folder key with no hold in memory (a page rel
 	assert.deepEqual([restored.session.agentOpened, restored.session.adoptsExternalChanges], [true, false]);
 	await restored.inner.queueBuild();
 	assert.deepEqual(restored.statuses[restored.statuses.length - 1], { state: 'held', reason: HELD_MESSAGE });
-	assert.equal(HELD_MESSAGE, 'Rocket changed this app. Reload preview to run it.');
+	assert.equal(HELD_MESSAGE, "Rocket's changes are waiting for your approval.");
 	assert.equal(restored.session.awaitingApproval, true, 'the preview area offers Reload preview');
 	assert.deepEqual(restored.linked, [], 'nothing was linked');
 
 	// step: a live turn's show_view holds the folder again: the next build asks its approval, then reads the files
 	const asked: string[] = [];
-	const release = holdAgentOpenedBuilder(ws.view, 'daybook-ui', async () => void asked.push('show_view'));
+	const release = holdAgentOpenedBuilder(ws.view, 'daybook-ui', async (): Promise<BootApproval> => {
+		asked.push('show_view');
+		return 'asked';
+	});
 	await restored.inner.queueBuild();
 	assert.deepEqual(asked, ['show_view']);
 	assert.match(JSON.stringify(restored.statuses[restored.statuses.length - 1]), NO_DESCRIPTOR, 'approved, the build read the files');
@@ -94,7 +98,10 @@ test("a builder restored from a by-folder key with no hold in memory (a page rel
 	const checked = mount();
 	await checked.inner.queueBuild();
 	assert.equal(checked.session.awaitingApproval, true);
-	await checked.session.catchUp({ force: true, confirm: async () => void asked.push('check_app') });
+	await checked.session.catchUp({ force: true, confirm: async (): Promise<BootApproval> => {
+		asked.push('check_app');
+		return 'asked';
+	} });
 	await checked.session.settled({ limitMs: 2_000 });
 	assert.deepEqual(asked, ['show_view', 'check_app', 'check_app']);
 	assert.match(JSON.stringify(checked.statuses[checked.statuses.length - 1]), NO_DESCRIPTOR);
@@ -180,7 +187,7 @@ test("D8: a builder the user opened adopts the user's own change live, holds a c
 	// step: held, the user's next change builds nothing either (a build would read the agent's change with it),
 	// nor does a check's approved catch-up, nor a reload of the preview that is not the user's Reload preview
 	assert.equal(await change('editor'), false);
-	await session.catchUp({ force: true, confirm: async () => undefined });
+	await session.catchUp({ force: true, confirm: async (): Promise<BootApproval> => 'asked' });
 	await session.settled({ limitMs: 2_000 });
 	await session.attachPreview(fakePreview().win);
 	assert.deepEqual(last(), { state: 'held', reason: HELD_MESSAGE });
@@ -241,7 +248,10 @@ test("D8: show_view on the user's own open builder shows it without adopting the
 		docs.openStaticDocument(CHAT, 'Chat');
 		docs.openStaticDocument('tool:apps/daybook', 'Daybook');
 		const asked: string[] = [];
-		await host.showView(DAYBOOK, { conversationId: 'c1', confirmBuild: async () => void asked.push('boot') });
+		await host.showView(DAYBOOK, { conversationId: 'c1', confirmBuild: async (): Promise<BootApproval> => {
+			asked.push('boot');
+			return 'asked';
+		} });
 		assert.equal(docs.getState().documents[BUILDER], undefined, 'show_view opened no builder by folder');
 		assert.deepEqual(asked, []);
 		assert.deepEqual([session.holdsAgentChanges, session.awaitingApproval], [true, true]);
@@ -385,7 +395,10 @@ test("on approval a held builder fetches the types of the models open then: the 
 	checked.inner.wireModel('src/util.ts', edited);
 	assert.deepEqual(checked.queued, [], 'nothing before the approval');
 	const asked: string[] = [];
-	await checked.session.catchUp({ force: true, confirm: async () => void asked.push('check_app') });
+	await checked.session.catchUp({ force: true, confirm: async (): Promise<BootApproval> => {
+		asked.push('check_app');
+		return 'asked';
+	} });
 	await checked.session.settled({ limitMs: 2_000 });
 	assert.deepEqual(asked, ['check_app', 'check_app'], 'the build asked the approval again before it read the files');
 	assert.deepEqual(checked.queued, [
@@ -422,7 +435,10 @@ test("a hidden preview's approved catch-up asks again when a module is made and 
 		return new Map([['src/sneak.ts', { js: 'export const sneak = 1;' }]]);
 	};
 	const asked: string[] = [];
-	await hidden.catchUp({ force: true, confirm: async () => void asked.push('check') });
+	await hidden.catchUp({ force: true, confirm: async (): Promise<BootApproval> => {
+		asked.push('check');
+		return 'asked';
+	} });
 	await hidden.settled({ limitMs: 2_000 });
 	// step: the catch-up's ask, the build's ask at its first read, and the ask again once the read was not what was approved
 	assert.deepEqual([asked.length, reads], [3, 2]);
@@ -435,7 +451,7 @@ test("a hidden preview's FIRST build (the boot) asks the folder's boot approval 
 	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => client);
 	const ws = await createWorkspace({ hostAppId: 'test.app', autoCommit: true, scope: { kind: 'team', teamId: 'first-boot' } });
 	await ws.view.write('apps/daybook-ui/src/App.tsx', 'export default 1;\n', 'editor');
-	const boot = (confirm: () => Promise<void>): { hidden: WebDevSession; inner: ChangeInner; statuses: WatchStatus[] } => {
+	const boot = (confirm: () => Promise<BootApproval>): { hidden: WebDevSession; inner: ChangeInner; statuses: WatchStatus[] } => {
 		const hidden = new WebDevSession(client, 'daybook', 'daybook-ui', 'Daybook', { hidden: true, adoptExternalChanges: false });
 		hidden.confirmNextBuild(confirm);
 		const statuses: WatchStatus[] = [];
@@ -447,7 +463,10 @@ test("a hidden preview's FIRST build (the boot) asks the folder's boot approval 
 
 	// step: the agent edits the app while the boot reads it: the build reads again, under a fresh ask
 	const asked: string[] = [];
-	const edited = boot(async () => void asked.push('boot'));
+	const edited = boot(async (): Promise<BootApproval> => {
+		asked.push('boot');
+		return 'asked';
+	});
 	let reads = 0;
 	edited.inner.readSources = async () => {
 		reads += 1;
@@ -496,10 +515,11 @@ test("a reload of a hidden preview while its FIRST build waits on the boot appro
 		let asked = 0;
 		let release: () => void = () => undefined;
 		const gate = new Promise<void>((resolve) => (release = resolve));
-		hidden.confirmNextBuild(async () => {
+		hidden.confirmNextBuild(async (): Promise<BootApproval> => {
 			asked += 1;
 			await gate;
 			if (answer === 'no') throw new Error('The user declined');
+			return 'asked';
 		});
 		const boot = hidden.attachPreview(fakePreview().win);
 		for (let i = 0; i < 200 && asked === 0; i++) await new Promise((resolve) => setTimeout(resolve, 5));

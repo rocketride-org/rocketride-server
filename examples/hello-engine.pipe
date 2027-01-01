@@ -1,0 +1,18 @@
+{
+	"schema": 2,
+	"project_id": "hello-engine",
+	"source": "source_1",
+	"components": [
+		{
+			"id": "source_1",
+			"provider": "rocketride.webhook",
+			"config": {}
+		},
+		{
+			"id": "response_1",
+			"provider": "rocketride.response_text",
+			"config": {},
+			"input": [{ "lane": "text", "from": "source_1" }]
+		}
+	]
+}

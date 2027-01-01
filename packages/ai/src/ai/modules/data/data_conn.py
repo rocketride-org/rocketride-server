@@ -38,13 +38,14 @@ from ai.constants import (
     CONST_DATA_OPEN_TARGET_WAIT,
     CONST_DATA_PIPE_TIMEOUT,
     CONST_DATA_SHUTDOWN_TIMEOUT,
+    CONST_PIPE_RECLAIMED_CODE,
     CONST_ENGINE_CUT_CODE,
     CONST_TASK_CANCELLED_CODE,
     CONST_WEB_WS_MAX_SIZE,
 )
 from ai.common.dap import DAPConn
 from ai.common.cprofile_manager import profiler
-from ai.common.schema import Question, Doc, Answer
+from ai.common.schema import Doc, Answer
 
 # The lanes a stream's frames are written to one by one: the ones whose data is a run of bytes, and the
 # text lane, which puts its own writes together into one text (_write_text). Every other lane takes one
@@ -69,6 +70,12 @@ STREAM_PENDING_MAX_BYTES = CONST_WEB_WS_MAX_SIZE
 # its last frame): the same limit, as an unstreamed write of the value has
 STREAM_VALUE_MAX_BYTES = CONST_WEB_WS_MAX_SIZE
 
+# The owner of the engine's profile session when the server names none (a proxied start or stop names
+# its control, control:<key>), the same for every data link: the server strips any owner a client names, and
+# a stop through any link ends it, also through the link a reconnect of the data channel brings (a per-link
+# owner would refuse every stop after one)
+PROFILE_OWNER = 'data:engine'
+
 # The engine's own references, taken at import: rebinding a public name of
 # this module or of ai.web.metrics redirects nothing data_conn books (R389)
 from ai.web.metrics import metrics as _metrics
@@ -76,6 +83,7 @@ from ai.web.metrics.cpu import _REQUEST_PIPES
 from rocketlib.filters import take_failed_start
 from rocketlib.process import _HELD, _THREADS
 from .caller_context import set_pending_caller
+from .question_media import question_of
 from rocketlib import (
     APERR,
     AVI_ACTION,
@@ -91,6 +99,7 @@ from rocketlib import (
     monitorFailed,
     monitorMetrics as _monitor,
     releaseGlobals,
+    error as monitorError,
     warning,
 )
 from ai.common.avi.descriptor import description_to_payload
@@ -356,6 +365,22 @@ class RequestCancelled(RuntimeError):
     code = CONST_TASK_CANCELLED_CODE
 
 
+class PipeReclaimed(ValueError):
+    """
+    The frame names a pipe the idle reaper took back (``_monitor_pipes``).
+
+    Carries ``code`` to the client as ``RequestCancelled`` does. It says the
+    frame did not run and the pipe's request ended unfinished, so a database
+    transaction held on the pipe was rolled back, never committed.
+    """
+
+    code = CONST_PIPE_RECLAIMED_CODE
+
+
+#: Reaped pipes a connection remembers by their request id, to answer a late frame with ``PipeReclaimed``
+MAX_RECLAIMED_PIPES = 1024
+
+
 class RequestCut(RuntimeError):
     """
     The engine was told to stop (a stop from outside) while it ran the request, and the request did not complete.
@@ -501,13 +526,35 @@ class DataConnPipe:
 
 
 @dataclass
+class OneFrameRequest:
+    """
+    A one-frame request (``process``) while it runs: what a cancel by its request id needs to reach it.
+
+    Made on the event loop when the frame arrives, before it waits for a slot,
+    and kept under its ``correlationId`` until it has answered. The worker
+    thread running it puts its pipe here once the pipe is open and takes it
+    away before the pipe goes back; a cancel on the event loop reads it. Once
+    the worker has the request, both sides read and change it only under the
+    connection's ``DataConn._one_frame_lock``, so a cancel either lands before
+    the pipe is here (and the worker cancels the pipe the moment it puts it
+    here), or finds the pipe and cancels it, or finds the request ended (too
+    late).
+    """
+
+    conn_pipe: Optional[DataConnPipe] = None  # The request's open pipe, while the worker has it open
+    cancelled: bool = False  # A cancel was accepted: before the pipe, or by the engine on the pipe
+    ended: bool = False  # The pipe is going back, or the request never got one: a cancel now is too late
+
+
+@dataclass
 class ToolCall:
     """One tool call: the tool, the node it targets, its input, and its name in the trace."""
 
     name: str  # The @tool_function to invoke
-    node_id: str  # The node that owns it, or '' for the first node of the chain that does
+    node_id: str  # The node that owns it, or '' for the first node of the pipeline that does
     input: Dict[str, Any]  # The arguments forwarded to the tool
     label: str  # 'node.tool()' or 'tool()': the document name of the call's BEGIN/END
+    tool_order: Tuple[str, ...] = ()  # Pipeline component ids in author order for broadcast calls
 
 
 def declared_charset(mime_type: Optional[str]) -> Optional[str]:
@@ -616,6 +663,8 @@ class DataConn(DAPConn):
     through the familiar DAP interface.
     """
 
+    _profile_owner: Optional[str] = None
+
     def __init__(self, server: 'DataServer', **kwargs) -> None:
         """Initialize a new DataConnection instance.
 
@@ -658,12 +707,32 @@ class DataConn(DAPConn):
         # runs inside that close, so cancel looks here to reach it (see _close)
         self._closing: Dict[int, DataConnPipe] = {}
 
+        # The correlationIds of the pipes the idle reaper took back, newest last, so a late frame for one is
+        # told so (see _binding_for). Each holds the event set once its pipe is put back: only then is what it held
+        # ended (_reclaim_settled). Capped: a forgotten one reads as a pipe that is not open
+        self._reclaimed: Dict[str, asyncio.Event] = {}
+
         # The correlationIds of the one-frame requests running now (_process):
         # a second frame for one of them is refused, never run a second time
         self._processing: set = set()
 
+        # The same requests by their correlationId, each with what a cancel by
+        # that id reaches (a cancel frame naming no pipeId, see _cancel)
+        self._one_frame: Dict[str, OneFrameRequest] = {}
+
+        # Orders a cancel of a one-frame request, on the loop, against the worker thread running it: the cancel's
+        # decision (ended, no pipe yet, or the engine's answer on the pipe, and the flag it sets) is seen whole by
+        # the worker as it publishes its pipe, reads the flag before and after the engine's close, and ends.
+        # One lock serves every request of the connection: each holder keeps it for a few attribute operations
+        # and at most one atomic exchange on an engine pipe (pipe.cancel()), never across a wait or a node's code,
+        # so a request never waits on another's work. Nothing else takes it
+        self._one_frame_lock = threading.Lock()
+
         # Pipe timeout for zombie detection
         self._pipe_timeout = CONST_DATA_PIPE_TIMEOUT
+
+        # Active cProfile owner claimed through this data connection, so disconnect releases it
+        self._profile_owner: Optional[str] = None
 
         # Connection shutdown event
         self._shutdown_event = asyncio.Event()
@@ -1116,8 +1185,9 @@ class DataConn(DAPConn):
         nobody is left to close it, so no node's close hook may commit what
         it holds and no node's flush may produce output for it.
         """
-        # Release any cProfile session owned by this connection
-        profiler.release(f'data:{id(self)}')
+        # Release the cProfile session this connection started (a control's, or the engine's PROFILE_OWNER)
+        profiler.release(self._profile_owner or PROFILE_OWNER)
+        self._profile_owner = None
 
         # Signal shutdown to monitoring task
         self._shutdown_event.set()
@@ -1375,18 +1445,38 @@ class DataConn(DAPConn):
             The binding on that slot.
 
         Raises:
+            PipeReclaimed: The frame's own pipe sat idle and was taken back.
             ValueError: The slot is not open, or is open for another request.
         """
         conn_pipe = self._pipe_map.get(pipe_id, None)
         if not conn_pipe and closing:
             conn_pipe = self._closing.get(pipe_id, None)
-        if not conn_pipe:
-            raise ValueError(f'{verb} pipe with id {pipe_id} not found')
         caller = args.get('_caller')
         expected = caller.get('correlationId') if isinstance(caller, dict) else None
+        # The request's own pipe was reaped: its slot is empty, or already another request's
+        if expected in self._reclaimed and not (conn_pipe and conn_pipe.correlation_id == expected):
+            raise PipeReclaimed(f'{verb} pipe with id {pipe_id} not found: it sat idle and the server took it back')
+        if not conn_pipe:
+            raise ValueError(f'{verb} pipe with id {pipe_id} not found')
         if expected and conn_pipe.correlation_id and expected != conn_pipe.correlation_id:
             raise ValueError(f'{verb} pipe with id {pipe_id} is open for another request')
         return conn_pipe
+
+    async def _reclaim_settled(self, args: Dict[str, Any]) -> None:
+        """
+        Wait until the pipe of this frame's request is put back, when the idle reaper is taking it.
+
+        ``PIPE_RECLAIMED`` tells the client that what the pipe held has ended
+        (a database transaction, rolled back). That is so once the nodes'
+        ``endInstance`` ran, which the reaper does in a thread.
+
+        Args:
+            args: The frame's arguments (``_caller`` as the server stamped it).
+        """
+        caller = args.get('_caller')
+        put_back = self._reclaimed.get(caller.get('correlationId')) if isinstance(caller, dict) else None
+        if put_back is not None:
+            await put_back.wait()
 
     @staticmethod
     def _record_hold(hold_started: Optional[float], bytes_in: int, trace_id: Optional[int] = None) -> None:
@@ -1741,11 +1831,14 @@ class DataConn(DAPConn):
             else:
                 size = conn_pipe.written
 
-            # Signal monitoring
-            if conn_pipe.has_failed:
-                monitorFailed(size)
-            else:
-                monitorCompleted(size)
+            # Signal monitoring; a count that cannot be reported never keeps the pipe from going back
+            try:
+                if conn_pipe.has_failed:
+                    monitorFailed(size)
+                else:
+                    monitorCompleted(size)
+            except Exception as e:
+                self.debug_message(f'Error reporting pipe {conn_pipe.pipe_id} to the monitor: {e}')
 
             # Return pipe to the endpoint for reuse, its close work booked to
             # the request; the hold ends here, and its snapshot goes out
@@ -1830,6 +1923,12 @@ class DataConn(DAPConn):
                     )
                     conn_pipe = self._pop_binding(pipe_id)
                     if conn_pipe:
+                        # A later frame of its request is answered PIPE_RECLAIMED, once the pipe is back
+                        put_back = asyncio.Event()
+                        if conn_pipe.correlation_id:
+                            self._reclaimed[conn_pipe.correlation_id] = put_back
+                            if len(self._reclaimed) > MAX_RECLAIMED_PIPES:
+                                del self._reclaimed[next(iter(self._reclaimed))]
                         # Its client went quiet before closing it: failed and
                         # cancelled before putPipe closes it, so no node
                         # flushes or commits it, and counted failed
@@ -1837,7 +1936,10 @@ class DataConn(DAPConn):
                             conn_pipe,
                             TimeoutError(f'the pipe was idle for {inactive_time:.0f}s and was reclaimed'),
                         )
-                        await asyncio.to_thread(self._cleanup_pipe, conn_pipe)
+                        try:
+                            await asyncio.to_thread(self._cleanup_pipe, conn_pipe)
+                        finally:
+                            put_back.set()
 
                         # Release semaphore for zombie pipe if it was acquired
                         if conn_pipe.semaphore_acquired:
@@ -1866,7 +1968,8 @@ class DataConn(DAPConn):
         - open: Initialize a new data pipe for processing
         - write: Write data to a specific lane of an active pipe (resets activity timer)
         - close: Close and finalize a pipe, returning processing results (resets activity timer)
-        - cancel: Flag a pipe's request so its write unwinds at the next node boundary
+        - cancel: Flag a pipe's request so its write unwinds at the next node boundary; with no pipeId, a
+          one-frame request's, named by the correlationId the server stamped
         - tool: Invoke a @tool_function on a pipeline node (optionally using an open pipe)
         - release: End a control's IGlobals, every caller's, on every node (sent by the server only)
 
@@ -1915,6 +2018,9 @@ class DataConn(DAPConn):
         # This drives the routing to the appropriate handler function
         subcmd = args.get('subcommand', None)
 
+        # A pipe being taken back is answered for once it is
+        await self._reclaim_settled(args)
+
         # Route to the appropriate handler based on subcommand
         if subcmd == 'open':
             return await self._open(request, args)
@@ -1961,6 +2067,9 @@ class DataConn(DAPConn):
         hold_started = None
         frame = None  # the thread's frame of the binding's request tree, once it works for it (_THREADS)
         step = None  # the step's mark on this thread (_metrics._begin_step)
+        entry = None
+        open_started = False
+        open_completed = False
 
         try:
             # Create an entry object from the provided object metadata
@@ -2006,7 +2115,9 @@ class DataConn(DAPConn):
             self._warn_on_unconsumed_lane(mime_type, lane, pipe_instance)
 
             # Open the object for processing
+            open_started = True
             pipe_instance.open(entry)
+            open_completed = True
 
             # Create and store the DataConnPipe instance
             current_time = time.time()
@@ -2038,6 +2149,7 @@ class DataConn(DAPConn):
                 self._pipe_map[pipe_id] = conn_pipe
                 if correlation_id is not None:
                     self._open_by_correlation[correlation_id] = pipe_id
+                    self._reclaimed.pop(correlation_id, None)
 
             self.debug_message(
                 f'Successfully opened pipe {pipe_id} with lane {lane}, zombie timeout: {self._pipe_timeout}s'
@@ -2045,13 +2157,44 @@ class DataConn(DAPConn):
 
             return conn_pipe
 
-        except BaseException:
+        except BaseException as exc:
             # Clean up pipe if allocated. The pipe was HELD from getPipe
             # to here, so the failed open books its hold like any other
             # (plan 8.1); a failure before the pipe was taken bills nothing.
             # BaseException: a cancellation (or SystemExit) from node code
             # must not leak the pipe and leave the held-pipe count up (R106)
             if pipe_instance:
+                # Count the failed request and close any trace opened by pipe.open()
+                # before putPipe clears the pipe's binding/traceId (R15-C11-01-b2).
+                try:
+                    size = entry.size if entry is not None and getattr(entry, 'hasSize', False) else 0
+                    monitorFailed(size)
+                except Exception:
+                    pass
+                if open_started:
+                    if not open_completed:
+                        try:
+                            file_name = getattr(entry, 'fileName', None)
+                            obj_name = obj.get('name') if isinstance(obj, dict) else None
+                            entry_name = getattr(entry, 'name', None)
+                            doc_name = (
+                                (file_name if isinstance(file_name, str) and file_name else None)
+                                or (obj_name if isinstance(obj_name, str) and obj_name else None)
+                                or (entry_name if isinstance(entry_name, str) and entry_name else None)
+                                or 'request'
+                            )
+                            pipe_instance.emitTrace(
+                                'END',
+                                _traceComponent(doc_name),
+                                {'result': 'error', 'error': str(exc)},
+                            )
+                        except Exception:
+                            pass
+                    if isinstance(exc, Exception):
+                        try:
+                            monitorError(str(exc))
+                        except Exception:
+                            pass
                 # Read before putPipe: the slot may be re-stamped by
                 # another binding the moment it is back in the pool
                 try:
@@ -2153,11 +2296,9 @@ class DataConn(DAPConn):
                 pipe.writeTag(data)
 
             elif lane == 'questions':
-                try:
-                    question_str = data.decode('utf-8')
-                    question = Question.model_validate_json(question_str)
-                except Exception as e:
-                    raise ValueError(str(e))
+                # The one place a sent Question is built: its inline media is stored in the caller's .tmp and
+                # given by path before any node sees it, so no node, log or trace holds the bytes (question_of)
+                question = question_of(data, conn_pipe.caller)
                 pipe.writeQuestions(question)
 
             elif lane == 'documents':
@@ -2369,9 +2510,14 @@ class DataConn(DAPConn):
         when the object failed, and the tree's ``traceId``).
 
         The request's pipe is this request's alone: it is in no map, so no
-        later frame names it, the zombie sweep never sees it, and it cannot be
-        cancelled by id. The semaphore slot is held from before the pipe is
-        taken until it is back.
+        later frame names it by a pipe id and the zombie sweep never sees it.
+        It is cancelled by its REQUEST instead: a cancel frame that names no
+        ``pipeId``, which the server stamps with this request's
+        ``correlationId`` (``_cancel``), finds it in ``_one_frame``. A cancel
+        that lands while the request waits for its slot means it never takes
+        a pipe; one that lands while its pipe is open is the engine's, as a
+        pipe's cancel is, and the request answers ``TASK_CANCELLED``. The
+        semaphore slot is held from before the pipe is taken until it is back.
 
         Args:
             request: The DAP request.
@@ -2384,6 +2530,8 @@ class DataConn(DAPConn):
         Raises:
             ValueError: No object info, MIME type or data; or the request (its
                 ``correlationId``) is already running here.
+            RequestCancelled: The request was cancelled before the engine's
+                close pass began.
         """
         # Step 1: what an open and a write check
         obj = args.get('object', None)
@@ -2400,26 +2548,43 @@ class DataConn(DAPConn):
 
         # Step 2: a request runs once: a second frame for one still running is
         # refused. The id is taken with no await after the check, so a second
-        # frame that arrives while this one waits for its slot is refused too
+        # frame that arrives while this one waits for its slot is refused too.
+        # From here a cancel by the id reaches the request (_cancel_one_frame).
+        # Nothing has been awaited since the frame arrived, and the frames of
+        # this connection are taken in the order they arrive, so a cancel the
+        # server sent after this frame finds it here
         correlation_id = args.get('correlationId') or None
+        state = OneFrameRequest()
         if correlation_id is not None:
             if correlation_id in self._processing:
                 raise ValueError('The request is already running')
             self._processing.add(correlation_id)
+            self._one_frame[correlation_id] = state
         try:
             # Step 3: a slot, as an open takes one (see _ensure_pipe_sem)
             pipe_sem = await self._ensure_pipe_sem()
             await pipe_sem.acquire()
             try:
-                # Step 4: the whole request in one worker job
+                # Step 4: a request cancelled while it waited for its slot never
+                # takes a pipe. The cancel runs on this loop and no worker has
+                # the request yet, so the flag is read without the lock and
+                # nothing lands between this check and the worker taking it
+                if state.cancelled:
+                    raise RequestCancelled('The request was cancelled before it ran')
+
+                # Step 5: the whole request in one worker job
                 results = await asyncio.to_thread(
-                    self._process_sync, obj, mime_type, caller, trace_level, correlation_id, data
+                    self._process_sync, obj, mime_type, caller, trace_level, correlation_id, data, state
                 )
                 return self.build_response(request, body=results)
             finally:
                 pipe_sem.release()
         finally:
+            # No cancel reaches the request once it has answered: it leaves the table with no await before, so a
+            # cancel on this loop finds it whole or not at all (its worker, if it ran, marked it ended itself)
             self._processing.discard(correlation_id)
+            if correlation_id is not None and self._one_frame.get(correlation_id) is state:
+                del self._one_frame[correlation_id]
 
     def _process_sync(
         self,
@@ -2429,6 +2594,7 @@ class DataConn(DAPConn):
         trace_level: Any,
         correlation_id: Optional[str],
         data: bytes,
+        state: OneFrameRequest,
     ) -> Dict[str, Any]:
         """
         Open, write and close one request on a pipe of its own (runs in a worker thread).
@@ -2440,6 +2606,13 @@ class DataConn(DAPConn):
         handed to the engine's close is failed before the pipe goes back, so
         no node's close hook commits it (``_fail_unfinished``), as in a close.
 
+        A cancel by the request's id (``_cancel_one_frame``) is handled as a
+        pipe's cancel is in a close (``_close``): accepted before the engine's
+        close, the object is released, not finished (``_close_cancelled``);
+        accepted during the engine's flush pass, the engine fails the object;
+        either way the request answers ``TASK_CANCELLED``. Once the close pass
+        has begun the engine refuses the cancel and the result is returned.
+
         Args:
             obj: The object info.
             mime_type: The MIME type of the data.
@@ -2447,27 +2620,60 @@ class DataConn(DAPConn):
             trace_level: The binding's trace level.
             correlation_id: The server-minted request id, or None.
             data: The request's data.
+            state: What a cancel by the request's id reaches (``_one_frame``;
+                a request with no id has one that nothing reaches).
 
         Returns:
             The close body: the object's response with ``objectId``, ``error``
             when the object failed, and the tree's ``traceId``.
+
+        Raises:
+            RequestCancelled: The request was cancelled before the engine's close pass began.
         """
-        # Step 1: the pipe, taken and opened; a failed open has put it back itself
-        conn_pipe = DataConn._in_binding(
-            _binding_of(caller), self._open_sync, obj, mime_type, caller, trace_level, correlation_id, False
-        )
+        # Step 1: the pipe, taken and opened; a failed open has put it back itself, and a cancel is too late from then
+        try:
+            conn_pipe = DataConn._in_binding(
+                _binding_of(caller), self._open_sync, obj, mime_type, caller, trace_level, correlation_id, False
+            )
+        except BaseException:
+            self._one_frame_ended(state)
+            raise
         trace_id = conn_pipe.trace_id
         handed_off = False
         try:
             try:
-                # Step 2: the data, on its lane; a text lane's body is written as one text
-                self._exec_request(trace_id, lambda: self._write_sync(conn_pipe, data))
-                if conn_pipe.lane == 'text':
-                    self._exec_request(trace_id, lambda: self._flush_text(conn_pipe))
+                # Step 2: a cancel by the request's id reaches the pipe from here; one that came before it lands now
+                self._one_frame_reached(state, conn_pipe)
 
-                # Step 3: the engine's close decides the object from here
+                # Step 3: the data, on its lane; a text lane's body is written as one text. What the
+                # write raised once the request was cancelled (the binder refusing the lane) is the cancel's
+                write_error = None
+                try:
+                    self._exec_request(trace_id, lambda: self._write_sync(conn_pipe, data))
+                    if conn_pipe.lane == 'text':
+                        self._exec_request(trace_id, lambda: self._flush_text(conn_pipe))
+                except Exception as exc:
+                    if not self._one_frame_cancelled(state):
+                        raise
+                    write_error = exc
+
+                # Step 4: cancelled before the engine's close: released, not finished, as a close
+                # releases a cancelled pipe (no END framing, the object failed before the nodes close it)
+                if self._one_frame_cancelled(state):
+                    self._exec_request(trace_id, lambda: self._close_cancelled(conn_pipe))
+                    raise RequestCancelled(f'Pipe {conn_pipe.pipe_id}: the request was cancelled') from write_error
+
+                # Step 5: the engine's close decides the object from here. A cancel accepted in its
+                # flush pass fails the object; once its close pass has begun a cancel is too late
                 handed_off = True
-                results = self._exec_request(trace_id, lambda: self._close_sync(conn_pipe))
+                try:
+                    results = self._exec_request(trace_id, lambda: self._close_sync(conn_pipe))
+                except Exception as exc:
+                    if self._one_frame_cancelled(state):
+                        raise RequestCancelled(f'Pipe {conn_pipe.pipe_id}: the request was cancelled') from exc
+                    raise
+                if self._one_frame_cancelled(state):
+                    raise RequestCancelled(f'Pipe {conn_pipe.pipe_id}: the request was cancelled')
                 if isinstance(results, dict):
                     results['traceId'] = trace_id
                 return results
@@ -2478,8 +2684,55 @@ class DataConn(DAPConn):
                 self.debug_message(f'Error handling process request: {e}')
                 raise
         finally:
-            # Step 4: the pipe goes back and its hold is booked, whatever happened
+            # Step 6: no cancel reaches the pipe once it is going back; then it goes back and its hold is
+            # booked, whatever happened
+            self._one_frame_ended(state)
             self._cleanup_pipe(conn_pipe)
+
+    def _one_frame_reached(self, state: OneFrameRequest, conn_pipe: DataConnPipe) -> None:
+        """
+        Make a one-frame request's open pipe reachable for a cancel by its id (runs in its worker thread).
+
+        A cancel accepted while the request had no pipe yet lands on the pipe
+        now: nothing has run on it, so the engine accepts it.
+
+        Args:
+            state: The request's record (``_one_frame``).
+            conn_pipe: Its pipe, just opened.
+        """
+        with self._one_frame_lock:
+            state.conn_pipe = conn_pipe
+            if state.cancelled:
+                conn_pipe.pipe.cancel()
+                conn_pipe.cancelled = True
+
+    def _one_frame_cancelled(self, state: OneFrameRequest) -> bool:
+        """
+        Whether a cancel was accepted for a one-frame request (runs in its worker thread).
+
+        Read under the lock: a cancel sets the flag in the same step as the
+        engine accepts it, so a lane the binder refused for it is never read
+        as a failure of its own.
+
+        Args:
+            state: The request's record (``_one_frame``).
+
+        Returns:
+            True once a cancel was accepted.
+        """
+        with self._one_frame_lock:
+            return state.cancelled
+
+    def _one_frame_ended(self, state: OneFrameRequest) -> None:
+        """
+        Put a one-frame request out of a cancel's reach: its pipe is going back, or it never got one (worker thread).
+
+        Args:
+            state: The request's record (``_one_frame``).
+        """
+        with self._one_frame_lock:
+            state.ended = True
+            state.conn_pipe = None
 
     @staticmethod
     def _work_begins(conn_pipe: DataConnPipe) -> asyncio.Future:
@@ -2764,21 +3017,33 @@ class DataConn(DAPConn):
         can undo, so the engine refuses the cancel as too late and the close
         answers with the object's real result.
 
+        A frame that names no ``pipeId`` cancels a one-frame request
+        (``process``) by its request instead: the server stamps it with that
+        request's ``correlationId`` (``_caller``), and the request is found by
+        it (``_cancel_one_frame``).
+
         Args:
             request: The DAP request.
-            args: ``pipeId`` and the server's ``_caller`` stamp.
+            args: ``pipeId`` and the server's ``_caller`` stamp; no ``pipeId``
+                for a one-frame request, named by its stamp's ``correlationId``.
 
         Returns:
-            ``{pipeId, cancelled: True}``.
+            ``{pipeId, cancelled: True}``; ``{cancelled: True}`` for a one-frame request.
 
         Raises:
-            ValueError: No ``pipe_id``, the slot is not open, it is open for
-                another request, or the engine's close pass has begun (too late).
+            ValueError: No ``pipe_id`` and no request id, no request running
+                under the id, the slot is not open, it is open for another
+                request, or the engine's close pass has begun (too late).
         """
-        # The slot the frame names; a frame without one names nothing to cancel
+        # The slot the frame names. A frame without one names a one-frame
+        # request by the id the server stamped, or nothing to cancel
         pipe_id = args.get('pipeId', None)
         if pipe_id is None:
-            raise ValueError('No pipe_id specified')
+            caller = args.get('_caller')
+            correlation_id = caller.get('correlationId') if isinstance(caller, dict) else None
+            if not correlation_id:
+                raise ValueError('No pipe_id specified')
+            return self._cancel_one_frame(request, correlation_id)
 
         # The frame's own binding, checked like a write's. A binding that is
         # closing counts too: a text body's work and the flush pass run inside
@@ -2805,6 +3070,60 @@ class DataConn(DAPConn):
         self._reset_pipe_activity(conn_pipe)
         self.debug_message(f'Cancelled pipe {pipe_id}')
         return self.build_response(request, body={'pipeId': pipe_id, 'cancelled': True})
+
+    def _cancel_one_frame(self, request: Dict[str, Any], correlation_id: str) -> Dict[str, Any]:
+        """
+        Cancel a one-frame request (``process``) by its request id, as ``_cancel`` cancels a pipe.
+
+        Runs on the event loop, with no await, under the connection's
+        ``_one_frame_lock`` (held for at most one atomic exchange on the engine
+        pipe), so it is ordered against the worker running the request: a
+        request still waiting for its slot or its pipe is cancelled before it
+        runs (it never takes a pipe, or its pipe is cancelled the moment it is
+        open); one whose pipe is open is cancelled by the engine, accepted
+        until the engine's close pass begins; one whose pipe is going back is
+        past cancelling.
+
+        The server writes a cancel by request to this connection only after
+        the request's own frame, and the request is in ``_one_frame`` from the
+        first step that frame is taken in (``_process``). So an id no request
+        here runs under is one whose request has answered (or was refused
+        before it ran): the cancel is refused, and the request's answer stands.
+
+        Args:
+            request: The DAP request.
+            correlation_id: The request's id, as the server stamped the cancel frame.
+
+        Returns:
+            ``{cancelled: True}``.
+
+        Raises:
+            ValueError: No request runs here under the id, or it is too late: the engine's close pass has begun, and
+                the request answers with its result.
+        """
+        # Step 0: a request here under the id, or nothing this cancel can reach
+        state = self._one_frame.get(correlation_id)
+        if state is None:
+            raise ValueError('Cancel request names no request running here: it has answered, or it never ran')
+
+        # Step 1: the engine decides once the request has its pipe, as it does for an open pipe
+        with self._one_frame_lock:
+            if state.ended:
+                accepted = False
+            elif state.conn_pipe is None:
+                accepted = True
+            else:
+                accepted = bool(state.conn_pipe.pipe.cancel())
+                if accepted:
+                    state.conn_pipe.cancelled = True
+            if accepted:
+                state.cancelled = True
+
+        # Step 2: refused as too late, as a pipe's cancel is once its close pass has begun
+        if not accepted:
+            raise ValueError('Cancel request is too late: its close has begun, and the request answers with its result')
+        self.debug_message('Cancelled a one-frame request')
+        return self.build_response(request, body={'cancelled': True})
 
     async def _release(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         """
@@ -3175,7 +3494,11 @@ class DataConn(DAPConn):
         # 'tool()' reads naturally in the trace tree, and the DBG wire cannot
         # carry '*' in this field (it is the format's delimiter).
         call_label = f'{node_id}.{tool_name}()' if node_id else f'{tool_name}()'
-        call = ToolCall(name=tool_name, node_id=node_id, input=tool_input, label=call_label)
+        raw_order = caller.get('toolOrder') if not node_id and isinstance(caller, dict) else None
+        tool_order = (
+            tuple(cid for cid in raw_order if isinstance(cid, str) and cid) if isinstance(raw_order, list) else ()
+        )
+        call = ToolCall(name=tool_name, node_id=node_id, input=tool_input, label=call_label, tool_order=tool_order)
 
         # Execute in thread, marking pipe as in-use so the zombie detector skips it,
         # and recorded on the caller's pipe so a close that arrives meanwhile waits for it
@@ -3294,7 +3617,7 @@ class DataConn(DAPConn):
         payloads = getattr(pipe, 'traceLevel', None) == 'full'
         try:
             # Invoke the tool on the first node that handles it
-            for node in self._tool_candidates(pipe, call.node_id):
+            for node in self._tool_candidates(pipe, call.node_id, call.tool_order):
                 # A cancel that arrived while the previous candidate ran
                 # stops the dispatch here: tool functions are invoked
                 # directly, so the binder's own check never runs for them
@@ -3352,16 +3675,21 @@ class DataConn(DAPConn):
             self._emit_tool_trace('END', pipe, call.label, {})
 
     @staticmethod
-    def _tool_candidates(pipe: Any, node_id: str) -> List[Any]:
+    def _tool_candidates(pipe: Any, node_id: str, tool_order: Tuple[str, ...] = ()) -> List[Any]:
         """
         The nodes of the pipe's chain that may own a tool: the one named, or every node (first handler wins).
+
+        When ``node_id`` is empty and ``tool_order`` lists the pipeline's component ids in author
+        order, candidates are sorted to follow that pipeline order (with any unranked chain nodes
+        trailing in chain order) rather than the engine's canonical id-sorted chain order.
 
         Args:
             pipe: The head of the chain.
             node_id: The node to match exactly, or '' for every node.
+            tool_order: Pipeline component ids in author order, or empty for chain order.
 
         Returns:
-            The candidates, in chain order.
+            The candidates, in pipeline order when ``tool_order`` is provided, else chain order.
 
         Raises:
             ValueError: ``node_id`` names no node of the chain.
@@ -3378,7 +3706,33 @@ class DataConn(DAPConn):
         while node is not None:
             candidates.append(node)
             node = node.next
+        if tool_order:
+            rank = {cid: idx for idx, cid in enumerate(tool_order)}
+            candidates.sort(key=lambda candidate: rank.get(candidate.pipeType.id, len(rank)))
         return candidates
+
+    # =========================================================================
+    # CREDIT
+    # =========================================================================
+
+    async def on_rrext_spend_stop(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        Forget this task's credit allows: an org that pays for work on this engine ran out of credit.
+
+        EaaS sends it on its own (``TaskEngine.forget_credit``). The pipes
+        already open run on; the next pipe each paying unit opens asks EaaS
+        again (``data_server.require_credit``).
+
+        Args:
+            request (Dict[str, Any]): The DAP request; it carries no arguments.
+
+        Returns:
+            Dict[str, Any]: An empty DAP response.
+        """
+        from .data_server import forget_allows
+
+        forget_allows()
+        return self.build_response(request)
 
     # =========================================================================
     # CPROFILE COMMANDS
@@ -3395,25 +3749,47 @@ class DataConn(DAPConn):
         Returns:
             Dict[str, Any]: DAP response with status, session, owner, start_time
         """
-        args = request.get('arguments', {})
+        # The owner the server names (control:<key>), else the engine's (PROFILE_OWNER), so a stop
+        # through any data link ends it, also after the data channel reconnected
+        args = request.get('arguments') or {}
         session = args.get('session', None)
-        result = profiler.start(f'data:{id(self)}', session)
+        owner = args.get('_owner') or PROFILE_OWNER
+        result = profiler.start(owner, session)
+        if result.get('status') == 'started':
+            self._profile_owner = owner
         return self.build_response(request, body=result)
 
     async def on_rrext_cprofile_stop(self, request: Dict[str, Any]) -> Dict[str, Any]:
         """
         Stop the active cProfile session on this engine subprocess.
 
-        Only the connection that started the session can stop it.
+        The owner is the one the server names (``control:<key>``), else the engine's (``PROFILE_OWNER``):
+        neither is per data link, so a stop works also after the data channel reconnected.
 
         Args:
-            request (Dict[str, Any]): DAP request (no arguments required)
+            request (Dict[str, Any]): DAP request containing:
+                - arguments.session (str, optional): The session the stop
+                  must end; a different active session is refused
 
         Returns:
             Dict[str, Any]: DAP response with status, session, runtime
         """
-        result = profiler.stop(f'data:{id(self)}')
+        args = request.get('arguments') or {}
+        owner = args.get('_owner') or PROFILE_OWNER
+        expected_session = args.get('session') or None
+        result = profiler.stop(owner, expected_session=expected_session)
+        if result.get('status') == 'completed':
+            self._profile_owner = None
         return self.build_response(request, body=result)
+
+    async def on_rrext_cprofile_release(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        """Release an active cProfile session owned by the named owner without building a report."""
+        args = request.get('arguments') or {}
+        owner = args.get('_owner') or PROFILE_OWNER
+        profiler.release(owner)
+        if self._profile_owner == owner:
+            self._profile_owner = None
+        return self.build_response(request, body={'status': 'released'})
 
     async def on_rrext_cprofile_status(self, request: Dict[str, Any]) -> Dict[str, Any]:
         """

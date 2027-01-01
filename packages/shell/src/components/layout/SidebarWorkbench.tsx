@@ -369,7 +369,8 @@ const SidebarWorkbench: React.FC<SidebarWorkbenchProps> = ({ variant, themeConfi
 	// it: the list is what a drag edits, so a container outside it (an app that
 	// declares its own views and keeps no list) has no order to change.
 	const storedModules = usePref(shellPrefs, 'devToolPins');
-	const movable = useCallback((id: string): boolean => storedModules?.includes(pinIdOf(id)) === true, [storedModules]);
+	// The stored value is checked, not trusted: one that is not a list names nothing.
+	const movable = useCallback((id: string): boolean => Array.isArray(storedModules) && storedModules.includes(pinIdOf(id)), [storedModules]);
 	/** A drop: the dragged container's module beside the target's, every other entry in its place. */
 	const moveView = useCallback(
 		(dragId: string, targetId: string, after: boolean) => {

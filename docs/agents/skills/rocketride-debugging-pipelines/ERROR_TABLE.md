@@ -1,3 +1,7 @@
+---
+description: "Every RocketRide validate() and run error with its cause and fix, in one table, for diagnosing a failed pipeline build or run."
+---
+
 # Error → Cause → Fix
 
 **Load this when:** a `validate()` error or a run failure needs diagnosing — every error → cause →

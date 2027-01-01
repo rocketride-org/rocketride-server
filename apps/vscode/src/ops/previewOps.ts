@@ -24,7 +24,7 @@ import { appIconDataUri, MAX_README_IMAGE_BYTES, scanWorkspaceApps } from 'share
 import type { IScannedWorkspaceApp as ScannedApp } from 'shared/tools/appdev';
 import { hostWorkspaceFs } from '../providers/toolhost/hostWorkspaceFs';
 import { assertRealContained } from '../shared/util/realContainment';
-import { readAppListing, saveAppListing } from 'rocketride/app-pack';
+import { readAppListing, saveAppListing, verifyAppSource } from 'rocketride/app-pack';
 // Deep file imports (never the barrel — it drags the React view layer into
 // the extension-host bundle).
 import { runListingPreflight } from 'shared/tools/appdev/preflight';
@@ -259,7 +259,7 @@ export function registerVscodePreviewOps(bus: IOpBus, deps: IAppBuilderOpsDeps):
 			const apps = await scanWorkspaceApps(hostWorkspaceFs);
 			const scanned = apps.find((a) => a.id === p.app);
 			if (!scanned) {
-				return runListingPreflight(null, { fileExists: async () => false });
+				return runListingPreflight(null, { fileKind: async () => null });
 			}
 			const listing = readAppListing(scanned.folder);
 			const wsRoot = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(scanned.folder))?.uri;
@@ -270,14 +270,16 @@ export function registerVscodePreviewOps(bus: IOpBus, deps: IAppBuilderOpsDeps):
 				dependencies = (JSON.parse(Buffer.from(pkgBytes).toString('utf8')) as { dependencies?: Record<string, string> }).dependencies ?? {};
 			} catch { /* unreadable package.json — the manifest row already failed */ }
 			return runListingPreflight(listing, {
-				fileExists: async (rel) => {
+				fileKind: async (rel) => {
 					try {
-						await vscode.workspace.fs.stat(vscode.Uri.joinPath(vscode.Uri.file(scanned.folder), ...rel.replace(/^\.\//, '').split('/')));
-						return true;
+						const { type } = await vscode.workspace.fs.stat(vscode.Uri.joinPath(vscode.Uri.file(scanned.folder), ...rel.split('/')));
+						return type & vscode.FileType.Directory ? 'dir' : 'file';
 					} catch {
-						return false;
+						return null;
 					}
 				},
+				// The deploy pack's own check of the files it would carry
+				packRefusal: async () => (wsRoot ? (verifyAppSource(wsRoot.fsPath, scanned.folder).checks.find((c) => c.id === 'env-files' && !c.ok)?.note ?? null) : null),
 				includeExists: async (entry) => {
 					try {
 						if (!wsRoot) return false;

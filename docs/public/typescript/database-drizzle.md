@@ -1,5 +1,6 @@
 ---
 title: Drizzle over Pipelines
+description: "Query a database through a RocketRide pipeline with Drizzle in TypeScript: method signature, parameters, prerequisites and examples."
 sidebar_position: 14
 ---
 

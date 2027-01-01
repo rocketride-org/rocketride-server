@@ -25,6 +25,8 @@
 // =============================================================================
 
 import type { RocketRideClient } from 'rocketride';
+import { secretKind } from 'shell/core';
+import type { SecretKind } from 'shell/core';
 
 import type { IWorkspaceFileSystem } from '../../vfs/vfsTypes';
 
@@ -86,16 +88,6 @@ export const RESULT_MAX_CHARS = 1_000_000;
 const REDACTED = '[redacted]';
 
 /**
- * Secret field names, tested against a name's words (`secretKind`) joined up to the end of
- * each word: `client_secret`, `secretKey` and `apikey` match; `secretary` and `passwordless`
- * do not. A bare `url` is too common a field name to hide.
- */
-const SECRET_WORD = /(?:apikey|secret|passw(?:or)?d|passphrase|credential|privatekey|(?:access|account|ssh)key|bearer|auth(?:orization)?value|headervalue|webhookurl|connectionstring)s?$/;
-
-/** The name's last word is `token` (`auth_token`, `refreshToken`); `token_limit`, `tokens` and `tokenizer` are not. */
-const TOKEN_WORD = /token$/;
-
-/**
  * `${NAME}` names a value without holding it (and nothing fills one), so a placeholder
  * such as `"apikey": "${OPENAI_KEY}"` reaches the model whole.
  */
@@ -130,61 +122,37 @@ export function isWalkable(value: unknown): value is Record<string, unknown> | u
 	return proto === Object.prototype || proto === null;
 }
 
-/** What a secret-named field is named for: a token, or any other secret (see `secretKind`). */
-export type SecretKind = 'token' | 'secret';
+// The name rule is the shell's (util/secretNames.ts), so the debug log and the tool results hide the same fields
+export { secretKind };
+export type { SecretKind };
 
 /**
- * The lower-cased words of a field name. `_`, `-`, `.`, spaces, digits and camelCase split words:
- * `OPENAI_API_KEY`, `openaiApiKey` and `openai.api-key` all give `openai`, `api`, `key`.
+ * Copies a value, hiding its strings when a secret-named key sits above it (`kind`), and its numbers too unless that key
+ * is a token's: a number there is a count or a limit (`max_token: 4096`), as in `findSecrets`.
  */
-function nameWords(name: string): string[] {
-	return name
-		.replace(/([a-z\d])([A-Z])/g, '$1 $2')
-		.replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
-		.toLowerCase()
-		.split(/[^a-z]+/)
-		.filter((word) => word.length > 0);
-}
-
-/**
- * Whether a field name holds secrets, and what kind. The name is read as
- * words, so a word inside another word does not count: `max_tokens`,
- * `tokenizer` and `token_limit` are not secret-named, and `auth_token` is.
- *
- * @param name - A JSON or YAML key.
- * @returns 'secret' for a `SECRET_WORD`, 'token' when the last word is `token`, or null.
- */
-export function secretKind(name: string): SecretKind | null {
-	let joined = '';
-	for (const word of nameWords(name)) {
-		joined += word;
-		if (SECRET_WORD.test(joined)) return 'secret';
-	}
-	return TOKEN_WORD.test(joined) ? 'token' : null;
-}
-
-/** Copies a value, hiding its strings when `secret` (a secret-named key sits above it). */
-function redactValue(value: unknown, secret: boolean, hide: (text: string) => string): unknown {
+function redactValue(value: unknown, kind: SecretKind | null, hide: (text: string) => string): unknown {
 	if (typeof value === 'string') {
 		// a control id (a task row's `token`) is a handle the model passes back, not a secret
-		if (!secret || PLACEHOLDER.test(value) || isControlId(value)) return value;
+		if (kind === null || PLACEHOLDER.test(value) || isControlId(value)) return value;
 		// a marker stands for the value as its file wrote it, which a .pipe writes JSON-escaped
 		const marked = hide(JSON.stringify(value).slice(1, -1));
 		return MARKER.test(marked) ? marked : REDACTED;
 	}
-	if (Array.isArray(value)) return value.map((item) => redactValue(item, secret, hide));
+	if (typeof value === 'number' && kind === 'secret') return REDACTED;
+	if (Array.isArray(value)) return value.map((item) => redactValue(item, kind, hide));
 	if (!isWalkable(value)) return value;
 
 	const out: Record<string, unknown> = {};
 	for (const [key, child] of Object.entries(value)) {
-		out[key] = redactValue(child, secret || secretKind(key) !== null, hide);
+		const own = secretKind(key);
+		out[key] = redactValue(child, kind === 'secret' || own === 'secret' ? 'secret' : (kind ?? own), hide);
 	}
 	return out;
 }
 
 /**
  * Copies a value with every string under a secret-named key (see `secretKind`) replaced by
- * `[redacted]`. That includes `token`: node configs use it for real secrets. `${NAME}`
+ * `[redacted]`, and every number there but a token's (a count). That includes `token`: node configs use it for real secrets. `${NAME}`
  * placeholders, control ids (getTasks and task-status rows carry one as `token`), and file markers stay, and a value `hide` turns into a marker shows as that
  * marker: `[redacted]` copied into a file would be saved over the key. Returns a deep copy;
  * the input is not changed.
@@ -192,7 +160,7 @@ function redactValue(value: unknown, secret: boolean, hide: (text: string) => st
  * @param hide - Hides the values the run's file tools hid.
  */
 export function redactSecrets<T>(value: T, hide: (text: string) => string = (text) => text): T {
-	return redactValue(value, false, hide) as T;
+	return redactValue(value, null, hide) as T;
 }
 
 // =============================================================================
@@ -218,6 +186,10 @@ export interface SecretSpan {
 	sure: boolean;
 	/** The model connection type a key of its shape is issued for (`anthropic`); unset when the shape names no one provider's. */
 	type?: string;
+	/** For a bare number under its key: the quote its replacement needs to stay a JSON string (`"`, or `\"` inside a JSON string). */
+	quote?: string;
+	/** The credential mode of that type the key is, for a type with modes (Google's `apiKey`); unset for a type without. */
+	credentialMode?: string;
 }
 
 /** A marker the file tools show in place of a secret value: `«secret:<id>»`. */
@@ -232,9 +204,11 @@ export const MARKERS = /«secret:[^»\s]{1,64}»/g;
  * token is not sure, since `Bearer` may precede an ordinary word. A URL password stops at `?`, `#`
  * and `«` (a marker). A prefix ordinary text shares (`fc-`, `pplx-70b-online`) needs a key's length.
  * A shape a model provider issues carries that provider's connection type, so a pasted key can be
- * offered as that connection; `sk-` is OpenAI's shape, though a few other providers copy it.
+ * offered as that connection; `sk-` is OpenAI's shape, though a few other providers copy it. For a
+ * type with credential modes it carries the mode the key is too: a Google `AIza` key is a Google
+ * connection in its `apiKey` mode (the Gemini nodes').
  */
-const SHAPES: ReadonlyArray<{ kind: string; sure: boolean; pattern: RegExp; type?: string }> = [
+const SHAPES: ReadonlyArray<{ kind: string; sure: boolean; pattern: RegExp; type?: string; credentialMode?: string }> = [
 	// An unclosed block (a read window cut it) runs to the end of the text.
 	{ kind: 'a private key', sure: true, pattern: /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g },
 	{ kind: 'Anthropic-style', sure: true, pattern: /(?<![\w-])sk-ant-[\w-]{16,}/g, type: 'anthropic' },
@@ -242,8 +216,9 @@ const SHAPES: ReadonlyArray<{ kind: string; sure: boolean; pattern: RegExp; type
 	{ kind: 'Stripe-style', sure: true, pattern: /(?<![\w-])[rs]k_(?:live|test)_[A-Za-z0-9]{16,}/g },
 	{ kind: 'AWS-style', sure: true, pattern: /(?<![A-Za-z0-9])AKIA[0-9A-Z]{16}(?![A-Za-z0-9])/g },
 	{ kind: 'GitHub-style', sure: true, pattern: /(?<![\w-])(?:gh[oprsu]_[A-Za-z0-9]{30,}|github_pat_\w{22,})/g },
+	{ kind: 'Hugging Face-style', sure: true, pattern: /(?<![\w-])hf_[A-Za-z0-9]{30,}/g },
 	{ kind: 'Slack-style', sure: true, pattern: /(?<![\w-])xox[abp]-[A-Za-z0-9-]{20,}/g },
-	{ kind: 'Google-style', sure: true, pattern: /(?<![\w-])AIza[\w-]{35,}/g, type: 'gemini' },
+	{ kind: 'Google-style', sure: true, pattern: /(?<![\w-])AIza[\w-]{35,}/g, type: 'google', credentialMode: 'apiKey' },
 	{ kind: 'xAI-style', sure: true, pattern: /(?<![\w-])xai-[A-Za-z0-9_]{80,}/g, type: 'xai' },
 	{ kind: 'Perplexity-style', sure: true, pattern: /(?<![\w-])pplx-[A-Za-z0-9]{48,}/g, type: 'perplexity' },
 	{ kind: 'Tavily-style', sure: true, pattern: /(?<![\w-])tvly-[\w-]{20,}/g },
@@ -254,8 +229,25 @@ const SHAPES: ReadonlyArray<{ kind: string; sure: boolean; pattern: RegExp; type
 	{ kind: 'a password in a URL', sure: true, pattern: /(?<=\b[a-z][\w+.-]*:\/\/[^\s/:@?#«»]*:)[^\s/@?#«»]+(?=@)/gi },
 ];
 
-/** A JSON string or number under its key, escapes allowed: group 1 is the key, group 2 a string's value as written, group 3 a number. */
-const JSON_FIELD = /"((?:[^"\\\n]|\\.){1,100})"\s*:\s*(?:"((?:[^"\\\n]|\\.)*)"|(-?\d[\d.eE+-]*))/g;
+/**
+ * A JSON string or number under its key, escapes allowed: group 1 is the key, group 2 a string's value as
+ * written, group 3 a number. `slashes` is how many backslashes precede each quote: 0 in plain JSON, 1 in JSON
+ * inside a JSON string (`\"password\": \"…\"`), 3 one string deeper. A backslash of the field's own is then
+ * written `slashes + 1` times, and a line break or tab around the colon is an escape with
+ * `(slashes + 1) / 2` of them.
+ */
+function jsonField(slashes: number): RegExp {
+	const quote = `${slashes > 0 ? '(?<!\\\\)' : ''}\\\\{${slashes}}"`;
+	const plain = '[^"\\\\\\n]';
+	const escape = `\\\\{${slashes + 1}}`;
+	const char = `(?:${plain}|${escape}(?:${escape}|\\\\{${slashes}}"|${plain}))`;
+	const close = `\\\\{${slashes}}"`;
+	const space = slashes > 0 ? `(?:\\s|\\\\{${(slashes + 1) / 2}}[nrt])*` : '\\s*';
+	return new RegExp(`${quote}(${char}{1,100})${close}${space}:${space}(?:${close}(${char}*)${close}|(-?\\d[\\d.eE+-]*))`, 'g');
+}
+
+/** {@link jsonField} at each depth looked at, by its backslashes: plain JSON, and JSON up to three strings deep. */
+const JSON_FIELDS: ReadonlyArray<{ slashes: number; pattern: RegExp }> = [0, 1, 3, 7].map((slashes) => ({ slashes, pattern: jsonField(slashes) }));
 
 /** A plain number. Under a token name it is a count or a limit (`"max_token": "4096"`), not a secret. */
 const NUMBER = /^-?\d+(?:\.\d+)?$/;
@@ -312,20 +304,29 @@ function credentials(text: string): SecretSpan[] {
 	const touchesMarker = (start: number, end: number): boolean => markers.some((marker) => start < marker.end && end > marker.start);
 	if (markers.length > 0) text = text.replace(MARKERS, (marker) => '0'.repeat(marker.length));
 	const spans: SecretSpan[] = [];
-	for (const { kind, sure, pattern, type } of SHAPES) {
+	for (const { kind, sure, pattern, type, credentialMode } of SHAPES) {
 		for (const m of text.matchAll(pattern)) {
-			if (!touchesMarker(m.index, m.index + m[0].length)) spans.push({ start: m.index, end: m.index + m[0].length, kind, sure, ...(type ? { type } : {}) });
+			if (!touchesMarker(m.index, m.index + m[0].length)) spans.push({ start: m.index, end: m.index + m[0].length, kind, sure, ...(type ? { type } : {}), ...(credentialMode ? { credentialMode } : {}) });
 		}
 	}
-	for (const m of text.matchAll(JSON_FIELD)) {
-		const [whole, key, quoted, number] = m;
-		const named = secretKind(unescapeJson(key));
-		const raw = quoted ?? number;
-		const value = quoted === undefined ? number : unescapeJson(quoted);
-		// A control id (a run's `token`) is the one secret-named value the model is meant to read. A key that holds a marker is not a key the file had.
-		if (!named || holdsNoSecret(value, named) || isControlId(value) || touchesMarker(m.index, m.index + whole.length)) continue;
-		const end = m.index + whole.length - (quoted === undefined ? 0 : 1);
-		spans.push({ start: end - raw.length, end, kind: `the "${key}" field`, sure: false });
+	for (const { slashes, pattern } of JSON_FIELDS) {
+		// each string around the field escapes it once more
+		const plain = (raw: string): string => {
+			for (let n = slashes; n >= 0; n = n > 0 ? (n - 1) / 2 : -1) raw = unescapeJson(raw);
+			return raw;
+		};
+		const quote = `${'\\'.repeat(slashes)}"`;
+		for (const m of text.matchAll(pattern)) {
+			const [whole, rawKey, quoted, number] = m;
+			const key = plain(rawKey);
+			const named = secretKind(key);
+			const raw = quoted ?? number;
+			const value = quoted === undefined ? number : plain(quoted);
+			// A control id (a run's `token`) is the one secret-named value the model is meant to read. A key that holds a marker is not a key the file had.
+			if (!named || holdsNoSecret(value, named) || isControlId(value) || touchesMarker(m.index, m.index + whole.length)) continue;
+			const end = m.index + whole.length - (quoted === undefined ? 0 : quote.length);
+			spans.push({ start: end - raw.length, end, kind: `the "${key}" field`, sure: false, ...(quoted === undefined ? { quote } : {}) });
+		}
 	}
 	return spans.sort((a, b) => a.start - b.start);
 }
@@ -366,13 +367,14 @@ export function replaceSpans<T extends { start: number; end: number }>(text: str
 
 /**
  * Hides every credential in a text (see `findSecrets`) as `[redacted]`.
- * `${NAME}` placeholders, file markers and the run token stay.
+ * `${NAME}` placeholders, file markers and the run token stay. A number is
+ * replaced by a string, so JSON stays JSON.
  *
  * @param text - Text on its way to the model, the chat or the session file.
  */
 export function redactText(text: string): string {
 	const spans = findSecrets(text);
-	return spans.length === 0 ? text : replaceSpans(text, spans, () => REDACTED);
+	return spans.length === 0 ? text : replaceSpans(text, spans, (_found, { quote = '' }) => `${quote}${REDACTED}${quote}`);
 }
 
 /**
@@ -389,7 +391,7 @@ export function redactDeep<T>(value: T): T {
 	return value;
 }
 
-/** A credential in the user's message: what it looks like, the credential itself, and the model connection type its shape is issued for. */
+/** A credential in the user's message: what it looks like, the credential itself, and the model connection type (and credential mode) its shape is issued for. */
 export interface PastedKey {
 	/** What it looks like ("OpenAI-style"). */
 	kind: string;
@@ -397,6 +399,8 @@ export interface PastedKey {
 	key: string;
 	/** The model connection type a key of its shape is issued for; unset when the shape names no one provider's. */
 	type?: string;
+	/** The credential mode of that type the key is, for a type with modes (Google's `apiKey`); unset for a type without. */
+	credentialMode?: string;
 }
 
 /**
@@ -409,7 +413,7 @@ export interface PastedKey {
 export function pastedKey(text: string): PastedKey | null {
 	const span = credentials(text).find((found) => found.sure);
 	if (!span) return null;
-	return { kind: span.kind, key: text.slice(span.start, span.end), ...(span.type ? { type: span.type } : {}) };
+	return { kind: span.kind, key: text.slice(span.start, span.end), ...(span.type ? { type: span.type } : {}), ...(span.credentialMode ? { credentialMode: span.credentialMode } : {}) };
 }
 
 // =============================================================================
@@ -526,7 +530,7 @@ export function isJsonObject(value: unknown): value is JsonObject {
  * Strips the `{ "pipeline": { ... } }` wrapper. The engine reads a missing version as legacy, so a
  * version written beside the wrapper moves inside.
  */
-function unwrap(file: JsonObject): JsonObject {
+export function unwrap(file: JsonObject): JsonObject {
 	const inner = file.pipeline;
 	if (!isJsonObject(inner)) return file;
 	return typeof file.version === 'number' && inner.version === undefined ? { ...inner, version: file.version } : inner;

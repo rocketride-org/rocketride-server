@@ -419,13 +419,15 @@ def _sent_keyword_question():
     conn.debug_message = lambda *args, **kwargs: None
     conn._reset_pipe_activity = lambda conn_pipe: None
 
-    # The pipe stand-in keeps the parsed question
+    # The pipe stand-in keeps the parsed question. Its caller is the pipe's server stamp, none here: the question
+    # carries no inline media, so the questions lane stores nothing in a caller's .tmp (question_of)
     conn_pipe = SimpleNamespace(
         pipe=SimpleNamespace(writeQuestions=received.append),
         lane='questions',
         mime_type='application/rocketride-question',
         written=0,
         has_failed=False,
+        caller=None,
     )
     conn._write_sync(conn_pipe, json.dumps(sent).encode('utf-8'))
     return received[0]
@@ -441,4 +443,4 @@ def test_the_questions_pending_documents_are_emitted_with_what_the_store_found()
     (emitted,) = node.instance.writeDocuments.call_args[0]
     assert [doc.page_content for doc in emitted] == ['a document sent with the question', 'found by the store']
     (answer,) = node.instance.writeAnswers.call_args[0]
-    assert 'a document sent with the question' in answer.answer
+    assert 'a document sent with the question' in answer.getText()

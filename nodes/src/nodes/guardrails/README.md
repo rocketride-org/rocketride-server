@@ -8,7 +8,7 @@ Evaluates `questions` before forwarding them, `answers` before forwarding them, 
 
 All checks are pure stdlib and regex: the node has no external dependencies, no model calls, and adds no network latency.
 
-How it reacts is controlled by the `policy_mode` field: `block` drops the offending question or answer and never forwards it, `warn` logs the violation and forwards anyway, and `log` records the violation silently. The default profile runs in `warn` mode, so a freshly added node never blocks traffic until you opt in.
+How it reacts is controlled by the `policy_mode` field: `block` drops the offending question or answer and never forwards it, `warn` logs the violation and forwards anyway, and `log` forwards it without writing anything (no log line is written in this mode). The default profile runs in `warn` mode, so a freshly added node never blocks traffic until you opt in.
 
 Text that is empty or whitespace-only is forwarded without checks.
 
@@ -19,10 +19,10 @@ Text that is empty or whitespace-only is forwarded without checks.
 | Lane in     | Lane out    | Description                                                           |
 |-------------|-------------|-----------------------------------------------------------------------|
 | `questions` | `questions` | Input checks run before the question is forwarded to the LLM         |
-| `answers`   | `answers`   | Output checks run after the LLM responds                             |
+| `answers`   | `answers`   | Output checks run after the LLM responds, on its text, every JSON item, its reasoning and its tool-call arguments |
 | `documents` | `documents` | Forwarded unchanged; content is collected as ground-truth context for the hallucination check |
 
-Question text is assembled from both the question objects and any attached context before evaluation. Collected document content resets per pipeline object.
+Question text is assembled from the question objects, the question's own items as the model reads them, and any attached context before evaluation: its text items are joined with nothing between them, as the prompt writes them, so a word split over two items is checked whole; a JSON item is checked on its keys and values and a tool result on its content. An answer's text is its text items joined (or its first JSON item when it has no text): every output check reads it. Its JSON items (on their keys and values, nested ones too), its reasoning items' text and the arguments of its tool calls are checked for content safety and PII, read together with the text, so data split between the text and an item is caught; a rule the text alone breaks is logged once. Not read: images, audio and video, an item of a type this version does not know, a tool result in an answer, and a tool call's name and id. Reasoning that the LLM node streams live while it answers (the `thinking` events) has already left before the answer reaches this node, so this check cannot stop it. In a JSON item, and in a question's JSON item or a tool call's arguments, strings and keys are read joined, so private data split over two string values is caught, while each number and boolean is read on its own and never joined to its neighbours: a list such as `[120, 45, 2024]` is not read as an SSN, and a number that is itself an SSN or a card number still is. Neighbouring string values that together spell such a pattern are treated as that data, so a table whose cells are digit strings (`["120", "45", "2024"]`, as JSON made from a spreadsheet often is) is stopped where the same table of numbers passes. One item that fails fails the whole answer, as failing text does: `block` drops it, `warn` logs it and forwards it whole; no mode rewrites an answer. The answer is read as it leaves the node, nothing removed from it first. Images, audio and video in a question or an answer pass through unchecked, and an answer that is forwarded keeps every item in its place and order. Collected document content resets per pipeline object.
 
 ## Profiles
 
@@ -88,17 +88,21 @@ Blocking happens silently from the pipeline's point of view: downstream nodes si
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `allowed_topics` | `array` | **Allowed topics**<br/>If set, input must contain at least one of these keywords |  |
-| `blocked_topics` | `array` | **Blocked topics**<br/>Keywords for topics that should be rejected |  |
-| `enable_content_safety` | `boolean` | **Enable content safety check**<br/>Detect harmful or unsafe content in output | `true` |
-| `enable_hallucination_check` | `boolean` | **Enable hallucination check**<br/>Verify that output claims are grounded in source documents | `false` |
-| `enable_pii_detection` | `boolean` | **Enable PII detection**<br/>Detect personal identifiable information (emails, phones, SSNs, credit cards) in output | `true` |
-| `enable_prompt_injection` | `boolean` | **Enable prompt injection detection**<br/>Detect and flag prompt injection attempts in input | `true` |
-| `expected_format` | `string` | **Expected output format**<br/>Validate that output matches this format (empty = no check) | `""` |
-| `guardrails.profile` | `string` | **Profile**<br/>Guardrails profile | `"basic"` |
-| `max_input_length` | `number` | **Max input length (chars)**<br/>Maximum character count for input text (0 = no limit) | `0` |
-| `max_tokens_estimate` | `number` | **Max tokens (estimate)**<br/>Maximum estimated token count for input text (0 = no limit) | `0` |
-| `policy_mode` | `string` | **Policy mode**<br/>How to handle violations: block (reject), warn (log + continue), log (silent) | `"warn"` |
+| `profile` | `string (selector)` | **Profile**<br/>Guardrails profile<br/>One of: `basic`, `strict`, `custom` | `"basic"` |
+| `basic.policy_mode` | `string` | **Policy mode**<br/>How to handle violations: block (reject), warn (log + continue), log (silent) | `"warn"` |
+| `strict.policy_mode` | `string` | **Policy mode**<br/>How to handle violations: block (reject), warn (log + continue), log (silent) | `"block"` |
+| `strict.max_tokens_estimate` | `integer` | **Max tokens (estimate)**<br/>Maximum estimated token count for input text (0 = no limit) | `4096` |
+| `strict.expected_format` | `string` | **Expected output format**<br/>Validate that output matches this format (empty = no check) | `""` |
+| `custom.policy_mode` | `string` | **Policy mode**<br/>How to handle violations: block (reject), warn (log + continue), log (silent) | `"warn"` |
+| `custom.enable_prompt_injection` | `boolean` | **Enable prompt injection detection**<br/>Detect and flag prompt injection attempts in input | `true` |
+| `custom.enable_content_safety` | `boolean` | **Enable content safety check**<br/>Detect harmful or unsafe content in output | `true` |
+| `custom.enable_pii_detection` | `boolean` | **Enable PII detection**<br/>Detect personal identifiable information (emails, phones, SSNs, credit cards) in output | `true` |
+| `custom.enable_hallucination_check` | `boolean` | **Enable hallucination check**<br/>Verify that output claims are grounded in source documents | `true` |
+| `custom.max_input_length` | `integer` | **Max input length (chars)**<br/>Maximum character count for input text (0 = no limit) | `0` |
+| `custom.max_tokens_estimate` | `integer` | **Max tokens (estimate)**<br/>Maximum estimated token count for input text (0 = no limit) | `0` |
+| `custom.expected_format` | `string` | **Expected output format**<br/>Validate that output matches this format (empty = no check) | `""` |
+| `custom.blocked_topics` | `array<string>` | **Blocked topics**<br/>Keywords for topics that should be rejected | `[]` |
+| `custom.allowed_topics` | `array<string>` | **Allowed topics**<br/>If set, input must contain at least one of these keywords | `[]` |
 
 ## Source
 

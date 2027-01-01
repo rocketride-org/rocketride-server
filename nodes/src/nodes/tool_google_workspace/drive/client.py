@@ -70,8 +70,8 @@ def resolve_account_domain(signin: Any) -> str | None:
     """Resolve the account's own domain for the sharing gate.
 
     The sign-in's ``hd`` (hosted-domain) claim, else the domain of its
-    ``email`` claim, as the server serves them with the token; for an (app)
-    service, the domain of the user it acts for (its ``ServiceAccount.email``),
+    ``email`` claim, as the server serves them with the token; on a service
+    account connection, the domain of the user it acts for (its ``ServiceAccount.email``),
     UNKNOWN when it acts as the service account itself. Consumer domains
     (gmail.com/googlemail.com) resolve to UNKNOWN: a personal account is not an
     organisation, so "same domain" must never match another random consumer

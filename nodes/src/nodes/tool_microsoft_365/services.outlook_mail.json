@@ -11,7 +11,7 @@
 	"prefix": "outlook_mail",
 	"icon": "outlook_mail.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/tool_microsoft_365/outlook_mail",
-	"description": ["Exposes Microsoft Outlook Mail operations as agent tools.", "List, search, and read messages, send mail and replies/forwards, manage drafts, move/organize messages and folders, manage attachments, and mark read state, on the acting user's mailbox via the Microsoft Graph mail API.", "Sending requires the send or modify tier; drafts, moves, and other mutations require the modify tier; permanent delete is additionally gated behind an explicit config flag. Signs in with a Microsoft 365 connection."],
+	"description": ["Exposes Microsoft Outlook Mail operations as agent tools.", "List, search, and read messages, send mail and replies/forwards, manage drafts, move/organize messages and folders, manage attachments, and mark read state, on the acting user's mailbox via the Microsoft Graph mail API.", "Sending requires the send or modify tier; drafts, moves, and other mutations require the modify tier; permanent delete is additionally gated behind an explicit config flag. Signs in with a Microsoft 365 connection: as the person who signed in, or as an Entra app for the user the connection names."],
 	"tile": ["Outlook Mail (${parameters.outlook_mail.outlookMailAccess})"],
 	"lanes": {},
 	//
@@ -41,18 +41,20 @@
 	"properties": ["type", "outlook_mail.outlookMailAccess", "outlook_mail.allowHardDelete"],
 	//
 	// Required:
-	//		The node's Microsoft 365 sign-in connection: the grant the person
-	//		signed in with and the accesses it allows
-	//		(core/services.common.microsoft.json). beginGlobal reads its token
-	//		with self.server.credentials('microsoft'). What the connection allows
-	//		of outlookMailAccess is held by the connection; a node whose level it does not
-	//		allow is refused when the pipeline starts.
+	//		The node's Microsoft 365 connection (core/services.common.microsoft.json),
+	//		in either mode: a person's sign-in (the node calls Graph as /me), or
+	//		an app registration with the user it acts for (/users/<upn>).
+	//		beginGlobal reads it with self.server.credentials('microsoft') and
+	//		branches on its credentialMode. What the connection allows of
+	//		outlookMailAccess is held by the connection; a node whose level it does
+	//		not allow is refused when the pipeline starts, in either mode.
 	//
 	"credentials": {
 		"type": "microsoft",
 		"label": "Microsoft 365",
-		"description": "Microsoft Graph (Outlook mail and calendar, OneDrive, Excel, Word) as the Microsoft account that signed in, with the accesses the connection lists. The server keeps the sign-in fresh, and a node is handed a short-lived token alone.",
-		"properties": ["microsoft.grant"],
-		"scopes": [{ "field": "outlookMailAccess", "title": "Outlook Mail access" }]
+		"description": "Microsoft Graph (Outlook mail and calendar, OneDrive, Excel, Word), one of two ways: as the Microsoft account that signed in (the server keeps the sign-in fresh, and a node is handed a short-lived token alone), or as an app registered in a Microsoft Entra tenant, with a client secret, for the one user the connection names (the app's application permissions, with admin consent, reach every user of its tenant; the connection holds a node to that user). Either way, with the accesses the connection lists.",
+		"properties": ["microsoft.credentialMode"],
+		"scopes": [{ "field": "outlookMailAccess", "title": "Outlook Mail access" }],
+		"credentialModes": ["user", "app"]
 	}
 }

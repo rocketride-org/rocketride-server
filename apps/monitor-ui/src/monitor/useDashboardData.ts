@@ -34,6 +34,7 @@ import { useShellConnection } from 'shell';
 import { ConnectionManager } from 'shell';
 import { parseActivityEvent } from './index';
 import type { DashboardResponse, ActivityEvent } from './index';
+import { watchAccount } from './useEngineMap';
 
 // =============================================================================
 // CONSTANTS
@@ -42,8 +43,8 @@ import type { DashboardResponse, ActivityEvent } from './index';
 /** Dashboard polling interval in milliseconds. */
 const POLL_INTERVAL = 3000;
 
-/** Maximum number of activity events to keep in memory. */
-const MAX_EVENTS = 200;
+/** Maximum number of activity events to keep in memory (the Overview's hour chart knows a full list has lost its oldest). */
+export const MAX_EVENTS = 200;
 
 // =============================================================================
 // MODULE-LEVEL SINGLETON STATE
@@ -71,7 +72,7 @@ let _started = false;
 let _connected = false;
 
 /** Immutable snapshot shape shared with subscribers via useSyncExternalStore. */
-interface DashboardSnapshot {
+export interface DashboardSnapshot {
 	/** Latest dashboard snapshot, or null if not yet loaded. */
 	data: DashboardResponse | null;
 	/** Activity events (newest first). */
@@ -96,13 +97,17 @@ function _emit(): void {
 /** The one in-flight dashboard request, shared by poll / initial / refresh. */
 let _fetchPromise: Promise<void> | null = null;
 
+/** Bumped by every change of the signed-in account: a request made for an earlier one does not land. */
+let _account = 0;
+
 /**
  * Fetch the latest dashboard snapshot.
  *
  * Deduplicated: the interval tick, the initial fetch, and manual refresh()
  * all funnel through the same in-flight promise, so a slow server cannot
  * accumulate overlapping requests (where an older response could land last
- * and overwrite newer data).
+ * and overwrite newer data). A request made for an account that has since
+ * been replaced lands nowhere: its numbers are not the new account's.
  */
 function _fetchDashboard(): Promise<void> {
 	if (_fetchPromise) return _fetchPromise;
@@ -111,15 +116,18 @@ function _fetchDashboard(): Promise<void> {
 	const cm = ConnectionManager.getInstance();
 	const client = cm.isConnected() ? cm.getClient() : null;
 	if (!client) return Promise.resolve();
+	const account = _account;
 	_fetchPromise = (async () => {
 		try {
 			const dashboard = await client.getDashboard();
+			if (account !== _account) return;
 			if (dashboard?.overview) {
 				_data = dashboard;
 				_error = null;
 				_emit();
 			}
 		} catch (err) {
+			if (account !== _account) return;
 			// Surface the failure rather than only logging it. Swallowing it left
 			// `_data` null, and consumers render their loading state whenever data
 			// is null — so a permission denial was indistinguishable from a slow
@@ -169,15 +177,42 @@ function _fetchDashboard(): Promise<void> {
 			}
 			_emit();
 		} finally {
-			_fetchPromise = null;
+			// The account's own request only: a replaced account's must not end the new one's
+			if (account === _account) _fetchPromise = null;
 		}
 	})();
 	return _fetchPromise;
 }
 
+/** Whether the account watch is on: once, for the page's lifetime. */
+let _watchingAccount = false;
+
+/**
+ * The signed-in account changed: the dashboard and the activity kept for the
+ * last one go, and a running store fetches for the new one at once rather
+ * than leaving the page empty until the next poll. The last account's
+ * request still in flight is no longer waited on, and its answer is dropped.
+ */
+function _accountChanged(): void {
+	_account += 1;
+	_fetchPromise = null;
+	_data = null;
+	_events = [];
+	_error = null;
+	_emit();
+	if (_started) void _fetchDashboard();
+}
+
 /** Start polling and event subscription. */
 function _start(): void {
 	if (_intervalId) return;
+
+	// The dashboard and the activity are kept across page switches, not across accounts:
+	// the shell signs in again without a reload, and the next account is never shown the last one's
+	if (!_watchingAccount) {
+		_watchingAccount = true;
+		watchAccount(ConnectionManager.getInstance(), _accountChanged);
+	}
 
 	// Initial fetch
 	_fetchDashboard();
@@ -225,6 +260,41 @@ function _reconcile(): void {
 	}
 }
 
+/**
+ * Count one consumer in, as a mounted {@link useDashboardData} does; exported
+ * so the store can be driven without rendering.
+ *
+ * @returns Counts it out again.
+ */
+export function retainDashboardData(): () => void {
+	_refCount++;
+	_reconcile();
+	return () => {
+		_refCount = Math.max(0, _refCount - 1);
+		_reconcile();
+	};
+}
+
+/**
+ * Mirror the shell connection, as {@link useDashboardData} does: polling
+ * starts on connect and stops on disconnect.
+ *
+ * @param connected - Whether the shell is connected.
+ */
+export function setDashboardDataConnected(connected: boolean): void {
+	_connected = connected;
+	_reconcile();
+}
+
+/**
+ * The state {@link useDashboardData} reads.
+ *
+ * @returns The dashboard, the activity and the last fetch failure.
+ */
+export function dashboardDataSnapshot(): DashboardSnapshot {
+	return _snapshot;
+}
+
 // =============================================================================
 // RETURN TYPE
 // =============================================================================
@@ -261,28 +331,18 @@ export function useDashboardData(): DashboardData {
 	// only replaced inside _emit(), preventing infinite re-render loops.
 	const snapshot = useSyncExternalStore(
 		(cb) => { _listeners.add(cb); return () => _listeners.delete(cb); },
-		() => _snapshot,
+		dashboardDataSnapshot,
 	);
 
 	// Ref-count consumers; reconcile on every mount/unmount so the singleton
 	// runs only while at least one consumer is alive. Reconcile (not a raw
 	// _stop()) so a StrictMode remount re-derives the correct run state instead
 	// of leaving polling dead.
-	useEffect(() => {
-		_refCount++;
-		_reconcile();
-		return () => {
-			_refCount = Math.max(0, _refCount - 1);
-			_reconcile();
-		};
-	}, []);
+	useEffect(() => retainDashboardData(), []);
 
 	// Mirror the shell connection state into the singleton and reconcile, so
 	// polling starts on connect and stops on disconnect.
-	useEffect(() => {
-		_connected = isConnected;
-		_reconcile();
-	}, [isConnected]);
+	useEffect(() => setDashboardDataConnected(isConnected), [isConnected]);
 
 	/** Manually refresh the dashboard data. */
 	const refresh = useCallback(() => {

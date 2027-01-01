@@ -12,7 +12,9 @@
  *               turn runs) is faded, with a "Queued" caption and Edit and Remove
  *   - status  → a compact dotted "thinking" row (line breaks in its text show)
  *   - bot/sys → a bordered assistant bubble with sanitized markdown, left-aligned
- *               (chart-bearing answers break out of the bubble to full width)
+ *               (chart-bearing answers break out of the bubble to full width);
+ *               an answer that holds JSON or media draws its items in order
+ *               (AnswerItems: markdown for text, MediaView for media)
  *
  * A message carrying a host `body` is drawn by the host's `renderBody` inside
  * the same user or assistant bubble, in place of its text; a wide body takes
@@ -23,6 +25,7 @@ import React, { type CSSProperties } from 'react';
 import { X } from 'lucide-react';
 import type { ChatVariant, ChatMessage, ChatMessageBodyRenderer, ChatTurnView } from '../types';
 import { MarkdownRenderer } from './MarkdownRenderer';
+import { AnswerItems } from './AnswerItems';
 import { Banner } from '../../banner/Banner';
 import { Button } from '../../button/Button';
 import { AnsweredLine } from './ApproveCard';
@@ -326,14 +329,15 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({ message, turn, ren
 		);
 	}
 
-	// Assistant (bot / system) messages render sanitized markdown. Chart-bearing
-	// answers break out to full width; everything else sits in a bordered bubble.
+	// Assistant (bot / system) messages render sanitized markdown, or the answer's
+	// items in order when it holds more than text. Chart-bearing answers break out
+	// to full width; everything else sits in a bordered bubble.
 	const hasChart = !hasBody && /^```chartjs/m.test(message.text);
 	const bubbleStyle = hasChart ? styles.botWide : hasBody && message.body?.wide ? styles.botBubbleWide : styles.botBubble;
 	return (
 		<div style={styles.botRow}>
 			<div style={bubbleStyle}>
-				{hasBody ? body : <MarkdownRenderer content={message.text} untrusted />}
+				{hasBody ? body : message.items ? <AnswerItems items={message.items} /> : <MarkdownRenderer content={message.text} untrusted />}
 				{message.meta && <div style={styles.botMeta}>{message.meta}</div>}
 			</div>
 			<div style={styles.botTimestamp}>
@@ -398,5 +402,5 @@ const TranscriptRow: React.FC<{ message: ChatMessage; turn?: ChatTurnView; body:
 			</div>
 		);
 	}
-	return <div style={styles.tProse}>{body ?? <MarkdownRenderer content={message.text} untrusted inheritText />}</div>;
+	return <div style={styles.tProse}>{body ?? (message.items ? <AnswerItems items={message.items} inheritText /> : <MarkdownRenderer content={message.text} untrusted inheritText />)}</div>;
 };

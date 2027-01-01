@@ -1,3 +1,7 @@
+---
+description: "Contributor overview of the first-party shell apps in this monorepo and where the app API, shell props, screen zones and hooks are documented."
+---
+
 # Building Shell Apps in the Monorepo
 
 First-party shell apps built inside this monorepo's workspace, alongside

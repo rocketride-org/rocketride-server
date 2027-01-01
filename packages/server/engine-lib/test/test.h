@@ -46,6 +46,7 @@ using namespace aptest::ap::test;
 // Basic includes
 //-----------------------------------------------------------------------------
 #include "test/util.hpp"
+#include "test/testStop.h"
 #include "test/words.h"
 #include "store/store.h"
 

@@ -109,7 +109,7 @@ inline ErrorOr<Text> readLine() noexcept {
 /// @details
 /// Blocks until stdin closes, then returns.
 /// Uses poll() to detect POLLHUP when parent process dies.
-/// Polls every 1 second.
+/// Polls every 1 second, and every 100 ms when stdin is ready to read.
 /// Does not consume data from stdin.
 //-----------------------------------------------------------------------------
 inline void readMonitor() noexcept {
@@ -136,6 +136,11 @@ inline void readMonitor() noexcept {
         }
         // ret == 0: timeout, continue
         // ret < 0: error (EINTR is normal), continue
+
+        // poll() does not wait on a stdin that is always ready (/dev/null, a
+        // file, unread input): without a pause the loop takes a whole core
+        if (ret != 0)
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
 }
 

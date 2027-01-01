@@ -55,6 +55,7 @@ export const PB = {
 	more: 'is-more',
 	name: 'rr-dk-pb-name',
 	cap: 'rr-dk-pb-cap',
+	added: 'rr-dk-pb-added',
 	badge: 'rr-dk-pb-badge',
 	info: 'is-info',
 	warning: 'is-warning',

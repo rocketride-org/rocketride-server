@@ -38,6 +38,34 @@ import jwt
 from fastapi import Request
 from fastapi.responses import FileResponse, JSONResponse
 
+from ai.web.served_files import SANDBOXED_DOWNLOAD_HEADERS, served_type
+
+#: The types a fetched file may be served inline as, beside the image, audio and video ones (``_viewed_inline``):
+#: what the UI views in place. Any other type, every one a browser runs script in among them (HTML, SVG, any
+#: XML document, JavaScript), is served only as a download, so a stored file never runs on this origin.
+_INLINE_TYPES = frozenset({'application/pdf', 'text/plain'})
+
+
+def _viewed_inline(media_type: str) -> bool:
+    """
+    Whether a fetched file of this type may be served inline: viewed in place, never run.
+
+    PDF, plain text, and images, audio and video, except an XML-based one (``image/svg+xml``), which is a
+    document a browser runs script in. With ``nosniff`` on the answer the browser keeps to the type sent.
+
+    Args:
+        media_type: The type the file is served as.
+
+    Returns:
+        True when it may be inline; False when it is served only as an attachment.
+    """
+    # The type alone, in lower case: a system's type map can hold upper case, and a parameter is not the type
+    essence = media_type.split(';', 1)[0].strip().lower()
+    major = essence.split('/', 1)[0]
+    if major in ('image', 'audio', 'video'):
+        return not essence.endswith('+xml')
+    return essence in _INLINE_TYPES
+
 
 def _decode_fetch_claim(token: str):
     """
@@ -45,8 +73,7 @@ def _decode_fetch_claim(token: str):
 
     Returns:
         ``(payload, None)`` on success or ``(None, error_response)`` on
-        failure. Both fetch routes MUST validate through this helper so the
-        decode options and the claim-generation gate can never diverge.
+        failure.
 
     The generation gate runs before anything else is read: `v` says how to
     interpret the rest of the payload. A v1 claim (pre-#1686) holds a WIRE
@@ -55,8 +82,8 @@ def _decode_fetch_claim(token: str):
     """
     from ai.account.file_store import FETCH_CLAIM_VERSION, fetch_signing_key  # deferred: Account singleton
 
-    # The same reader as the minting side (mint_directory_url / FileStore
-    # .get_url): both halves MUST resolve the identical key or every signed
+    # The same reader as the minting side (FileStore.get_url): both halves
+    # MUST resolve the identical key or every signed
     # URL 401s. With no key in the process nothing can have been minted, and
     # no token is tried against a stand-in key: the request is refused.
     try:
@@ -91,6 +118,12 @@ async def handle_fetch(request: Request):
           the version gate below)
         - ``exp``: expiration timestamp (standard JWT claim)
     """
+    # Never a service worker (the browser marks a registration fetch with
+    # `Service-Worker: script`): a stored script would sit on the MAIN origin
+    # and intercept its requests. Answered as a file that is not there.
+    if 'service-worker' in request.headers:
+        return JSONResponse({'error': 'File not found'}, status_code=404, headers={'Vary': 'Service-Worker'})
+
     # ── Extract and validate JWT ─────────────────────────────────────────
     token = request.query_params.get('token')
     if not token:
@@ -127,96 +160,37 @@ async def handle_fetch(request: Request):
         return JSONResponse({'error': 'File not found'}, status_code=404)
 
     # ── Serve the file ───────────────────────────────────────────────────
-    # FileResponse handles Content-Type (from extension), Content-Length,
-    # Range requests (HTTP 206), and streaming automatically.
+    # FileResponse handles Content-Length, Range requests (HTTP 206), and
+    # streaming automatically; the Content-Type is the one of the name's
+    # extension (the download name's when the link has one).
     #
     # If the token carries a download_name, force a download with that filename
-    # (Content-Disposition: attachment). Otherwise serve inline so media
-    # viewers can stream the file (video/audio/pdf) in the browser.
+    # (Content-Disposition: attachment). Otherwise a type the UI views in place
+    # (video/audio/image/pdf/text) is served inline so its viewers can stream it
+    # in the browser, and any other type, every script-capable one among them
+    # (html, svg, xml, js), is a download of its stored name: the file is the
+    # caller's content, and opened inline it would run on this origin. A
+    # download is sandboxed too, for a viewer that opens it all the same.
+    # nosniff on both, so a browser keeps to the type sent.
     # Any-origin CORS is CORRECT here: the signed token in the URL is the
     # entire authorization (no cookies are read), so this is the presigned-URL
     # model — hosts outside the engine's origin (the VS Code extension's
     # dev-tool webviews) fetch file content with these URLs.
-    if download_name:
-        return FileResponse(
-            path=str(abs_path),
-            filename=download_name,
-            headers={
-                'Cache-Control': 'private, max-age=3600',
-                'Accept-Ranges': 'bytes',
-                'Access-Control-Allow-Origin': '*',
-            },
-        )
+    media_type = served_type(download_name or abs_path.name)
+    inline = not download_name and _viewed_inline(media_type)
+    # The disposition is FileResponse's: it carries the name
+    policy = {} if inline else {'Content-Security-Policy': SANDBOXED_DOWNLOAD_HEADERS['Content-Security-Policy']}
     return FileResponse(
         path=str(abs_path),
-        content_disposition_type='inline',
+        media_type=media_type,
+        filename=None if inline else (download_name or abs_path.name),
+        content_disposition_type='inline' if inline else 'attachment',
         headers={
             'Cache-Control': 'private, max-age=3600',
+            'Vary': 'Service-Worker',
             'Accept-Ranges': 'bytes',
             'Access-Control-Allow-Origin': '*',
-        },
-    )
-
-
-async def handle_fetch_dir(request: Request):
-    """
-    Serve one file from a signed DIRECTORY capability (app bundles).
-
-    Route shape: ``/task/fetch/{token}/{subpath:path}``. Module Federation
-    remotes are multi-file — ``remoteEntry.js`` fetches async chunks RELATIVE
-    to its own URL — so the token rides the PATH (not a query param): every
-    relative chunk request the browser derives from the entry URL then
-    carries the same token automatically.
-
-    The JWT payload must contain:
-        - ``sub``: issuing subject (audit trail only)
-        - ``dir``: RESOLVED physical store path of the authorized DIRECTORY
-          (the capability — authorization ran at issuance, see
-          ``file_store.mint_directory_url``)
-        - ``v``:  claim generation gate (``FETCH_CLAIM_VERSION``)
-        - ``exp``: expiration timestamp
-    """
-    token = request.path_params.get('token', '')
-    subpath = request.path_params.get('subpath', '')
-    if not token or not subpath:
-        return JSONResponse({'error': 'Missing token or path'}, status_code=401)
-
-    payload, error = _decode_fetch_claim(token)
-    if error is not None:
-        return error
-
-    dir_claim = payload.get('dir')
-    if not payload.get('sub') or not dir_claim or not isinstance(dir_claim, str):
-        return JSONResponse({'error': 'Token missing required claims'}, status_code=400)
-
-    # The subpath must stay INSIDE the signed directory: reject absolute
-    # forms and any '..' segment before joining. (_get_full_path guards the
-    # store root; this guards the capability's own boundary.)
-    segments = [s for s in subpath.replace('\\', '/').split('/') if s not in ('', '.')]
-    if not segments or any(s == '..' for s in segments):
-        return JSONResponse({'error': 'File not found'}, status_code=404)
-
-    from ai.account import Store
-
-    backend = Store.instance()._store
-    try:
-        abs_path = backend._get_full_path(f'{dir_claim.rstrip("/")}/{"/".join(segments)}')
-    except Exception:
-        return JSONResponse({'error': 'File not found'}, status_code=404)
-
-    if not abs_path.is_file():
-        return JSONResponse({'error': 'File not found'}, status_code=404)
-
-    # Bundle directories are immutable (one upload, one hash) — cache hard.
-    # Content-Type comes from the file extension (remoteEntry.js → JS).
-    # Any-origin CORS: the signed token in the path is the authorization
-    # (no cookies) — same presigned-URL reasoning as handle_fetch above.
-    return FileResponse(
-        path=str(abs_path),
-        content_disposition_type='inline',
-        headers={
-            'Cache-Control': 'private, max-age=86400, immutable',
-            'Accept-Ranges': 'bytes',
-            'Access-Control-Allow-Origin': '*',
+            'X-Content-Type-Options': 'nosniff',
+            **policy,
         },
     )

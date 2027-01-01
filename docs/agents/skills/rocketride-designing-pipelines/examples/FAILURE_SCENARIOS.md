@@ -1,3 +1,7 @@
+---
+description: "Negative examples for pipeline design: tempting mistakes, what goes wrong when you make them, and the correct move for each."
+---
+
 # Failure Scenarios (what NOT to do)
 
 Negative examples. Weak models improve markedly with explicit "this is wrong, here's why."

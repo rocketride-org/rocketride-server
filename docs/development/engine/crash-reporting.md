@@ -1,3 +1,7 @@
+---
+description: "How the engine writes a minidump when it crashes, and how to symbolicate one with the same workflow on every platform."
+---
+
 # Crash reporting
 
 When the engine crashes it can write a **minidump** -- a compact snapshot of the

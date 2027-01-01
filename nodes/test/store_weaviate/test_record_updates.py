@@ -7,88 +7,22 @@
 
 from __future__ import annotations
 
-import importlib.util
-import sys
 import time
 import types
-from collections.abc import Iterator
-from contextlib import contextmanager
-from pathlib import Path
 
 import pytest
 
-_STUB_MODULE_NAMES = ('numpy',)
 
+def _make_store(driver: types.ModuleType, records: dict[str, dict]) -> tuple[object, object]:
+    """Create a store instance of ``driver`` (the ``weaviate_driver`` fixture) with the mock's in-memory collection."""
+    collection = driver.weaviate.MockCollection('test-weaviate-record-updates')
+    collection._storage.clear()
+    collection._storage.update(records)
 
-def _install_stubs() -> None:
-    """Install lightweight stubs so weaviate.py can be imported in isolation."""
-    mod_numpy = types.ModuleType('numpy')
-    sys.modules['numpy'] = mod_numpy
-
-
-@contextmanager
-def _scoped_stubs() -> Iterator[None]:
-    """Temporarily install stubs, restoring original modules on exit."""
-    original_modules = {module_name: sys.modules.get(module_name) for module_name in _STUB_MODULE_NAMES}
-    _install_stubs()
-    try:
-        yield
-    finally:
-        for module_name, module in original_modules.items():
-            if module is None:
-                sys.modules.pop(module_name, None)
-            else:
-                sys.modules[module_name] = module
-
-
-def _load_store_class() -> type:
-    """Load Weaviate Store class from source with temporary stubs."""
-    with _scoped_stubs():
-        root = Path(__file__).resolve().parents[3]
-        mocks_path = root / 'nodes' / 'test' / 'mocks'
-        weaviate_file = root / 'nodes' / 'src' / 'nodes' / 'store_weaviate' / 'weaviate.py'
-        inserted = False
-        if str(mocks_path) not in sys.path:
-            sys.path.insert(0, str(mocks_path))
-            inserted = True
-
-        try:
-            spec = importlib.util.spec_from_file_location('test_weaviate_store_module', weaviate_file)
-            assert spec is not None
-            assert spec.loader is not None
-            module = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(module)
-            return module.Store
-        finally:
-            if inserted and sys.path and sys.path[0] == str(mocks_path):
-                sys.path.pop(0)
-
-
-def _make_store(records: dict[str, dict]) -> tuple[object, object]:
-    """Create a store instance with fake in-memory weaviate collection."""
-    store_class = _load_store_class()
-
-    root = Path(__file__).resolve().parents[3]
-    mocks_path = root / 'nodes' / 'test' / 'mocks'
-    inserted = False
-    if str(mocks_path) not in sys.path:
-        sys.path.insert(0, str(mocks_path))
-        inserted = True
-
-    try:
-        import weaviate  # type: ignore
-
-        collection = weaviate.MockCollection('test-weaviate-record-updates')
-        collection._storage.clear()
-        collection._storage.update(records)
-
-        store = store_class.__new__(store_class)
-        store.collectionObj = collection
-        store.doesCollectionExist = lambda *_args, **_kwargs: True
-        return store, collection
-    finally:
-        if inserted and sys.path and sys.path[0] == str(mocks_path):
-            sys.path.pop(0)
+    store = driver.Store.__new__(driver.Store)
+    store.collectionObj = collection
+    store.doesCollectionExist = lambda *_args, **_kwargs: True
+    return store, collection
 
 
 def _make_obj_records(object_id: str, count: int, *, is_deleted: bool) -> dict[str, dict]:
@@ -126,11 +60,11 @@ def _make_obj_records(object_id: str, count: int, *, is_deleted: bool) -> dict[s
         ('markActive', True),
     ],
 )
-def test_mutation_noop_for_empty_objectids(method_name: str, initial_is_deleted: bool) -> None:
+def test_mutation_noop_for_empty_objectids(weaviate_driver, method_name: str, initial_is_deleted: bool) -> None:
     """Mutation methods should be a no-op for empty objectIds."""
     records = _make_obj_records('obj-1', 2, is_deleted=initial_is_deleted)
     records.update(_make_obj_records('obj-2', 1, is_deleted=initial_is_deleted))
-    store, collection = _make_store(records)
+    store, collection = _make_store(weaviate_driver, records)
     before_keys = sorted(collection._storage.keys())
     before_is_deleted = [record['properties']['isDeleted'] for record in collection._storage.values()]
 
@@ -156,6 +90,7 @@ def test_mutation_noop_for_empty_objectids(method_name: str, initial_is_deleted:
     ],
 )
 def test_mutation_updates_only_matching_object_ids(
+    weaviate_driver,
     method_name: str,
     initial_is_deleted: bool,
     expected_obj1_is_deleted: list[bool],
@@ -165,7 +100,7 @@ def test_mutation_updates_only_matching_object_ids(
     """Mutation methods should only affect records matching target objectIds."""
     records = _make_obj_records('obj-1', 2, is_deleted=initial_is_deleted)
     records.update(_make_obj_records('obj-2', 1, is_deleted=initial_is_deleted))
-    store, collection = _make_store(records)
+    store, collection = _make_store(weaviate_driver, records)
 
     getattr(store, method_name)(['obj-1'])
 
@@ -187,13 +122,13 @@ def test_mutation_updates_only_matching_object_ids(
 
 
 @pytest.mark.parametrize('method, initial', [('markDeleted', False), ('markActive', True)])
-def test_trash_drains_capped_pages_for_multiple_documents(monkeypatch, method, initial):
+def test_trash_drains_capped_pages_for_multiple_documents(monkeypatch, weaviate_driver, method, initial):
     """A short response is not the last page; already updated chunks must not repeat."""
     records = _make_obj_records('a', 62, is_deleted=initial)
     records.update(_make_obj_records('b', 42, is_deleted=initial))
     records.update(_make_obj_records('already-done', 2, is_deleted=not initial))
     records.update(_make_obj_records('untouched', 3, is_deleted=initial))
-    store, collection = _make_store(records)
+    store, collection = _make_store(weaviate_driver, records)
     fetch = collection.query.fetch_objects
     calls = []
 
@@ -213,9 +148,9 @@ def test_trash_drains_capped_pages_for_multiple_documents(monkeypatch, method, i
 
 
 @pytest.mark.parametrize('method, initial', [('markDeleted', False), ('markActive', True)])
-def test_trash_stops_when_an_update_does_not_persist(monkeypatch, method, initial):
+def test_trash_stops_when_an_update_does_not_persist(monkeypatch, weaviate_driver, method, initial):
     """A page that leaves the pending count where it was is a stall; the third stall in a row ends the drain."""
-    store, collection = _make_store(_make_obj_records('a', 3, is_deleted=initial))
+    store, collection = _make_store(weaviate_driver, _make_obj_records('a', 3, is_deleted=initial))
     fetch = collection.query.fetch_objects
     fetches = []
 
@@ -239,9 +174,9 @@ def test_trash_stops_when_an_update_does_not_persist(monkeypatch, method, initia
 
 
 @pytest.mark.parametrize('method, initial', [('markDeleted', False), ('markActive', True)])
-def test_trash_resends_once_when_an_update_does_not_show(monkeypatch, method, initial):
+def test_trash_resends_once_when_an_update_does_not_show(monkeypatch, weaviate_driver, method, initial):
     """A lost write still leaves the count lower than before, so the next page re-sends it without a pause."""
-    store, collection = _make_store(_make_obj_records('a', 3, is_deleted=initial))
+    store, collection = _make_store(weaviate_driver, _make_obj_records('a', 3, is_deleted=initial))
     real_update = collection.data.update
     attempts = {}
     pauses = []
@@ -319,9 +254,9 @@ class _Replica:
 
 
 @pytest.mark.parametrize('method, initial', [('markDeleted', False), ('markActive', True)])
-def test_trash_fails_on_alternating_stuck_pages(monkeypatch, method, initial):
+def test_trash_fails_on_alternating_stuck_pages(monkeypatch, weaviate_driver, method, initial):
     """Two chunks that never persist come back on alternate pages; the count does not drop, so the drain stops."""
-    store, collection = _make_store(_make_obj_records('a', 2, is_deleted=initial))
+    store, collection = _make_store(weaviate_driver, _make_obj_records('a', 2, is_deleted=initial))
     replica = _Replica(monkeypatch, collection, page=1, max_fetches=6, never={'a-0', 'a-1'}, rotate=True)
 
     with pytest.raises(Exception, match='did not persist on 2 chunk.*retry'):
@@ -333,11 +268,11 @@ def test_trash_fails_on_alternating_stuck_pages(monkeypatch, method, initial):
 
 
 @pytest.mark.parametrize('method, initial', [('markDeleted', False), ('markActive', True)])
-def test_trash_flips_the_rest_when_one_chunk_is_stuck(monkeypatch, method, initial):
+def test_trash_flips_the_rest_when_one_chunk_is_stuck(monkeypatch, weaviate_driver, method, initial):
     """One chunk among many never persists: every other chunk is updated, then the drain fails on that one."""
     records = _make_obj_records('a', 3, is_deleted=initial)
     records.update(_make_obj_records('b', 3, is_deleted=initial))
-    store, collection = _make_store(records)
+    store, collection = _make_store(weaviate_driver, records)
     replica = _Replica(monkeypatch, collection, page=2, max_fetches=12, never={'a-1'})
 
     with pytest.raises(Exception, match='did not persist on 1 chunk.*retry'):
@@ -350,9 +285,9 @@ def test_trash_flips_the_rest_when_one_chunk_is_stuck(monkeypatch, method, initi
 
 
 @pytest.mark.parametrize('method, initial', [('markDeleted', False), ('markActive', True)])
-def test_trash_completes_on_a_replica_that_shows_writes_late(monkeypatch, method, initial):
+def test_trash_completes_on_a_replica_that_shows_writes_late(monkeypatch, weaviate_driver, method, initial):
     """A healthy replica that shows each write 1.5 s late stalls a page at a time but finishes the drain."""
-    store, collection = _make_store(_make_obj_records('a', 250, is_deleted=initial))
+    store, collection = _make_store(weaviate_driver, _make_obj_records('a', 250, is_deleted=initial))
     replica = _Replica(monkeypatch, collection, page=100, max_fetches=20, lag=1.5)
 
     getattr(store, method)(['a'])
@@ -361,12 +296,12 @@ def test_trash_completes_on_a_replica_that_shows_writes_late(monkeypatch, method
     assert replica.pauses and set(replica.pauses) == {1.0}
 
 
-def test_trash_round_trip_removes_paths_and_keeps_parent_filter():
+def test_trash_round_trip_removes_paths_and_keeps_parent_filter(weaviate_driver):
     """Directory listings hide trash before paging and show it again after restore."""
     records = _make_obj_records('a', 2, is_deleted=False)
     records.update(_make_obj_records('b', 1, is_deleted=False))
     records.update(_make_obj_records('schema', 1, is_deleted=True))
-    store, _ = _make_store(records)
+    store, _ = _make_store(weaviate_driver, records)
     store.markDeleted(['a'])
     assert store.getPaths(limit=1) == {'/b': 'b'}
     assert store.getPaths(parent='/a') == {}

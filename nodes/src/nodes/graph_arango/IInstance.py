@@ -35,7 +35,7 @@ from __future__ import annotations
 from typing import Any, Dict, Optional
 
 from rocketlib import IInstanceBase, tool_function, error, warning
-from ai.common.schema import Answer, Question, QuestionType
+from ai.common.schema import Answer, AnswerError, Question, QuestionType
 from ai.common.table import Table
 from rocketlib.types import IInvokeLLM
 
@@ -397,16 +397,15 @@ class IInstance(IInstanceBase):
         if 'text' not in lanes and 'answers' not in lanes:
             raise _QuestionFailed(message)
 
-        # The message goes out the way this node writes any text answer; each lane is recorded once its
-        # write has gone out, as an answer's lanes are
+        # The text lane carries the message as text; the answers lane carries a failed answer, its
+        # error the message and no content. Each lane is recorded once its write has gone out, as an
+        # answer's lanes are
         written = written if written is not None else set()
         if 'text' in lanes:
             self.instance.writeText(message)
             written.add('text')
         if 'answers' in lanes:
-            answer = Answer()
-            answer.setAnswer(message)
-            self.instance.writeAnswers(answer)
+            self.instance.writeAnswers(Answer(error=AnswerError(code='provider_error', message=message)))
             written.add('answers')
 
     # ------------------------------------------------------------------
@@ -557,10 +556,12 @@ class IInstance(IInstanceBase):
 
         result = self.instance.invoke(IInvokeLLM.Ask(question=question))
 
-        if not result or not result.answer:
+        # The reply is a JSON answer: its JSON item, the {isValid, query} object asked for
+        query = result.getJson() if result else None
+        if not isinstance(query, dict) or not query:
             raise ValueError('LLM failed to return an AQL query.')
 
-        return result.answer
+        return query
 
     # ------------------------------------------------------------------
     # Result formatting

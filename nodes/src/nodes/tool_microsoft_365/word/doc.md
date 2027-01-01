@@ -40,8 +40,10 @@ alongside the agent's required `memory` node:
 }
 ```
 
-Word (app) is the provider `rocketride.tool_word_app`, with
-`"config": { "connection": "Contoso app", "userPrincipalName": "alex@contoso.com", "wordAccess": "write" }`.
+The config is the same when the connection is in its app mode. The connection
+is named whatever its owner named it, for example
+`"config": { "connection": "Contoso app", "wordAccess": "write" }`. The config
+names no user: the user is the connection's.
 
 The agent discovers the `word_*` tools and calls them per its instructions.
 
@@ -49,22 +51,26 @@ The agent discovers the `word_*` tools and calls them per its instructions.
 
 | Field | Required | Notes |
 | --- | --- | --- |
-| `connection` | yes | Word: a Microsoft 365 connection. Word (app): a Microsoft 365 users (app) connection. |
-| `userPrincipalName` | Word (app) | The Acting User's UPN; app-only calls target `/users/{upn}`. The connection must allow it. |
-| `wordAccess` | no | `readonly` or `write` (default). Resolved by the shared `WORD` access spec; scopes are never hand-entered. For Word, the connection must allow the level. |
+| `connection` | yes | A Microsoft 365 connection, in either mode (`user` or `app`). |
+| `wordAccess` | no | `readonly` or `write` (default). Resolved by the shared `WORD` access spec; scopes are never hand-entered. The connection must allow the level, in either mode. |
 
 ## Where to get your credentials
 
-**Word:** add a Microsoft 365 connection on the connection screen (Settings >
-Agent Connections), allow the `wordAccess` levels the pipeline needs, and sign
-in with Microsoft. The sign-in asks for delegated `Files.Read` (`readonly`) or
-`Files.ReadWrite` (`write`).
+Add a Microsoft 365 connection on the connection screen (Settings > Agent
+Connections) and allow the `wordAccess` levels the pipeline needs. Its **Sign
+in** setting picks one of two modes:
 
-**Word (app):** register an app in the **Entra admin center**
+**Sign in as a user:** sign in with Microsoft on the connection screen. The
+sign-in asks for delegated `Files.Read` (`readonly`) or `Files.ReadWrite`
+(`write`). The node acts as the person who signed in.
+
+**App registration:** register an app in the **Entra admin center**
 (`entra.microsoft.com` > App registrations), grant it the application
 permission `Files.Read.All` (`readonly`) or `Files.ReadWrite.All` (`write`)
-with admin consent, and add a Microsoft 365 users (app) connection with its
-tenant ID, client ID, client secret, and the users it allows.
+with admin consent, and give the connection its Tenant ID, Client ID, Client
+secret (the secret's Value, not its Secret ID), and Act as user (UPN): the one
+user whose drive the node works on. A connection with no Act as user is
+refused at the start.
 
 Never commit credentials: they live in the connection, never in the node's
 config.

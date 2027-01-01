@@ -1,5 +1,7 @@
 ---
-title: Deployments
+title: "Deployments (Python SDK)"
+sidebar_label: Deployments
+description: "Deploy pipelines from Python: immutable versions, teams as environments, schedules, run-now and the failure history."
 sidebar_position: 4
 ---
 
@@ -114,10 +116,48 @@ Scheduled runs execute **as the team** (no stored user credential); their logs l
 in the team's [run-log continuum](/clients/python/logs), readable by teammates via
 `client.log` with `team_id`. `deploy.run(project_id, source_id, team_id)` triggers
 one deployed source **now** (the same trusted, actor-free team dispatch the
-scheduler uses) returning `{token, version}`, and `deploy.set_source_config` sets
+scheduler uses) returning `{token, address, version}`, and `deploy.set_source_config` sets
 per-source execution settings for deploy runs (trace level, debug output). A manual
 run has no run window (the schedule's `ttl` applies to scheduled fires only): it
 runs until the pipeline finishes or its token is terminated.
+
+### Run a deployed source now with `deploy.run()`
+
+A complete program that starts one deployed source now and then takes a
+snapshot of the source's deploy stream in the team's run log: the traces open
+and recently closed at that moment. The snapshot is not limited to this run: it
+can include earlier runs and miss traces this run writes later. To follow the
+new run, keep reading the session. The deployment must be enabled, and the
+source must be a scan or listener source: a request source (webhook, chat,
+dropper, tools) is refused by name.
+
+```python
+import asyncio
+import os
+
+from rocketride import RocketRideClient
+
+
+async def main():
+    async with RocketRideClient(uri='https://api.rocketride.ai', auth=os.environ['ROCKETRIDE_APIKEY']) as client:
+        project_id = 'proj-1'
+        source_id = 'files_1'
+        # A row's teamId from deploy.list() (=team/<tid> or your own =user/<uid>), passed back unchanged. The log reader refuses @public, so this example does not cover a public deployment.
+        team_id = '=team/team-1'
+
+        run = await client.deploy.run(project_id, source_id, team_id)
+        print(f'started version {run["version"]} at {run["address"]}')
+
+        # A snapshot of the team's deploy stream for this source, not only this run.
+        session = client.log.open_event_stream(project_id, source_id, team_id=team_id)
+        await session.seek('live')
+        traces = await session.get_traces(5)
+        print(f'{len(traces["open"])} traces in flight, {len(traces["closed"])} recently closed')
+        session.close_event_stream()
+
+
+asyncio.run(main())
+```
 
 ## States
 
@@ -143,7 +183,15 @@ a terminal and `--yes` in scripts.
 
 ## Permissions
 
-Mutations require `task.control` on the TARGET team. Reads follow the visibility model: an org admin sees every team and every personal space; a user sees their own personal space and the teams they are a member of.
+Each mutation names the permission it needs. An org admin holds all of them on every team.
+
+- Publishing needs the publish permission of the artifact's kind: `pipeline.publish` for a pipeline, `app.publish` for an app, `node.publish` for a node. Adding a version (`deploy.add`) needs it on at least one of your teams. Pointing a team at a version, enabling, disabling or removing that deployment, and reading what publishing to a team would use, need it on the TARGET team.
+- Running needs `task.control` on the TARGET team: starting a deployed source now (`deploy.run`), setting, pausing or resuming its schedule, and changing its source settings.
+- Deleting a version (`deploy.delete`) needs `task.control` on at least one of your teams.
+
+A key made with `task.control` alone can run and schedule what is published, but cannot add a version or publish one.
+
+Reads follow the visibility model: an org admin sees every team and every personal space; a user sees their own personal space and the teams they are a member of.
 
 ## App publish ladder
 
@@ -178,6 +226,11 @@ kind), so publishing a pipe under an app's short id in the same org (or the
 reverse) is refused. Inside a `.pipe` file, `project_id` holds only the short
 `<name>` without the `<developerId>.` prefix (a dotted value is rejected on
 deploy).
+The deployment verbs (`list_deployments`, `build_log`, `submit_app`,
+`withdraw_app`, `reply_app`, `publish_app`, `disable_app_publish`,
+`remove_app_publish`, `where_app`) also accept the slug alone for one of your own
+apps and read it as `<developerId>.<slug>`; in an org without a developer id the
+slug is used as sent.
 Deploying an app, or publishing one from your own namespace, requires the org to
 have claimed a developer id (pinning another organization's store app to `@me`
 or `@team` does not): an org admin claims it once, permanently, with

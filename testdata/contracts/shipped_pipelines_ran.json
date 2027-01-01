@@ -828,6 +828,19 @@
 		},
 		{
 			"file": "examples/butterbase-agent.pipe",
+			"id": "tool_butterbase_1",
+			"provider": "rocketride.tool_butterbase",
+			"ran": {
+				"serverName": "butterbase",
+				"type": "rocketride.tool_butterbase"
+			},
+			"notASettingNow": [
+				"endpoint",
+				"transport"
+			]
+		},
+		{
+			"file": "examples/butterbase-agent.pipe",
 			"id": "llm_anthropic_1",
 			"provider": "rocketride.llm_anthropic",
 			"ran": {
@@ -1116,15 +1129,15 @@
 			"ran": {
 				"agent": "your-agent",
 				"maxSessions": 10,
-				"owner": "your-guild-owner",
 				"resultMode": "wait",
 				"timeout": 300,
-				"type": "rocketride.tool_guild",
-				"workspace": "your-workspace"
+				"type": "rocketride.tool_guild"
 			},
 			"notASettingNow": [
 				"baseUrl",
-				"verifyTls"
+				"owner",
+				"verifyTls",
+				"workspace"
 			]
 		},
 		{
@@ -1180,15 +1193,15 @@
 			"ran": {
 				"agent": "your-agent",
 				"maxSessions": 10,
-				"owner": "your-guild-owner",
 				"resultMode": "wait",
 				"timeout": 300,
-				"type": "rocketride.tool_guild",
-				"workspace": "your-workspace"
+				"type": "rocketride.tool_guild"
 			},
 			"notASettingNow": [
 				"baseUrl",
-				"verifyTls"
+				"owner",
+				"verifyTls",
+				"workspace"
 			]
 		},
 		{
@@ -1560,13 +1573,13 @@
 				"readOnly": true,
 				"syncTimeout": 30,
 				"type": "rocketride.tool_n8n",
-				"webhookAuth": "none",
 				"workflow": "rocketride-demo"
 			},
 			"notASettingNow": [
 				"asyncTimeout",
 				"authMode",
 				"verifyTls",
+				"webhookAuth",
 				"webhookToken"
 			]
 		},
@@ -1637,13 +1650,13 @@
 				"payloadMode": "simple",
 				"readOnly": true,
 				"syncTimeout": 30,
-				"webhookAuth": "none",
 				"workflow": ""
 			},
 			"notASettingNow": [
 				"asyncTimeout",
 				"authMode",
 				"verifyTls",
+				"webhookAuth",
 				"webhookToken"
 			]
 		},
@@ -1666,13 +1679,13 @@
 				"payloadMode": "simple",
 				"readOnly": true,
 				"syncTimeout": 30,
-				"webhookAuth": "none",
 				"workflow": "rr-echo"
 			},
 			"notASettingNow": [
 				"asyncTimeout",
 				"authMode",
 				"verifyTls",
+				"webhookAuth",
 				"webhookToken"
 			]
 		},
@@ -1685,13 +1698,13 @@
 				"mode": "async",
 				"payloadMode": "simple",
 				"readOnly": true,
-				"webhookAuth": "none",
 				"workflow": "rr-slow"
 			},
 			"notASettingNow": [
 				"authMode",
 				"syncTimeout",
 				"verifyTls",
+				"webhookAuth",
 				"webhookToken"
 			]
 		},
@@ -1704,13 +1717,13 @@
 				"payloadMode": "simple",
 				"readOnly": true,
 				"syncTimeout": 30,
-				"webhookAuth": "none",
 				"workflow": "rr-echo"
 			},
 			"notASettingNow": [
 				"asyncTimeout",
 				"authMode",
 				"verifyTls",
+				"webhookAuth",
 				"webhookToken"
 			]
 		},
@@ -1723,13 +1736,13 @@
 				"payloadMode": "simple",
 				"readOnly": true,
 				"syncTimeout": 30,
-				"webhookAuth": "none",
 				"workflow": "rr-upper"
 			},
 			"notASettingNow": [
 				"asyncTimeout",
 				"authMode",
 				"verifyTls",
+				"webhookAuth",
 				"webhookToken"
 			]
 		},
@@ -1762,13 +1775,13 @@
 				"payloadMode": "simple",
 				"readOnly": true,
 				"syncTimeout": 30,
-				"webhookAuth": "none",
 				"workflow": "rr-callback"
 			},
 			"notASettingNow": [
 				"asyncTimeout",
 				"authMode",
 				"verifyTls",
+				"webhookAuth",
 				"webhookToken"
 			]
 		},
@@ -2207,16 +2220,26 @@
 			"provider": "rocketride.agent_rocketride",
 			"ran": {
 				"agent_description": "",
-				"instructions": [
-					"You are a Google Sheets assistant. Use the attached Google Sheets tools to read and write spreadsheets for the user.",
-					"Choose the right tool for the requested operation and available identifiers, such as a spreadsheet id, sheet id, or A1 range: spreadsheet_get (metadata + sheet ids), values_get / values_batch_get (read), values_update / values_append / values_clear (write cells), spreadsheet_create, sheet_add / sheet_delete / sheet_duplicate / sheet_copy_to (tabs), or batch_update (formatting/charts/structure). Call check_connection first if a call fails with a scope or permission error.",
-					"Report what the invoked tool returns and summarize the result, including operation-specific identifiers such as spreadsheet id, sheet id, or range when present; do not assume or invent an A1 range. If a call fails with an auth error, tell the user to check the Google Cloud connection named for the node and that the spreadsheet is shared with its service account's email, or to raise the access tier."
-				],
 				"max_waves": 10,
 				"require_tool_call": false,
 				"tool_timeout": 300,
 				"verify_args": "",
 				"verify_tool": ""
+			},
+			"equivalent": {
+				"instructions": {
+					"old": [
+						"You are a Google Sheets assistant. Use the attached Google Sheets tools to read and write spreadsheets for the user.",
+						"Choose the right tool for the requested operation and available identifiers, such as a spreadsheet id, sheet id, or A1 range: spreadsheet_get (metadata + sheet ids), values_get / values_batch_get (read), values_update / values_append / values_clear (write cells), spreadsheet_create, sheet_add / sheet_delete / sheet_duplicate / sheet_copy_to (tabs), or batch_update (formatting/charts/structure). Call check_connection first if a call fails with a scope or permission error.",
+						"Report what the invoked tool returns and summarize the result, including operation-specific identifiers such as spreadsheet id, sheet id, or range when present; do not assume or invent an A1 range. If a call fails with an auth error, tell the user to check the Google Cloud connection named for the node and that the spreadsheet is shared with its service account's email, or to raise the access tier."
+					],
+					"now": [
+						"You are a Google Sheets assistant. Use the attached Google Sheets tools to read and write spreadsheets for the user.",
+						"Choose the right tool for the requested operation and available identifiers, such as a spreadsheet id, sheet id, or A1 range: spreadsheet_get (metadata + sheet ids), values_get / values_batch_get (read), values_update / values_append / values_clear (write cells), spreadsheet_create, sheet_add / sheet_delete / sheet_duplicate / sheet_copy_to (tabs), or batch_update (formatting/charts/structure). Call check_connection first if a call fails with a scope or permission error.",
+						"Report what the invoked tool returns and summarize the result, including operation-specific identifiers such as spreadsheet id, sheet id, or range when present; do not assume or invent an A1 range. If a call fails with an auth error, tell the user to check the Google connection named for the node (signed in, or for a service account that the spreadsheet is shared with its email or with the user it acts for), or to raise the access tier."
+					],
+					"why": "the auth hint names the one Google connection the Sheets node takes now, signed in or as a service account, in place of the Google Cloud connection"
+				}
 			}
 		},
 		{
@@ -2254,7 +2277,7 @@
 		{
 			"file": "examples/tool_sheets_agent.pipe",
 			"id": "sheets_1",
-			"provider": "rocketride.tool_sheets_app",
+			"provider": "rocketride.tool_sheets",
 			"ran": {
 				"sheetsAccess": "write"
 			},

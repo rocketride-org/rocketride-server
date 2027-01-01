@@ -38,15 +38,15 @@
 export const INTRO_STYLE = `
   :root {
     /* brand */
-    --sand: var(--rr-bg-default, #f0efe9);
-    --sand-light: var(--rr-bg-card, #f6f5f1);
-    --sand-dark: var(--rr-bg-paper, #e8e7e1);
-    --well: var(--rr-bg-surface-alt, #dfded8);
+    --sand: var(--rr-bg-default, #ffffff);
+    --sand-light: var(--rr-bg-card, #fafaf9);
+    --sand-dark: var(--rr-bg-paper, #f1f1ef);
+    --well: var(--rr-bg-surface-alt, #e6e6e4);
     --ink: var(--rr-text-primary, #0a0a0a);
     --ink-2: var(--rr-text-secondary, #5c5b57);
     --ink-3: var(--rr-text-disabled, #999894);
-    --line: var(--rr-border, #deddd7);
-    --line-2: var(--rr-border-hover, #cecdc8);
+    --line: var(--rr-border, #e0e0de);
+    --line-2: var(--rr-border-hover, #cececc);
     --cyan: var(--rr-accent, #00a3d9);
     --cyan-ink: var(--rr-text-link, #075d7a);
     --night: #0f1923;

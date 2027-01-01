@@ -14,7 +14,8 @@
  */
 
 import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
-import { loadStripe } from '@stripe/stripe-js';
+// The /pure entry: the plain one adds Stripe's script to every page that loads the shell
+import { loadStripe } from '@stripe/stripe-js/pure';
 import type { PaymentWalletsOption } from '@stripe/stripe-js';
 import { Elements, PaymentElement, useStripe, useElements } from '@stripe/react-stripe-js';
 import { commonStyles } from '../../themes/styles';
@@ -440,7 +441,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 								)}
 								Code <b>{grantResult.code}</b>
 							</p>
-							<button type="button" className="rr-co-go is-pay" onClick={onSuccess}>{grantSuccessLabel(appName, appId)}</button>
+							<button type="button" className="rr-co-go is-pay" onClick={() => onSuccess()}>{grantSuccessLabel(appName, appId)}</button>
 						</div>
 
 					) : clientSecret && selectedPlan ? (

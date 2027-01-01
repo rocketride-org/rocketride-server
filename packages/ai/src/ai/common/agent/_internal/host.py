@@ -13,11 +13,16 @@ plan in plans/elegant-cooking-finch.md for the architectural rationale.
 
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from rocketlib import Ec, ToolDescriptor
 from rocketlib.types import IInvokeOp, IInvokeTool, IInvokeMemory
+
+from ai.common.schema import MediaItem
+
+from .answer import MediaRegistry
 
 
 def _continues_chain(error: BaseException) -> bool:
@@ -306,6 +311,42 @@ class AgentHostServices:
 # ============================================================================
 
 
+class QuestionMedia:
+    """
+    The question's own image, audio and video items, and whether a prompt of the run has carried them to the model.
+
+    The run's first prompt to its model takes them (``AgentBase.attach_question_media``),
+    and every later prompt goes without, so a framework that copies the caller's Question
+    into each prompt does not send the files again. One instance is shared by a run and
+    its sub-agents (the CrewAI manager's delegates, DeepAgent sub-agents), so the files
+    go once per run, and taking them is safe from parallel threads.
+    """
+
+    def __init__(self, items: Iterable[MediaItem] = ()) -> None:
+        """
+        Hold the question's media, not yet sent.
+
+        Args:
+            items: The question's own media items, in its order.
+        """
+        self._items: Tuple[MediaItem, ...] = tuple(items)
+        self._sent = False
+        self._lock = threading.Lock()
+
+    def take(self) -> List[MediaItem]:
+        """
+        Return the items for the prompt being sent, when no prompt of the run has taken them yet.
+
+        Returns:
+            The items, the first time; an empty list on every later call (and for a question with none).
+        """
+        with self._lock:
+            if self._sent:
+                return []
+            self._sent = True
+            return list(self._items)
+
+
 # AgentContext is the per-call run scaffolding object passed to every
 # driver `_run` and into the `call_llm` / `call_tool` host adapters on
 # `AgentBase`.  It is built once per question by `AgentBase.run_agent`
@@ -351,7 +392,7 @@ class AgentContext:
             at construction time.
         started_at: ISO-8601 timestamp of when the run started.
         invoked_tools: Names of every host tool invoked through
-            ``AgentBase.call_tool`` during this run.  The list is the ONE
+            ``AgentBase.call_tool`` during this run.  The list is a
             mutable field on this otherwise-frozen context (frozen forbids
             reassigning the attribute, but the list contents may change);
             ``call_tool`` appends to it and ``run_agent`` reads its length to
@@ -363,6 +404,15 @@ class AgentContext:
             calls count toward the parent run's guard.
         binding: The invoker's binding, captured inside the call
             (:func:`binding_of`), for events delivered after it returned.
+        media: The files the run's tools produced (``MediaRegistry``), filled
+            by ``AgentBase.call_tool`` and read when the answer is built.
+            Mutable like ``invoked_tools``; a sub-agent context passes the
+            parent's, so a file a delegate's tool made can be listed in the answer.
+        question_media: The question's own image, audio and video items, and
+            whether a prompt of the run has carried them to the agent's model
+            (``QuestionMedia``), for ``AgentBase.attach_question_media``, which
+            hands them to the run's first prompt. A sub-agent context passes the
+            parent's, so they are handed on once per run.
     """
 
     invoker: Any
@@ -390,6 +440,10 @@ class AgentContext:
     # through it, to this run's caller. ``invoker.instance`` refuses any use
     # once the call's pipe is put back
     binding: Optional[Any] = field(default=None, compare=False)
+
+    # The files the run's tools produced, and the question's own media (see docstring)
+    media: MediaRegistry = field(default_factory=MediaRegistry, compare=False)
+    question_media: QuestionMedia = field(default_factory=QuestionMedia, compare=False)
 
 
 def binding_of(invoker: Any) -> Optional[Any]:

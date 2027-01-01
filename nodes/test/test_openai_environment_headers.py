@@ -176,15 +176,20 @@ CASES = [
         _langchain,
     ),
     _Case('llm_xai', 'rocketride.llm_xai', {'xai': {'apikey': _KEY}}, {'model': 'grok-4-1-fast-reasoning'}, _KEY, _xai),
-    # Ollama takes no key: an unset one is sent as the fixed local key
+    # Ollama takes no key: an unset one is sent as the fixed local key. Its server is its connection's
     _Case(
-        'llm_ollama', 'rocketride.llm_ollama', {}, {'serverbase': 'http://127.0.0.1:11434'}, KEYLESS_API_KEY, _langchain
+        'llm_ollama',
+        'rocketride.llm_ollama',
+        {'ollama': {'serverbase': 'http://127.0.0.1:11434'}},
+        {},
+        KEYLESS_API_KEY,
+        _langchain,
     ),
     _Case(
         'llm_vision_ollama',
         'rocketride.image_vision_ollama',
+        {'ollama': {'serverbase': 'http://127.0.0.1:11434'}},
         {},
-        {'serverbase': 'http://127.0.0.1:11434'},
         'ollama',
         _langchain,
     ),

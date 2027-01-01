@@ -170,19 +170,20 @@ Hotdata runs **Apache DataFusion 54 behind the PostgreSQL parser dialect**. Trea
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `hotdata.allow_destructive_load` | `boolean` | **Allow destructive loads**<br/>Permit load_data to use replace, update or delete modes, which overwrite or remove existing rows. Off by default: load_data is append/upsert only, so an agent cannot destroy data another pipeline step loaded. | `false` |
-| `hotdata.allow_execute` | `boolean` | **Allow direct query execution**<br/>Permit trusted callers to submit raw read-only SQL. | `false` |
-| `hotdata.api_url` | `string` | **API URL**<br/>Hotdata API base URL. Leave empty for https://api.hotdata.dev. | `""` |
-| `hotdata.apikey` | `string` | **API Key**<br/>Hotdata API key. | `""` |
-| `hotdata.async_after_ms` | `integer` | **Run asynchronously after (milliseconds)**<br/>Wait this long before a query continues as an asynchronous job. | `5000` |
-| `hotdata.database_id` | `string` | **Existing database ID**<br/>Leave empty to give each caller a scratch database of their own (the default). Set an existing database ID so every caller and run shares one database. An attached database is never deleted by this node, and indexes cannot be built on one. | `""` |
-| `hotdata.db_description` | `string` | **Database description**<br/>Schema and domain hints for natural-language SQL generation. | `""` |
-| `hotdata.job_timeout_secs` | `integer` | **Job timeout (seconds)**<br/>Maximum time to wait for an asynchronous query. | `300` |
-| `hotdata.max_attempts` | `integer` | **Maximum attempts**<br/>Maximum SQL-generation attempts. | `3` |
-| `hotdata.max_execute_rows` | `integer` | **Maximum execute rows**<br/>Maximum rows returned by raw SQL execution. | `25000` |
-| `hotdata.table` | `string` | **Table**<br/>Table that rows arriving on the answers lane are loaded into. Created on first use. | `"pipeline_data"` |
-| `hotdata.ttl` | `string` | **Database lifetime**<br/>How long a caller's scratch database lives, counted from its creation. The caller's later requests reuse it until ten minutes before then, so none starts on a database about to be deleted; a request after that gets a new, empty one, and Hotdata deletes the old one with its data when its lifetime ends. Ignored when an existing database ID is set, since that database's lifetime belongs to whoever created it. | `"24h"` |
-| `hotdata.workspace_id` | `string` | **Workspace ID**<br/>Hotdata workspace ID. | `""` |
+| `database_id` | `string` | **Existing database ID**<br/>Leave empty to give each caller a scratch database of their own (the default). Set an existing database ID so every caller and run shares one database. An attached database is never deleted by this node, and indexes cannot be built on one. | `""` |
+| `ttl` | `string` | **Database lifetime**<br/>How long a caller's scratch database lives, counted from its creation. The caller's later requests reuse it until ten minutes before then, so none starts on a database about to be deleted; a request after that gets a new, empty one, and Hotdata deletes the old one with its data when its lifetime ends. Ignored when an existing database ID is set, since that database's lifetime belongs to whoever created it. | `"24h"` |
+| `table` | `string` | **Table**<br/>Table that rows arriving on the answers lane are loaded into. Created on first use. | `"pipeline_data"` |
+| `db_description` | `string` | **Database description**<br/>Schema and domain hints for natural-language SQL generation. | `""` |
+| `max_attempts` | `integer` | **Maximum attempts**<br/>Maximum SQL-generation attempts. | `3` |
+| `max_execute_rows` | `integer` | **Maximum execute rows**<br/>Maximum rows returned by raw SQL execution. | `25000` |
+| `allow_execute` | `boolean` | **Allow direct query execution**<br/>Permit trusted callers to submit raw read-only SQL. | `false` |
+| `allow_destructive_load` | `boolean` | **Allow destructive loads**<br/>Permit load_data to use replace, update or delete modes, which overwrite or remove existing rows. Off by default: load_data is append/upsert only, so an agent cannot destroy data another pipeline step loaded. | `false` |
+| `job_timeout_secs` | `integer` | **Job timeout (seconds)**<br/>Maximum time to wait for an asynchronous query. | `300` |
+| `async_after_ms` | `integer` | **Run asynchronously after (milliseconds)**<br/>Wait this long before a query continues as an asynchronous job. The API refuses anything below 1000. | `5000` |
+
+## Dependencies
+
+- `httpx`
 
 ## Source
 

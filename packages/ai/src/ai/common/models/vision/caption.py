@@ -61,7 +61,9 @@ TASKS = {
 }
 
 MAX_NEW_TOKENS = 256
-# Local-mode watchdog: Florence can hang on complex scenes; skip the frame past this.
+# Local-mode watchdog: Florence can stall on complex scenes. The wait for the
+# worker lock and the inference itself each fail past this (the model call may
+# still finish later).
 INFERENCE_TIMEOUT = 60
 
 # Long-edge (px) the input is downscaled to before captioning. Florence resizes
@@ -290,6 +292,10 @@ class Captioner:
             )
             self._bundle, self._metadata = self._shared.model, self._shared.metadata
             self.lock = self._shared.lock
+            # Held until the worker thread's model call returns, which can be after its caller
+            # gave up and freed the inference lock above (see _caption_local). It belongs to the
+            # copy of the weights, so every captioner that shares the copy takes the same one
+            self._worker_lock = self._bundle.setdefault('worker_lock', threading.BoundedSemaphore(1))
 
     def caption(self, image: Any, task: Optional[str] = None) -> str:
         """Return a caption string for one image.
@@ -328,7 +334,13 @@ class Captioner:
         return self._caption_local(image, task)
 
     def _caption_local(self, image: Any, task: str) -> str:
-        """Run local inference under a watchdog thread; raise TimeoutError if it hangs.
+        """Run local inference on a worker thread, under the copy's worker lock.
+
+        The caller waits up to ``INFERENCE_TIMEOUT`` seconds for the worker lock, then up
+        to ``INFERENCE_TIMEOUT`` seconds for its own inference. A caller that times out
+        stops waiting, but the worker keeps the lock until the model call returns, so
+        the next caller, through this captioner or another one sharing the copy,
+        cannot start a second inference beside it.
 
         Args:
             image: PIL Image or encoded image bytes.
@@ -336,9 +348,14 @@ class Captioner:
 
         Returns:
             The caption string.
+
+        Raises:
+            TimeoutError: A previous image's worker kept the lock, or this
+                image's inference did not finish in time.
         """
         result: List[Optional[str]] = [None]
         error: List[Optional[BaseException]] = [None]
+
         # The request this call works for, read here: on a request step's
         # thread the engine's step mark wins over any context node code runs
         # this call in (one captured under another request), and the worker
@@ -355,10 +372,26 @@ class Captioner:
                 if step is not None:
                     _metrics._end_step(step)
 
-        # The worker runs in a copy of this context: the request it works for
-        # rides it, so the GPU time _infer_local books lands on that request
-        worker = threading.Thread(target=contextvars.copy_context().run, args=(_work,), daemon=True)
-        worker.start()
+        def _run():
+            try:
+                _work()
+            finally:
+                # Here and not in the caller, which may have timed out long before
+                self._worker_lock.release()
+
+        # Taken before the thread starts: callers waiting behind a timed-out
+        # worker do not each start a thread of their own
+        if not self._worker_lock.acquire(timeout=INFERENCE_TIMEOUT):
+            raise TimeoutError(f'caption inference still busy with a previous image after {INFERENCE_TIMEOUT}s')
+
+        try:
+            # The worker runs in a copy of this context: the request it works for
+            # rides it, so the GPU time _infer_local books lands on that request
+            worker = threading.Thread(target=contextvars.copy_context().run, args=(_run,), daemon=True)
+            worker.start()
+        except BaseException:
+            self._worker_lock.release()
+            raise
         worker.join(timeout=INFERENCE_TIMEOUT)
         if worker.is_alive():
             raise TimeoutError(f'caption inference timed out after {INFERENCE_TIMEOUT}s')

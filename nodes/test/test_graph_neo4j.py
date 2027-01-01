@@ -42,6 +42,10 @@ from pathlib import Path
 from typing import Iterator
 
 import pytest
+
+# Imported before the stubs, so it stays loaded when they leave: the scope rules (``ai.common.scopes``) load under
+# the stubs and import it, and its compiled types cannot be registered a second time in one process
+import re2  # noqa: F401
 import rocketlib as _real_rocketlib
 from rocketlib.testing.credentials import StandInServer
 
@@ -53,6 +57,7 @@ _UTILS_DIR = _REPO / 'packages' / 'ai' / 'src' / 'ai' / 'common' / 'utils'
 _CONFIG_UTILS = _UTILS_DIR / 'config_utils.py'
 _TOOL_ARGS = _UTILS_DIR / 'tool_args.py'
 _EGRESS_CHAT = _REPO / 'packages' / 'ai' / 'src' / 'ai' / 'common' / 'egress_chat.py'
+_SCOPES = _REPO / 'packages' / 'ai' / 'src' / 'ai' / 'common' / 'scopes.py'
 _NODE_DIR = _REPO / 'nodes' / 'src' / 'nodes' / 'graph_neo4j'
 
 
@@ -165,6 +170,10 @@ def _install_stubs() -> None:
     # The real provider-message sanitizer: the node passes driver error text through it, and
     # it needs nothing beyond the standard library, so it loads from disk under the stub package.
     _load_from_path('ai.common.egress_chat', _EGRESS_CHAT)
+
+    # The real scope rules: the node reads what its connection allows for the database by them, and they need
+    # nothing of the ai package, so they load from disk under the stub package too
+    _load_from_path('ai.common.scopes', _SCOPES)
 
 
 @contextmanager
@@ -361,6 +370,21 @@ def test_run_query_refuses_write_cypher():
         glb._run_query('MATCH (n) DELETE n', settings=_settings())
     # The unsafe query must never reach the driver.
     assert glb.driver.calls == []
+
+
+def test_run_query_refuses_an_apoc_write():
+    glb = _FakeGlobal(_FakeDriver())
+    with pytest.raises(ValueError, match='unsafe'):
+        glb._run_query("CALL apoc.cypher.runWrite('MATCH (n) DETACH DELETE n', {})", settings=_settings())
+    assert glb.driver.calls == []
+
+
+def test_run_query_runs_a_procedure_the_operator_listed():
+    """extra_read_procedures comes from the node's config, so a listed procedure reaches the driver."""
+    glb = _FakeGlobal(_FakeDriver())
+    query = "CALL gds.pageRank.stream('g')"
+    glb._run_query(query, settings=_settings(extra_read_procedures=['gds.pageRank.stream']))
+    assert glb.driver.calls == [(query, {})]
 
 
 def test_run_query_uses_read_access_mode():
@@ -727,6 +751,9 @@ def test_execute_is_off_unless_the_config_turns_it_on(monkeypatch):
 #: The Neo4j connection a start is served when a test names none: this machine, a user's password
 _CONNECTION = {'uri': 'bolt://127.0.0.1:7687', 'password': 'neo4j-test-password'}
 
+#: What that connection allows for the database: only ``neo4j``, which a node naming none takes
+ONE = {'neo4j': {'database': ['neo4j']}}
+
 
 def _unstarted(stored, served=None):
     """
@@ -739,7 +766,7 @@ def _unstarted(stored, served=None):
     Returns:
         The IGlobal, on a subclass whose ``server`` is ``served``.
     """
-    served = served if served is not None else StandInServer({'neo4j': _CONNECTION})
+    served = served if served is not None else StandInServer({'neo4j': _CONNECTION}, scopes=ONE)
     node_class = type('_Node', (_glb_mod.IGlobal,), {'server': served})
     glb = node_class()
     glb.glb = types.SimpleNamespace(logicalType='rocketride.graph_neo4j', connConfig=stored)
@@ -898,6 +925,8 @@ def _on_connection(uri):
     """The Neo4J IGlobal with a fake driver, holding a connection to ``uri`` as beginGlobal fetches it."""
     glb = _FakeGlobal(None)
     glb.connection = {'uri': uri, 'auth_method': 'userpass', 'user': 'neo4j', 'password': _NEO_PASSWORD}
+    # The connection itself, which gives the node that names no database its one database
+    glb.credential = StandInServer({'neo4j': {}}, scopes=ONE).credentials('neo4j')
     return glb
 
 

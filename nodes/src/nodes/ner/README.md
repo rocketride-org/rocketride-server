@@ -28,7 +28,7 @@ Default: **BERT Large (English) - High accuracy for English text** (`bertLarge`)
 | `distilbert` | `Davlan/distilbert-base-multilingual-cased-ner-hrl` | Multilingual profile; `min_confidence` defaults to `0.9`. |
 | `xlmRoberta` | `Davlan/xlm-roberta-base-ner-hrl` | Multilingual profile; `min_confidence` defaults to `0.9`. |
 | `deberta` | `dslim/distilbert-NER` | English profile; `min_confidence` defaults to `0.9`. |
-| `biomedical` | `dmis-lab/biobert-base-cased-v1.1` | Biomedical profile; `min_confidence` defaults to `0.85`. |
+| `biomedical` | `d4data/biomedical-ner-all` | Clinical English profile; `min_confidence` defaults to `0.85`. |
 | `custom` | _(your own token-classification model)_ | `min_confidence` defaults to `0.9`. |
 
 ## Configuration
@@ -37,7 +37,7 @@ Start with the profile that matches the language or domain of the input, then ad
 
 ### Model
 
-The profile selector defaults to `bertLarge`. A named profile pins only the model identifier; the aggregation strategy, confidence threshold and metadata flag are the shared settings below (`biomedical` starts its threshold at `0.85`). Select `custom` to enter a model name yourself; the field is required, there is no fallback model. A custom model must work with the NER pipeline and the selected aggregation strategy. A custom model whose config names classes of its own (`auto_map`) is refused when it loads: its repository's code would run. A self-hosted operator can allow it by its exact id in `RR_TRUSTED_MODEL_CODE`; a hosted engine never runs it.
+The profile selector defaults to `bertLarge`. A named profile pins only the model identifier; the aggregation strategy, confidence threshold and metadata flag are the shared settings below (`biomedical` starts its threshold at `0.85`). Select `custom` to enter a model name yourself; the field is required, there is no fallback model. A custom model must work with the NER pipeline and the selected aggregation strategy. A model whose checkpoint lacks the token-classification head weights, such as a base model, is refused when it loads, naming the weights it lacks: the head would be created at random, so its entities and scores would mean nothing. The check reads the weights, not what the model was trained for. A trained NER model saved without label names still loads, with `LABEL_<n>` entity types. A custom model whose config names classes of its own (`auto_map`) is refused when it loads: its repository's code would run. A self-hosted operator can allow it by its exact id in `RR_TRUSTED_MODEL_CODE`; a hosted engine never runs it.
 
 ### Entity aggregation strategy
 
@@ -80,11 +80,17 @@ On the `text` lane, the node collects recognized entities in instance state but 
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `ner.aggregation_strategy` | `string` | **Entity aggregation strategy**<br/>How to combine word pieces into entities | `"simple"` |
-| `ner.min_confidence` | `number` | **Minimum confidence threshold**<br/>Minimum confidence score (0.0-1.0) for entity detection | `0.9` |
-| `ner.model` | `string` | **Model name**<br/>HuggingFace model to use for NER |  |
-| `ner.profile` | `string` | **Model**<br/>NER model configuration | `"bertLarge"` |
-| `ner.store_in_metadata` | `boolean` | **Store entities in document metadata**<br/>Add extracted entities to document metadata fields | `true` |
+| `profile` | `string (selector)` | **Model**<br/>NER model configuration<br/>One of: `bertLarge`, `bertBase`, `distilbert`, `xlmRoberta`, `deberta`, `biomedical`, `custom` | `"bertLarge"` |
+| `aggregation_strategy` | `string` | **Entity aggregation strategy**<br/>How to combine word pieces into entities | `"simple"` |
+| `store_in_metadata` | `boolean` | **Store entities in document metadata**<br/>Add extracted entities to document metadata fields | `true` |
+| `bertLarge.min_confidence` | `number` | **Minimum confidence threshold**<br/>Minimum confidence score (0.0-1.0) for entity detection | `0.9` |
+| `bertBase.min_confidence` | `number` | **Minimum confidence threshold**<br/>Minimum confidence score (0.0-1.0) for entity detection | `0.9` |
+| `distilbert.min_confidence` | `number` | **Minimum confidence threshold**<br/>Minimum confidence score (0.0-1.0) for entity detection | `0.9` |
+| `xlmRoberta.min_confidence` | `number` | **Minimum confidence threshold**<br/>Minimum confidence score (0.0-1.0) for entity detection | `0.9` |
+| `deberta.min_confidence` | `number` | **Minimum confidence threshold**<br/>Minimum confidence score (0.0-1.0) for entity detection | `0.9` |
+| `biomedical.min_confidence` | `number` | **Minimum confidence threshold**<br/>Minimum confidence score (0.0-1.0) for entity detection | `0.85` |
+| `custom.model` | `string` | **Model name**<br/>HuggingFace model to use for NER |  |
+| `custom.min_confidence` | `number` | **Minimum confidence threshold**<br/>Minimum confidence score (0.0-1.0) for entity detection | `0.9` |
 
 ## Source
 

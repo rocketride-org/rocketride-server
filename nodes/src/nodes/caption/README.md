@@ -30,9 +30,11 @@ With a model server configured, captioning runs there. Otherwise it runs locally
 
 ## Notes
 
-### Empty captions on failure
+### Failures and local timeouts
 
-The node runs captioning only when the `text` lane has a listener. If image decoding or caption inference raises an exception, it logs a warning and writes an empty string to that listener instead of propagating a result from the failed image.
+The node runs captioning only when the `text` lane has a listener. If the image cannot be decoded or captioning fails, including a model-server error, the node raises an error that names the cause, and the engine marks the object as failed: the image, or the whole video the frame came from. No caption is written for that image, and the task goes on with the next object. Captions already written for other frames of the same video are not withdrawn. For an image that cannot be decoded the cause reads `Image must not be None`; without a `text` listener such an image does not fail. An image without any data fails either way, with `No image data provided`.
+
+Without a model server, captioning runs one image at a time per loaded model, which every caption node that uses the same model shares. An image whose caption takes longer than 60 seconds fails. The model call itself cannot be interrupted, so there is a second lock beside the device lock: the worker lock, kept until the model call returns. The next image waits up to 60 seconds for the worker lock and then has its own 60 seconds; after a timeout, one image can hold the device lock for up to about 120 seconds. Time an image spends waiting for the device lock behind other images is not counted in either limit. A model call that never returns makes each later image fail after its 60 seconds of waiting for the worker lock, for as long as that copy of the model stays loaded.
 
 ## Upstream docs
 
@@ -45,8 +47,8 @@ The node runs captioning only when the `text` lane has a listener. If image deco
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `caption.profile` | `string` | **Model** | `"florence-base"` |
-| `caption.task` | `string` | **Granularity**<br/>How detailed the caption should be. | `"caption"` |
+| `profile` | `string (selector)` | **Model**<br/>One of: `florence-base` | `"florence-base"` |
+| `task` | `string` | **Granularity**<br/>How detailed the caption should be. | `"caption"` |
 
 ## Source
 

@@ -86,6 +86,76 @@ class DeploymentMoved(StorageError):
     """A state write named the version it judged, and the deployment points at another one now."""
 
 
+class BuildWriteRefused(StorageError):
+    """``set_build`` refused a build worker's write: the row no longer belongs to the writer (``build_write_refusal``)."""
+
+
+def build_fingerprint(build: Any) -> Dict[str, Any]:
+    """The fields of a ``metadata.build`` blob that change whenever a worker takes or renews the row."""
+    build = build if isinstance(build, dict) else {}
+    owner = build.get('owner') if isinstance(build.get('owner'), dict) else {}
+    return {
+        'status': build.get('status'),
+        'attempt': build.get('attempt'),
+        'startedAt': build.get('startedAt'),
+        'workerId': owner.get('workerId'),
+        'heartbeatAt': owner.get('heartbeatAt'),
+    }
+
+
+def build_write_refusal(current: Any, expect: Optional[Dict[str, Any]], now: Optional[float] = None) -> Optional[str]:
+    """Why a build worker's ``metadata.build`` write must not land over ``current``; None when it may.
+
+    Every backend's ``set_build`` checks this against the row as it reads it again right before the
+    write (the CAS cycle, or a row lock), so the check and the write are one step.
+
+    Args:
+        current: The row's ``metadata.build`` now.
+        expect: The writer's precondition, or None for a writer that is not the build worker (the
+            deploy receipt, the seeds), which is never refused:
+
+            - ``{'owner': {'workerId': W, 'startedAt': S}}``: a running job's own write (a heartbeat, a
+              phase, its outcome or its requeue). The row must still be ``building`` and carry that
+              ``owner.workerId`` and ``startedAt``: once another worker took it, the job owns nothing.
+            - ``{'claim': {'workerId': W, 'leaseSeconds': L, 'read': fingerprint}}``: a worker taking the
+              row (a claim, or recovery's verdict on an interrupted build). It lands on the row the worker
+              read (``build_fingerprint``). A row that changed since may not be finished, nor carry
+              another worker's lease younger than ``L`` seconds.
+        now: The clock, for tests.
+    """
+    if not isinstance(expect, dict):
+        return None
+    current = current if isinstance(current, dict) else {}
+    owner = current.get('owner') if isinstance(current.get('owner'), dict) else {}
+    job = expect.get('owner')
+    if isinstance(job, dict):
+        if (
+            current.get('status') != 'building'
+            or owner.get('workerId') != job.get('workerId')
+            or current.get('startedAt') != job.get('startedAt')
+        ):
+            return 'the build row no longer carries this job as its owner'
+        return None
+    claim = expect.get('claim')
+    if not isinstance(claim, dict):
+        return 'unknown build write precondition'
+    if build_fingerprint(current) == claim.get('read'):
+        return None
+    if current.get('status') in ('ok', 'failed'):
+        return 'the build finished since this worker read the row'
+    if current.get('status') != 'building' or owner.get('workerId') in (None, '', claim.get('workerId')):
+        return None
+    heartbeat = owner.get('heartbeatAt')
+    if not isinstance(heartbeat, (int, float)) or isinstance(heartbeat, bool):
+        heartbeat = current.get('startedAt')
+    lease = claim.get('leaseSeconds')
+    if not isinstance(heartbeat, (int, float)) or not isinstance(lease, (int, float)):
+        return None
+    if (time.time() if now is None else now) - float(heartbeat) < float(lease):
+        return 'another worker holds the build lease'
+    return None
+
+
 class _CorruptMetaError(StorageError):
     """A project's meta.json could not be parsed or normalized into a valid object."""
 
@@ -1802,12 +1872,16 @@ class FileDeploymentBackend:
 
         return await self._mutate_meta(org_id, project_id, mutate)
 
+    #: ``set_build`` takes the build worker's ``expect`` precondition (``build_write_refusal``)
+    guards_build_writes = True
+
     async def set_build(
         self,
         org_id: str,
         project_id: str,
         version: int,
         build: Dict[str, Any],
+        expect: Optional[Dict[str, Any]] = None,
         *,
         guard: Optional[Callable[[Dict[str, Any]], Awaitable[None]]] = None,
     ) -> Dict[str, Any]:
@@ -1825,7 +1899,14 @@ class FileDeploymentBackend:
         transitions are operational churn (queued/building/ok per deploy),
         not audit events — the deploy event stream carries the signal.
 
+        ``expect`` is the build worker's ownership precondition, checked
+        inside the CAS cycle against the row it reads again right before the
+        write (``build_write_refusal``).
+
         Returns the refreshed rail entry.
+
+        Raises:
+            BuildWriteRefused: The row no longer belongs to the writer.
         """
         _safe_id(org_id, 'org_id')
         _safe_id(project_id, 'project_id')
@@ -1841,6 +1922,9 @@ class FileDeploymentBackend:
                 raise StorageError(f'{project_id} v{version}: not in the registry')
             metadata = entry.get('metadata')
             metadata = metadata if isinstance(metadata, dict) else {}
+            refusal = build_write_refusal(metadata.get('build'), expect)
+            if refusal:
+                raise BuildWriteRefused(f'{project_id} v{version}: {refusal}')
             metadata['build'] = dict(build)
             entry['metadata'] = metadata
             return dict(entry)

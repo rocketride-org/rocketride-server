@@ -218,3 +218,23 @@ def test_a_call_that_moves_the_selector_keys_the_bound_to_its_own_parameter(para
     with pytest.raises(ConfigError) as refused:
         resolveConfig(SCHEMA, {}).overlay(params)
     assert refused.value.problems == {key: TOKEN}
+
+
+@pytest.mark.parametrize(
+    ('names', 'reason'),
+    [
+        # Both settings named: the caller's names for both
+        (
+            {'sentence.chunk_overlap': 'overlap', 'sentence.chunk_size': 'size'},
+            '"overlap" must be < the value of "size"',
+        ),
+        # The bound is no parameter of the call's pipeline: its path is not told
+        ({'sentence.chunk_overlap': 'overlap'}, '"overlap" must be < the value of another setting'),
+    ],
+    ids=['both-named', 'bound-unnamed'],
+)
+def test_a_calls_bound_problem_names_the_settings_by_the_names_given(names, reason):
+    """A caller who knows the settings by other names (a pipeline's public names) is told those, never a path."""
+    with pytest.raises(ConfigError) as refused:
+        resolveConfig(SCHEMA, {}).overlay({'sentence.chunk_overlap': 1000}, names)
+    assert refused.value.problems == {'sentence.chunk_overlap': reason}

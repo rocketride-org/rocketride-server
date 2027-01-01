@@ -23,13 +23,14 @@
 # SOFTWARE.
 # =============================================================================
 
-"""n8n on its n8n connection: the URL, API key and webhook credential are always the ones the server holds.
+"""n8n on its n8n connection: the URL, API key and webhook authentication are always the ones the server holds.
 
 The node asks the server for its ``n8n`` connection when the control starts, holds the connection's URL, API key,
 webhook credential and TLS verification on the IGlobal instance, and sends the credentials only to that URL: a request
-that carries one follows no redirect. The webhook auth kind and its header name are the node's. The node has no code
-path for a base URL, API key or webhook credential of its own. A login written into the URL is never quoted in a
-message or a returned link.
+that carries one follows no redirect. The webhook auth kind is the connection's credential mode (``credentialMode``)
+and its credential, header auth's header name included, is that mode's own fields. The node has no code path for a
+base URL, API key, webhook auth kind or webhook credential of its own. A login written into the URL is never quoted in
+a message or a returned link.
 Engine-free at the top level: the node is imported inside the tests, its server is rocketlib's ``StandInServer`` and
 its HTTP session a stand-in that records what would be sent; nothing reaches a network.
 """
@@ -65,21 +66,20 @@ _OWN_SECRET = 'n8n-own-secret-not-for-the-message'
 #: Every secret value these tests hand the node: none may appear in an error
 _SECRETS = (_API_KEY, _TOKEN, _PASSWORD, _HEADER_VALUE, _OWN_KEY, _OWN_SECRET)
 
-#: The connection the server hands the node in these tests: an n8n elsewhere, over https, with an API key
-CONNECTION = {'url': f'https://{_REMOTE_HOST}/', 'apikey': _API_KEY}
+#: The connection the server hands the node in these tests: an n8n elsewhere, over https, with an API key, its
+#: webhooks taking no auth. Fields are given as the node is handed them: the mode, and its own fields by short name
+CONNECTION = {'url': f'https://{_REMOTE_HOST}/', 'apikey': _API_KEY, 'credentialMode': 'none'}
 
-#: Each webhook auth kind: (the node's stored settings, the connection's credential, the auth the node assembles)
+#: Each webhook auth kind: (the connection's mode and its credential, the auth the node assembles)
 _WEBHOOK_KINDS = {
-    'bearer': ({'webhookAuth': 'bearer'}, {'webhookToken': _TOKEN}, {'type': 'bearer', 'value': _TOKEN}),
-    'jwt': ({'webhookAuth': 'jwt'}, {'webhookToken': _TOKEN}, {'type': 'jwt', 'value': _TOKEN}),
+    'bearer': ({'credentialMode': 'bearer', 'webhookToken': _TOKEN}, {'type': 'bearer', 'value': _TOKEN}),
+    'jwt': ({'credentialMode': 'jwt', 'webhookToken': _TOKEN}, {'type': 'jwt', 'value': _TOKEN}),
     'basic': (
-        {'webhookAuth': 'basic'},
-        {'webhookUser': 'conn-user', 'webhookPassword': _PASSWORD},
+        {'credentialMode': 'basic', 'webhookUser': 'conn-user', 'webhookPassword': _PASSWORD},
         {'type': 'basic', 'user': 'conn-user', 'password': _PASSWORD},
     ),
     'header': (
-        {'webhookAuth': 'header', 'header': {'webhookHeaderName': 'X-Auth'}},
-        {'webhookHeaderValue': _HEADER_VALUE},
+        {'credentialMode': 'header', 'webhookHeaderName': 'X-Auth', 'webhookHeaderValue': _HEADER_VALUE},
         {'type': 'header', 'name': 'X-Auth', 'value': _HEADER_VALUE},
     ),
 }
@@ -190,14 +190,12 @@ def test_the_service_always_takes_an_n8n_connection_and_declares_no_credential_o
     services = _services()
     block = services['credentials']
     assert block['type'] == 'n8n' and block['label'] == 'n8n' and block['description']
-    assert 'when' not in block
+    assert 'when' not in block and 'credentialModes' not in block
+    # The URL, API key and TLS verification every webhook auth shares, beside the webhook auth, the credential mode
     assert block['properties'] == [
         'tool_n8n_connection.url',
         'tool_n8n_connection.apikey',
-        'tool_n8n_connection.webhookUser',
-        'tool_n8n_connection.webhookPassword',
-        'tool_n8n_connection.webhookHeaderValue',
-        'tool_n8n_connection.webhookToken',
+        'tool_n8n_connection.credentialMode',
         'tool_n8n_connection.verifyTls',
     ]
     definitions = services['propertyDefinitions']
@@ -207,18 +205,47 @@ def test_the_service_always_takes_an_n8n_connection_and_declares_no_credential_o
     assert 'tool_n8n.verifyTls' not in definitions and 'tool_n8n.verifyTls' not in services['properties']
     url = definitions['tool_n8n_connection.url']
     assert url['required'] is True and url['format'] == 'url' and 'secret' not in url
-    for secret in ('apikey', 'webhookPassword', 'webhookHeaderValue', 'webhookToken'):
-        field = definitions[f'tool_n8n_connection.{secret}']
-        assert field['secret'] is True and 'required' not in field, secret
-    assert 'secret' not in definitions['tool_n8n_connection.webhookUser']
-    # No sign-in selector, and no URL or credential of the node's own
-    own = ('authMode', 'baseUrl', 'apiKey', 'webhookUser', 'webhookPassword', 'webhookHeaderValue', 'webhookToken')
+    apikey = definitions['tool_n8n_connection.apikey']
+    assert apikey['secret'] is True and 'required' not in apikey
+    # Each webhook auth is a mode holding that kind's own fields; none holds none
+    mode = definitions['tool_n8n_connection.credentialMode']
+    assert (mode['name'], mode['type'], mode['default']) == ('credentialMode', 'string', 'none')
+    assert {value: branch.get('properties', []) for value, branch in mode['enum'].items()} == {
+        'none': [],
+        'header': ['tool_n8n_connection.webhookHeaderName', 'tool_n8n_connection.webhookHeaderValue'],
+        'basic': ['tool_n8n_connection.webhookUser', 'tool_n8n_connection.webhookPassword'],
+        'bearer': ['tool_n8n_connection.webhookToken'],
+        'jwt': ['tool_n8n_connection.webhookToken'],
+    }
+    for secret in ('webhookPassword', 'webhookHeaderValue', 'webhookToken'):
+        assert definitions[f'tool_n8n_connection.{secret}']['secret'] is True, secret
+    for plain in ('webhookUser', 'webhookHeaderName'):
+        assert 'secret' not in definitions[f'tool_n8n_connection.{plain}'], plain
+    # Required in its own mode only; a basic auth password may be empty
+    for required in ('webhookHeaderName', 'webhookHeaderValue', 'webhookUser', 'webhookToken'):
+        assert definitions[f'tool_n8n_connection.{required}']['required'] is True, required
+    assert 'required' not in definitions['tool_n8n_connection.webhookPassword']
+    # No sign-in or webhook auth selector, and no URL or credential of the node's own
+    assert not [p for p in services['properties'] if isinstance(p, dict) and p.get('name') == 'webhookAuth']
+    own = (
+        'authMode',
+        'baseUrl',
+        'apiKey',
+        'webhookHeaderName',
+        'webhookUser',
+        'webhookPassword',
+        'webhookHeaderValue',
+        'webhookToken',
+    )
     assert [name for name in own if f'tool_n8n.{name}' in definitions] == []
-    own_secrets = [
-        name for name, field in definitions.items() if field.get('secret') and name not in block['properties']
-    ]
+    form = set(block['properties']) | {
+        name for branch in mode['enum'].values() for name in branch.get('properties', [])
+    }
+    own_secrets = [name for name, field in definitions.items() if field.get('secret') and name not in form]
     assert own_secrets == []
     assert not [name for name, field in definitions.items() if 'env' in field]
+    # The test's connection states its mode, as a connection the server creates must
+    assert services['test']['connection']['fields']['credentialMode'] == 'none'
 
 
 @pytest.mark.parametrize(
@@ -227,23 +254,37 @@ def test_the_service_always_takes_an_n8n_connection_and_declares_no_credential_o
         {'authMode': 'settings'},
         {'baseUrl': 'http://localhost:5678'},
         {'apiKey': _OWN_KEY},
+        {'webhookAuth': 'none'},
         {'webhookAuth': 'bearer', 'bearer': {'webhookToken': _OWN_SECRET}},
         {'webhookAuth': 'basic', 'basic': {'webhookUser': 'own-user', 'webhookPassword': _OWN_SECRET}},
+        {'webhookAuth': 'header', 'header': {'webhookHeaderName': 'X-Auth'}},
         {'webhookAuth': 'header', 'header': {'webhookHeaderName': 'X-Auth', 'webhookHeaderValue': _OWN_SECRET}},
+        {'webhookHeaderName': 'X-Auth'},
     ],
-    ids=['auth-mode', 'base-url', 'api-key', 'bearer-token', 'basic-login', 'header-value'],
+    ids=[
+        'auth-mode',
+        'base-url',
+        'api-key',
+        'webhook-auth',
+        'bearer-token',
+        'basic-login',
+        'header-name',
+        'header-value',
+        'flat-header-name',
+    ],
 )
-def test_a_stored_sign_in_choice_url_or_credential_is_refused_by_the_schema(stale):
+def test_a_stored_sign_in_choice_url_webhook_auth_or_credential_is_refused_by_the_schema(stale):
     """The engine refuses a stored setting the node no longer declares, naming the key, never its value."""
     with pytest.raises(ConfigError) as refused:
         resolved_config('rocketride.tool_n8n', stale)
     assert not [secret for secret in _SECRETS if secret in str(refused.value)]
 
 
-def test_the_stored_shape_names_the_connection_and_keeps_the_header_name():
-    stored = {'connection': 'n8n', 'webhookAuth': 'header', 'header': {'webhookHeaderName': 'X-Auth'}}
-    config = resolved_config('rocketride.tool_n8n', stored)
-    assert (config.webhookAuth, config.webhookHeaderName) == ('header', 'X-Auth')
+def test_the_stored_shape_names_the_connection_and_holds_no_webhook_auth():
+    """The webhook auth kind and its header name are the connection's: the node's config holds neither."""
+    config = resolved_config('rocketride.tool_n8n', {'connection': 'n8n', 'workflow': 'flow'})
+    assert config.workflow == 'flow'
+    assert not {'webhookAuth', 'webhookHeaderName', 'credentialMode'} & set(config.to_dict())
 
 
 # ==== The node runs on its connection ======================================================
@@ -273,19 +314,20 @@ def test_the_node_asks_once_and_runs_on_its_connection(gmod, monkeypatch):
 
 def test_the_node_has_no_code_path_for_a_url_key_or_webhook_credential_of_its_own(gmod, monkeypatch):
     """
-    Red on the code that ran on the node's own base URL, API key and webhook token and fetched nothing.
+    Red on the code that ran on the node's own base URL, API key, webhook auth kind and webhook token.
 
     The server refuses a stored pipeline holding these settings; the config here is written by hand to show the node
-    never reads one.
+    never reads one: its webhook auth kind and header name are not the connection's mode, and are not used.
     """
-    served = _serve(monkeypatch, gmod, {'n8n': {**CONNECTION, 'webhookToken': _TOKEN}})
+    served = _serve(monkeypatch, gmod, {'n8n': {**CONNECTION, 'credentialMode': 'bearer', 'webhookToken': _TOKEN}})
     glb = _begin_on(
         gmod,
         {
             'authMode': 'settings',
             'baseUrl': 'https://own.example.org',
             'apiKey': _OWN_KEY,
-            'webhookAuth': 'bearer',
+            'webhookAuth': 'header',
+            'webhookHeaderName': 'X-Own',
             'webhookToken': _OWN_SECRET,
         },
     )
@@ -296,10 +338,10 @@ def test_the_node_has_no_code_path_for_a_url_key_or_webhook_credential_of_its_ow
 
 
 @pytest.mark.parametrize('kind', sorted(_WEBHOOK_KINDS))
-def test_the_webhook_credential_is_the_connections_under_the_nodes_auth_kind(gmod, monkeypatch, kind):
-    stored, credential, expected = _WEBHOOK_KINDS[kind]
+def test_the_webhook_auth_and_its_credential_are_the_connections_mode(gmod, monkeypatch, kind):
+    credential, expected = _WEBHOOK_KINDS[kind]
     _serve(monkeypatch, gmod, {'n8n': {'url': f'https://{_REMOTE_HOST}', **credential}})
-    glb = _begin(gmod, stored)
+    glb = _begin(gmod, {})
     assert glb.webhook_auth == expected
     # No API key on this connection: only the webhook credential is sent, and only to the connection's URL
     assert glb.api_key == ''
@@ -316,10 +358,23 @@ def test_the_webhook_credential_is_the_connections_under_the_nodes_auth_kind(gmo
 
 
 def test_no_webhook_auth_sends_no_webhook_credential(gmod, monkeypatch):
+    """The none mode sends nothing, even beside a field another mode would send (which the server never hands)."""
     _serve(monkeypatch, gmod, {'n8n': {**CONNECTION, 'webhookToken': _TOKEN}})
     glb = _begin(gmod, {})
     assert glb.webhook_auth is None
     glb.endGlobal()
+
+
+@pytest.mark.parametrize('mode', [None, '', 'connection', 'Bearer'], ids=['absent', 'empty', 'unknown', 'case'])
+def test_a_connection_stating_no_webhook_auth_the_node_knows_is_refused(gmod, monkeypatch, mode):
+    """No fallback: a connection with no mode, or one the node does not take, starts nothing."""
+    fields = {key: value for key, value in CONNECTION.items() if key != 'credentialMode'}
+    if mode is not None:
+        fields['credentialMode'] = mode
+    _serve(monkeypatch, gmod, {'n8n': {**fields, 'webhookToken': _TOKEN}})
+    message = _refusal(gmod, {})
+    assert 'states no webhook auth this node knows' in message
+    assert _Session.built == []
 
 
 def test_tls_verification_in_the_nodes_settings_is_refused_by_the_schema():
@@ -436,17 +491,27 @@ def test_no_connection_of_the_type_is_refused_in_the_servers_words(gmod, monkeyp
 
 @pytest.mark.parametrize('url', ['  ', '/'])
 def test_a_connection_with_no_url_is_refused(gmod, monkeypatch, url):
-    _serve(monkeypatch, gmod, {'n8n': {'url': url, 'apikey': _API_KEY}})
+    _serve(monkeypatch, gmod, {'n8n': {**CONNECTION, 'url': url}})
     assert "connection's URL is empty" in _refusal(gmod, {})
     assert _Session.built == []
 
 
-@pytest.mark.parametrize('kind', ['bearer', 'header', 'basic'])
-def test_a_connection_missing_the_webhook_credential_the_kind_sends_is_refused(gmod, monkeypatch, kind):
-    stored, _credential, _expected = _WEBHOOK_KINDS[kind]
-    _serve(monkeypatch, gmod)
-    message = _refusal(gmod, stored)
-    assert "the n8n connection's" in message
+@pytest.mark.parametrize(
+    'kind, missing',
+    [
+        ('bearer', 'webhookToken'),
+        ('jwt', 'webhookToken'),
+        ('header', 'webhookHeaderName'),
+        ('header', 'webhookHeaderValue'),
+        ('basic', 'webhookUser'),
+    ],
+)
+def test_a_connection_missing_the_webhook_credential_its_mode_sends_is_refused(gmod, monkeypatch, kind, missing):
+    credential, _expected = _WEBHOOK_KINDS[kind]
+    held = {key: value for key, value in credential.items() if key != missing}
+    _serve(monkeypatch, gmod, {'n8n': {**CONNECTION, **held}})
+    message = _refusal(gmod, {})
+    assert f"the n8n connection's {missing}" in message
     assert _Session.built == []
 
 
@@ -467,7 +532,7 @@ class _NotFound(_Response):
 
 def test_a_url_with_a_login_before_its_host_starts_and_no_message_or_link_quotes_the_login(gmod, monkeypatch):
     """The URL is accepted as given; the unreachable and 404 messages and an execution's link leave the login out."""
-    _serve(monkeypatch, gmod, {'n8n': {'url': f'{_LOGIN_URL}/', 'apikey': _API_KEY}})
+    _serve(monkeypatch, gmod, {'n8n': {**CONNECTION, 'url': f'{_LOGIN_URL}/'}})
     glb = _begin(gmod, {})
     assert glb.base_url == _LOGIN_URL
     client = gmod.n8n_client

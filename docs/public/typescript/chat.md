@@ -1,6 +1,8 @@
 ---
-title: Chat
+title: "Chat (TypeScript SDK)"
+sidebar_label: Chat
 sidebar_position: 7
+description: "Ask a pipeline questions from TypeScript: build a Question, send it with chat({ token, question }), and read the answers list."
 ---
 
 # Chat
@@ -42,7 +44,8 @@ multi-turn), `addDocuments`, `addGoal`, and `addQuestion`.
 const response = await client.chat({ token, question });
 ```
 
-`chat({ token, question, onSSE? })` — the optional `onSSE` callback streams
+`chat({ token, question, onSSE? })` takes one options object. `token` is the
+control id from `use()` or `submit()`, or the pipeline's address. The optional `onSSE` callback streams
 server-sent events (token-by-token output) as they arrive. The final answer is in
 the result body.
 
@@ -50,14 +53,13 @@ the result body.
 
 `Answer` extracts structure from AI text, which often arrives wrapped in markdown
 or code fences. The client does **not** attach an `Answer` to the result — you read
-the body and feed it in:
+the entry under `answers` with `Answer.fromResult`:
 
 ```typescript
 import { Answer } from 'rocketride';
 
-const answerText = response?.answers?.[0];
-const answer = new Answer(true); // expectJson
-answer.setAnswer(answerText ?? '');
+const answer = Answer.fromResult(response);
+if (answer.error) throw new Error(answer.error.message);
 const structured = answer.isJson() ? answer.getJson() : answer.getText();
 ```
 
@@ -72,6 +74,67 @@ Semantics worth knowing:
 - `Answer.parsePython(value)` (static) extracts Python code from a code block.
 
 A complete chat program is [example 6](/clients/typescript/examples#6-chat-question-with-instructions-and-examples-parse-json-answer).
+
+## The answer entry, and how it may change
+
+`Answer.fromEntry(entry)` reads one entry under a result's `answers` key
+(`Answer.fromResult(result)` reads the last one). A server of this release
+writes one of two forms:
+
+- **The items form:** `{ answer: [items], expectJson, tokens, stopReason?, error? }`,
+  each item `{ type, value }`. A failed call has `answer: []` and
+  `error: { code, message, reason? }`.
+- **The turn form**, for an answer in turn mode: `{ message, stopReason?, error?, tokens? }`,
+  where `message` is the assistant turn (`role: 'assistant'`).
+
+`fromEntry` reads these two forms and nothing else. Anything else, such as the
+string, JSON value, turn error `{ error, tokens }` or Answer dump from before
+items that an earlier version wrote, is refused with an `Error` that begins
+`not an answer of this release` and names what it found (a string, a list, an
+object with neither `answer` and `expectJson` nor a `message` object). An entry
+holding `answer` and `expectJson` is always read as the items form, never as a
+plain JSON answer. Conversations and traces saved by an earlier version do not
+open as answers: the Playground and the trace view show each such answer as one
+line saying an earlier version saved it.
+
+The answer may grow within protocol 2, and a client of this release reads what a
+newer server writes:
+
+- An entry is told by its shape: the items form by `answer` (a list of
+  `{ type, ... }` objects) beside `expectJson`, else the turn form by a
+  `message` object. The turn form reads `message`, `stopReason`, `error` and
+  `tokens` alone. A key the client does not know is ignored, inside `error` and
+  inside a message's known content block too. A `message` with no `role` is the
+  assistant's.
+- A `stopReason`, `error.code` or `error.reason` the client does not know is kept
+  as it came. `StopReason` and `AnswerError['code']` take any string beside the
+  values they name, so compare with the values you handle and never treat the
+  named ones as all there are; an unknown code is still a failure. A value of the
+  wrong kind (a `stopReason` that is no string) is refused.
+- An item type the client does not know is kept (`isKnownItem(item)` is false)
+  and skipped by `getText()`, `getJson()`, `media()` and `toolCalls`. A content
+  block of a type the client does not know is kept in a turn's `message` as an
+  `UnknownBlock`, every field as it came, so `addMessage` sends it back unchanged;
+  `items()` gives it as an `UnknownItem` of type `block` whose value is the block.
+  Because of that open member, narrow a block with `isTextBlock`,
+  `isToolCallBlock` or `isReasoningBlock`, not on `type` alone. A block that is no
+  object with a string `type`, or a `tool_result` block in an assistant turn, is
+  refused.
+- A value of the wrong kind is refused with an `Error` whose sentence names the
+  field, the same sentence the Python SDK gives: an `expectJson` that is not
+  `true` or `false`; a `stopReason` that is not a string; an `error` that is not
+  an object, or whose `code`, `message` or `reason` is not a string; `tokens` that
+  is not an object; a `message` that is not an object, whose `role` is not
+  `assistant`, or whose `content` is neither a string nor a list; and in that
+  list a block that is not an object with a string `type`, a `text` block without
+  its text, a `tool_call` block without a non-empty `id` and `name` or whose
+  `args` are neither an object nor a string, a `reasoning` block whose `text` is
+  not a string, and a `tool_result` block. A `reasoning` block without `text` or
+  `state` reads with `text` `''` and `state` `null`.
+- Adding a key, an item type, a block type, a stop reason, an error code or a
+  reason stays within protocol 2. Renaming or removing one, or giving one a new
+  meaning, raises the [protocol version](/connect/websocket#protocol-version); a
+  turn `message` with no `content` is such a removal, and is refused.
 
 ## Native tool calling
 

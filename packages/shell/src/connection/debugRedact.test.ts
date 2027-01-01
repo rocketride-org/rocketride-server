@@ -75,3 +75,28 @@ test('an API key header goes, in an object and in JSON text, and so does a short
 	assert.deepEqual(redactPayload({ header: 'Basic dTpw', other: 'Bearer abc' }), { header: `Basic ${REDACTED}`, other: `Bearer ${REDACTED}` });
 	assert.equal(redactPayload('the Basic plan is on'), 'the Basic plan is on');
 });
+
+test("a saved Agent Connection's secrets go whatever each is called, as an object and as JSON text", () => {
+	const saved = { op: 'client.request', params: { command: 'rrext_credential', secretFields: { secretAccessKey: 'wJalrXUtnFEMI', sessionToken: 'FwoGZXIvYXdz', port: 5432, nested: { anything: 'botSecretValue' } }, name: 'S3' } };
+	assert.deepEqual(redactPayload(saved), {
+		op: 'client.request',
+		params: { command: 'rrext_credential', secretFields: { secretAccessKey: REDACTED, sessionToken: REDACTED, port: 5432, nested: { anything: REDACTED } }, name: 'S3' },
+	});
+	assert.equal(saved.params.secretFields.secretAccessKey, 'wJalrXUtnFEMI');
+
+	const text = JSON.stringify(saved, null, 2);
+	const shown = redactPayload({ body: text }) as { body: string };
+	for (const secret of ['wJalrXUtnFEMI', 'FwoGZXIvYXdz', 'botSecretValue']) assert.ok(!shown.body.includes(secret), shown.body);
+	assert.deepEqual(JSON.parse(shown.body), redactPayload(saved));
+	// Inside JSON that is itself a string, and after the sealed object the text reads on
+	const nested = JSON.stringify({ body: JSON.stringify({ secretFields: { botToken: 'xoxb-1', list: ['a', ''] }, password: 'p', user: 'ada' }) });
+	assert.deepEqual(JSON.parse(JSON.parse(redactPayload(nested) as string).body), { secretFields: { botToken: REDACTED, list: [REDACTED, ''] }, password: REDACTED, user: 'ada' });
+});
+
+test('secret names are read as words: environment names, dotted and camelCase ones; counts and a run id stay', () => {
+	const named = { OPENAI_API_KEY: 'sk-1', DB_PASSWORD: 'p', 'openai.api-key': 'k', sslpassword: 's', connection_string: 'c', bearerToken: 'b', apiToken: 'a' };
+	assert.deepEqual(redactPayload(named), Object.fromEntries(Object.keys(named).map((key) => [key, REDACTED])));
+	const kept = { token: 'ctl-42', max_tokens: '4096', tokenizer: 'cl100k', secretary: 'ada', author: 'ada' };
+	assert.deepEqual(redactPayload(kept), kept);
+	assert.equal(redactPayload('{"OPENAI_API_KEY":"sk-1","token":"ctl-42"}'), `{"OPENAI_API_KEY":"${REDACTED}","token":"ctl-42"}`);
+});

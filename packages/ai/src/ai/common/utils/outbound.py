@@ -52,6 +52,10 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, Mapping, Optional
 from urllib.parse import quote, unquote, urlsplit
 
+# Bound as this module loads, with its package: a later import by name would need ``ai.common`` to be found
+# again at the moment a connection is built
+from ai.common.ssl import pinned_context
+
 __all__ = [
     'CA_FILE_VARIABLE',
     'Outbound',
@@ -427,9 +431,14 @@ def with_operator_roots(verify: Any) -> Any:
 
     For a driver or a session that chose its own trust: False stays False (its
     owner turned verification off); a context has the operator's certificates
-    added to it; a CA file or bundle path becomes a context of that file plus
-    the operator's; True becomes certifi's roots plus the operator's. Unset, or
-    with no operator CA, it is returned unchanged.
+    added to it; True becomes certifi's roots plus the operator's. A CA file or
+    bundle path is the list the client trusts, so it always becomes a context
+    of that file plus the operator's and nothing else
+    (``ai.common.ssl.pinned_context``): built by the client itself, it would
+    trust the machine's store beside the file once the process has switched to
+    it (``ai.common.ssl.ensure``), and a file pinned to a connection's CA
+    (store_chroma's) would hold no pin. Otherwise, unset or with no operator
+    CA, it is returned unchanged.
 
     Args:
         verify: What the client was given (True, False, a path, or an SSLContext).
@@ -438,15 +447,13 @@ def with_operator_roots(verify: Any) -> Any:
         What to give it instead.
     """
     outbound = current()
+    if isinstance(verify, str) and verify:
+        return pinned_context(outbound.ca_pem if outbound is not None else '', cafile=verify)
     if outbound is None or not outbound.ca_pem or verify is False:
         return verify
     if isinstance(verify, ssl.SSLContext):
         verify.load_verify_locations(cadata=outbound.ca_pem)
         return verify
-    if isinstance(verify, str) and verify:
-        context = ssl.create_default_context(cafile=verify)
-        context.load_verify_locations(cadata=outbound.ca_pem)
-        return context
     return ssl_context()
 
 
@@ -573,8 +580,9 @@ def connection_context(
         raise ValueError(f'a connection trust base is system or certifi, not {base!r}')
     _within_limit(ca_pem, field)
     if pinned and ca_pem.strip():
-        # The connection's authority and the operator's, nothing else: no public root is loaded
-        return ssl.create_default_context(cadata=roots_pem(extra_pem=ca_pem, public=False))
+        # The connection's authority and the operator's, nothing else: no public root is loaded, and the context is
+        # the standard library's, never the OS trust store's (which trusts the machine's roots whatever it is given)
+        return pinned_context(roots_pem(extra_pem=ca_pem, public=False))
     return ssl_context(system_store=base == 'system', extra_pem=ca_pem)
 
 

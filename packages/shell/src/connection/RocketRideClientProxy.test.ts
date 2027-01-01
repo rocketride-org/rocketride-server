@@ -27,7 +27,7 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { AuthenticationException, DAPException } from 'rocketride';
+import { AuthenticationException, DAPException, Question, QuestionType } from 'rocketride';
 import type { DAPMessage } from 'rocketride';
 import { RocketRideClientProxy } from './RocketRideClientProxy';
 import type { IProxyTransport } from './RocketRideClientProxy';
@@ -221,18 +221,78 @@ void test('getApiKey names the hook that replaces it', async () => {
 	assert.throws(() => client.getApiKey(), /useShellApiKey/);
 });
 
-void test('only the SSE argument is refused, not the whole pipe', async () => {
-	const { transport } = rootServing(() => ({ body: {} }));
+/**
+ * A pipe's SSE event as the root broadcasts it: across a JSON hop, named by its request tree.
+ *
+ * @param traceId - The tree the event belongs to.
+ * @param message - The status text it carries.
+ * @returns The event message.
+ */
+function sseEvent(traceId: string, message: string): DAPMessage {
+	return JSON.parse(JSON.stringify({ type: 'event', seq: 3, event: 'apaevt_sse', body: { traceId, pipe_id: 7, type: 'thinking', data: { message } } })) as DAPMessage;
+}
+
+/** What the stand-in server answers a pipe's frames with: the open names the pipe and its tree. */
+const pipeServer = (m: DAPMessage): unknown => (m.arguments?.subcommand === 'open' ? { body: { pipeId: 7, traceId: 'trace-1' } } : { body: { name: 'done' } });
+
+void test("a realm pipe's SSE callback hears the events the root broadcasts for its tree, and no other tree's", async () => {
+	const { transport, seen } = rootServing(pipeServer);
 	const client = new RocketRideClientProxy(transport);
+	client.applyIdentity({ connected: true, accountInfo: { serverFeatures: ['process'] } as never });
+	const heard: unknown[] = [];
 
-	// Engine EVENTS are dispatched by the root's client into its own
-	// `_ssePipeCallbacks` map, so a realm's callback would never fire —
-	// better to say so than to accept it and go quiet.
-	assert.throws(() => client.pipe('t1', {}, undefined, undefined, async () => {}), /only in the root realm/);
-	assert.throws(() => client.send('t1', 'data', {}, undefined, async () => {}), /only in the root realm/);
+	// The open carries the caller's settings: the SDK's own pipe(), with every argument
+	const pipe = await client.pipe('t1', { name: 'Question' }, 'text/plain', undefined, async (type, data) => void heard.push([type, data]), undefined, { tone: 'plain' });
+	await pipe.open();
+	assert.deepEqual(seen[0].arguments?.params, { tone: 'plain' });
 
-	// Without a callback it is plain request/response, and works.
-	await assert.doesNotReject(() => client.pipe('t1'));
+	await client.receiveEvent(sseEvent('trace-other', 'not this pipe'));
+	await client.receiveEvent(sseEvent('trace-1', 'Reading the question'));
+	assert.deepEqual(heard, [['thinking', { message: 'Reading the question' }]]);
+
+	// A closed pipe's callback is gone: a late event of its tree reaches nobody
+	await pipe.close();
+	await client.receiveEvent(sseEvent('trace-1', 'late'));
+	assert.equal(heard.length, 1);
+});
+
+void test('a realm send with an SSE callback goes through a pipe, never in one frame, and hears its events', async () => {
+	// The server stamps a one-frame request's events with the number the SOCKET sent the
+	// frame under. The root numbers the frame, so a realm's callback would never be found.
+	const heard: string[] = [];
+	const served = rootServing((m) => {
+		if (m.arguments?.subcommand === 'write') void client.receiveEvent(sseEvent('trace-1', 'Working'));
+		return pipeServer(m);
+	});
+	const client = new RocketRideClientProxy(served.transport);
+	client.applyIdentity({ connected: true, accountInfo: { serverFeatures: ['process'] } as never });
+
+	const result = await client.send('t1', 'hello', {}, undefined, async (_type, data) => void heard.push(String(data.message)));
+
+	assert.deepEqual(result, { name: 'done' });
+	assert.ok(!served.seen.some((m) => m.arguments?.subcommand === 'process'), 'no one-frame request left the realm');
+	assert.deepEqual(heard, ['Working']);
+});
+
+void test('a realm chat with an SSE callback streams through a pipe and hears its events', async () => {
+	const heard: string[] = [];
+	const served = rootServing((m) => {
+		if (m.arguments?.subcommand === 'write') void client.receiveEvent(sseEvent('trace-1', 'Thinking'));
+		return pipeServer(m);
+	});
+	const client = new RocketRideClientProxy(served.transport);
+	client.applyIdentity({ connected: true, accountInfo: { serverFeatures: ['process'] } as never });
+	const question = new Question({ type: QuestionType.PROMPT, expectJson: false });
+	question.addQuestion('hello');
+
+	await client.chat({ token: 't1', question, onSSE: async (_type, data) => void heard.push(String(data.message)) });
+
+	assert.ok(!served.seen.some((m) => m.arguments?.subcommand === 'process'), 'no one-frame request left the realm');
+	assert.ok(
+		served.seen.some((m) => m.arguments?.subcommand === 'open'),
+		'the question went through a pipe'
+	);
+	assert.deepEqual(heard, ['Thinking']);
 });
 
 void test('a large send is one write through the root, also when the server takes streamed writes', async () => {

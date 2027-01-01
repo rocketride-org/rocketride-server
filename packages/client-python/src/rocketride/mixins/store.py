@@ -28,7 +28,9 @@ Convenience wrappers (fs_read_string, fs_write_json, etc.) handle
 open/close internally.
 """
 
-from typing import Dict, Any, List, NamedTuple, Optional
+import asyncio
+import os
+from typing import Dict, Any, Iterator, List, NamedTuple, Optional
 from ..core import DAPClient
 from ..core.constants import STREAM_CHUNK
 
@@ -82,6 +84,47 @@ class _AnyVersion:
 #: The default ``if_version`` of ``fs_write_json``, ``fs_write_json_versioned`` and ``fs_delete``: no condition,
 #: as these calls always were. (None is NOT this: for a write, None means "only while no file is there".)
 ANY_VERSION: Any = _AnyVersion()
+
+
+def _upload_chunks(file: Any) -> Iterator[bytes]:
+    """
+    The bytes of an upload's source, in chunks of at most ``STREAM_CHUNK`` bytes.
+
+    Args:
+        file: A local path (``str`` or ``os.PathLike``), bytes (``bytes``,
+            ``bytearray``, ``memoryview``), or a binary file object (anything
+            with ``read(size)`` returning bytes). A caller's file object is
+            read, never closed; a path is opened here and closed again.
+
+    Yields:
+        The chunks, in order.
+
+    Raises:
+        TypeError: The source is none of these, or a file object returned text.
+        OSError: A local path cannot be opened or read.
+    """
+    size = STREAM_CHUNK
+    if isinstance(file, (str, os.PathLike)):
+        with open(file, 'rb') as handle:
+            while True:
+                chunk = handle.read(size)
+                if not chunk:
+                    return
+                yield chunk
+    elif isinstance(file, (bytes, bytearray, memoryview)):
+        view = memoryview(file)
+        for offset in range(0, len(view), size):
+            yield bytes(view[offset : offset + size])
+    elif callable(getattr(file, 'read', None)):
+        while True:
+            chunk = file.read(size)
+            if not chunk:
+                return
+            if isinstance(chunk, str):
+                raise TypeError('An upload file object must be opened in binary mode: it returned text')
+            yield bytes(chunk)
+    else:
+        raise TypeError('Cannot upload this: pass a local path, bytes or a binary file object')
 
 
 def _answered_version(body: Any) -> 'tuple[Optional[str], bool]':
@@ -174,6 +217,73 @@ class StoreMixin(DAPClient):
         """
         extra = {'discard': True} if discard else {}
         await self.call('rrext_store', subcommand='fs_close', handle=handle, mode=mode, **extra)
+
+    async def fs_upload(self, path: str, file: Any) -> Dict[str, Any]:
+        """
+        Upload a file to the caller's file space, written in chunks through one write handle.
+
+        The file is read in chunks of ``STREAM_CHUNK`` bytes, as
+        ``fs_write_string`` writes, and each is sent with ``fs_write`` on the
+        handle ``fs_open(path, 'w')`` opened; the close commits it. The first
+        chunk is read before the handle is opened, so a source that cannot be
+        read (a missing path) fails with the store untouched. A failure after
+        the open discards the handle (``fs_close(handle, 'w', discard=True)``),
+        so the file keeps what it had and a new one is not created; so does a
+        cancel of the caller's task, whose discard is sent on its own.
+
+        Args:
+            path: The destination: a relative path in the caller's file space,
+                such as ``.tmp/photo.png``.
+            file: A local path (``str`` or ``os.PathLike``), bytes (``bytes``,
+                ``bytearray``, ``memoryview``), or a binary file object (read,
+                not closed).
+
+        Returns:
+            ``{'path': str, 'size': int}``: the stored path and its size in bytes.
+
+        Raises:
+            ValueError: The path is refused.
+            TypeError: The file is none of the kinds taken.
+            OSError: A local path cannot be opened or read.
+            Exception: A store call failed.
+
+        Example:
+            stored = await client.fs_upload('.tmp/photo.png', 'photo.png')
+        """
+        self._validate_store_path(path)
+        chunks = _upload_chunks(file)
+        try:
+            # Step 1: the first chunk, read before any handle exists: a source that cannot be read leaves the store untouched
+            chunk = next(chunks, None)
+            info = await self.fs_open(path, 'w')
+            handle = info['handle']
+
+            # Step 2: every chunk written on the one handle, then committed by the close
+            size = 0
+            try:
+                while chunk is not None:
+                    await self.fs_write(handle, chunk)
+                    size += len(chunk)
+                    chunk = next(chunks, None)
+                await self.fs_close(handle, 'w')
+            except asyncio.CancelledError:
+                # The caller's task is ending and cannot wait here: the handle is discarded on its own,
+                # so it holds no write lock and the next upload to the path is not refused
+                discarding = asyncio.ensure_future(self.fs_close(handle, 'w', discard=True))
+                discarding.add_done_callback(lambda done: done.cancelled() or done.exception())
+                raise
+            except Exception:
+                # A failed upload is discarded, never committed: the file keeps what it had, and the
+                # handle is closed so it holds no write lock
+                try:
+                    await self.fs_close(handle, 'w', discard=True)
+                except Exception:
+                    pass  # best-effort: the server discards a handle still open when the connection ends
+                raise
+            return {'path': path, 'size': size}
+        finally:
+            # The source is released: a local file is closed
+            chunks.close()
 
     # =========================================================================
     # Other File Operations

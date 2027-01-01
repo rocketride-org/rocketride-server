@@ -44,7 +44,7 @@ import pytest
 
 from ai.account.file_store import FileStore, MAX_CHUNK_SIZE
 from ai.account.models import RequestContext
-from ai.account.store import Store, StorageError, StorageNotFoundError, VersionMismatchError
+from ai.account.store import Store, StorageError, StorageNotFoundError, VersionMismatchError, run_to_end
 from ai.account.store_providers.filesystem import FilesystemStore, filesystem
 from ai.account.store_providers.memory import MemoryStore
 
@@ -845,26 +845,179 @@ async def test_lock_directory_stays_bounded_across_many_unique_file_deletes():
         shutil.rmtree(root, ignore_errors=True)
 
 
+#: pytest's own limit for the test whose batches the guard below watches: the same number as the default in
+#: pyproject.toml, named here because the guard must speak before it, and set on that test with the ``thread``
+#: method, which is what ends a run whose worker is really stuck (it prints every thread's stack and exits the
+#: process; the default method on Linux and macOS fails the test and then waits for the stuck worker for ever)
+_STUCK_RUN_SECONDS = 600
+
+#: How long the batches of store operations of one test may run, all together, before the test says one hung.
+#: A catcher for a real deadlock, never a measure of speed: a loaded machine took over a minute for 200 writes
+#: that each take a lock file. Half of ``_STUCK_RUN_SECONDS``, and one allowance for the whole test instead of
+#: one per batch, so the guard says "deadlock" while pytest's limit has yet to end the run, whichever batch hung
+_HANG_GUARD_SECONDS = 300.0
+
+
+def _say_hung(message: str) -> None:
+    """Say at once that a batch hung: on stderr, which pytest's timeout prints with the threads' stacks when it ends the run."""
+    print(message, file=sys.stderr, flush=True)
+
+
+def _hung_at() -> float:
+    """The loop time at which a test's batches, begun now, are said to be hung."""
+    return asyncio.get_running_loop().time() + _HANG_GUARD_SECONDS
+
+
+async def _to_the_end(operations, what: str, hung_at: float) -> list:
+    """Run store operations at once and answer their results; a batch that does not end is named a deadlock.
+
+    An operation that fails ends the wait at once with its own error; the others are asked to stop and
+    are not waited for.
+
+    A batch still out at ``hung_at`` (``_hung_at``, taken once before a test's first batch, so later
+    batches have what the earlier ones left) is said to be hung at once (``_say_hung``), and then
+    waited for to its end, never cancelled: a store operation takes a cancel only once its worker has
+    ended (``run_to_end``), so cancelling would not end it, and a test that returned while a worker is
+    stuck would leave a run that cannot end (Python joins its worker threads as it exits). Operations
+    that do end fail the test as the deadlock it was called. Operations that never end are ended by
+    pytest's limit on the test (``_STUCK_RUN_SECONDS``, the ``thread`` method), whose report carries the
+    "deadlock" line and the stack of every stuck worker.
+    """
+    tasks = [asyncio.ensure_future(operation) for operation in operations]
+    left = max(0.0, hung_at - asyncio.get_running_loop().time())
+    done, pending = await asyncio.wait(tasks, timeout=left, return_when=asyncio.FIRST_EXCEPTION)
+    failed = next((task for task in tasks if task in done and task.exception() is not None), None)
+    if failed is not None:
+        for task in pending:
+            task.cancel()
+        raise failed.exception()
+    if pending:
+        message = f"deadlock: {what} did not end in the {_HANG_GUARD_SECONDS:g} seconds the test's batches have"
+        _say_hung(message)
+        await asyncio.wait(pending)
+        # Whatever they ended with is read, so none is reported as never retrieved; the batch failed as a whole
+        for task in pending:
+            if not task.cancelled():
+                task.exception()
+        raise AssertionError(message)
+    return [task.result() for task in tasks]
+
+
+def _every_stripe_is_free(root: str) -> int:
+    """Take and release exclusively each lock stripe of the store rooted there; answers how many there are.
+
+    A stripe an operation still holds is refused by the store's own bounded wait.
+    """
+    from pathlib import Path
+
+    stripes = sorted((Path(root) / filesystem._LOCK_DIR).iterdir())
+    for stripe in stripes:
+        lock_fd = _open_lock(str(stripe))
+        try:
+            filesystem._lock_blocking(lock_fd, shared=False)
+            filesystem._unlock_blocking(lock_fd)
+        finally:
+            os.close(lock_fd)
+    return len(stripes)
+
+
+async def _stuck_as_a_store_operation(release: threading.Event, entered: threading.Event) -> None:
+    """An operation whose worker thread says it began, is stuck until released, and takes a cancel only once it has ended."""
+
+    def stuck() -> None:
+        entered.set()
+        release.wait()
+
+    await run_to_end(asyncio.to_thread(stuck))
+
+
 @pytest.mark.asyncio
-async def test_concurrent_striped_locked_operations_do_not_deadlock():
-    """200 concurrent ops across > _LOCK_STRIPES distinct paths + same-stripe CAS never starve or deadlock."""
+async def test_a_batch_whose_worker_is_stuck_is_said_to_be_a_deadlock_while_it_is_still_stuck(monkeypatch):
+    """The guard speaks while the worker is stuck, not once it has ended: a store operation defers its cancel.
+
+    The order is the test's and no clock's. The worker is in its thread before the batch is watched, the
+    batch has none of its allowance left (as a late batch has once the earlier ones spent it), so the
+    guard speaks at once, and the worker is released by the guard's own words: it is stuck until the guard
+    has spoken, and the batch then ends and fails as the deadlock it was called.
+    """
+    release = threading.Event()
+    entered = threading.Event()
+    said = []
+
+    def say(message: str) -> None:
+        said.append((message, entered.is_set(), release.is_set()))
+        release.set()
+
+    monkeypatch.setattr(sys.modules[__name__], '_say_hung', say)
+    operation = asyncio.ensure_future(_stuck_as_a_store_operation(release, entered))
+    try:
+        # A hang guard, not a measure: the wait ends as soon as the worker has begun
+        assert await asyncio.to_thread(entered.wait, 60), 'the stuck worker never began'
+        expected = "deadlock: the writes did not end in the 300 seconds the test's batches have"
+        with pytest.raises(AssertionError, match=expected):
+            await _to_the_end([operation], 'the writes', asyncio.get_running_loop().time())
+        assert said == [(expected, True, False)]
+    finally:
+        release.set()
+        await asyncio.wait([operation])
+
+
+def test_the_guard_speaks_before_pytests_limit_ends_the_run():
+    """The guard is a hang catcher that must be heard: pytest's limit on the test is the later of the two."""
+    assert _HANG_GUARD_SECONDS < _STUCK_RUN_SECONDS
+
+
+@pytest.mark.asyncio
+async def test_an_operation_that_fails_ends_the_batch_at_once_with_its_own_error():
+    """A failure is the store's own error, raised while another operation of the batch is still out."""
+    release = threading.Event()
+    stuck = asyncio.ensure_future(_stuck_as_a_store_operation(release, threading.Event()))
+
+    async def refused() -> None:
+        raise VersionMismatchError('the file is at another version')
+
+    try:
+        with pytest.raises(VersionMismatchError):
+            await _to_the_end([stuck, refused()], 'the writes', _hung_at())
+        assert not stuck.done()
+    finally:
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await stuck
+
+
+@pytest.mark.asyncio
+@pytest.mark.timeout(_STUCK_RUN_SECONDS, method='thread')
+async def test_concurrent_striped_locked_operations_do_not_deadlock(monkeypatch):
+    """Operations at once on more paths than there are stripes all end, leave no stripe held, and keep each file's own bytes.
+
+    What is counted is the work, not the time it took: every write answers a version, every read answers
+    its own file's content, every file is gone after its delete, and every stripe can be taken afterwards.
+    """
+    # The store fails a write that waited 10 seconds for its stripe (_LOCK_WAIT_SECONDS). On a stalled machine
+    # one slow write then fails its neighbour on the stripe with nothing wrong with the lock, so those 10
+    # seconds would measure the machine. A minute keeps the wait bounded: a leaked lock is still refused, later
+    monkeypatch.setattr(filesystem, '_LOCK_WAIT_SECONDS', 60.0)
     root = tempfile.mkdtemp()
     try:
         istore = FilesystemStore(f'filesystem://{root}')
-        paths = [f'batch/f{i:04d}.json' for i in range(200)]
-        await asyncio.wait_for(
-            asyncio.gather(*(istore.write_file_atomic(p, f'{{"i":{i}}}') for i, p in enumerate(paths))),
-            timeout=15.0,
+        # More paths than stripes, so some paths share one: those are the operations that wait on each other
+        paths = [f'batch/f{i:04d}.json' for i in range(filesystem._LOCK_STRIPES + 72)]
+        stripes_used = {istore._lock_path(istore._get_full_path(path)) for path in paths}
+        assert len(stripes_used) < len(paths)
+        hung_at = _hung_at()
+
+        versions = await _to_the_end(
+            (istore.write_file_atomic(path, f'{{"i":{i}}}') for i, path in enumerate(paths)), 'the writes', hung_at
         )
-        contents = await asyncio.wait_for(
-            asyncio.gather(*(istore.read_file(p) for p in paths)),
-            timeout=15.0,
-        )
-        assert len(contents) == 200
-        await asyncio.wait_for(
-            asyncio.gather(*(istore.delete_file(p) for p in paths)),
-            timeout=15.0,
-        )
+        assert len(versions) == len(paths) and all(isinstance(version, str) and version for version in versions)
+
+        contents = await _to_the_end((istore.read_file(path) for path in paths), 'the reads', hung_at)
+        assert contents == [f'{{"i":{i}}}' for i in range(len(paths))]
+
+        await _to_the_end((istore.delete_file(path) for path in paths), 'the deletes', hung_at)
+        assert [path for path in paths if istore._get_full_path(path).exists()] == []
+        assert _every_stripe_is_free(root) == len(stripes_used)
 
         # Find two distinct paths that intentionally share one stripe and verify CAS + reads on both
         seen_stripe: dict = {}
@@ -880,15 +1033,21 @@ async def test_concurrent_striped_locked_operations_do_not_deadlock():
         p1, p2 = pair
         v1 = await istore.write_file_atomic(p1, '{"n":1}')
         v2 = await istore.write_file_atomic(p2, '{"n":2}')
-        assert await asyncio.wait_for(
-            asyncio.gather(
+        moved = await _to_the_end(
+            (
                 istore.write_file_atomic(p1, '{"n":11}', expected_version=v1),
                 istore.write_file_atomic(p2, '{"n":22}', expected_version=v2),
             ),
-            timeout=10.0,
+            'the two conditional writes on one stripe',
+            hung_at,
         )
+        assert moved[0] != v1 and moved[1] != v2
         assert await istore.read_file(p1) == '{"n":11}'
         assert await istore.read_file(p2) == '{"n":22}'
+        # Each write was conditional on its own file: the version it replaced no longer writes
+        with pytest.raises(VersionMismatchError):
+            await istore.write_file_atomic(p1, '{"n":111}', expected_version=v1)
+        assert await istore.read_file(p1) == '{"n":11}'
 
         # Fresh (not-yet-created) store root works on first write_file_atomic / append_file
         fresh_root = os.path.join(root, 'nested', 'not-created-yet')
@@ -1027,10 +1186,10 @@ def test_readers_hold_a_files_lock_together_and_a_writer_waits_for_them(tmp_path
     first, second, writer = _open_lock(lock), _open_lock(lock), _open_lock(lock)
     granted = []
     try:
-        started = time.monotonic()
+        # Both are granted while the first is still held: a second reader that had to wait for the first would
+        # be refused by the lock's own bounded wait
         filesystem._lock_blocking(first, shared=True)
         filesystem._lock_blocking(second, shared=True)
-        assert time.monotonic() - started < 1.0, 'the second reader did not wait for the first'
 
         def write() -> None:
             filesystem._lock_blocking(writer, shared=False)
@@ -1174,35 +1333,41 @@ async def test_cancelling_acquire_lock_waits_for_worker_without_warning(tmp_path
 @pytest.mark.asyncio
 @pytest.mark.full
 async def test_many_reads_of_one_file_at_once_all_answer_promptly():
-    """Readers do not queue behind each other: 64 reads of one file at once finish well inside one lock wait."""
+    """Readers do not queue behind a reader: 64 reads of one file all answer while another reader holds its lock.
+
+    The test holds the file's lock as a reader for the whole batch. A read that needed the lock to itself
+    would wait for it and be refused by the lock's own bounded wait, so every answer is the proof; no clock.
+    """
     root = tempfile.mkdtemp()
     try:
         istore = FilesystemStore(f'filesystem://{root}')
         await istore.write_object('m.json', b'{"n": 1}')
-        started = time.monotonic()
-        answers = await asyncio.gather(*(istore.read_file('m.json') for _ in range(64)))
+        reader = _open_lock(str(istore._lock_path(istore._get_full_path('m.json'))))
+        try:
+            filesystem._lock_blocking(reader, shared=True)
+            answers = await asyncio.gather(*(istore.read_file('m.json') for _ in range(64)))
+            filesystem._unlock_blocking(reader)
+        finally:
+            os.close(reader)
         assert answers == ['{"n": 1}'] * 64
-        assert time.monotonic() - started < 5.0
     finally:
         shutil.rmtree(root, ignore_errors=True)
 
 
 @pytest.mark.asyncio
 async def test_read_file_with_metadata_maps_unlinked_after_exists_to_not_found(tmp_path, monkeypatch):
-    """If a file vanishes while waiting for its shared lock, read_file_with_metadata raises StorageNotFoundError."""
+    """If a file vanishes after its existence check (before it is opened), read_file_with_metadata raises StorageNotFoundError."""
     istore = FilesystemStore(f'filesystem://{tmp_path}')
     await istore.write_object('lock.json', b'{"token": "a"}')
     target = tmp_path / 'lock.json'
-    # The read takes its lock in its worker thread (_run_with_lock -> _lock_blocking), not through _acquire_lock
-    from ai.account.store_providers.filesystem import filesystem as fs_mod
 
-    real_lock = fs_mod._lock_blocking
-
-    def unlink_while_waiting(lock_fd, shared=False, filename='', cancel=None):
-        real_lock(lock_fd, shared=shared, filename=filename, cancel=cancel)
+    # Between the existence check and the open: the read lock is taken there (Windows) or skipped (POSIX, a
+    # read-only root), so the file vanishing at that step is the race on every platform
+    def unlink_then_skip_lock(full_path):
         if target.exists():
             target.unlink()
+        return None
 
-    monkeypatch.setattr(fs_mod, '_lock_blocking', unlink_while_waiting)
+    monkeypatch.setattr(istore, '_try_open_read_lock', unlink_then_skip_lock)
     with pytest.raises(StorageNotFoundError):
         await istore.read_file_with_metadata('lock.json')

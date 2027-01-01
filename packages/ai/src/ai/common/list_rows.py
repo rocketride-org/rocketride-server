@@ -254,6 +254,7 @@ def paginate_rows(
     args: Dict[str, Any],
     *,
     searchable_keys: Sequence[str] = (),
+    extra_fields: Sequence[str] = (),
     default_sort: Tuple[str, str] = ('createdAt', 'desc'),
     tiebreak_key: str = 'id',
     max_size: int = 100,
@@ -270,6 +271,8 @@ def paginate_rows(
         rows: The complete materialized row set.
         args: Request arguments per the convention.
         searchable_keys: Keys participating in free-text search.
+        extra_fields: Optional/sparse row keys accepted for filtering and sorting
+            even when absent from all supplied rows.
         default_sort: (field, dir) when no valid sorter is supplied.
         tiebreak_key: Deterministic tiebreak field.
         max_size: Upper page-size bound.
@@ -279,6 +282,7 @@ def paginate_rows(
     """
     working = list(rows)
     page, page_size = clamp_paging(args, max_size=max_size)
+    known_fields = set(extra_fields).union(*working) if working else set(extra_fields)
 
     # Step 1: free-text search over the designated keys. Only None/missing
     # values collapse to '' — valid falsy values (0, False) must stay
@@ -304,7 +308,7 @@ def paginate_rows(
             if value == '':
                 continue
         base_key, suffix = split_range_suffix(raw_key)
-        if working and base_key not in working[0]:
+        if working and base_key not in known_fields:
             debug(f'[list_rows] skipping unknown filter key: {raw_key!r}')
             continue
         working = [row for row in working if _row_matches_filter(row.get(base_key), value, suffix)]
@@ -315,7 +319,7 @@ def paginate_rows(
     sorters = [
         s
         for s in (args.get('sort') or [])
-        if (s or {}).get('field') and (not working or (s or {}).get('field') in working[0])
+        if (s or {}).get('field') and (not working or (s or {}).get('field') in known_fields)
     ]
     if not sorters:
         sorters = [{'field': default_sort[0], 'dir': default_sort[1]}]

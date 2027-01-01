@@ -29,20 +29,22 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { CachedVfs, TurnController } from 'shell';
-import type { ChatMessage, ChatTurn, IVirtualFileSystem } from 'shell';
+import { CachedVfs, getClient, TurnController } from 'shell';
+import type { ChatAskCard, ChatMessage, ChatTurn, IVirtualFileSystem, TextResult } from 'shell';
 
-import { PipeException } from 'rocketride';
+import { PipeException, isToolResultItem, type Question, type ToolResultItem } from 'rocketride';
 import { StagedFileSystem } from '../vfs/stagedFileSystem';
 import { AgentSession, NO_MODEL_MESSAGE } from './agent';
-import { setAgentHost, type AgentHost } from './host';
-import { ModelFailure, modelAmong, type ModelChoice } from './model';
-import { openChatModel, providersOf, readModelOffers, turnModel } from './modelEngine';
+import { grantsFrom, setAgentHost, type AgentHost, type ApprovalPrefs, type ApprovalSettings, type MediaSettingsStore } from './host';
+import { mediaAmong, mediaReady, mediaSettingText, ModelFailure, modelAmong, parseMediaSetting, type MediaChoice, type MediaKind, type ModelChoice } from './model';
+import { testMediaSettings } from './mediaSettings.testkit';
+import { openChatModel, providersOf, readMediaOffers, readModelOffers, turnModel } from './modelEngine';
 import type { AgentSessionFile } from './sessions';
 import { FilesystemTools } from './toolkits/filesystem';
+import { GENERATE_MEDIA_TOOL, GENERATIONS_UNASKED_PER_TURN, MEDIA_ROW } from './toolkits/media';
 import type { UndoRecord } from './toolkits/undo';
 import { UserTime } from './tools';
-import { briefAnswer, CONTINUE, CONTINUE_TEXT, OPEN_CONNECTIONS, ownName, thinkMs, TurnError, turnCard, turnReport, UNDO, usageMeta, type AgentReport, type TurnResult } from './turn';
+import { briefAnswer, CONTINUE, CONTINUE_TEXT, LEAVE_MEDIA_OFF, MEDIA_CHOSEN, mediaChosenText, mediaLeftOffText, OPEN_CONNECTIONS, OPEN_MODELS, ownName, stopKind, thinkMs, TurnError, turnCard, turnReport, UNDO, usageMeta, type AgentReport, type TurnResult } from './turn';
 
 // =============================================================================
 // HELPERS
@@ -102,8 +104,19 @@ function connectionType(type: string, label: string, standardName: string | null
 	return { type, label, standardName, description: '', fields: [] };
 }
 
+/** Google's credential modes: a person's sign-in, and a Gemini API key. */
+const GOOGLE_MODES = { user: { title: 'Sign in as a user', properties: [{ name: 'grant', path: 'user.grant', type: 'oauth2' }] }, apiKey: { title: 'API key', properties: [{ name: 'apikey', path: 'apiKey.apikey', type: 'string', secret: true }] } };
+
+/** The Google connection type, whose connections each sign in one of its credential modes. */
+const GOOGLE = { ...connectionType('google', 'Google'), fields: [{ name: 'credentialMode', path: 'credentialMode', type: 'string', default: 'user', enum: GOOGLE_MODES }] };
+
 /** The connection types of the engine's nodes in these tests. */
-const TYPES = [connectionType('anthropic', 'Anthropic'), connectionType('openai', 'OpenAI'), connectionType('openai_compatible', 'OpenAI-compatible server'), connectionType('gemini', 'Google Gemini'), connectionType('mistral', 'Mistral AI'), connectionType('xai', 'xAI'), connectionType('kimi', 'Moonshot AI'), connectionType('exa', 'Exa')];
+const TYPES = [connectionType('anthropic', 'Anthropic'), connectionType('openai', 'OpenAI'), connectionType('openai_compatible', 'OpenAI-compatible server'), GOOGLE, connectionType('mistral', 'Mistral AI'), connectionType('xai', 'xAI'), connectionType('kimi', 'Moonshot AI'), connectionType('exa', 'Exa')];
+
+/** A Gemini node: it runs on a Google connection in its API key mode alone. */
+function geminiNode(): Record<string, unknown> {
+	return { ...node({ title: 'Gemini', credentials: 'google', default: 'models/gemini-3.1-pro-preview', models: { 'models/gemini-3.1-pro-preview': 'Gemini 3.1 Pro Preview' } }), credentials: { type: 'google', scopes: [], credentialModes: ['apiKey'] } };
+}
 
 /** The person's home team. */
 const HOME_TEAM = { id: 'team-home', name: 'Home' };
@@ -118,6 +131,11 @@ function connection(scope: 'user' | 'team' | 'org', type: string, o: { name?: st
 	return { id: `${scope}-${type}-${name}`, scope, scopeId, scopeName: scopeId, type, name, origin: '', status: o.status ?? 'active', fields: {}, scopes: [], createdAt: null, updatedAt: null, canEdit: scope === 'user', used: o.used ?? true, ...(o.problem ? { problem: o.problem } : {}) };
 }
 
+/** The person's own Google connection of a name, in one of the type's credential modes. */
+function googleConnection(mode: string, name: string): Record<string, unknown> {
+	return { ...connection('user', 'google', { name }), fields: { credentialMode: mode } };
+}
+
 /** The person's connections calls, answering from `rows` and the tests' types. */
 function connectionReads(rows: () => unknown[]): Record<string, unknown> {
 	return { types: async () => TYPES, list: async () => rows() };
@@ -129,19 +147,29 @@ const MODEL_READS = {
 	credentials: connectionReads(() => [connection('user', 'anthropic'), connection('user', 'openai')]),
 };
 
-/** What a node without native tool calling answers a turn question with, before any provider call. */
-const TOOLS_UNSUPPORTED = { answers: [{ error: { code: 'tools_unsupported', message: 'this node has no native tool calling' } }] };
+/** What a node without native tool calling answers a turn question with, before any provider call: a failed Answer in the items form. */
+const TOOLS_UNSUPPORTED = { answers: [{ answer: [], expectJson: false, tokens: null, error: { code: 'tools_unsupported', message: 'this node has no native tool calling' } }] };
 
-/** What a model send hands submit(): the published pipeline's address, the model, and the question. */
+/** A text reply as this release writes it under `answers` (the items-form Answer dump); none when there is no reply. */
+function textAnswer(reply: string | undefined): Record<string, unknown> | undefined {
+	return reply === undefined ? undefined : { answer: [{ type: 'text', value: reply }], expectJson: false, tokens: null, stopReason: 'end_turn' };
+}
+
+/** What a model send hands chat(): the published pipeline's address, the model, and the question. */
 interface Submitted {
 	name: string;
 	params: { model: string };
-	data: string;
-	mimetype: string;
+	question: Question;
 }
 
-/** Whether a submit carries a turn (native tool calling) rather than a text question. */
-const isTurn = (o: Submitted): boolean => 'messages' in JSON.parse(o.data);
+/** What a generation hands chat(): beside what a model send hands it, the listener of the node's events and the run's stop. */
+interface MediaSubmitted extends Submitted {
+	onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>;
+	signal?: AbortSignal;
+}
+
+/** Whether a send carries a turn (native tool calling) rather than a text question: it names tools. */
+const isTurn = (o: Submitted): boolean => 'tools' in o.question.toDict();
 
 /** Session ids of the stored conversations. */
 const TEAM_A_SESSION = '11111111-1111-4111-8111-111111111111';
@@ -180,7 +208,14 @@ function store(engine: Record<string, unknown> = {}, extra: AgentSessionFile[] =
 			written.set(path, value);
 			files.set(path, JSON.stringify(value));
 		},
-		submit: async () => {
+		fsReadJsonVersioned: async () => {
+			throw new Error('File not found');
+		},
+		fsWriteJsonVersioned: async (path: string, value: unknown) => {
+			written.set(path, value);
+			files.set(path, JSON.stringify(value));
+		},
+		chat: async () => {
 			throw new Error('no engine in this test');
 		},
 		...MODEL_READS,
@@ -193,10 +228,10 @@ function store(engine: Record<string, unknown> = {}, extra: AgentSessionFile[] =
 /** An engine whose model has no native tool calling and answers text questions from `replies`, taking each in turn; once they run out, a model call never returns. */
 function scripted(replies: string[]): Record<string, unknown> {
 	return {
-		submit: async (o: Submitted) => {
+		chat: async (o: Submitted) => {
 			if (isTurn(o)) return { token: 'tk_model', ...TOOLS_UNSUPPORTED };
 			const next = replies.shift();
-			return next === undefined ? new Promise(() => undefined) : { token: 'tk_model', answers: [next] };
+			return next === undefined ? new Promise(() => undefined) : { token: 'tk_model', answers: [textAnswer(next)] };
 		},
 	};
 }
@@ -221,9 +256,9 @@ function hostOver(vfs: StagedFileSystem): AgentHost {
 	return { ...hostIn('team-a'), vfs };
 }
 
-/** A chat turn with no messages sent during it and nobody to answer a card. */
+/** A chat turn with no messages sent during it, nobody to answer a card, and no thread for a result it shows while it works. */
 function turn(): ChatTurn {
-	return { history: [], signal: new AbortController().signal, takeQueued: () => [], ask: () => ({ answer: Promise.resolve('stopped'), approve: () => undefined }) };
+	return { history: [], signal: new AbortController().signal, takeQueued: () => [], ask: () => ({ answer: Promise.resolve('stopped'), approve: () => undefined }), showResult: () => undefined };
 }
 
 /** A server in memory. `log` lists every change it took; a test may edit `files` directly, as a teammate would. */
@@ -415,7 +450,7 @@ test('a running turn belongs to the conversation: a second look-up gets the same
 test('a conversation whose chat closed refuses a late request before a turn starts: nothing is counted, reported or sent to the model', async () => {
 	let submits = 0;
 	store({
-		submit: async () => {
+		chat: async () => {
 			submits++;
 			throw new Error('no engine in this test');
 		},
@@ -494,7 +529,7 @@ test("auto: a teammate's server edit to a file the agent created refuses the Und
 
 /**
  * An engine as connections behave on it: the caller's control of a published pipeline holds the key
- * its connection had when it started, and a submit naming the pipeline is answered by that control
+ * its connection had when it started, and a chat naming the pipeline is answered by that control
  * while it runs. A key that is not 'good' is refused. Its models have no native tool calling, which
  * the node decides before the key is used.
  */
@@ -505,14 +540,15 @@ function connectedEngine(key: { now: string }, replies: string[]): Record<string
 	return {
 		started,
 		terminated,
-		submit: async (o: Submitted) => {
+		chat: async (o: Submitted) => {
 			const token = `tk_${o.name}`;
 			if (!controls.has(token)) {
 				controls.set(token, key.now);
 				started.push(o);
 			}
 			if (isTurn(o)) return { token, ...TOOLS_UNSUPPORTED };
-			return { token, answers: [controls.get(token) === 'good' ? replies.shift() : "**LLM error** — AuthenticationError: Error code: 401 - {'error': {'message': 'invalid x-api-key'}}"] };
+			if (controls.get(token) === 'good') return { token, answers: [textAnswer(replies.shift())] };
+			return { token, answers: [{ answer: [], expectJson: false, tokens: null, error: { code: 'provider_error', message: "AuthenticationError: Error code: 401 - {'error': {'message': 'invalid x-api-key'}}" } }] };
 		},
 		terminate: async (token: string) => {
 			if (!controls.has(token)) throw new Error('Access denied: not your control, or it no longer exists');
@@ -526,7 +562,7 @@ function connectedEngine(key: { now: string }, replies: string[]): Record<string
 const addressOf = (provider: string): string => `rocketride.rocket-agent-${provider}.webhook_1`;
 
 /**
- * What submit() throws when the provider's node names a connection the person does not have: the server's
+ * What chat() throws when the provider's node names a connection the person does not have: the server's
  * refusal, whose entry for the node says why in the server's words.
  */
 function authRequired(provider: string, type = provider): Error {
@@ -540,7 +576,7 @@ function authRequired(provider: string, type = provider): Error {
 test("with no connection the turn ends on the connection card in the server's words: Add connection… asks for the connection screen for the type and the name, and Continue sends the reply", async () => {
 	let submits = 0;
 	store({
-		submit: async () => {
+		chat: async () => {
 			submits++;
 			throw authRequired('anthropic');
 		},
@@ -630,7 +666,7 @@ test("a server refusal with a code, such as out of credit, is sent once, keeps n
 	const refusal = 'Out of credits: add capacity on the Billing page (rocketride.rocket-agent-anthropic)';
 	let submits = 0;
 	store({
-		submit: async () => {
+		chat: async () => {
 			submits++;
 			throw new PipeException({ message: refusal, code: 'OUT_OF_CREDITS' });
 		},
@@ -659,7 +695,7 @@ function consentRefusal(node = 'llm_anthropic_1'): Error {
 test("the model's own call refused until the person allows its connection ends the turn on a failure that says so, with no connection card, and is not tried again", async () => {
 	let submits = 0;
 	store({
-		submit: async () => {
+		chat: async () => {
 			submits++;
 			throw consentRefusal();
 		},
@@ -721,12 +757,12 @@ test('a refusal a new control repeats ends on the refused card, and after the fi
 	assert.deepEqual({ outcome: fixed.outcome, finalText: fixed.finalText }, { outcome: 'done', finalText: 'Answered.' });
 });
 
-test("every model of a provider is sent to the one pipeline RocketRide publishes for it, by name, with the model per call and nothing else, and a refusal names the type and the name in the server's words", async () => {
+test("every model of a provider is sent by chat() to the one pipeline RocketRide publishes for it, by name, with the model per call and nothing else, and a refusal names the type and the name in the server's words", async () => {
 	const question = { role: '', instructions: [], history: [], goals: [], context: [], question: 'Hi.', expectJson: false, cachePrefix: false };
 	for (const { id: provider, title, models, credentialType } of providersOf(summariesOf(SERVICES) as never, SERVICES as never)) {
 		const picked = models.kind === 'listed' ? models.offers.slice(0, 2).map(({ model }) => model) : ['my-llama', 'my-qwen'];
 		const sent: Submitted[] = [];
-		const client = { ...MODEL_READS, submit: async (o: Submitted) => (sent.push(o), { token: 'tk', answers: ['Hello.'] }) };
+		const client = { ...MODEL_READS, chat: async (o: Submitted) => (sent.push(o), { token: 'tk', answers: [textAnswer('Hello.')] }) };
 		for (const model of picked) await openChatModel({ provider, model }, () => client as never).send({ kind: 'text', spec: question });
 		const [first] = sent;
 		assert.deepEqual(
@@ -734,9 +770,9 @@ test("every model of a provider is sent to the one pipeline RocketRide publishes
 			picked.map((model) => [addressOf(provider), { model }]),
 			'a typed name runs on the same pipeline as a listed one'
 		);
-		assert.deepEqual(Object.keys(first).sort(), ['data', 'mimetype', 'name', 'params'], 'no pipeline body, key or ttl goes with a send');
-		assert.deepEqual({ mimetype: first.mimetype, questions: JSON.parse(first.data).questions }, { mimetype: 'application/rocketride-question', questions: [{ text: 'Hi.' }] });
-		const failure = await openChatModel({ provider, model: picked[0] }, () => ({ ...MODEL_READS, submit: async () => Promise.reject(authRequired(provider, credentialType)) }) as never)
+		assert.deepEqual(Object.keys(first).sort(), ['name', 'params', 'question'], 'no pipeline body, key, token or ttl goes with a send');
+		assert.deepEqual(first.question.toDict().questions, [{ text: 'Hi.' }]);
+		const failure = await openChatModel({ provider, model: picked[0] }, () => ({ ...MODEL_READS, chat: async () => Promise.reject(authRequired(provider, credentialType)) }) as never)
 			.send({ kind: 'text', spec: question })
 			.catch((error: unknown) => error);
 		assert.ok(failure instanceof ModelFailure);
@@ -796,8 +832,8 @@ test("a provider is a chat node that takes a connection, and offers the models i
 test('a model that refuses tools is asked in text, and its next turn skips the native try', async () => {
 	const asked: string[] = [];
 	const engine = scripted([doneReply('First.'), doneReply('Second.')]);
-	const answer = engine.submit as (o: Submitted) => Promise<unknown>;
-	store({ ...engine, submit: async (o: Submitted) => (asked.push(isTurn(o) ? 'turn' : 'text'), answer(o)) });
+	const answer = engine.chat as (o: Submitted) => Promise<unknown>;
+	store({ ...engine, chat: async (o: Submitted) => (asked.push(isTurn(o) ? 'turn' : 'text'), answer(o)) });
 	setAgentHost(hostOver(workspace({}).vfs));
 	const session = AgentSession.newSession();
 	// step: a refusal holds for the page, so this test asks a model no other test does
@@ -810,18 +846,18 @@ test('a model that refuses tools is asked in text, and its next turn skips the n
 	assert.match(usageMeta(first), /1 request not counted/);
 });
 
-test("the model menu lists each provider with the connection its pipeline's name (the type's standard name) finds for the person: their own, their home team's, or none; a turn keeps the provider selected, and starts on one whose connection can serve it", async () => {
+test("the model menu lists each provider with the connection its pipeline's name (the type's standard name, with the mode's title for a node that takes one credential mode) finds for the person: their own, their home team's, or none; a turn keeps the provider selected, and starts on one whose connection can serve it", async () => {
 	const services = {
 		...SERVICES,
-		'rocketride.llm_gemini': node({ title: 'Gemini', credentials: 'gemini', default: 'models/gemini-3.1-pro-preview', models: { 'models/gemini-3.1-pro-preview': 'Gemini 3.1 Pro Preview' } }),
+		'rocketride.llm_gemini': geminiNode(),
 		'rocketride.llm_mistral': node({ title: 'Mistral AI', credentials: 'mistral', default: 'mistral-large-2512', models: { 'mistral-large-2512': 'Mistral Large' } }),
 		'rocketride.llm_xai': node({ title: 'xAI', credentials: 'xai', default: 'grok-3', models: { 'grok-3': 'Grok 3' } }),
 	};
 	let rows = [
 		// their own, by the standard name in another case: names compare without regard to case
 		connection('user', 'anthropic', { name: 'anthropic' }),
-		// their home team's
-		connection('team', 'gemini'),
+		// their home team's: a Google API key, under the name Gemini's pipeline gives it
+		{ ...connection('team', 'google', { name: 'Google API key' }), fields: { credentialMode: 'apiKey' } },
 		// the organization's, disabled: found, and it cannot serve, so nothing falls through to another
 		connection('org', 'mistral', { status: 'disabled' }),
 		// their own OpenAI connection under another name: not the one the pipeline names
@@ -839,7 +875,7 @@ test("the model menu lists each provider with the connection its pipeline's name
 		offers?.map((offer) => [offer.id, offer.connectionText]),
 		[
 			['anthropic', 'anthropic · yours'],
-			['gemini', "Google Gemini · your team's"],
+			['gemini', "Google API key · your team's"],
 			['mistral', "Mistral AI · the organization's (disabled)"],
 			['openai', 'No OpenAI connection'],
 			['openai_api', 'OpenAI-compatible server · yours (saved with an address of its own)'],
@@ -850,7 +886,7 @@ test("the model menu lists each provider with the connection its pipeline's name
 		offers?.map((offer) => [offer.id, offer.connectionName, offer.connection?.id ?? null]),
 		[
 			['anthropic', 'Anthropic', 'user-anthropic-anthropic'],
-			['gemini', 'Google Gemini', 'team-gemini-Google Gemini'],
+			['gemini', 'Google API key', 'team-google-Google API key'],
 			['mistral', 'Mistral AI', 'org-mistral-Mistral AI'],
 			['openai', 'OpenAI', null],
 			['openai_api', 'OpenAI-compatible server', 'user-openai_compatible-OpenAI-compatible server'],
@@ -871,7 +907,7 @@ test("the model menu lists each provider with the connection its pipeline's name
 	rows = [];
 	assert.deepEqual(
 		(await readModelOffers(() => client as never))?.map((offer) => offer.connectionText),
-		['No Anthropic connection', 'No Google Gemini connection', 'No Mistral AI connection', 'No OpenAI connection', 'No OpenAI-compatible server connection', 'No xAI connection'],
+		['No Anthropic connection', 'No Google connection', 'No Mistral AI connection', 'No OpenAI connection', 'No OpenAI-compatible server connection', 'No xAI connection'],
 		'with no connection every provider still shows, saying so'
 	);
 	const offline = {
@@ -884,6 +920,22 @@ test("the model menu lists each provider with the connection its pipeline's name
 		},
 	};
 	assert.equal(await readModelOffers(() => offline as never), null);
+});
+
+test("a provider whose node takes one credential mode of a type with modes names its connection by the type's standard name and that mode's title, and takes no connection of another mode as its own", async () => {
+	// Gemini runs on a Google connection in its API key mode alone; the person signs in to Google Workspace as "Google"
+	let rows: unknown[] = [googleConnection('user', 'Google')];
+	const client ={ ...nodeReads({ 'rocketride.llm_gemini': geminiNode() }), credentials: { types: async () => TYPES, list: async () => rows } };
+	const offer = async () => (await readModelOffers(() => client as never))?.find(({ id }) => id === 'gemini');
+	// The sign-in is not Gemini's connection: none, under the name its key is added with
+	assert.deepEqual([(await offer())?.connectionName, (await offer())?.connection], ['Google API key', null]);
+	assert.deepEqual((await offer())?.credentialModes, ['apiKey'], 'the provider carries the modes its node takes');
+	// A connection of that name in another mode is not its connection either
+	rows = [googleConnection('user', 'Google API key')];
+	assert.equal((await offer())?.connection, null);
+	// Its key, in its mode, under that name: its connection
+	rows = [googleConnection('user', 'Google'), googleConnection('apiKey', 'Google API key')];
+	assert.deepEqual([(await offer())?.connection?.name, (await offer())?.connectionText], ['Google API key', 'Google API key · yours']);
 });
 
 test('a provider whose node cannot be read is left out of that read alone, and the next read asks for it again; a failed services list is read again too', async (t) => {
@@ -919,7 +971,7 @@ test("a send whose control the server ended (its connection deleted, disabled or
 	const [{ id: provider }] = providersOf(summariesOf(SERVICES) as never, SERVICES as never);
 	for (const code of ['TASK_STOPPED', 'TASK_NOT_REGISTERED']) {
 		const ended = Object.assign(new Error('the run ended: connection revoked'), { code });
-		const failure = await openChatModel({ provider, model: 'any' } as never, () => ({ ...MODEL_READS, submit: async () => Promise.reject(ended) }) as never)
+		const failure = await openChatModel({ provider, model: 'any' } as never, () => ({ ...MODEL_READS, chat: async () => Promise.reject(ended) }) as never)
 			.send({ kind: 'text', spec: { instructions: [], history: [], goals: [], context: [], question: 'Hi.' } as never })
 			.catch((error: unknown) => error);
 		assert.deepEqual([code, (failure as ModelFailure).retryable, (failure as ModelFailure).billed], [code, true, false]);
@@ -943,7 +995,7 @@ test('a model call the engine cut while it ran is billed and asked once more; a 
 		[{}, { retryable: true, billed: true }],
 	];
 	for (const [sent, told] of cases) {
-		const client = { ...MODEL_READS, submit: async () => Promise.reject(new PipeException({ message: 'The engine stopped', ...sent })) };
+		const client = { ...MODEL_READS, chat: async () => Promise.reject(new PipeException({ message: 'The engine stopped', ...sent })) };
 		const failure = await openChatModel({ provider, model: 'any' } as never, () => client as never)
 			.send({ kind: 'text', spec: { instructions: [], history: [], goals: [], context: [], question: 'Hi.' } as never })
 			.catch((error: unknown) => error);
@@ -1128,12 +1180,22 @@ test("a new conversation whose last pick its node now marks deprecated starts on
 // WHAT A TURN REPORTS
 // =============================================================================
 
+test("a model request reports a stop reason this version knows by name, and 'other' for one a server made up", () => {
+	assert.deepEqual(
+		['end_turn', 'tool_use', 'max_tokens', 'stop_sequence', 'refusal'].map((reason) => stopKind(reason)),
+		['end_turn', 'tool_use', 'max_tokens', 'stop_sequence', 'refusal']
+	);
+	// A newer server's reason is the caller's text as far as a report can tell: it is never reported as sent
+	assert.equal(stopKind('guardrail_intervened: the user asked about Acme'), 'other');
+	assert.equal(stopKind(''), 'other');
+});
+
 test('a turn reports its end, each model request and each tool call, with real token counts and no user content', async () => {
 	const events: Array<[string, Record<string, unknown>]> = [];
 	const engine = scripted([planReply(['read_file', { path: 'secret-plan.txt' }]), doneReply('Read it.')]);
-	const answer = engine.submit as (o: Submitted) => Promise<object>;
+	const answer = engine.chat as (o: Submitted) => Promise<object>;
 	// step: each text answer carries the response node's `tokens` key
-	store({ ...engine, submit: async (o: Submitted) => (isTurn(o) ? answer(o) : { ...(await answer(o)), tokens: { input: 1000, output: 100, cache_read: 0, cache_creation: 0 } }) });
+	store({ ...engine, chat: async (o: Submitted) => (isTurn(o) ? answer(o) : { ...(await answer(o)), tokens: { input: 1000, output: 100, cache_read: 0, cache_creation: 0 } }) });
 	setAgentHost({ ...hostOver(workspace({ 'secret-plan.txt': 'launch codes' }).vfs), report: (event, props) => void events.push([event, props]) });
 	const session = AgentSession.newSession();
 	const { turn: ended } = await session.execute('Read secret-plan.txt for me.', undefined, turn());
@@ -1166,8 +1228,8 @@ test('a turn reports its end, each model request and each tool call, with real t
 
 test("a node's sentence for a key its provider refused is the provider refusing the key in the connection the pipeline names", async () => {
 	const question = { role: '', instructions: [], history: [], goals: [], context: [], question: 'Hi.', expectJson: false, cachePrefix: false };
-	const said = '**LLM error** — llm_anthropic_1: Anthropic refused the key: fix the connection';
-	const failure = await openChatModel({ provider: 'anthropic', model: 'claude-sonnet-5-5' }, () => ({ ...MODEL_READS, submit: async () => ({ token: 'tk', answers: [said] }) }) as never)
+	const said = { answer: [], expectJson: false, tokens: null, error: { code: 'provider_error', message: 'llm_anthropic_1: Anthropic refused the key: fix the connection' } };
+	const failure = await openChatModel({ provider: 'anthropic', model: 'claude-sonnet-5-5' }, () => ({ ...MODEL_READS, chat: async () => ({ token: 'tk', answers: [said] }) }) as never)
 		.send({ kind: 'text', spec: question })
 		.catch((error: unknown) => error);
 	assert.ok(failure instanceof ModelFailure);
@@ -1178,12 +1240,12 @@ test("a first turn that ends on the model's own connection card keeps no model, 
 	let rows = [connection('user', 'anthropic')];
 	const asked: string[] = [];
 	store({
-		submit: async (o: Submitted) => {
+		chat: async (o: Submitted) => {
 			asked.push(o.name);
 			// step: the list said Anthropic's connection serves, but the start finds none by its name
 			if (o.name === addressOf('anthropic')) throw authRequired('anthropic');
 			if (isTurn(o)) return { token: `tk_${o.name}`, ...TOOLS_UNSUPPORTED };
-			return { token: `tk_${o.name}`, answers: [doneReply('Answered.')] };
+			return { token: `tk_${o.name}`, answers: [textAnswer(doneReply('Answered.'))] };
 		},
 		credentials: connectionReads(() => rows),
 	});
@@ -1201,10 +1263,10 @@ test('a first turn that ends on a connection ask_user asked for (a node of a pip
 	const sent: Array<[string, string]> = [];
 	const replies = [planReply(['ask_user', { question: 'llm_openai_1 needs the OpenAI Prod connection.', kind: 'connection', node: 'llm_openai_1', type: 'openai', name: 'OpenAI Prod' }]), doneReply('Answered.')];
 	store({
-		submit: async (o: Submitted) => {
+		chat: async (o: Submitted) => {
 			sent.push([o.name, o.params.model]);
 			if (isTurn(o)) return { token: `tk_${o.name}`, ...TOOLS_UNSUPPORTED };
-			return { token: `tk_${o.name}`, answers: [replies.shift()] };
+			return { token: `tk_${o.name}`, answers: [textAnswer(replies.shift())] };
 		},
 	});
 	setAgentHost(hostOver(workspace({}).vfs));
@@ -1326,4 +1388,685 @@ test("a reply to a model's request is kept as its answer, one line and cut; a pa
 	assert.equal(question.answer, briefAnswer(reply));
 	assert.ok(question.answer!.length < reply.length && !question.answer!.includes('\n'));
 	assert.equal(pasted.answer, undefined, 'a pasted key keeps no answer');
+});
+
+// =============================================================================
+// THE CONVERSATION ON HISTORY — a native turn sends history with items, and reads the reply as items
+// =============================================================================
+
+/** A typed model of the OpenAI-compatible provider, which no other test asks, so no refusal of tools earlier in the page makes it text-only. */
+const NATIVE_MODEL: ModelChoice = { provider: 'openai_api', model: 'history-native' };
+
+/** One answer in the items form, as the response node writes it. */
+function itemsAnswer(answer: unknown[], stopReason: string, tokens: Record<string, number> | null = { input: 1000, output: 100 }): Record<string, unknown> {
+	return { answer, expectJson: false, tokens, stopReason };
+}
+
+/**
+ * An engine whose model calls tools natively, answering each send with the next of `replies`; every question it was sent is
+ * kept. With `generate`, a chat() naming any other pipeline than the turn model's is a generation, which it answers.
+ */
+function nativeEngine(replies: unknown[], generate?: (o: MediaSubmitted) => Promise<unknown>): Record<string, unknown> & { sent: Question[] } {
+	const sent: Question[] = [];
+	return {
+		sent,
+		chat: async (o: MediaSubmitted) => {
+			if (generate && o.name !== addressOf(NATIVE_MODEL.provider)) return generate(o);
+			sent.push(o.question);
+			const next = replies.shift();
+			return next === undefined ? new Promise(() => undefined) : { token: `tk_${o.name}`, answers: [next] };
+		},
+	};
+}
+
+test('a native turn carries the conversation in history: the reply goes back as the assistant entry exactly as returned, reasoning state included, its call is answered by a toolResult entry, and the final text is the answer; no question carries messages', async () => {
+	const reasoning = { type: 'reasoning', value: { text: 'I should read a.txt.', state: { signature: 'EqQBsig==', redacted: ['opaque'] } } };
+	const call = { type: 'toolCall', value: { id: 'call_1', name: 'read_file', args: { path: 'a.txt' } } };
+	const first = [reasoning, { type: 'text', value: 'Reading it.' }, call];
+	const engine = nativeEngine([itemsAnswer(first, 'tool_use'), itemsAnswer([{ type: 'text', value: 'It says alpha.' }], 'end_turn')]);
+	store(engine);
+	setAgentHost(hostOver(workspace({ 'a.txt': 'alpha' }).vfs));
+	const session = AgentSession.newSession();
+	session.setModel(NATIVE_MODEL);
+	const { turn: ended, results } = await session.execute('Read a.txt for me.', undefined, turn());
+
+	assert.deepEqual({ outcome: ended.outcome, finalText: ended.finalText }, { outcome: 'done', finalText: 'It says alpha.' });
+	assert.equal(engine.sent.length, 2, 'one question per reply');
+	for (const question of engine.sent) {
+		assert.ok(!('messages' in question.toDict()), 'no question carries messages');
+		assert.ok(question.tools.length > 0, 'the tools ride on the question');
+	}
+	const [opened, answered] = engine.sent.map((question) => question.history);
+	assert.deepEqual(opened.map((entry) => entry.role), ['user'], "the turn opens on the user's entry");
+	assert.deepEqual(answered.slice(0, -2), opened, 'the earlier entries are sent again as they were');
+	const [assistant, toolResults] = answered.slice(-2);
+	assert.deepEqual(assistant, { role: 'assistant', content: first }, "the reply's items go back untouched, the reasoning item's opaque state with them");
+	assert.equal(toolResults.role, 'user');
+	assert.ok(Array.isArray(toolResults.content), "the user's entry holds items");
+	const [result] = toolResults.content;
+	assert.ok(isToolResultItem(result), 'its first item is a tool result');
+	assert.deepEqual({ callId: result.value.callId, isError: result.value.isError, content: typeof result.value.content }, { callId: 'call_1', isError: false, content: 'string' });
+	assert.ok(
+		results.some((row) => row.key === 'thinking' && row.text.includes('I should read a.txt.') && row.text.includes('Reading it.')),
+		"the model's thinking shows where the wave's thinking does, with the text it wrote beside its call"
+	);
+});
+
+test('a reasoning item that comes with no text is carried to the next request untouched and shows nothing', async () => {
+	const reasoning = { type: 'reasoning', value: { state: { encrypted: 'gAAAAB-opaque' } } };
+	const engine = nativeEngine([itemsAnswer([reasoning, { type: 'toolCall', value: { id: 'call_r', name: 'read_file', args: { path: 'a.txt' } } }], 'tool_use'), itemsAnswer([reasoning, { type: 'text', value: 'Done.' }], 'end_turn')]);
+	store(engine);
+	setAgentHost(hostOver(workspace({ 'a.txt': 'alpha' }).vfs));
+	const session = AgentSession.newSession();
+	session.setModel(NATIVE_MODEL);
+	const { turn: ended, results } = await session.execute('Read a.txt.', undefined, turn());
+	assert.equal(ended.finalText, 'Done.');
+	const [assistant] = engine.sent[1].history.slice(-2);
+	assert.ok(Array.isArray(assistant.content), "the assistant's entry holds items");
+	assert.deepEqual(assistant.content[0], reasoning, 'the state the provider needs back is exactly as it came');
+	assert.ok(!results.some((row) => row.key === 'thinking' && row.text.includes('gAAAAB')), 'an opaque state is never shown');
+});
+
+test("a turn's error answer fails the turn in the error's own words: it is not read as an answer's text", async () => {
+	const engine = nativeEngine([{ answer: [], expectJson: false, tokens: null, error: { code: 'provider_error', message: 'RateLimitError: Error code: 429 - rate limit reached' } }]);
+	store(engine);
+	setAgentHost(hostOver(workspace({}).vfs));
+	const session = AgentSession.newSession();
+	session.setModel(NATIVE_MODEL);
+	const failed = await session.execute('Build it.', undefined, turn()).catch((error: unknown) => error);
+	assert.ok(failed instanceof TurnError, 'the turn fails');
+	assert.equal(failed.message, 'The model provider failed: RateLimitError: Error code: 429 - rate limit reached');
+	assert.equal(engine.sent.length, 1, 'a busy provider is not asked again at once');
+
+	// step: the same answer read by the model alone: billed, and not retryable while the provider is busy
+	const failure = await openChatModel(NATIVE_MODEL, () => ({ ...MODEL_READS, chat: async () => ({ token: 'tk', answers: [{ answer: [], expectJson: false, tokens: null, error: { code: 'provider_error', message: 'RateLimitError: 429' } }] }) }) as never)
+		.send({ kind: 'turn', system: { role: '', instructions: [] }, history: [{ role: 'user', content: 'Hi.' }], tools: [{ name: 'read_file', description: 'Reads a file.', inputSchema: { type: 'object' } }] })
+		.catch((error: unknown) => error);
+	assert.ok(failure instanceof ModelFailure);
+	assert.deepEqual({ retryable: failure.retryable, billed: failure.billed }, { retryable: false, billed: true });
+});
+
+test("a turn reads the same items from every provider's pipeline, from the items form a history turn is answered in, and sends history with no messages", async () => {
+	const request = { kind: 'turn', system: { role: 'You build.', instructions: [{ title: 'Rules', text: 'Be brief.' }] }, history: [{ role: 'user', content: 'Read a.txt.' }], tools: [{ name: 'read_file', description: 'Reads a file.', inputSchema: { type: 'object' } }] } as const;
+	const expected = [
+		{ type: 'reasoning', value: { text: 'Look first.', state: { signature: 's1' } } },
+		{ type: 'text', value: 'Reading.' },
+		{ type: 'toolCall', value: { id: 'c1', name: 'read_file', args: { path: 'a.txt' } } },
+	];
+	const entry = itemsAnswer(expected, 'tool_use');
+	// step: a model no other test asks, since a refusal of tools earlier in the page sends that model's turns as text
+	const model = 'history-any-provider';
+	for (const { id: provider } of providersOf(summariesOf(SERVICES) as never, SERVICES as never)) {
+		const sent: Submitted[] = [];
+		const client = { ...MODEL_READS, chat: async (o: Submitted) => (sent.push(o), { token: 'tk', answers: [entry] }) };
+		const response = await openChatModel({ provider, model }, () => client as never).send(request);
+		assert.deepEqual(response.kind === 'turn' && { items: response.items, stop: response.stop }, { items: expected, stop: 'tool_use' }, `${provider} reads the items form`);
+		const wire = sent[0].question.toDict();
+		assert.deepEqual({ messages: 'messages' in wire, history: wire.history, tools: wire.tools, params: sent[0].params }, { messages: false, history: request.history, tools: request.tools, params: { model } }, `${provider} is sent history and tools`);
+	}
+});
+
+test('a conversation saved before the turn moved to history opens as it was, and its rows reach the model as text history entries', async () => {
+	const saved = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1';
+	const engine = nativeEngine([itemsAnswer([{ type: 'text', value: 'Tested.' }], 'end_turn')]);
+	store(engine, [
+		{
+			version: 2,
+			sessionId: saved,
+			title: 'Saved',
+			date: 1,
+			contextRefs: [],
+			scopeKey: 'team-a',
+			model: NATIVE_MODEL,
+			messages: [
+				{ id: 1, text: 'Build the bot.', sender: 'user', timestamp: '09:00' },
+				{ id: 2, text: 'Reading the docs.', sender: 'status', sseType: 'thinking', timestamp: '09:00' },
+				{ id: 3, text: 'Built it.', sender: 'bot', timestamp: '09:00' },
+			],
+		},
+	]);
+	setAgentHost(hostOver(workspace({}).vfs));
+	const session = await AgentSession.getSession(saved);
+	assert.deepEqual(session.messages.map((m) => m.text), ['Build the bot.', 'Reading the docs.', 'Built it.'], 'the saved rows open as they were');
+	const { turn: ended } = await session.execute('And test it.', undefined, { ...turn(), history: session.messages });
+	assert.equal(ended.finalText, 'Tested.');
+	const [question] = engine.sent;
+	assert.ok(!('messages' in question.toDict()));
+	const { history } = question;
+	assert.deepEqual(history.slice(0, 2), [{ role: 'user', content: 'Build the bot.' }, { role: 'assistant', content: 'Built it.' }], 'the earlier turns go as text entries, the thinking row left out');
+	assert.equal(history.at(-1)?.role, 'user');
+	assert.match(JSON.stringify(history.at(-1)?.content), /And test it\./);
+});
+
+// =============================================================================
+// GENERATING MEDIA — generate_media runs the chosen media node's pipeline by name, asks first, keeps bytes out, and asks for a model the person has not chosen
+// =============================================================================
+
+/**
+ * The engine's nodes with media nodes: a local image node that takes no connection, an image node on the person's
+ * OpenAI connection, and a speech node on a Google connection in its API key mode, which they do not have. No video node.
+ */
+const MEDIA_SERVICES = {
+	...SERVICES,
+	'rocketride.image_generate_local': node({ title: 'RocketRide Images', classType: ['image'], lanes: { questions: ['answers', 'image'] }, default: 'sdxl-base', models: { 'sdxl-base': 'SDXL Base', 'ssd-1b': 'SSD-1B' } }),
+	'rocketride.image_generate_openai': node({ title: 'OpenAI Images', credentials: 'openai', classType: ['image'], lanes: { questions: ['answers', 'image'] }, default: 'image-model-2', models: { 'image-model-2': 'Image Model 2', 'image-model-1': 'Image Model 1' } }),
+	'rocketride.audio_generate_gemini': { ...node({ title: 'Gemini Speech', credentials: 'google', classType: ['audio'], lanes: { questions: ['answers', 'audio'] }, default: 'speech-1', models: { 'speech-1': 'Speech 1' } }), credentials: { type: 'google', scopes: [], credentialModes: ['apiKey'] } },
+};
+
+/** The person's image setting the generating tests run on: the OpenAI node at Image Model 2. */
+const OPENAI_IMAGE: MediaChoice = { service: 'rocketride.image_generate_openai', model: 'image-model-2' };
+
+/** A png's first bytes as base64, and the signature of a stored file's link: neither may reach the model, a row or the saved session. */
+const PNG_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+const LINK_QUERY = 'X-Amz-Signature=5f2a9c0d';
+
+/** Where the node stored the image. */
+const STORED = '.tmp/2026-12/0f3c2b9e.png';
+
+/** What a media node answers: its text, then its image as a stored file with its link, and here inline bytes beside them, which nothing may keep. */
+const MEDIA_ANSWER = itemsAnswer([{ type: 'text', value: 'Here is your image.' }, { type: 'image', value: { mimeType: 'image/png', path: STORED, url: `https://store.example/${STORED}?${LINK_QUERY}`, urlExpires: '2026-12-24T18:00:00Z', data: PNG_BASE64 } }], 'end_turn');
+
+/** A model reply's call of generate_media. */
+function generateCall(id: string, args: Record<string, unknown>): Record<string, unknown> {
+	return { type: 'toolCall', value: { id, name: GENERATE_MEDIA_TOOL, args } };
+}
+
+/** The tool results the last entry of a question holds: what the model read of its calls. */
+function toolResultsOf(question: Question): ToolResultItem[] {
+	const entry = question.history.at(-1);
+	return entry && Array.isArray(entry.content) ? entry.content.filter(isToolResultItem) : [];
+}
+
+/** A chat turn whose cards the user approves, each kept in `cards`; each result it shows while it works is kept in `shown`. */
+function approving(cards: ChatAskCard[], signal = new AbortController().signal, shown: TextResult[] = []): ChatTurn {
+	return { ...turn(), signal, ask: (card) => (cards.push(card), { answer: Promise.resolve('approve'), approve: () => undefined }), showResult: (result) => void shown.push(result) };
+}
+
+/** Approval settings in Ask mode with the media grant on, so a generation runs with no card. */
+function mediaGranted(): ApprovalSettings {
+	return { read: () => ({ mode: 'ask', grants: grantsFrom((grant) => grant === 'mediaGenerations') }), subscribe: () => () => undefined, grant: () => undefined };
+}
+
+/** Approval settings in Auto with no grant on, so a generation runs with no card. */
+function autoMode(): ApprovalSettings {
+	return { read: () => ({ mode: 'auto', grants: grantsFrom(() => false) }), subscribe: () => () => undefined, grant: () => undefined };
+}
+
+/**
+ * A host over a fresh workspace with the person's media settings, and the media grant when asked for.
+ *
+ * @param media - The person's media settings.
+ * @param granted - The media grant is on (true), or these approval settings hold, so a generation runs with no card.
+ */
+function mediaHost(media: MediaSettingsStore, granted: boolean | ApprovalSettings = false): AgentHost {
+	const grant = granted === true ? mediaGranted() : granted;
+	return { ...hostOver(workspace({}).vfs), media, ...(grant ? { approvals: { run: grant, controls: { ...grant, setMode: () => undefined } } } : {}) };
+}
+
+/** A chat over a conversation on the native model, its turns run by the session as the chat runs them. */
+function mediaChat(): { session: AgentSession; chat: TurnController } {
+	const session = AgentSession.newSession();
+	session.setModel(NATIVE_MODEL);
+	const chat = new TurnController({ initialMessages: session.messages, request: () => async (text, sink, t) => (await session.execute(text, sink, t)).results, stopGraceMs: 0 });
+	return { session, chat };
+}
+
+/** The question an ask for a kind's model shows: the row's answer, the card's and the model panel's line. */
+const NEEDS_IMAGE = 'Rocket needs an image model to make this. Choose one, or leave Images off.';
+
+test("generate_media asks first, then runs the chosen node's pipeline by name with its model per call for a stored file: the model reads the path and type, the chat shows the item from its path with the node's status as progress, and no bytes or link reach the conversation, a tool result, a row or the saved session", async () => {
+	const generated: MediaSubmitted[] = [];
+	const event = (status: string, step: number, seconds: number): Record<string, unknown> => ({ kind: 'image', model: 'image-model-2', status, elapsed: seconds, step, total: 30, message: status === 'storing' ? `Storing the image (${seconds} s)` : `Generating the image: step ${step} of 30 (${seconds} s)` });
+	const engine = nativeEngine([itemsAnswer([generateCall('call_m', { kind: 'image', description: 'A red fox in the snow, in watercolour.' })], 'tool_use'), itemsAnswer([{ type: 'text', value: 'Here is the fox.' }], 'end_turn')], async (o) => {
+		generated.push(o);
+		// step: the node reports at an interval; the second event moves neither the status nor the step
+		for (const sent of [event('generating', 12, 8), event('generating', 12, 13), event('storing', 30, 14)]) await o.onSSE?.('media_status', sent);
+		return { token: 'tk_media', answers: [MEDIA_ANSWER] };
+	});
+	const written = store({ ...engine, ...nodeReads(MEDIA_SERVICES) });
+	setAgentHost(mediaHost(testMediaSettings({ image: OPENAI_IMAGE })));
+	const { session, chat } = mediaChat();
+	chat.send('Make me a picture of a fox.');
+	await until(() => chat.snapshot().asks.length === 1);
+	const [asked] = chat.snapshot().asks;
+	assert.equal(asked.card.title, 'Generate an image with OpenAI Images (Image Model 2)', "the card names the node and model the person chose");
+	assert.match(asked.card.detail ?? '', /A red fox in the snow.*may charge/);
+	assert.equal(generated.length, 0, 'nothing runs before the answer');
+	chat.answerAsk(asked.id, 'approve');
+	await until(() => chat.snapshot().phase === 'idle' && closingRows(session, chat).length === 1);
+
+	assert.equal(generated.length, 1, 'one generation');
+	const [sent] = generated;
+	assert.deepEqual(
+		{ name: sent.name, params: sent.params, mediaReturn: sent.question.mediaReturn, asked: sent.question.questions.map((q) => q.text) },
+		{ name: addressOf('image_generate_openai'), params: { model: 'image-model-2' }, mediaReturn: 'download', asked: ['A red fox in the snow, in watercolour.'] },
+		"the node's published pipeline, by name, with the model per call, asked for a stored file"
+	);
+	assert.ok(sent.signal instanceof AbortSignal && !sent.signal.aborted, "the run's stop rides on the call");
+
+	const [result] = toolResultsOf(engine.sent[1]);
+	assert.ok(result && !result.value.isError, 'the call worked');
+	assert.ok(result.value.content.includes(STORED) && result.value.content.includes('image/png'), 'the model reads the stored path and the type');
+
+	const rows = chat.snapshot().messages;
+	const media = rows.filter((m) => m.resultKey === MEDIA_ROW);
+	assert.deepEqual(
+		media.map((m) => m.items),
+		[[{ type: 'image', value: { mimeType: 'image/png', path: STORED } }]],
+		'one row draws the item, from its stored path alone: shown as it was made, and not written again with the answer'
+	);
+	const [closing] = closingRows(session, chat);
+	assert.ok(rows.findIndex((m) => m.id === media[0].id) < rows.findIndex((m) => m.id === closing.id), 'the item shows before the answer, which stays the row that closes the turn');
+	const progress = rows.filter((m) => m.sender === 'status' && m.sseType === 'thinking').map((m) => m.text);
+	assert.ok(progress.includes('Generating the image: step 12 of 30 (8 s)') && progress.includes('Storing the image (14 s)'), "the node's status shows while it works");
+	assert.ok(!progress.includes('Generating the image: step 12 of 30 (13 s)'), 'an event that moves nothing adds no line');
+
+	await session.save(rows);
+	const everything = JSON.stringify([engine.sent.map((question) => question.toDict()), rows, written.get(sessionPath(session.sessionId)), session.turns]);
+	assert.ok(written.has(sessionPath(session.sessionId)), 'the session was saved');
+	assert.ok(!everything.includes(PNG_BASE64), 'no bytes in the conversation, a tool result, a row or the saved session');
+	assert.ok(!everything.includes(LINK_QUERY), 'nor the link');
+	const file = written.get(sessionPath(session.sessionId));
+	assert.ok(file && typeof file === 'object' && !('media' in file), 'the saved conversation holds no media: the media models are the person\'s settings');
+});
+
+test('generate_media refuses before any card or generation: a kind it does not know, a kind the engine has no node for, a chat model named for an image, and a description holding a key', async () => {
+	const key = `sk-proj-${'m'.repeat(40)}`;
+	const calls = [
+		generateCall('c_kind', { kind: 'sticker', description: 'A fox.' }),
+		generateCall('c_video', { kind: 'video', description: 'A fox running.' }),
+		generateCall('c_model', { kind: 'image', description: 'A fox.', model: 'gpt-5.2' }),
+		generateCall('c_key', { kind: 'image', description: `A poster that reads ${key}` }),
+	];
+	const generated: MediaSubmitted[] = [];
+	const engine = nativeEngine([itemsAnswer(calls, 'tool_use'), itemsAnswer([{ type: 'text', value: 'I could not make them.' }], 'end_turn')], async (o) => (generated.push(o), { token: 'tk_media', answers: [MEDIA_ANSWER] }));
+	store({ ...engine, ...nodeReads(MEDIA_SERVICES) });
+	setAgentHost(mediaHost(testMediaSettings({ image: OPENAI_IMAGE, video: { service: 'rocketride.video_generate_gone', model: 'v-1' } })));
+	const session = AgentSession.newSession();
+	session.setModel(NATIVE_MODEL);
+	const cards: ChatAskCard[] = [];
+	const { turn: ended } = await session.execute('Make a sticker, a video and two pictures.', undefined, approving(cards));
+	assert.equal(ended.outcome, 'done', 'nothing asked the person: none of these is theirs to fix');
+	assert.deepEqual({ cards: cards.length, generated: generated.length }, { cards: 0, generated: 0 }, 'nothing is asked or sent');
+	const results = new Map(toolResultsOf(engine.sent[1]).map((item) => [item.value.callId, item.value]));
+	assert.equal(results.size, 4);
+	assert.ok([...results.values()].every((value) => value.isError), 'each is an error the model reads');
+	assert.match(results.get('c_kind')?.content ?? '', /kind must be one of image, audio, video, not sticker/);
+	assert.match(results.get('c_video')?.content ?? '', /This engine has no node that generates a video/);
+	assert.match(results.get('c_model')?.content ?? '', /OpenAI Images, the user's image node, does not offer the model gpt-5\.2/, "a chat model is not the chosen image node's");
+	assert.match(results.get('c_key')?.content ?? '', /the description holds what looks like a key \(OpenAI-style\)/);
+	assert.ok(!(results.get('c_key')?.content ?? '').includes(key), 'the refusal never repeats the key');
+});
+
+test('the media grant lets a generation through with no card, and stopping the turn cancels the generation under way: the stop reaches the call, and nothing is shown', async () => {
+	const generated: MediaSubmitted[] = [];
+	const engine = nativeEngine([itemsAnswer([generateCall('call_s', { kind: 'image', description: 'A fox at dawn.' })], 'tool_use')], (o) => {
+		generated.push(o);
+		return new Promise((_, reject) => o.signal?.addEventListener('abort', () => reject(new PipeException({ message: 'The request was cancelled', code: 'TASK_CANCELLED' })), { once: true }));
+	});
+	store({ ...engine, ...nodeReads(MEDIA_SERVICES) });
+	setAgentHost(mediaHost(testMediaSettings({ image: OPENAI_IMAGE }), true));
+	const session = AgentSession.newSession();
+	session.setModel(NATIVE_MODEL);
+	const stop = new AbortController();
+	const cards: ChatAskCard[] = [];
+	const shown: TextResult[] = [];
+	const running = session.execute('Make a picture of a fox at dawn.', undefined, approving(cards, stop.signal, shown));
+	await until(() => generated.length === 1);
+	assert.equal(cards.length, 0, 'the grant asks nothing');
+	stop.abort();
+	const { turn: ended, results } = await running;
+	assert.equal(ended.outcome, 'stopped');
+	assert.equal(generated[0].signal?.aborted, true, 'the stop reached the generation');
+	assert.deepEqual(shown, [], 'nothing is shown');
+	assert.ok(!results.some((row) => row.key === MEDIA_ROW), 'nor returned');
+});
+
+test(`under the media grant or Auto a turn makes at most ${GENERATIONS_UNASKED_PER_TURN} generate_media calls with no card and asks for each call past that; a model the call names never moves it off the node the person chose`, async () => {
+	for (const [label, settings] of [
+		['the grant', mediaGranted()],
+		['Auto', autoMode()],
+	] as const) {
+		const generated: MediaSubmitted[] = [];
+		// step: one reply, as text the model read could make it: a call naming a model of another node, and 24 more
+		const calls = [generateCall('c_other', { kind: 'image', description: 'A fox.', model: 'ssd-1b' }), ...Array.from({ length: 24 }, (_, i) => generateCall(`c_${i}`, { kind: 'image', description: `Fox ${i}.` }))];
+		const engine = nativeEngine([itemsAnswer(calls, 'tool_use'), itemsAnswer([{ type: 'text', value: 'Done.' }], 'end_turn')], async (o) => (generated.push(o), { token: 'tk_media', answers: [MEDIA_ANSWER] }));
+		store({ ...engine, ...nodeReads(MEDIA_SERVICES) });
+		setAgentHost(mediaHost(testMediaSettings({ image: OPENAI_IMAGE }), settings));
+		const session = AgentSession.newSession();
+		session.setModel(NATIVE_MODEL);
+		const cards: ChatAskCard[] = [];
+		await session.execute('Make pictures of a fox.', undefined, approving(cards));
+		assert.deepEqual([...new Set(generated.map((g) => g.name))], [addressOf('image_generate_openai')], `${label}: only the node the person chose ran`);
+		assert.equal(cards.length, 24 - GENERATIONS_UNASKED_PER_TURN, `${label}: past the cap each generation asked`);
+		assert.equal(generated.length, 24, `${label}: and each one the person approved ran`);
+		for (const card of cards) {
+			assert.equal(card.alwaysLabel, undefined, `${label}: the card offers no Always allow, which is already on or not the reason`);
+			assert.match(card.detail ?? '', CAPPED_SENTENCE, `${label}: the card says why it asks`);
+		}
+		const results = new Map(toolResultsOf(engine.sent[1]).map((item) => [item.value.callId, item.value]));
+		assert.ok(results.get('c_other')?.isError, `${label}: the call naming another node's model is refused`);
+		assert.match(results.get('c_other')?.content ?? '', /OpenAI Images, the user's image node, does not offer the model ssd-1b\. Its models are: image-model-2, image-model-1\./, label);
+	}
+});
+
+/** The sentence a generation's card adds once the turn's calls with no card reach the cap (approval.ts, the generate_media rule). */
+const CAPPED_SENTENCE = new RegExp(`This turn already generated ${GENERATIONS_UNASKED_PER_TURN} times without asking`);
+
+/** A media node's reply whose answer holds two stored images, as Gemini can answer one question; named by the call's number so every item is its own. */
+function twoImages(call: number): Record<string, unknown> {
+	const answer = itemsAnswer([{ type: 'text', value: 'Here are two.' }, ...['a', 'b'].map((side) => ({ type: 'image', value: { mimeType: 'image/png', path: `.tmp/2026-12/${call}${side}.png` } }))], 'end_turn');
+	return { token: 'tk_media', answers: [answer] };
+}
+
+test(`the cap counts generate_media calls, not the items they return: under the media grant or Auto, ${GENERATIONS_UNASKED_PER_TURN} calls that each return two items run with no card, and the call after them asks`, async () => {
+	for (const [label, settings] of [
+		['the grant', mediaGranted()],
+		['Auto', autoMode()],
+	] as const) {
+		const generated: MediaSubmitted[] = [];
+		const call = (n: number): Record<string, unknown> => generateCall(`c_${n}`, { kind: 'image', description: `Fox ${n}.` });
+		// step: three calls in one reply (six items, already more than four), then the fourth and the fifth each in a reply of its own
+		const replies = [itemsAnswer([call(1), call(2), call(3)], 'tool_use'), itemsAnswer([call(4)], 'tool_use'), itemsAnswer([call(5)], 'tool_use'), itemsAnswer([{ type: 'text', value: 'Done.' }], 'end_turn')];
+		const engine = nativeEngine(replies, async (o) => twoImages(generated.push(o)));
+		store({ ...engine, ...nodeReads(MEDIA_SERVICES) });
+		setAgentHost(mediaHost(testMediaSettings({ image: OPENAI_IMAGE }), settings));
+		const session = AgentSession.newSession();
+		session.setModel(NATIVE_MODEL);
+		const cards: ChatAskCard[] = [];
+		const shown: TextResult[] = [];
+		const itemsShown = (): number => shown.filter((result) => result.key === MEDIA_ROW).length;
+		// step: each card records how many items the chat showed before it came up
+		const shownAtCard: number[] = [];
+		const asked = approving(cards, undefined, shown);
+		await session.execute('Make pictures of a fox, two at a time.', undefined, { ...asked, ask: (card) => (shownAtCard.push(itemsShown()), asked.ask(card)) });
+		assert.deepEqual(shownAtCard, [2 * GENERATIONS_UNASKED_PER_TURN], `${label}: one card, the fifth call's, after four calls showed eight items with no card`);
+		assert.equal(generated.length, GENERATIONS_UNASKED_PER_TURN + 1, `${label}: every call ran, the fifth once approved`);
+		assert.equal(itemsShown(), 2 * (GENERATIONS_UNASKED_PER_TURN + 1), `${label}: every item each call returned is shown`);
+		const [card] = cards;
+		assert.equal(card.alwaysLabel, undefined, `${label}: the card offers no Always allow`);
+		assert.match(card.detail ?? '', CAPPED_SENTENCE, `${label}: the card says the turn already generated ${GENERATIONS_UNASKED_PER_TURN} times, not ${GENERATIONS_UNASKED_PER_TURN} items`);
+	}
+});
+
+/** Approval settings in Ask mode with no grant on, whose mode the test switches: each switch tells every listener, as the page's settings feed does. */
+function switchableMode(): ApprovalSettings & { switchTo(mode: ApprovalPrefs['mode']): void } {
+	let mode: ApprovalPrefs['mode'] = 'ask';
+	const listeners = new Set<() => void>();
+	return {
+		read: () => ({ mode, grants: grantsFrom(() => false) }),
+		subscribe: (listener) => {
+			listeners.add(listener);
+			return () => {
+				listeners.delete(listener);
+			};
+		},
+		grant: () => undefined,
+		switchTo: (next) => {
+			mode = next;
+			for (const listener of [...listeners]) listener();
+		},
+	};
+}
+
+test(`cards still waiting when a switch to Auto fills the cap become capped cards: of six generate_media cards up in one wave, Auto runs ${GENERATIONS_UNASKED_PER_TURN}, the two left offer no Always allow and say why they ask, and a click on one runs that one call`, async () => {
+	const generated: MediaSubmitted[] = [];
+	const calls = Array.from({ length: 6 }, (_, i) => generateCall(`c_${i}`, { kind: 'image', description: `Fox ${i}.` }));
+	const engine = nativeEngine([itemsAnswer(calls, 'tool_use'), itemsAnswer([{ type: 'text', value: 'Done.' }], 'end_turn')], async (o) => (generated.push(o), { token: 'tk_media', answers: [MEDIA_ANSWER] }));
+	store({ ...engine, ...nodeReads(MEDIA_SERVICES) });
+	const settings = switchableMode();
+	setAgentHost(mediaHost(testMediaSettings({ image: OPENAI_IMAGE }), settings));
+	const { chat } = mediaChat();
+	chat.send('Make six pictures of a fox.');
+	await until(() => chat.snapshot().asks.length === 6);
+	assert.ok(chat.snapshot().asks.every(({ card }) => card.alwaysLabel !== undefined && !CAPPED_SENTENCE.test(card.detail ?? '')), 'in Ask mode, under the cap, each card offers Always allow');
+
+	// step: the switch approves the first four, which fills the cap; the two after them now ask as capped cards
+	settings.switchTo('auto');
+	const left = chat.snapshot().asks;
+	assert.equal(left.length, 6 - GENERATIONS_UNASKED_PER_TURN, `Auto let ${GENERATIONS_UNASKED_PER_TURN} through and left the rest waiting`);
+	for (const { card } of left) {
+		assert.equal(card.alwaysLabel, undefined, 'a card past the cap offers no Always allow, which is on or not the reason');
+		assert.match(card.detail ?? '', CAPPED_SENTENCE, 'and says why it asks');
+	}
+	await until(() => generated.length === GENERATIONS_UNASKED_PER_TURN);
+
+	chat.answerAsk(left[0].id, 'approve');
+	await until(() => generated.length === GENERATIONS_UNASKED_PER_TURN + 1);
+	assert.deepEqual(chat.snapshot().asks.map((a) => a.id), [left[1].id], 'the other card still waits');
+	chat.answerAsk(left[1].id, 'deny');
+	await until(() => chat.snapshot().phase === 'idle');
+	assert.equal(generated.length, GENERATIONS_UNASKED_PER_TURN + 1, 'the click approved that one call only');
+});
+
+test("file_url links a file under the caller's own .tmp whichever turn made it, with nothing generated in this one; a path outside it is refused, the host signing nothing for it", async () => {
+	const signed: string[] = [];
+	const urlCall = (id: string, path: string): Record<string, unknown> => ({ type: 'toolCall', value: { id, name: 'file_url', args: { path } } });
+	const outside = ['apps/daybook-ui/config.yaml', '.projects/.appdev/daybook-ui/config.yaml', '@team/.tmp/a.png', '.env'];
+	const engine = nativeEngine([itemsAnswer([urlCall('c_earlier', STORED), ...outside.map((path, i) => urlCall(`c_${i}`, path))], 'tool_use'), itemsAnswer([{ type: 'text', value: 'Here is the link.' }], 'end_turn')]);
+	store({ ...engine, ...nodeReads(MEDIA_SERVICES), fsGetUrl: async (path: string) => (signed.push(path), `https://files.example/${path}?sig=1`) });
+	setAgentHost(mediaHost(testMediaSettings({ image: OPENAI_IMAGE }), true));
+	const session = AgentSession.newSession();
+	session.setModel(NATIVE_MODEL);
+	await session.execute('Give me a link to the fox picture you made earlier.', undefined, approving([]));
+	assert.deepEqual(signed, [STORED], 'the file an earlier turn made is signed, and nothing outside .tmp');
+	const results = new Map(toolResultsOf(engine.sent[1]).map((item) => [item.value.callId, item.value]));
+	assert.equal(results.get('c_earlier')?.isError, false, 'an earlier turn\'s file gets its link');
+	for (const [i, path] of outside.entries()) assert.equal(results.get(`c_${i}`)?.isError, true, path);
+});
+
+test('an item generated before a Stop shows at once and stays above the stop row, however long the request runs after the stop', async () => {
+	// step: the generation answers; the model's next request never returns, so only the stop ends the turn
+	const engine = nativeEngine([itemsAnswer([generateCall('call_d', { kind: 'image', description: 'A fox at dusk.' })], 'tool_use')], async () => ({ token: 'tk_media', answers: [MEDIA_ANSWER] }));
+	store({ ...engine, ...nodeReads(MEDIA_SERVICES) });
+	setAgentHost(mediaHost(testMediaSettings({ image: OPENAI_IMAGE }), true));
+	// step: no grace, so the stop row is written without waiting on the request at all
+	const { chat } = mediaChat();
+	chat.send('Make a picture of a fox at dusk.');
+	await until(() => engine.sent.length === 2);
+	const item = [{ type: 'image', value: { mimeType: 'image/png', path: STORED } }];
+	assert.equal(chat.snapshot().phase, 'running');
+	assert.deepEqual(
+		chat.snapshot().messages.filter((m) => m.resultKey === MEDIA_ROW).map((m) => m.items),
+		[item],
+		'the item shows while the turn still works'
+	);
+	chat.stop();
+	await until(() => chat.snapshot().phase === 'idle');
+	const rows = chat.snapshot().messages;
+	const media = rows.filter((m) => m.resultKey === MEDIA_ROW);
+	assert.deepEqual(media.map((m) => m.items), [item], 'the Stop keeps it, once');
+	assert.ok(rows.at(-1)?.text.startsWith('Stopped by you'), 'the stop row closes the turn');
+	assert.ok(rows.indexOf(media[0]) < rows.length - 1, 'the item stays above the stop row');
+	assert.ok(!JSON.stringify(rows).includes(PNG_BASE64), 'no bytes in a row');
+});
+
+test("the model menu offers no media node and the media menu no chat node, each with its own nodes' models; nothing is picked for the person: a kind is generated with only on their setting, while its node lists its model", async () => {
+	store(nodeReads(MEDIA_SERVICES));
+	setAgentHost(hostOver(workspace({}).vfs));
+	const models = await readModelOffers(getClient);
+	const media = (await readMediaOffers(getClient)) ?? [];
+	assert.deepEqual(models?.map((offer) => offer.id), ['anthropic', 'openai', 'openai_api'], 'the chat providers alone');
+	assert.deepEqual(
+		media.map(({ service, kind, models: listed }) => ({ service, kind, models: listed.kind === 'listed' ? listed.offers.map((offer) => offer.model) : [] })),
+		[
+			{ service: 'rocketride.audio_generate_gemini', kind: 'audio', models: ['speech-1'] },
+			{ service: 'rocketride.image_generate_openai', kind: 'image', models: ['image-model-2', 'image-model-1'] },
+			{ service: 'rocketride.image_generate_local', kind: 'image', models: ['sdxl-base', 'ssd-1b'] },
+		],
+		'the media nodes alone, by title: no vision node and no chat node'
+	);
+	for (const kind of ['image', 'audio', 'video'] as const) assert.equal(mediaAmong(media, kind, undefined), undefined, `no ${kind} setting: off, though a node of it can run`);
+	const ssd = { service: 'rocketride.image_generate_local', model: 'ssd-1b' };
+	assert.deepEqual(mediaAmong(media, 'image', ssd), ssd, 'the setting, while its node lists its model');
+	assert.equal(mediaAmong(media, 'image', { ...ssd, model: 'gone-1' }), undefined, 'one its node no longer lists is off again, never moved to another');
+	assert.equal(mediaAmong(media, 'audio', ssd), undefined, "a node of another kind is no kind's");
+});
+
+test('a media setting is stored as its node and model, and anything else reads as no setting, so an old "disabled" text is simply off', () => {
+	const named = { service: 'rocketride.image_generate_replicate', model: 'black-forest-labs/flux-schnell' };
+	assert.equal(mediaSettingText(named), 'rocketride.image_generate_replicate/black-forest-labs/flux-schnell');
+	assert.deepEqual(parseMediaSetting(mediaSettingText(named)), named, 'a model id with a slash reads back whole: a service holds none');
+	for (const raw of ['disabled', '', 'rocketride.image_generate_local', '/m', 'rocketride.image_generate_local/', 7, null, undefined]) assert.equal(parseMediaSetting(raw), undefined, String(raw));
+});
+
+test("with nothing set up, generate_media is still offered for every kind, and its words say a kind not set up asks the user for a model; a new chat reads the person's setting as its turn starts", async () => {
+	const settings = testMediaSettings();
+	const generated: MediaSubmitted[] = [];
+	const make = (o: MediaSubmitted): Promise<unknown> => (generated.push(o), Promise.resolve({ token: 'tk_media', answers: [MEDIA_ANSWER] }));
+	const first = nativeEngine([itemsAnswer([{ type: 'text', value: 'Hi.' }], 'end_turn')]);
+	store({ ...first, ...nodeReads(MEDIA_SERVICES) });
+	setAgentHost(mediaHost(settings, true));
+	await mediaChat().session.execute('Hello.', undefined, turn());
+	const tool = first.sent[0].tools.find((each) => each.name === GENERATE_MEDIA_TOOL);
+	assert.ok(tool, 'the tool is offered');
+	assert.ok(JSON.stringify(tool.inputSchema).includes('"enum":["image","audio","video"]'), 'for every kind');
+	assert.match(JSON.stringify(first.sent[0].toDict()), /A kind may not be set up yet: the call then asks the user to choose a model for it/);
+
+	// step: a setting written in one view is the next chat's, read as its turn starts
+	settings.write('image', { service: 'rocketride.image_generate_local', model: 'ssd-1b' });
+	const second = nativeEngine([itemsAnswer([generateCall('c_1', { kind: 'image', description: 'A fox.' })], 'tool_use'), itemsAnswer([{ type: 'text', value: 'Done.' }], 'end_turn')], make);
+	store({ ...second, ...nodeReads(MEDIA_SERVICES) });
+	await mediaChat().session.execute('Make a picture of a fox.', undefined, turn());
+	assert.deepEqual(
+		generated.map((o) => [o.name, o.params]),
+		[[addressOf('image_generate_local'), { model: 'ssd-1b' }]],
+		"the setting's node and model"
+	);
+});
+
+test("a call for a kind not set up generates nothing and spends nothing: the turn ends asking once, its card opens the model panel on that kind, and it is the chat's open media ask", async () => {
+	const generated: MediaSubmitted[] = [];
+	const engine = nativeEngine(
+		[itemsAnswer([generateCall('c_1', { kind: 'image', description: 'A fox.' }), generateCall('c_2', { kind: 'image', description: 'Another fox.' })], 'tool_use')],
+		async (o) => (generated.push(o), { token: 'tk_media', answers: [MEDIA_ANSWER] })
+	);
+	store({ ...engine, ...nodeReads(MEDIA_SERVICES) });
+	setAgentHost(mediaHost(testMediaSettings()));
+	const { session, chat } = mediaChat();
+	chat.send('Make two pictures of a fox.');
+	await until(() => chat.snapshot().phase === 'idle' && closingRows(session, chat).length === 1);
+	const [row] = closingRows(session, chat);
+	assert.equal(row.text, NEEDS_IMAGE, 'the turn ends on the ask');
+	assert.deepEqual(
+		row.card?.actions?.map((action) => [action.id, action.label]),
+		[
+			[OPEN_MODELS, 'Choose a model'],
+			[LEAVE_MEDIA_OFF, 'Leave Images off'],
+		]
+	);
+	assert.deepEqual({ generated: generated.length, asks: chat.snapshot().asks.length, questions: engine.sent.length }, { generated: 0, asks: 0, questions: 1 }, 'nothing generated, no approval asked, no further model call');
+	assert.deepEqual(
+		{ kind: session.turns[0].request?.kind, media: session.turns[0].request?.media },
+		{ kind: 'media', media: 'image' },
+		'one request, for the kind'
+	);
+	assert.deepEqual(session.mediaAsk, { messageId: row.id, id: session.turns[0].request?.id, kind: 'image', question: NEEDS_IMAGE });
+	const opened: Array<[MediaKind, string]> = [];
+	assert.equal(session.cardAction(row.id, { kind: 'action', id: OPEN_MODELS }, { openFile: () => undefined, openConnection: () => undefined, send: () => undefined, openModels: (kind, question) => void opened.push([kind, question]) }), true);
+	assert.deepEqual(opened, [['image', NEEDS_IMAGE]], 'Choose a model opens the panel on the kind, with the ask as its line');
+});
+
+test('a kind whose chosen node cannot run for the person asks the same way, and generates nothing', async () => {
+	const generated: MediaSubmitted[] = [];
+	const engine = nativeEngine([itemsAnswer([generateCall('c_1', { kind: 'audio', description: 'Say hello.' })], 'tool_use')], async (o) => (generated.push(o), { token: 'tk_media', answers: [MEDIA_ANSWER] }));
+	store({ ...engine, ...nodeReads(MEDIA_SERVICES) });
+	setAgentHost(mediaHost(testMediaSettings({ audio: { service: 'rocketride.audio_generate_gemini', model: 'speech-1' } })));
+	const { session, chat } = mediaChat();
+	chat.send('Say hello out loud.');
+	await until(() => chat.snapshot().phase === 'idle' && closingRows(session, chat).length === 1);
+	const [row] = closingRows(session, chat);
+	assert.equal(row.text, 'Rocket needs an audio model to make this. Choose one, or leave Audio off.');
+	assert.equal(session.mediaAsk?.kind, 'audio');
+	assert.equal(generated.length, 0);
+});
+
+test('choosing a model for the asked kind carries the turn on: the reply says so and answers the request, and the generation runs on that model after its own approval card', async () => {
+	const settings = testMediaSettings();
+	const generated: MediaSubmitted[] = [];
+	const engine = nativeEngine(
+		[
+			itemsAnswer([generateCall('c_1', { kind: 'image', description: 'A fox.' })], 'tool_use'),
+			itemsAnswer([generateCall('c_2', { kind: 'image', description: 'A fox.' })], 'tool_use'),
+			itemsAnswer([{ type: 'text', value: 'Here is the fox.' }], 'end_turn'),
+		],
+		async (o) => (generated.push(o), { token: 'tk_media', answers: [MEDIA_ANSWER] })
+	);
+	store({ ...engine, ...nodeReads(MEDIA_SERVICES) });
+	setAgentHost(mediaHost(settings));
+	const { session, chat } = mediaChat();
+	chat.send('Make a picture of a fox.');
+	await until(() => chat.snapshot().phase === 'idle' && closingRows(session, chat).length === 1);
+	const [row] = closingRows(session, chat);
+	const requestId = session.turns[0].request?.id ?? '';
+
+	// step: the person chooses a model in the panel the ask opened: the setting, then the panel's report
+	settings.write('image', { service: 'rocketride.image_generate_local', model: 'ssd-1b' });
+	const sent: string[] = [];
+	assert.equal(session.cardAction(row.id, { kind: 'action', id: MEDIA_CHOSEN }, { openFile: () => undefined, openConnection: () => undefined, send: (text) => void (sent.push(text), chat.send(text)) }), true);
+	assert.deepEqual(sent, [mediaChosenText('image')], 'the reply says a model was chosen');
+	assert.equal(session.mediaAsk, undefined, 'the ask is answered');
+	await until(() => chat.snapshot().asks.length === 1);
+	assert.equal(chat.snapshot().asks[0].card.title, 'Generate an image with RocketRide Images (SSD-1B)', 'the generation still asks for its approval, on the model chosen');
+	assert.equal(generated.length, 0, 'nothing runs before the approval');
+	chat.answerAsk(chat.snapshot().asks[0].id, 'approve');
+	await until(() => chat.snapshot().phase === 'idle' && closingRows(session, chat).length === 2);
+	assert.deepEqual(
+		generated.map((o) => [o.name, o.params]),
+		[[addressOf('image_generate_local'), { model: 'ssd-1b' }]]
+	);
+	assert.ok(JSON.stringify(engine.sent[1].history.at(-1)).includes(`(answering request ${requestId})`), 'the model reads which request the reply answers');
+});
+
+test('leaving the kind off answers the request: the model is told, a second call for it in that turn is refused without asking again, and nothing is generated', async () => {
+	const generated: MediaSubmitted[] = [];
+	const engine = nativeEngine(
+		[
+			itemsAnswer([generateCall('c_1', { kind: 'image', description: 'A fox.' })], 'tool_use'),
+			itemsAnswer([generateCall('c_2', { kind: 'image', description: 'A fox.' })], 'tool_use'),
+			itemsAnswer([{ type: 'text', value: 'I will go on without the picture.' }], 'end_turn'),
+		],
+		async (o) => (generated.push(o), { token: 'tk_media', answers: [MEDIA_ANSWER] })
+	);
+	store({ ...engine, ...nodeReads(MEDIA_SERVICES) });
+	setAgentHost(mediaHost(testMediaSettings()));
+	const { session, chat } = mediaChat();
+	chat.send('Make a picture of a fox.');
+	await until(() => chat.snapshot().phase === 'idle' && closingRows(session, chat).length === 1);
+	const [row] = closingRows(session, chat);
+	const sent: string[] = [];
+	assert.equal(session.cardAction(row.id, { kind: 'action', id: LEAVE_MEDIA_OFF }, { openFile: () => undefined, openConnection: () => undefined, send: (text) => void (sent.push(text), chat.send(text)) }), true);
+	assert.deepEqual(sent, [mediaLeftOffText('image')]);
+	await until(() => chat.snapshot().phase === 'idle' && closingRows(session, chat).length === 2);
+	const [refused] = toolResultsOf(engine.sent[2]);
+	assert.ok(refused?.value.isError, 'the second call is refused');
+	assert.match(refused.value.content, /The user left image generation off; do not ask again in this turn/);
+	assert.equal(session.turns[1].outcome, 'done', 'the turn carries on, and asks nothing');
+	assert.equal(session.mediaAsk, undefined);
+	assert.equal(generated.length, 0);
+});
+
+
+test("a media node that takes one credential mode of a type with modes is matched to its connection as a provider is: by the type's standard name and that mode's title, in that mode alone", async () => {
+	// Gemini Speech runs on a Google connection in its API key mode alone; the person signs in to Google Workspace as "Google"
+	let rows: unknown[] = [googleConnection('user', 'Google')];
+	store({ ...nodeReads(MEDIA_SERVICES), credentials: connectionReads(() => rows) });
+	setAgentHost(hostOver(workspace({}).vfs));
+	const speech = async () => ((await readMediaOffers(getClient)) ?? []).find(({ service }) => service === 'rocketride.audio_generate_gemini');
+
+	// step: the sign-in is not the node's connection: none, under the name its pipeline gives it
+	const signedIn = await speech();
+	assert.deepEqual(signedIn?.credentialModes, ['apiKey'], 'the media node carries the modes its node takes');
+	assert.deepEqual([signedIn?.connectionName, signedIn?.connection, signedIn?.connectionText], ['Google API key', null, 'No Google connection']);
+	assert.equal(signedIn && mediaReady(signedIn), false, 'a node with no connection in a mode it takes cannot run');
+
+	// step: a connection of that name in another mode is not its connection either
+	rows = [googleConnection('user', 'Google API key')];
+	assert.equal((await speech())?.connection, null);
+
+	// step: its key, in its mode, under that name: its connection, and it can run
+	rows = [googleConnection('user', 'Google'), googleConnection('apiKey', 'Google API key')];
+	const keyed = await speech();
+	assert.deepEqual([keyed?.connection?.name, keyed?.connectionText], ['Google API key', 'Google API key · yours']);
+	assert.equal(keyed && mediaReady(keyed), true, 'so it can run');
 });

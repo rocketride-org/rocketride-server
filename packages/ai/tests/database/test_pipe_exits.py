@@ -43,6 +43,7 @@ pass begins, and its close runs the flush pass only for a request that was not c
 """
 
 import asyncio
+import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -254,6 +255,7 @@ def _connection(engine, monkeypatch):
     conn._pipe_map = {}
     conn._open_by_correlation = {}
     conn._closing = {}
+    conn._reclaimed = {}
     conn._pipe_timeout = data_conn_module.CONST_DATA_PIPE_TIMEOUT
     conn._shutdown_event = asyncio.Event()
     conn._monitor_task = None
@@ -655,6 +657,8 @@ def _one_frame_connection(engine, monkeypatch, write=None):
     monkeypatch.setattr(_PipeHead, 'writeText', write or record, raising=False)
     conn = _connection(engine, monkeypatch)
     conn._processing = set()
+    conn._one_frame = {}
+    conn._one_frame_lock = threading.Lock()
     conn._determine_lane = lambda mime_type, pipe: 'text'
     return conn
 

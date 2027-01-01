@@ -366,8 +366,14 @@ class _Lanes:
         self.answers.append(str(getattr(answer, 'value', answer)))
 
     def invoke(self, request):
+        """Answer the LLM ask as an LLM node does: a JSON Answer, read through ``getJson()``."""
+        # The real schema: the stubs are in place only while the node loads
+        from ai.common.schema import Answer
+
         self.asks.append(request)
-        return types.SimpleNamespace(answer={'isValid': 'true', 'query': self._query})
+        reply = Answer(expectJson=True)
+        reply.setAnswer({'isValid': 'true', 'query': self._query})
+        return reply
 
 
 def _settings(**overrides) -> Dict[str, Any]:

@@ -1,3 +1,7 @@
+---
+description: "A pinned snapshot of the docs llms.txt index for the building skill: find the one page a task needs, then fetch only that page."
+---
+
 # RocketRide Documentation Map (llms.txt)
 
 This is the resident **map** of the RocketRide docs — a pinned snapshot of
@@ -24,7 +28,7 @@ Base URL: `https://docs.rocketride.ai`  ·  Pinned: 2026-09-11 from a local `./b
 
 ---
 
-# RocketRide Documentation
+## RocketRide Documentation
 
 > RocketRide is an open source AI meta-harness with an enterprise-grade runtime built on C++, for companies and pro-builders building durable AI at production scale.
 
@@ -37,18 +41,18 @@ Use RocketRide when:
 - You want to run CrewAI, LangChain, LlamaIndex or Deep Agent agents as nodes in one pipeline.
 - You want to build AI agents: an agent is a pipeline with an agent node (`agent_rocketride`, or a CrewAI, LangChain, LlamaIndex or Deep Agents node) wired to a model and tools, and agents can call other agents as tools. An `agent_rocketride` node also needs a memory node such as `memory_internal`.
 
-## Home
+### Home
 
 - [RocketRide Documentation](/index.md)
 
-## Get Started
+### Get Started
 
 - [Quickstart](/quickstart.md)
 - [Run from the CLI](/quickstart/cli.md)
 - [Build a pipeline in your IDE](/quickstart/ide-walkthrough.md)
 - [Integrate a pipeline with an SDK](/quickstart/sdk-integration.md)
 
-## Concepts
+### Concepts
 
 - [Understanding RocketRide](/concepts.md)
 - [Agents & Tools](/concepts/agents-tools-skills.md)
@@ -58,7 +62,7 @@ Use RocketRide when:
 - [Pipelines](/concepts/pipelines.md)
 - [Runtime & Engine](/concepts/runtime-engine.md)
 
-## Clients
+### Clients
 
 - [Client Libraries](/clients.md)
 - [Python SDK](/clients/python.md)
@@ -98,7 +102,7 @@ Use RocketRide when:
 - [Microsoft Account Sign-In](/clients/vscode/microsoft-oauth.md)
 - [Usage Guide](/clients/vscode/usage.md)
 
-## Guides
+### Guides
 
 - [Advanced Agents](/guides/advanced-agents.md)
 - [Shell API](/guides/apps.md)
@@ -108,13 +112,14 @@ Use RocketRide when:
 - [Observability](/guides/observability.md)
 - [Performance](/guides/performance.md)
 
-## Examples
+### Examples
 
+- [Use Cases](/examples/use-cases.md)
 - [Document Extraction](/examples/document-extraction.md)
 - [RAG Pipeline](/examples/rag-pipeline.md)
 - [Webhook Pipeline](/examples/webhook-pipeline.md)
 
-## Nodes
+### Nodes
 
 - [Overview](/nodes.md)
 - [Accessibility Describe](/nodes/accessibility_describe.md)
@@ -280,7 +285,7 @@ Use RocketRide when:
 - [Tools](/nodes/webhook/tools.md)
 - [Webhook](/nodes/webhook/webhook.md)
 
-## Connect
+### Connect
 
 - [CLI Reference](/connect/cli.md)
 - [HTTP MCP Server](/connect/mcp/http.md)
@@ -293,7 +298,7 @@ Use RocketRide when:
 - [WebSocket](/connect/websocket.md)
 - [WebSocket Events](/connect/websocket/observability.md)
 
-## Deploy & Operate
+### Deploy & Operate
 
 - [Choose How to Run RocketRide](/operate.md)
 - [Cloud](/operate/cloud.md)
@@ -303,12 +308,12 @@ Use RocketRide when:
 - [Kubernetes](/operate/self-hosting/kubernetes.md)
 - [Production](/operate/self-hosting/production.md)
 
-## Reference
+### Reference
 
 - [Glossary](/reference/glossary.md)
 - [Pipeline JSON Reference](/reference/pipeline-reference.md)
 
-## Support & Community
+### Support & Community
 
 - [Contributing](/support/contributing.md)
 - [FAQ / Get Help](/support/get-help.md)

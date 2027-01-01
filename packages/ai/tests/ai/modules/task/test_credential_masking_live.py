@@ -28,7 +28,8 @@ among the shipped nodes; the fixture lends it to the server for the run), which 
 fresh secret and writes the secret everywhere a node can write text: stdout and stderr at its IGlobal's build, at a
 request and at its end, a warning, an error, a status message, and an exception a caller receives. It runs twice:
 
-- on a private engine, a dev run of the person's own pipeline;
+- on a private engine, an isolated dev run of the person's own pipeline (``--isolated``: a dev run without it
+  shares its engine, whose node text goes to operators only);
 - on the shared engine of a team's rung, held by two controls: one pipeline published under two project ids, each
   called by name (one shape on a published rung is one bare-keyed engine).
 
@@ -215,7 +216,7 @@ async def _send(client, token: str, text: str) -> Dict[str, Any]:
 
 
 async def _private_run(client, seen: List[str]) -> None:
-    """A dev run of the person's own pipeline: a private engine."""
+    """An isolated dev run of the person's own pipeline: a private engine, whose node text reaches their monitor."""
     project = str(uuid.uuid4())
     # The person's own connection, by a name no other connection of theirs has: the node names it
     name = f'masking-{project[:8]}'
@@ -223,7 +224,8 @@ async def _private_run(client, seen: List[str]) -> None:
     seen.append(('connection', mine['id']))
     seen.append(('connection name', name))
     pipeline = _pipeline(project, name)
-    started = await client.use(pipeline=pipeline)
+    # Isolated, or the run's engine is a shared one: a shared engine sends a node's own text to operators only
+    started = await client.use(pipeline=pipeline, args=['--isolated'])
     token = started['token']
     await client.add_monitor({'token': token}, _MONITOR_TYPES)
     seen.append(('reply', await _send(client, token, 'leak')))

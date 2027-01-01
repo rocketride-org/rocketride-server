@@ -27,7 +27,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { AUTH_START_STAMP_KEY, generatePkce, getStoredVerifier } from './pkce';
+import { AUTH_START_STAMP_KEY, buildAuthUrl, generatePkce, getStoredVerifier } from './pkce';
 import { resetDevGateForTests } from './devGate';
 
 /** Stage a window and a sessionStorage over a Map for one test; the dev gate recomputes from the staged window. */
@@ -94,4 +94,13 @@ test('a stamp that cannot be stored does not stop the redirect', async () => {
 		assert.equal(data.get('rr:pkce_verifier'), verifier, 'the verifier is still stored');
 		assert.equal(data.has(AUTH_START_STAMP_KEY), false);
 	}, AUTH_START_STAMP_KEY);
+});
+
+test('register still lands on the login page, createAccount asks for the registration form, and an identity provider id rides in the scope with no prompt', () => {
+	const params = (register: boolean, to?: { idpId?: string; createAccount?: boolean }) => new URL(buildAuthUrl('https://auth.example', 'client', 'https://app.example/cb', 'challenge', register, undefined, to)).searchParams;
+	assert.equal(params(true).get('prompt'), 'login');
+	assert.equal(params(true, { createAccount: true }).get('prompt'), 'create');
+	assert.match(params(true, { idpId: '42', createAccount: true }).get('scope') ?? '', / urn:zitadel:iam:org:idp:id:42$/);
+	assert.equal(params(true, { idpId: '42', createAccount: true }).has('prompt'), false);
+	assert.doesNotMatch(params(true).get('scope') ?? '', /org:idp:id/);
 });

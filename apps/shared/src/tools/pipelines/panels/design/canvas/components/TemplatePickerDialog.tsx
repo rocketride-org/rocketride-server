@@ -42,7 +42,7 @@ import { useFlowProject } from '../context/FlowProjectContext';
 import { useFlowConnections } from '../context/FlowConnectionsContext';
 import { templateNodeConfig } from '../hooks/useTemplateInstantiator';
 import { allowedFor, credentialsOf } from '../../../../connectionCheck';
-import { HELD_MARK, heldConnectionTypes, heldFirst, onlyHeld } from '../../../../heldConnections';
+import { HELD_MARK, heldConnections, heldFirst, onlyHeld } from '../../../../heldConnections';
 import { type IUnsetSetting, unsetSettings } from '../../../../unsetSettings';
 import { fitsSlot } from '../templates/slotFit';
 import type { ITemplate, ITemplateSettings } from '../templates/types';
@@ -204,7 +204,7 @@ export default function TemplatePickerDialog({ template, onClose, instantiateTem
 	// Build the options for each requires slot: the held providers first, marked
 	const slotOptions = useMemo(() => {
 		const catalog = (servicesJson ?? {}) as Record<string, IService>;
-		const held = heldConnectionTypes(connections);
+		const held = heldConnections(connections);
 		const result: Record<string, Array<{ key: string; service: IService; held: boolean }>> = {};
 
 		for (const [slotKey, requirement] of Object.entries(template.requires)) {

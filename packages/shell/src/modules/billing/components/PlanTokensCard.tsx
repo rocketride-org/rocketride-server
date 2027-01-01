@@ -54,6 +54,7 @@ import type { PlatformPlan } from '../platform';
 import type { CreditBalance } from '../types';
 import type { CheckoutPlan } from '../../checkout';
 import { purchaseTopupPack } from '../topupPurchase';
+import { useLiveCredits } from '../useLiveCredits';
 import { useTokenBalance } from '../useTokenBalance';
 import { PlanRing } from './PlanRing';
 import { injectPlanBoxStyles, PB } from './planBoxStyles';
@@ -321,8 +322,8 @@ export function PlanBox({ minimised = false, onMinimise, instant = false, foldRe
 	const boxRef = useRef<HTMLElement>(null);
 	const poppedNow = useRef('');
 
-	// The ring sweeps in once per balance
-	const tokens = useTokenBalance((user as { credits?: CreditBalance } | null)?.credits, orgId);
+	// The balance of the sign-in reply, then the one read after each credit or debit; the ring sweeps in once per balance
+	const tokens = useTokenBalance(useLiveCredits(client, orgId, (user as { credits?: CreditBalance } | null)?.credits), orgId);
 	const sweepKey = `${user?.userId ?? ''}|${orgId}|${tokens}|${ringPercent(tokens, plan?.allowance?.tokens ?? null)}`;
 	const hasPlan = !!plan;
 	useEffect(() => (hasPlan && boxRef.current ? arrive(boxRef.current, sweepKey) : undefined), [sweepKey, hasPlan]);

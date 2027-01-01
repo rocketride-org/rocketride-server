@@ -187,15 +187,19 @@ Each package is published independently:
 1. **Bump the version** in the appropriate file(s) on the `develop` branch.
 2. **Cut the changelog** in the *same* pull request, so the cut rides the normal `develop → stage → main` promotion:
    ```bash
-   # Fill [Unreleased] from commit history first — it is maintained by hand and
-   # in practice it is empty. Hand-written entries are preserved.
+   # Move the entries of changelog.d/ into [Unreleased] and delete their files.
+   node scripts/release/collect-changelog.mjs
+
+   # Add the commit history below them. Hand-written entries are preserved. It lists
+   # every feat, fix, perf, refactor and style commit, so delete the lines of changes
+   # that have an entry above.
    node scripts/release/generate-unreleased.mjs origin/main origin/stage
 
    # Archive [Unreleased] -> [<server-version>] - <today> and open a fresh [Unreleased].
    node scripts/release/cut-changelog.mjs            # uses the root package.json version + today
    # or pin explicitly:  node scripts/release/cut-changelog.mjs 3.2.0 2026-06-05
    ```
-   Do not skip the first command. The v3.4.0 cut came out **empty** because nothing had been added to `[Unreleased]` since 8 June, which would have shipped blank release notes for all five packages across 445 commits.
+   Give this pull request a `release:` title: the **Changelog entry** check lets it edit `CHANGELOG.md`. The cut refuses to run while entries are left in `changelog.d/`. Do not skip the second command either. The v3.4.0 cut came out **empty** because nothing had been added to `[Unreleased]` since 8 June, which would have shipped blank release notes for all five packages across 445 commits.
    This is what makes the stable GitHub Release notes scoped to the release (see [Release Notes](#release-notes)). Do this in the version-bump PR, **never** auto-commit a cut to `main` from CI (it would re-trigger the release workflow and diverge `main`'s changelog from `develop`).
 3. **Commit and push** to `develop`, then **merge `develop` into `stage`** once the change is ready to be validated:
    ```bash
@@ -264,14 +268,23 @@ GitHub Release bodies are sourced from `CHANGELOG.md` by the **Set release body*
 
 | Build | Notes shown |
 |-------|-------------|
-| **Prerelease** (nightly) | The current `## [Unreleased]` section, the "what's cooking on `stage`" view. |
+| **Prerelease** (nightly) | The current `## [Unreleased]` section, then the entries that wait in `changelog.d/`: the "what's cooking" view. |
 | **Stable** (push to `main`) | The most recent *released* section, the first `## [` heading that is **not** `[Unreleased]`. |
+
+GitHub takes at most 125,000 characters, so the step shortens notes over 124,000 bytes. An entry stays whole as long as it fits, the others show only their bold heading, and a line at the top links to the full `CHANGELOG.md` at the tag of the release.
 
 This is why the changelog must be **cut at version-bump time** (step 2 of [How to release a new version](#how-to-release-a-new-version)):
 
 - `scripts/release/cut-changelog.mjs` archives `[Unreleased]` into a dated, versioned section (labelled with the **server** version, e.g. `## [3.2.2] - 2026-06-10`) and opens a fresh, empty `[Unreleased]`.
 - At release time the stable build emits that newly-cut section, so the notes are scoped to the release instead of re-emitting the entire growing `[Unreleased]` blob on every release.
 - If a version bump forgets to cut, the release does **not** fail, it emits the previous released section and logs a `::warning::` that the top section does not mention `[<release-version>]`. **Re-running the workflow will NOT fix the already-published body**: once the tag exists, the tag-skip idempotency skips the "Create GitHub release" step (see [Idempotency](#idempotency)). To correct it, either edit the GitHub Release body by hand, or run the cut and then delete the stale tag **and** its GitHub Release before re-running (see ["A git tag exists but there is no GitHub Release"](#a-git-tag-exists-but-there-is-no-github-release)).
+
+Between releases nobody edits `CHANGELOG.md`. A pull request that needs an entry adds it as a file in `changelog.d/`, and the **Changelog entry** check (`.github/workflows/changelog.yml`) is red without it. [changelog.d/README.md](changelog.d/README.md) says how to write one and which pull requests need none.
+
+If the cut is made on `stage`, the files stay on `develop`, and prereleases built from it show their entries as not released yet. So once `CHANGELOG.md` has come back with the back-merge, run `collect-changelog.mjs` on `develop`, in a `release:` pull request of its own. It deletes those files without adding their entries twice, because it knows an entry by its exact text. Check two cases by hand:
+
+- An entry that was reworded at the cut is added again: take it out of `[Unreleased]`.
+- A new change that has the text of an older entry is not added. The script prints every entry it did not add: restore the file of such a change and reword it.
 
 Keep `CHANGELOG.md` in [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) form (`### Added` / `### Changed` / `### Fixed` / etc. under `[Unreleased]`) so each cut section reads as clean release notes.
 

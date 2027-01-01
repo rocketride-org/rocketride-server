@@ -259,9 +259,8 @@ export async function writeAppPackage(folder: string, pkg: PackageJsonLike, orig
  * Traversal-guarded; size-capped after the read (the store has no cheap
  * stat, and preview files are small by convention).
  *
- * Null ONLY when the file does not exist (the view's stat, as
- * {@link appFileExists} asks it); anything else — the size refusal, a
- * failed read — rejects.
+ * Null ONLY when the file does not exist (the view's stat); anything else —
+ * the size refusal, a failed read — rejects.
  *
  * @param folder - The app's folder name under .appdev.
  * @param relPath - App-folder-relative path from the manifest.
@@ -308,22 +307,6 @@ export async function writeAppFile(folder: string, relPath: string, data: Uint8A
 	await ensureWorkspaceParents(virtual);
 	if (typeof data === 'string') await getWorkspaceVfs().write(virtual, data);
 	else await writeWorkspaceBytes(virtual, data);
-}
-
-/**
- * Whether an app-folder-relative file exists in the workspace (staged
- * creations count; staged deletions do not).
- *
- * @param folder - The app's folder name under .appdev.
- * @param relPath - App-folder-relative path from the manifest.
- * @returns True when present.
- */
-export async function appFileExists(folder: string, relPath: string): Promise<boolean> {
-	try {
-		return (await getWorkspaceVfs().stat(`apps/${folder}/${safeRel(relPath)}`)) !== null;
-	} catch {
-		return false;
-	}
 }
 
 // =============================================================================

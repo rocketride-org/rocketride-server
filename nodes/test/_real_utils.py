@@ -35,7 +35,8 @@ package".
 ``real_utils`` loads the module as a member of a private package whose path is the real utils
 folder, so its relative imports find the real sibling files, exactly as they do in the engine.
 Nothing named ``ai`` is read or replaced, so the test's stand-ins stay as it made them. A change to
-a utils module that these tests load (``no_env_http``, ``http_retry`` and what they import) runs
+a utils module that these tests load (``no_env_http``, ``http_retry``, ``connection_origin`` and what they
+import) runs
 every user of this file: nodes/test/tool_github, tool_crustdata, store_astra, test_db_hydradb.py,
 tool_mem0/test_tool_mem0_redirect.py and tool_pipedrive.
 """

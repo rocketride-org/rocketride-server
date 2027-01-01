@@ -1,3 +1,7 @@
+---
+description: "How docs.rocketride.ai is assembled from this repo, and what to change to add, move or rename a docs page."
+---
+
 # The Docs Pipeline
 
 How `docs.rocketride.ai` is assembled from this repo, and what you have to touch

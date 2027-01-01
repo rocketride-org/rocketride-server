@@ -12,6 +12,7 @@ so the module collects without the engine's library.
 """
 
 import importlib
+import importlib.util
 import os
 import ssl
 import sys
@@ -245,6 +246,67 @@ def test_require_with_a_ca_checks_the_certificate_as_verify_ca(module, root_ca):
     assert context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname is False
     assert 'MySQL test private CA' in _names(context)
     node.endGlobal()
+
+
+#: The shared outbound helper's local TLS servers and its OS trust store switch, loaded from its test folder by file
+_TLS_HELPER = (
+    Path(__file__).resolve().parents[3] / 'packages' / 'ai' / 'tests' / 'ai' / 'common' / 'utils' / 'tls_test_server.py'
+)
+
+
+def _tls_test_server():
+    """The local TLS servers and the switch, loaded by path as the outbound tests load them."""
+    spec = importlib.util.spec_from_file_location('db_mysql_tls_test_server', _TLS_HELPER)
+    tls = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tls)
+    return tls
+
+
+def _handshake(context, port):
+    """Open TLS to 127.0.0.1:``port`` with ``context``; the protocol version agreed."""
+    import socket
+
+    with socket.create_connection(('127.0.0.1', port), timeout=5) as raw:
+        with context.wrap_socket(raw, server_hostname='127.0.0.1') as wrapped:
+            return wrapped.version()
+
+
+def test_under_the_os_trust_store_the_root_certificate_is_the_only_authority_pymysql_is_given(
+    module, monkeypatch, tmp_path
+):
+    # Each engine process switches to the OS trust store as it starts (ai.common.ssl.ensure). Failing first: the
+    # context the node gave PyMySQL was then truststore's, which accepted a server the machine's store vouches for
+    # although the connection names its own CA
+    pymysql = pytest.importorskip(
+        'pymysql',
+        reason="PyMySQL is the db_mysql node's own requirement; without it there is no client to hand a context",
+    )
+    no_operator_ca(monkeypatch)
+    tls = _tls_test_server()
+    servers = {}
+    # Every server started is stopped, whatever fails after it started (the second's start included)
+    try:
+        for name, subject in (('machine', 'MySQL test CA the machine trusts'), ('own', 'MySQL test connection CA')):
+            (tmp_path / name).mkdir()
+            cert, key = tls.make_cert(tmp_path / name, subject)
+            servers[name] = (cert, *tls.serve_https(cert, key))
+        with tls.os_trust_store(servers['machine'][0]):
+            own = Path(servers['own'][0]).read_text(encoding='ascii')
+            node = _node(module, _served({'mysql': _fields(own)}))
+            node.engine = node._open_engine({'database': 'sales', 'table': 'orders'})
+            context = _context(node)
+            # PyMySQL takes it as it is: it checks what it is given against ssl.SSLContext, truststore's class now
+            assert (
+                pymysql.connections.Connection(host='127.0.0.1', port=9, ssl=context, defer_connect=True).ctx is context
+            )
+            with pytest.raises(ssl.SSLCertVerificationError):
+                _handshake(context, servers['machine'][2])
+            assert _handshake(context, servers['own'][2]).startswith('TLS')
+            node.endGlobal()
+    finally:
+        for _cert, server, _port in servers.values():
+            server.shutdown()
+            server.server_close()
 
 
 def test_require_without_a_ca_requires_tls_and_checks_nothing(module, root_ca):

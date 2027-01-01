@@ -6,10 +6,10 @@
 """
 The Microsoft 365 services sign in with their Microsoft 365 connection, never with anything in their own settings.
 
-A sign-in service fetches its ``microsoft`` connection when the control starts and calls Graph with the access token
-the server served. A grant left in the node's stored settings is not read. A call renews the token through the
-calling instance's server once it nears its expiry. Each ``(app)`` service acts as an app through its Microsoft 365
-users connection and asks for no sign-in. Nothing reaches a network.
+Each service fetches its one ``microsoft`` connection when the control starts. In the connection's ``user`` mode it
+calls Graph with the access token the server served; a grant left in the node's stored settings is not read, and a
+call renews the token through the calling instance's server once it nears its expiry. In the ``app`` mode the same
+node acts as the connection's app registration and asks for no sign-in. Nothing reaches a network.
 """
 
 from __future__ import annotations
@@ -26,9 +26,15 @@ from rocketlib.testing.credentials import StandInServer
 #: A grant in the node's settings, written by hand: the node declares none and never uses one
 STORED = {'access_token': 'stored-token', 'refresh_token': 'stored-refresh', 'expiry_date': 4102444800000}
 
-#: The acting user, and the app a Microsoft 365 users connection holds
+#: A Microsoft 365 connection in its app mode, as the node is served it: the app and the user it acts for
 UPN = 'alice@contoso.com'
-APP = {'tenantId': 'contoso.onmicrosoft.com', 'clientId': 'client-1', 'clientSecret': 'placeholder-client-secret'}
+APP = {
+    'credentialMode': 'app',
+    'tenantId': 'contoso.onmicrosoft.com',
+    'clientId': 'client-1',
+    'clientSecret': 'placeholder-client-secret',
+    'userPrincipalName': UPN,
+}
 
 #: Each service's package and its access setting
 SERVICES = [
@@ -41,16 +47,16 @@ SERVICES = [
 
 
 def _served(token: str, *, expires_in: float = 3600) -> dict:
-    """A Microsoft 365 connection's fields as the server serves them: the access part of the grant alone."""
+    """A Microsoft 365 connection's fields in its user mode as the server serves them: the access part of the grant alone."""
     grant = {
         'access_token': token,
         'expiry_date': int((time.time() + expires_in) * 1000),
         'token_type': 'Bearer',
     }
-    return {'grant': json.dumps(grant)}
+    return {'credentialMode': 'user', 'grant': json.dumps(grant)}
 
 
-#: The services with an (app) twin: every one but Excel, whose workbook API takes no app-only token
+#: The services that take the connection's app mode: every one but Excel, whose workbook API takes no app-only token
 APP_SERVICES = [service for service in SERVICES if service[0] != 'excel']
 
 #: What the Microsoft 365 connection allows in these tests: every level of every service
@@ -117,16 +123,22 @@ def test_a_token_near_its_expiry_is_asked_for_again_through_the_calling_instance
 
 
 @pytest.mark.parametrize(('package', 'setting'), APP_SERVICES)
-def test_an_app_service_acts_as_the_app_of_its_users_connection(package, setting):
-    server = StandInServer({'microsoft_users': APP}, scopes={'microsoft_users': {'userPrincipalName': [UPN]}})
-    settings = {
-        'authType': 'user',
-        'userAuth': json.dumps(STORED),
-        'userPrincipalName': UPN,
-        setting: 'readonly',
-    }
-    glb = _begin(package, f'tool_{package}_app', settings, server)
+def test_the_same_node_acts_as_the_app_of_a_connection_in_its_app_mode(package, setting):
+    server = StandInServer({'microsoft': APP}, scopes=ALLOW_ALL)
+    settings = {'authType': 'user', 'userAuth': json.dumps(STORED), setting: 'readonly'}
+    glb = _begin(package, f'tool_{package}', settings, server)
 
-    assert server.fetches == ['microsoft_users']
+    assert server.fetches == ['microsoft']
     assert type(glb.auth).__name__ == 'AppOnlyAuth'
+    assert glb.signin is None and glb.acting == UPN
+    glb.endGlobal()
+
+
+@pytest.mark.parametrize(('package', 'setting'), SERVICES)
+def test_a_sign_in_acts_for_no_named_user(package, setting):
+    """The user mode calls /me: the node holds no acting user."""
+    server = StandInServer({'microsoft': _served('connection-token')}, scopes=ALLOW_ALL)
+    glb = _begin(package, f'tool_{package}', {setting: 'readonly'}, server)
+
+    assert glb.signed_in is True and glb.acting == ''
     glb.endGlobal()

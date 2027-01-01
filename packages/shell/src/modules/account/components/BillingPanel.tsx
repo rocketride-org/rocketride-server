@@ -45,6 +45,7 @@ import { CreditsPanel } from '../../billing/components/CreditsPanel';
 import { TopUpModal } from '../../billing/components/TopUpModal';
 import { TOKEN_PACKS_LOAD_FAILED } from '../../billing/components/billingLoad';
 import { UpgradeModal } from '../../billing/components/UpgradeModal';
+import type { PlanChangeResult } from '../../billing/planChange';
 import type { CheckoutPlan } from '../../checkout/types';
 import { Badge, parseWireDate } from './shared';
 import { formatCount, owedTokens } from './billingReads';
@@ -427,7 +428,7 @@ export interface BillingPanelProps {
 	/** Reads the prices again after a failed read. */
 	onRetryPrices?: () => void;
 	/** Called when the user confirms a plan change. */
-	onUpgradeSubscription?: (appId: string, newPriceId: string) => Promise<void>;
+	onUpgradeSubscription?: (appId: string, newPriceId: string) => Promise<PlanChangeResult | void>;
 
 	// ── On-demand billing reads ─────────────────────────────────────────────
 	/**

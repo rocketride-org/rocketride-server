@@ -25,10 +25,11 @@
 /**
  * The live chat tests' LLM node runs on a keyring connection, never a config key — no server required.
  *
- * The converted LLM schemas refuse a config `apikey`: the chat pipeline
- * carries none. `connectChatLLM` makes a connection of the caller's own from
- * the env key, under a name of its own, and the pipeline's LLM node names it
- * (`"connection": "<name>"`). The Python side is
+ * The converted LLM schemas refuse a config `apikey` and Ollama's refuses a
+ * config `serverbase`: the chat pipeline carries neither. `connectChatLLM`
+ * makes a connection of the caller's own from the env key (Ollama's from the
+ * env host, as its server address), under a name of its own, and the
+ * pipeline's LLM node names it (`"connection": "<name>"`). The Python side is
  * `tests/test_chat_pipeline_connection.py`.
  */
 
@@ -76,7 +77,6 @@ describe('the chat pipeline LLM connection', () => {
 	it.each([
 		['ROCKETRIDE_OPENAI_KEY', 'openai', 'llm_openai_1'],
 		['ROCKETRIDE_ANTHROPIC_KEY', 'anthropic', 'llm_anthropic_1'],
-		['ROCKETRIDE_GEMINI_KEY', 'gemini', 'llm_gemini_1'],
 	])('makes a %s connection of type %s, which %s names', async (variable, type, node) => {
 		process.env[variable] = DUMMY;
 		expect(getChatPipeline().components.find((component) => component.id === node)?.config).not.toHaveProperty('apikey');
@@ -85,12 +85,28 @@ describe('the chat pipeline LLM connection', () => {
 		const llm = await connectChatLLM(client);
 		expect(calls).toHaveLength(1);
 		expect(calls[0][0]).toBe('create');
-		expect(calls[0][1]).toMatchObject({ type, scope: 'user', name: llm.connection, secretFields: { apikey: DUMMY } });
+		expect(calls[0][1]).toEqual({ type, scope: 'user', name: llm.connection, secretFields: { apikey: DUMMY } });
 
 		// The node names the connection; nothing else of the pipeline changes
 		const named = getChatPipeline(llm.connection).components.find((component) => component.id === node);
 		expect(named?.config).toMatchObject({ connection: llm.connection });
 		expect(named?.config).not.toHaveProperty('apikey');
+
+		await llm.disconnect();
+		expect(calls[1]).toEqual(['delete', 'cred-1']);
+	});
+
+	it('makes a Google connection in its apiKey mode from the Gemini key, which llm_gemini_1 names', async () => {
+		process.env.ROCKETRIDE_GEMINI_KEY = DUMMY;
+		expect(getChatPipeline().components.find((component) => component.id === 'llm_gemini_1')?.config).not.toHaveProperty('apikey');
+
+		const { client, calls } = makeClient();
+		const llm = await connectChatLLM(client);
+		// The mode is stated on the connection, and the key is stored under that mode
+		expect(calls).toEqual([['create', { type: 'google', scope: 'user', name: llm.connection, secretFields: { 'apiKey.apikey': DUMMY }, fields: { credentialMode: 'apiKey' } }]]);
+
+		const named = getChatPipeline(llm.connection).components.find((component) => component.id === 'llm_gemini_1');
+		expect(named?.config).toEqual({ model: 'models/gemini-helium', connection: llm.connection });
 
 		await llm.disconnect();
 		expect(calls[1]).toEqual(['delete', 'cred-1']);
@@ -103,13 +119,19 @@ describe('the chat pipeline LLM connection', () => {
 		await expect(llm.disconnect()).rejects.toThrow('keyring unavailable');
 	});
 
-	it('makes no connection for Ollama, whose node names none', async () => {
+	it('makes an Ollama connection holding the env host and no key, which llm_ollama_1 names', async () => {
 		process.env.ROCKETRIDE_OLLAMA_HOST = 'http://localhost:11434';
+		expect(getChatPipeline().components.find((component) => component.id === 'llm_ollama_1')?.config).not.toHaveProperty('serverbase');
+
 		const { client, calls } = makeClient();
 		const llm = await connectChatLLM(client);
+		expect(calls).toEqual([['create', { type: 'ollama', scope: 'user', name: llm.connection, secretFields: {}, fields: { serverbase: 'http://localhost:11434' } }]]);
+
+		// The node names the connection and holds no server address of its own
+		const named = getChatPipeline(llm.connection).components.find((component) => component.id === 'llm_ollama_1');
+		expect(named?.config).toEqual({ model: 'qwen3.8:latest', connection: llm.connection });
+
 		await llm.disconnect();
-		expect(calls).toEqual([]);
-		expect(llm.connection).toBeUndefined();
-		expect(getChatPipeline(llm.connection).components.find((component) => component.id === 'llm_ollama_1')?.config).not.toHaveProperty('connection');
+		expect(calls[1]).toEqual(['delete', 'cred-1']);
 	});
 });

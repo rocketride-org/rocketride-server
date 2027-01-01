@@ -36,7 +36,7 @@ from rocketride import EVENT_TYPE
 from ai.modules.task import task_server as task_server_module
 from ai.modules.task.pipeline import FORMAT_MARKER_MISSING, FORMAT_MARKER_MISSING_VERSION
 from ai.modules.task.task_control import DeploymentRef, TaskControl
-from ai.modules.task.task_server import ControlRegistry, EngineRegistry, TaskServer
+from ai.modules.task.task_server import ControlRegistry, EngineRegistry, TaskServer, _RejoinReleases
 from ai.modules.task.types import EngineState, TaskError
 from tests.loop_sleep import break_after, patch_module_sleep
 from ai.modules.task.trace_owner import TraceOwners
@@ -63,7 +63,8 @@ def _make_server(*, config=None, web_server=None):
     ts = TaskServer.__new__(TaskServer)
     ts._engines_stopping = set()
     ts._task_control = ControlRegistry()
-    ts._engines = EngineRegistry()
+    ts._rejoin_releases = _RejoinReleases(ts._release_control_globals)
+    ts._engines = EngineRegistry(on_unregister=ts._rejoin_releases.forget_engine)
     ts._engine_unavailable = {}
     ts.trace_owners = TraceOwners()
     ts._deployment_revoked = {}
@@ -491,6 +492,17 @@ def test_assign_port_rejects_window_past_the_last_valid_port(monkeypatch):
     assert probed == []
 
 
+@pytest.mark.parametrize('window', [0, -5])
+def test_assign_port_names_port_window_when_non_positive(monkeypatch, window):
+    """A non-positive port_window reports port_window instead of blaming base_port."""
+    probed = []
+    _patch_probe(monkeypatch, lambda port: probed.append(port))
+    ts = _make_server(config={'base_port': 30000, 'port_window': window})
+    with pytest.raises(RuntimeError, match='port_window'):
+        ts.assign_port()
+    assert probed == []
+
+
 def test_assign_port_never_returns_port_zero(all_ports_bindable):
     """base_port 0 must not yield port 0, which means 'any port' to bind()."""
     ts = _make_server(config={'base_port': 0})
@@ -888,6 +900,37 @@ async def test_cleanup_tasks_skips_running_task(monkeypatch):
         await TaskServer._cleanup_tasks(ts)
 
     ts.remove_task.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_cleanup_tasks_looks_at_the_runtimes_leftovers_though_a_task_fails(monkeypatch):
+    """
+    A pass asks the runtime to remove its leftovers whatever becomes of the tasks (#4352).
+
+    A task whose removal raises ends the pass there and meets every later one, so a look that came after the
+    tasks would never be reached.
+    """
+    from ai.modules.task import task_server as ts_mod
+
+    # Three passes of the body, then the wait raises; this module's sleep only
+    patch_module_sleep(monkeypatch, ts_mod, break_after(2, _LoopBreak))
+    monkeypatch.setattr(ts_mod.time, 'time', lambda: 10_000.0)
+
+    ts = _make_server()
+    ts._launcher = MagicMock()
+    ts.remove_task = AsyncMock(side_effect=RuntimeError('store is down'))
+
+    task = MagicMock()
+    task.is_task_complete = MagicMock(return_value=True)
+    task.get_status = MagicMock(return_value=SimpleNamespace(endTime=1.0))
+    key = '=control/01d001d001d001d001d001d001d001d0'
+    ts._task_control[key] = _make_control(key=key, task=task)
+
+    with pytest.raises(_LoopBreak):
+        await TaskServer._cleanup_tasks(ts)
+
+    assert ts.remove_task.await_count == 3
+    assert ts._launcher.cleanup_leftovers.call_count == 3
 
 
 # ---------------------------------------------------------------------------

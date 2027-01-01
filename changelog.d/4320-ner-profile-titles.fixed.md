@@ -1,0 +1,1 @@
+- **ner**: the profile titles name the models they load: `distilbert` reads "DistilBERT (Multilingual)" and `deberta` reads "DistilBERT (English)". The `deberta` profile was titled DeBERTa v3 but loads a DistilBERT model, and `distilbert` was titled English but loads a multilingual one (#4320)

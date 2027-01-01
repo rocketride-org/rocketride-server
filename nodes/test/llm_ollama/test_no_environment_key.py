@@ -3,14 +3,15 @@
 # Copyright (c) 2026 Aparavi Software AG
 # =============================================================================
 
-"""Ollama's client takes the fixed local key and the node's server, never OPENAI_* from the environment.
+"""Ollama's client takes the fixed local key and its connection's server, never OPENAI_* from the environment.
 
 ChatOpenAI given no key reads OPENAI_API_KEY, and the openai SDK under it does
 the same; given no base URL they read OPENAI_API_BASE and OPENAI_BASE_URL. An
-Ollama server takes any key and the node has no key setting, so it always sends
-the fixed local key, and the server address always goes to the client. These tests
-build the real driver and the real langchain-openai and openai clients with
-every one of those variables set; no request is sent.
+Ollama server takes any key and neither the node nor its Ollama connection has
+a key setting, so it always sends the fixed local key, and the connection's
+server address always goes to the client. These tests build the real driver
+and the real langchain-openai and openai clients with every one of those
+variables set; no request is sent.
 """
 
 from __future__ import annotations
@@ -29,6 +30,9 @@ from rocketlib.config import resolveConfig  # noqa: E402
 _MOD_PATH = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), '..', '..', 'src', 'nodes', 'llm_ollama', 'ollama.py'
 )
+
+#: The server the node's Ollama connection names by default.
+_SERVER = 'http://localhost:11434/v1'
 
 #: What the environment offers in place of the node's key and server.
 _ENVIRONMENT = {
@@ -65,8 +69,8 @@ def environment(monkeypatch):
         monkeypatch.setenv(name, value)
 
 
-def _chat(config=None, apikey=...):
-    """The node's driver over the resolved config; ``apikey`` adds a stored key (None included)."""
+def _chat(config=None, apikey=..., serverbase=_SERVER):
+    """The node's driver over the resolved config and its connection's ``serverbase``; ``apikey`` adds a stored key."""
     schema = rocketlib.getServiceSchema('rocketride.llm_ollama')
     assert schema is not None, 'llm_ollama is not registered with the engine'
     view = resolveConfig(schema, config or {})
@@ -75,7 +79,7 @@ def _chat(config=None, apikey=...):
     spec = importlib.util.spec_from_file_location('_llm_ollama_no_environment_test', _MOD_PATH)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.Chat('llm_ollama', view, {})
+    return module.Chat('llm_ollama', view, {}, serverbase)
 
 
 def _key(llm):
@@ -83,8 +87,8 @@ def _key(llm):
     return llm.openai_api_key.get_secret_value()
 
 
-def test_a_node_without_a_key_sends_the_local_key_to_its_own_server(environment):
-    """The schema has no key: the client gets the fixed local key and the node's server, not OPENAI_*."""
+def test_a_node_without_a_key_sends_the_local_key_to_its_connections_server(environment):
+    """The schema has no key: the client gets the fixed local key and the connection's server, not OPENAI_*."""
     llm = _chat()._llm
 
     assert _key(llm) == 'dummy-key'
@@ -96,7 +100,7 @@ def test_a_node_without_a_key_sends_the_local_key_to_its_own_server(environment)
 @pytest.mark.parametrize('apikey', [None, '', '   ', 'node-key'])
 def test_the_node_reads_no_key_and_always_sends_the_local_key(environment, apikey):
     """The node has no key setting. Red on the code that read an ``apikey`` from the config and sent it."""
-    llm = _chat({'serverbase': 'http://ollama.internal:11434'}, apikey=apikey)._llm
+    llm = _chat(apikey=apikey, serverbase='http://ollama.internal:11434')._llm
 
     assert _key(llm) == 'dummy-key'
     assert llm.root_client.api_key == 'dummy-key'
@@ -107,12 +111,60 @@ def test_the_node_reads_no_key_and_always_sends_the_local_key(environment, apike
     'serverbase', ['http://admin:S3cret-typed@ollama.internal:11434', 'http://admin@ollama.internal:11434/v1']
 )
 def test_a_server_address_that_carries_a_login_is_refused(environment, serverbase):
-    """Red on the code that sent the login in the plain LLM URL setting to the server as a Basic header."""
+    """Red on the code that sent the login in the plain LLM URL field to the server as a Basic header."""
     with pytest.raises(ValueError) as refused:
-        _chat({'serverbase': serverbase})
+        _chat(serverbase=serverbase)
     said = str(refused.value)
-    assert said.startswith('Ollama: the LLM URL holds a login') and 'OpenAI-Compatible API' in said
+    assert said.startswith("Ollama: the Ollama connection's LLM URL holds a login") and 'OpenAI-Compatible API' in said
     assert 'S3cret-typed' not in said and 'admin' not in said and 'ollama.internal' not in said
+
+
+@pytest.mark.parametrize('serverbase', [None, '', '   '], ids=['absent', 'empty', 'blank'])
+def test_a_connection_with_no_server_address_is_refused_by_name(environment, serverbase):
+    """No address is never left to ChatOpenAI, which would read OPENAI_API_BASE in its place."""
+    with pytest.raises(ValueError, match="^Ollama: the Ollama connection's LLM URL is empty$"):
+        _chat(serverbase=serverbase)
+
+
+def test_the_server_address_is_no_setting_of_the_node():
+    """No conversion: a pipe that still stores the address in the node's config is refused, the key named."""
+    from rocketlib.config import ConfigError
+
+    with pytest.raises(ConfigError, match='serverbase'):
+        resolveConfig(rocketlib.getServiceSchema('rocketride.llm_ollama'), {'serverbase': _SERVER})
+
+
+def test_the_global_fetches_the_ollama_connection_and_checks_its_models(environment, monkeypatch):
+    """The global builds the chat on the connection's server, and every call's model is the connection's to allow."""
+    import sys
+    from types import SimpleNamespace
+
+    from rocketlib.testing.credentials import StandInServer
+
+    from nodes.llm_ollama.IGlobal import IGlobal
+
+    from ..framework.controls import control_config
+
+    monkeypatch.setitem(sys.modules, 'depends', SimpleNamespace(depends=lambda _requirements: None))
+    served = StandInServer(
+        {'ollama': {'serverbase': 'http://ollama.internal:11434'}}, scopes={'ollama': {'model': '*'}}
+    )
+
+    class _Global(IGlobal):
+        """The node's IGlobal with the control's config, endpoint and server the engine would give it."""
+
+        server = served
+        config = control_config('rocketride.llm_ollama')
+        IEndpoint = SimpleNamespace(endpoint=SimpleNamespace(bag={}))
+
+    glb = _Global()
+    glb.beginGlobal()
+    try:
+        assert served.fetches == ['ollama']
+        assert glb._chat._llm.openai_api_base == 'http://ollama.internal:11434/v1'
+        assert glb._chat.connection is not None and glb._chat.connection.type == 'ollama'
+    finally:
+        glb.endGlobal()
 
 
 def test_the_chat_builds_one_http_client_that_end_global_closes(environment):
@@ -199,7 +251,7 @@ def test_a_chat_that_fails_to_build_closes_its_client(environment, monkeypatch):
     view = resolveConfig(rocketlib.getServiceSchema('rocketride.llm_ollama'), {})
 
     with pytest.raises(ValueError, match='refused'):
-        module.Chat('llm_ollama', view, {})
+        module.Chat('llm_ollama', view, {}, _SERVER)
 
     assert len(opened) == 2 and isinstance(opened[0], httpx.Client) and isinstance(opened[1], httpx.AsyncClient)
     assert opened[0].is_closed and opened[1].is_closed
@@ -229,7 +281,7 @@ def test_a_chat_whose_async_client_fails_to_build_closes_its_sync_client(environ
     view = resolveConfig(rocketlib.getServiceSchema('rocketride.llm_ollama'), {})
 
     with pytest.raises(ValueError, match='async client could not be built'):
-        module.Chat('llm_ollama', view, {})
+        module.Chat('llm_ollama', view, {}, _SERVER)
 
     assert len(opened) == 1 and isinstance(opened[0], httpx.Client)
     assert opened[0].is_closed, 'the failed start left its client open'

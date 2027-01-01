@@ -3,14 +3,12 @@
 # Copyright (c) 2026 Aparavi Software AG
 # =============================================================================
 
-"""Token metering for the MiniMax driver.
+"""Token metering and ``<think>`` handling for the MiniMax driver.
 
-``llm_minimax`` overrides ``ChatBase._chat`` to strip ``<think>`` blocks, and that
-override bypasses ``LangChainAdapter.collect()`` — the capture point that meters every
-other non-streaming call. Streaming stayed metered (its ``_llm`` is a ``ChatOpenAI``),
-but every ``expectJson`` and every agent ``ask`` without an ``on_chunk`` billed zero.
-The override now reports for itself, and these tests pin that plus the stripping it
-already did.
+``llm_minimax`` has no ``_chat`` of its own: its calls go through the shared chat, so
+``LangChainAdapter.collect()`` meters them and the shared splitter takes its ``<think>``
+blocks out of the answer. These tests pin the metering, the splitting on ``ask`` and on
+the ``questions`` lane, and the error for a reply the output limit ended before any answer.
 
 Run with::
 
@@ -23,6 +21,9 @@ import sys
 import types
 from typing import Any, Optional
 
+import pytest
+
+from ai.common.util import EmptyResponseError
 from ai.web.metrics.metrics import metrics
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -61,29 +62,47 @@ def _counters():
 
 
 class _Result:
-    def __init__(self, content: str, usage: Optional[dict]) -> None:
+    def __init__(self, content: str, usage: Optional[dict], finish_reason: str = 'stop') -> None:
         self.content = content
         self.usage_metadata = usage
+        self.response_metadata = {'finish_reason': finish_reason}
 
 
-def _make_chat(content: str, usage: Optional[dict]) -> Any:
-    """A Chat whose ChatOpenAI returns the given message, with no __init__ plumbing."""
+def _make_chat(content: Any, usage: Optional[dict], finish_reason: str = 'stop', reasoning: bool = False) -> Any:
+    """A Chat whose ChatOpenAI answers ``content`` (or each of a list in turn), with no __init__ plumbing."""
+    replies = list(content) if isinstance(content, list) else [content]
 
     class _LLM:
         model = _MODEL
+        prompts: list = []
 
         def bind(self, **_call):
             return self
 
-        def invoke(self, prompt):
-            return _Result(content, usage)
+        def invoke(self, prompt, **_kwargs):
+            self.prompts.append(prompt)
+            return _Result(replies[min(len(self.prompts), len(replies)) - 1], usage, finish_reason)
 
     chat = _node.Chat.__new__(_node.Chat)
     llm = _LLM()
     # Built without __init__: its one call, and the client of its one endpoint
-    chat._control_call = chat.resolve_call({'model': _MODEL})
+    chat._control_call = chat.resolve_call({'model': _MODEL, 'reasoning': reasoning})
     chat._llm_for = lambda: llm
+    chat.getTokens = len
+    chat.llm = llm
     return chat
+
+
+def _stream_client(chunks: list) -> Any:
+    """A raw openai client whose chat completion streams ``chunks``: (content, reasoning_content, finish_reason)."""
+    from types import SimpleNamespace
+
+    def create(**_kwargs):
+        for content, reasoning, finish in chunks:
+            delta = SimpleNamespace(content=content, reasoning_content=reasoning)
+            yield SimpleNamespace(choices=[SimpleNamespace(delta=delta, finish_reason=finish)], usage=None)
+
+    return SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
 
 
 def test_chat_reports_the_usage_the_adapter_would_have():
@@ -116,6 +135,55 @@ def test_a_think_block_is_still_stripped_and_the_call_still_meters():
     assert _counters()['llm_input_tokens'] == 5
 
 
+def test_a_reply_cut_off_while_reasoning_on_the_questions_lane_is_an_error():
+    """The lane streams: an unclosed <think> goes to the reasoning sink, never to the answer, and the limit is named."""
+    chat = _make_chat('unused', None, reasoning=True)
+    chat.raw_openai_client = lambda: _stream_client([('<think>still weig', None, None), ('hing it up', None, 'length')])
+    chunks: list = []
+    thinks: list = []
+
+    with pytest.raises(EmptyResponseError, match='Custom model and raise its Output Tokens'):
+        chat.chat_string('q', on_chunk=chunks.append, on_reasoning_chunk=thinks.append)
+    assert chunks == []
+    assert ''.join(thinks) == 'still weighing it up'
+
+
+@pytest.mark.parametrize('path', ['questions lane', 'ask'])
+def test_empty_content_ended_by_the_output_limit_is_an_error(path):
+    """Current models put their thinking in reasoning_content: an empty content with length is the same failure."""
+    chat = _make_chat('', None, finish_reason='length', reasoning=True)
+    chat.raw_openai_client = lambda: _stream_client([(None, 'thinking', None), ('', None, 'length')])
+    on_chunk = (lambda _t: None) if path == 'questions lane' else None
+
+    with pytest.raises(EmptyResponseError, match='output limit'):
+        chat.chat_string('q', on_chunk=on_chunk, on_reasoning_chunk=lambda _t: None)
+
+
+def test_a_think_block_cut_off_on_ask_is_an_error_not_the_answer():
+    chat = _make_chat('<think>still weighing it up', None, finish_reason='length')
+
+    with pytest.raises(EmptyResponseError, match='ask for a shorter answer'):
+        chat.chat_string('q')
+
+
+def test_a_missing_closing_tag_is_not_blamed_on_the_output_limit():
+    """The reply ended on its own (stop): no limit error, the JSON call is repaired as before."""
+    from ai.common.schema import Question
+
+    chat = _make_chat(['<think>listing the fields\n{"a": 1}', '{"a": 1}'], None, finish_reason='stop')
+    question = Question(expectJson=True)
+    question.addQuestion('fields?')
+
+    assert chat.chat(question).getJson() == {'a': 1}
+    assert len(chat.llm.prompts) == 2
+
+
+def test_a_literal_think_tag_in_the_answer_is_kept():
+    chat = _make_chat('<think>reasoning</think>\n\nThe opening tag is <think>.', None)
+
+    assert chat.chat_string('q') == 'The opening tag is <think>.'
+
+
 def test_no_usage_metadata_is_a_no_op():
     chat = _make_chat('answer', None)
 
@@ -129,3 +197,23 @@ def test_a_corrupt_usage_count_never_costs_the_answer():
 
     assert chat._chat('q') == 'answer'
     assert _counters() == {}
+
+
+def test_the_providers_finish_reason_is_the_answers_stop_reason():
+    """A reply cut off at its output window ('length') comes back as one text item with stopReason max_tokens."""
+    from ai.common.schema import Question
+
+    chat = _make_chat('cut off', None)
+    result = _Result('cut off', None)
+    result.response_metadata = {'finish_reason': 'length'}
+    llm = chat._llm_for()
+    llm.invoke = lambda prompt, **_kwargs: result
+    # The shared path counts the prompt's tokens with the model's tokenizer
+    llm.get_num_tokens = lambda value: len(value.split())
+    question = Question()
+    question.addQuestion('q')
+
+    answer = chat.chat(question)
+
+    assert [(item.type, item.value) for item in answer.items()] == [('text', 'cut off')]
+    assert answer.stopReason == 'max_tokens'

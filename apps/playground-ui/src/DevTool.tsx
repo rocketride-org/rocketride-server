@@ -338,14 +338,14 @@ export const PlaygroundDevToolSidebar: React.FC<DevToolProps> = ({ channel, docu
 			onOpenAddress={(address, name) => void openAddress(address, name)}
 			onOpenAgent={(id) => openIn(id, tree.find((n) => n.group.id === id)?.conversations[0]?.sessionId ?? null)}
 			onOpenConversation={(id, sessionId) => openIn(id, sessionId)}
-			onRemoveAgent={(id) => {
+			onRemoveAgent={(id, sessionIds) => {
 				documents?.close(id);
 				// A single-frame host has no tab to close: its one frame, if it shows this agent, goes back to the picker.
 				if (!documents && active?.agentId === id) {
 					channel.sendEvent('pick', {});
 					setActive(null);
 				}
-				void recent.removeAgent(id);
+				void recent.removeAgent(id, sessionIds);
 			}}
 			onDeleteConversation={(sessionId) => {
 				void recent.deleteConversation(sessionId);

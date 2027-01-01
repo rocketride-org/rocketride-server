@@ -103,6 +103,25 @@ def test_a_url_on_the_connections_server_and_path_carries_the_key(url):
     assert API.admits(url)
 
 
+@pytest.mark.parametrize('stop', ['。', '．', '｡'], ids=['ideographic', 'fullwidth', 'halfwidth'])
+def test_a_trailing_full_stop_idna_maps_to_a_dot_is_the_same_dns_name(stop):
+    """Red while the trailing dot was dropped only before the encoding: the host came out as 'api.example.com.'.
+
+    IDNA maps each of these to '.', so the dot that ends the host appears only once it is encoded. A host
+    left with it is another origin than the same server written plainly, and passes a check on the host's
+    ending that the plain spelling fails.
+    """
+    origin = ConnectionOrigin.of(f'https://api.example.com{stop}/v2')
+    assert origin.host == 'api.example.com'
+    assert origin == API
+    API.require(f'https://api.example.com{stop}/v2/users')
+    # Two of them leave an empty label, as two dots do
+    with pytest.raises(ConnectionOriginError):
+        ConnectionOrigin.of(f'https://api.example.com{stop}{stop}/v2')
+    with pytest.raises(ConnectionOriginError):
+        ConnectionOrigin.of(f'https://api.example.com.{stop}/v2')
+
+
 def test_an_idna_host_matches_its_own_punycode_spelling():
     origin = ConnectionOrigin.of('https://bücher.example')
     assert origin.host == 'xn--bcher-kva.example'

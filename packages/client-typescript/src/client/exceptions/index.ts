@@ -112,6 +112,45 @@ function missingIn(value: unknown): MissingCredential[] {
 	return entries;
 }
 
+/** The code of a refusal of a call's `params`, whose `errors` say why per parameter. */
+const PARAM_REJECTED = 'TASK_PARAM_REJECTED';
+
+/**
+ * One parameter a call passed that the server refused: one entry of a
+ * `TASK_PARAM_REJECTED` refusal's `errors`.
+ */
+export interface ParamRejection {
+	/** The parameter, by the public name the call gave it (`linkValidity`); empty when the call's `params` as a whole is refused (not a mapping). */
+	name: string;
+	/**
+	 * Why, in the server's words: the choices, bounds or type the parameter
+	 * allows, by its public name (`"linkValidity" must be one of [300, 900, 3600]`),
+	 * or that the pipeline has no such parameter. Never the value sent.
+	 */
+	reason: string;
+}
+
+/**
+ * The `errors` entries of a `TASK_PARAM_REJECTED` packet: each object with a
+ * string `name` and a non-empty `reason`, copied with only those fields.
+ *
+ * @param value - The packet's `errors` (anything).
+ * @returns The entries, in the server's order; none for anything that is not a list.
+ */
+function rejectionsIn(value: unknown): ParamRejection[] {
+	// Step 1: only a list lists parameters
+	if (!Array.isArray(value)) return [];
+
+	// Step 2: each well-formed entry, copied with its two fields
+	const entries: ParamRejection[] = [];
+	for (const raw of value) {
+		if (typeof raw !== 'object' || raw === null) continue;
+		const { name, reason } = raw as Record<string, unknown>;
+		if (typeof name === 'string' && typeof reason === 'string' && reason) entries.push({ name, reason });
+	}
+	return entries;
+}
+
 /**
  * The question of a packet: its subject and each well-formed use, kept as
  * the server sent them.
@@ -160,8 +199,9 @@ export class DAPException extends Error {
 	 * Task failures carry one (`TASK_NOT_REGISTERED`, `TASK_AMBIGUOUS`,
 	 * `TASK_COMPLETED`, `TASK_STOPPED`; `TASK_AUTH_REQUIRED` when nodes
 	 * cannot run on the connection they name, listed in `missing`, with
-	 * `authUrl`); classify on it rather than on the message text, which
-	 * is written for people and may be reworded.
+	 * `authUrl`; `TASK_PARAM_REJECTED` when the call's `params` are refused,
+	 * each parameter's reason in `errors`); classify on it rather than on the
+	 * message text, which is written for people and may be reworded.
 	 */
 	public readonly code?: string;
 
@@ -183,6 +223,16 @@ export class DAPException extends Error {
 	 * `err.missing ?? []`.
 	 */
 	public readonly missing?: readonly MissingCredential[];
+
+	/**
+	 * The parameters a `TASK_PARAM_REJECTED` refusal names, each with why, by
+	 * the public name the call gave it, so a caller fixes them all at once.
+	 * Every exception this SDK constructs sets the field: an empty array for
+	 * any other failure (another packet's `errors`, a validation's, whose
+	 * entries have another shape, is not read as one). Optional in the type
+	 * for the same contract floors as `missing`; read it as `err.errors ?? []`.
+	 */
+	public readonly errors?: readonly ParamRejection[];
 
 	/**
 	 * Why a refusal was made when no node is to blame, so `missing` is
@@ -237,8 +287,8 @@ export class DAPException extends Error {
 
 	/**
 	 * Wraps a DAP error packet: its `message` becomes the error message, and
-	 * its `code`, `hint`, `missing`, `reason`, `authUrl`, `consent`, `field`,
-	 * `requires` and `fields` are read into typed fields.
+	 * its `code`, `hint`, `missing`, `errors`, `reason`, `authUrl`, `consent`,
+	 * `field`, `requires` and `fields` are read into typed fields.
 	 *
 	 * @param dapResult - The server's error packet (or one the SDK built).
 	 */
@@ -268,7 +318,10 @@ export class DAPException extends Error {
 		const consent = consentIn(this.dapResult.consent);
 		if (consent) this.consent = consent;
 
-		// Step 4: the argument an invalid-argument refusal names (R307), only when the packet has one
+		// Step 4: a parameter refusal's reasons, always set (optional in the type for the same floors)
+		this.errors = this.code === PARAM_REJECTED ? rejectionsIn(this.dapResult.errors) : [];
+
+		// Step 5: the argument an invalid-argument refusal names (R307), only when the packet has one
 		const field = this.dapResult.field;
 		if (typeof field === 'string' && field) this.field = field;
 		const requires = this.dapResult.requires;

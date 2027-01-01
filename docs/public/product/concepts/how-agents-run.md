@@ -1,7 +1,7 @@
 ---
 title: How Agents Run
 sidebar_position: 5
-description: The pipeline wiring is fixed; the agent inside it plans, calls tools, checks its work and hands off to other agents at runtime. What the loop does, how it fails, and what it remembers.
+description: "How a RocketRide agent runs: the pipeline wiring is fixed while the agent plans, calls tools, checks its work and hands off to other agents."
 ---
 
 # How agents run
@@ -415,8 +415,8 @@ behind it, nor on the open-source server.
 
 ### Sign-in connections
 
-A **Google** or **Microsoft 365** connection is one you sign in to on the
-connection screen (a popup on the web, the system browser in VS Code); signing in
+A **Google** or **Microsoft 365** connection in its Sign in as a user mode is
+one you sign in to on the connection screen (a popup on the web, the system browser in VS Code); signing in
 again replaces the grant. The grant is never in a pipeline file or a node
 setting. When the provider refuses it, the connection waits for a new sign-in and
 runs that name it are refused until its owner signs in again.

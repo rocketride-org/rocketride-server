@@ -1,5 +1,7 @@
 ---
-title: Analytics
+title: "Analytics (Python SDK)"
+sidebar_label: Analytics
+description: "The rocketride.analytics module in the Python SDK: bound per-app event reporters, their API and event names, and what the module is not."
 sidebar_position: 12
 ---
 

@@ -34,6 +34,9 @@ jobs:
       build_stamp: ${{ needs.init.outputs.build_stamp }}
       nodownload: true
       package: true
+      # The stage-to-main pull request's required CI already ran the full
+      # suite on this tree. A second run here would only re-roll flaky tests.
+      test: false
     secrets: inherit
 
   release:

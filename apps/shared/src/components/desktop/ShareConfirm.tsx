@@ -55,7 +55,7 @@ const CSS = [
 	`.${C.actions}.${C.stack}{flex-direction:column;margin-top:16px}`,
 	`.${C.actions}.${C.stack}>.${C.btn}+.${C.btn}{margin-left:0;margin-top:8px}`,
 	`.${C.btn}{display:block;min-width:0;max-width:100%;height:32px;margin:0;padding:0 12px;box-sizing:border-box;border:1px solid var(--rr-border-hover);border-radius:8px;background:var(--rr-bg-card);color:var(--rr-text-primary);font-family:inherit;font-size:13px;font-weight:600;line-height:30px;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer;outline:none;transition:background-color .15s,transform .1s,opacity .15s}`,
-	`.${C.btn}:hover{background:var(--rr-bg-panel)}`,
+	`.${C.btn}:hover{background:linear-gradient(var(--rr-bg-toolbar-hover),var(--rr-bg-toolbar-hover)) var(--rr-bg-card)}`,
 	`.${C.btn}:active{-webkit-transform:scale(.97);transform:scale(.97)}`,
 	`.${C.btn}[disabled]{opacity:.45;cursor:default;-webkit-transform:none;transform:none}`,
 	`.${C.btn}.${C.ink}{border-color:var(--rr-text-primary);background:var(--rr-text-primary);color:var(--rr-bg-default)}`,

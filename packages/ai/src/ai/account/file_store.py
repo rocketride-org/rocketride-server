@@ -54,6 +54,8 @@ from enum import Enum
 from pathlib import PurePosixPath
 from typing import Any, NamedTuple, Optional
 
+from rocketlib.doors import FILES_NODE_STORAGE, FILES_TMP
+
 from .audience import AudienceError, parse_owner
 from .models import RequestContext, resolve_task_permissions, team_id_of_name
 from .roots import (
@@ -69,7 +71,16 @@ from .roots import (
     parse_root,
     team_name_key,
 )
-from .store import IStore, StorageError, StorageNotFoundError, VersionMismatchError, fold_path, run_to_end
+from .store import (
+    HandleLimitError,
+    IStore,
+    PathInUseError,
+    StorageError,
+    StorageNotFoundError,
+    VersionMismatchError,
+    fold_path,
+    run_to_end,
+)
 
 # Sentinel file used to represent empty directories on object stores
 DIR_MARKER = '.dirmarker'
@@ -97,9 +108,8 @@ def fetch_signing_key() -> str:
     """
     Return the key that signs and verifies ``/task/fetch`` claims.
 
-    The one reader of ``RR_SIGNING_KEY``: the minting side (``mint_directory_url``,
-    ``FileStore.get_url``) and the verifying side (``ai.modules.task.fetch``)
-    both call it, so they cannot resolve different keys. The value is the
+    The one reader of ``RR_SIGNING_KEY``: the minting side (``FileStore.get_url``)
+    and the verifying side (``ai.modules.task.fetch``) both call it, so they cannot resolve different keys. The value is the
     operator's, or the one the engine's web server drew for this process as it
     was constructed (``ai.web.server._ensure_signing_key``). There is no
     default: a key anyone could know would let them sign a claim for any
@@ -143,71 +153,6 @@ class _Unconditional:
 #: The ``if_version`` of a JSON write that replaces whatever is at the path, as ``put_json`` always has (its default).
 #: A string there means "only while the file is at this version", None "only while no file is there".
 UNCONDITIONAL: Any = _Unconditional()
-
-
-def mint_directory_url(dir_path: str, entry_file: str, expires_in: int = 86400, sub: str = 'system') -> str:
-    """
-    Mint a signed DIRECTORY-capability fetch URL for a multi-file bundle.
-
-    Module Federation remotes are multi-file: ``remoteEntry.js`` fetches its
-    async chunks RELATIVE to its own URL, so a single-file query-token URL
-    (``/task/fetch?token=...``) cannot serve one — the chunk requests would
-    resolve tokenless against ``/task/fetch/``. This mints the path-embedded
-    form instead: ``{base}/task/fetch/{token}/{entry_file}``, whose token
-    authorizes the whole ``dir_path`` directory. Every relative chunk request
-    then inherits the token naturally
-    (``/task/fetch/{token}/static/js/async/...``).
-
-    The caller is responsible for AUTHORIZING ``dir_path`` before minting —
-    like ``FileStore.get_url``, the signed JWT is the capability and the
-    fetch handler serves it verbatim. Bundle directories are immutable, so
-    the default expiry is generous (24h); manifest deliveries re-mint on
-    every login/account push.
-
-    Args:
-        dir_path:   RESOLVED physical store path of the bundle directory
-                    (e.g. ``marketplace/apps/<id>/<ver>``, no trailing slash).
-        entry_file: File within the directory the URL should address
-                    (e.g. ``remoteEntry.js``).
-        expires_in: Token validity in seconds (default 24 hours).
-        sub:        Audit-trail subject baked into the claim.
-
-    Returns:
-        Absolute URL to ``entry_file`` inside the signed directory.
-
-    Raises:
-        ValueError:   If ``expires_in`` is not positive.
-        RuntimeError: If ``RR_BASE_URL`` is not configured, or no signing
-                      key is set (see ``fetch_signing_key``).
-    """
-    import os
-    import time
-
-    import jwt
-
-    if expires_in <= 0:
-        raise ValueError('expires_in must be positive')
-
-    # The operator's key or this process's own; with neither, nothing is minted
-    signing_key = fetch_signing_key()
-
-    # Directory claim: `dir` (not `path`) so the fetch handler knows the
-    # capability covers a subtree, gated by the same claim generation.
-    payload = {
-        'sub': sub,
-        'dir': dir_path.rstrip('/'),
-        'v': FETCH_CLAIM_VERSION,
-        'exp': int(time.time()) + expires_in,
-    }
-    token = jwt.encode(payload, signing_key, algorithm='HS256')
-
-    base_url = os.environ.get('RR_BASE_URL')
-    if not base_url:
-        raise RuntimeError(
-            'RR_BASE_URL is not set — configure it in .env or ensure'
-            ' the web server has started before generating fetch URLs'
-        )
-    return f'{base_url}/task/fetch/{token}/{entry_file}'
 
 
 # =============================================================================
@@ -255,7 +200,20 @@ SYSTEM_TREES = frozenset({'.logs', '.deployments'})
 # folder of the scope its binding resolves to, any path inside it and nothing
 # outside it. Not a system tree: whoever may open the file space sees it and
 # may read what nodes left there through the file API like any folder.
-NODE_STORAGE = '.node-storage'
+# The name is rocketlib.doors' (the node side of the files channel).
+NODE_STORAGE = FILES_NODE_STORAGE
+
+# The SHORT-LIVED folder at the root of every file space, one folder for both
+# directions: a client writes there what it attaches before it asks (the plain
+# path `.tmp/...`, `@<team>/.tmp/...`, `@org/.tmp/...`), and a node writes
+# there what it generates. A node's self.files reaches it as its second
+# folder (node_tmp_root), the very folder those client paths name, so a node
+# reads what its caller uploaded. Not a system tree, and not hidden from a
+# listing: whoever may open the file space reads and writes it like any folder.
+TMP = FILES_TMP
+
+#: The folders a node's self.files may be rooted at, the first the default.
+NODE_FOLDERS = (NODE_STORAGE, TMP)
 
 # Everything outside the system trees requires the file-storage permission.
 _DEFAULT_PERMISSION = 'task.store'
@@ -937,21 +895,81 @@ def node_storage_root(owner: str, org_id: str = '') -> str:
         ValueError: The owner is not kind-qualified, or its id is not a
             path-safe segment.
     """
-    # Step 1: the scope's kind and id; parse_owner refuses a bare id and every other spelling
-    try:
-        decoded = parse_owner(str(owner or ''))
-    except AudienceError:
-        raise ValueError(f'a node storage scope is =user/<uid>, =team/<tid> or =org/<oid>, got {owner!r}') from None
+    # Step 1: the scope's kind and its file space; parse_owner refuses a bare id and every other spelling
+    kind, space = _node_file_space(owner)
 
-    # Step 2: the reserved folder at the root of that kind's file space,
+    # Step 2: the reserved folder at the root of that file space,
     # validated as every engine anchor is (an id that is no path segment fails)
-    root = f'{_PHYSICAL_ROOTS[decoded.kind]}/{decoded.id}/files/{NODE_STORAGE}'
-    if decoded.kind == 'user' and org_id:
+    root = f'{space}/{NODE_STORAGE}'
+    if kind == 'user' and org_id:
         # One segment: an org id holding a separator would name a folder inside another org's
         if '/' in org_id:
             raise ValueError(f'a node storage org is one path segment, got {org_id!r}')
         root = f'{root}/{org_id}'
     return validate_storage_root(root)
+
+
+def node_tmp_root(owner: str) -> str:
+    """
+    Where a node's ``self.files.tmp`` resolves for one scope: the ``.tmp`` folder at the top of that scope's file space.
+
+    It is the folder a client names with its own paths, so what a client
+    uploads before it asks is what the node of the same owner reads, and what
+    a node generates the client reads back: a person's ``.tmp/<rest>``
+    (``users/<uid>/files/.tmp``), a team's ``@<team>/.tmp/<rest>`` or
+    ``=team/<tid>/.tmp/<rest>`` (``teams/<tid>/files/.tmp``), an org's
+    ``@org/.tmp/<rest>`` (``orgs/<oid>/files/.tmp``). Unlike a person's
+    ``.node-storage`` it names no org: a client's plain path names none, and
+    the folder must be the one the client writes.
+
+    Args:
+        owner: The resolved scope identity (``=user/<uid>``, ``=team/<tid>``
+            or ``=org/<oid>``, ``ai.doors.scope.DoorScope.owner``).
+
+    Returns:
+        ``users/<uid>/files/.tmp``, ``teams/<tid>/files/.tmp`` or
+        ``orgs/<oid>/files/.tmp``, validated.
+
+    Raises:
+        ValueError: The owner is not kind-qualified, or its id is not a
+            path-safe segment.
+    """
+    _, space = _node_file_space(owner)
+    return validate_storage_root(f'{space}/{TMP}')
+
+
+def _node_file_space(owner: str) -> 'tuple[str, str]':
+    """
+    The kind and the file space (``users/<uid>/files`` ...) of a node's scope identity.
+
+    Args:
+        owner: ``=user/<uid>``, ``=team/<tid>`` or ``=org/<oid>``.
+
+    Returns:
+        ``(kind, space)``: ``user``, ``team`` or ``org``, and its file space, not yet validated.
+
+    Raises:
+        ValueError: The owner is not kind-qualified.
+    """
+    try:
+        decoded = parse_owner(str(owner or ''))
+    except AudienceError:
+        raise ValueError(f'a node storage scope is =user/<uid>, =team/<tid> or =org/<oid>, got {owner!r}') from None
+    return decoded.kind, f'{_PHYSICAL_ROOTS[decoded.kind]}/{decoded.id}/files'
+
+
+def _node_folder(engine_root: str) -> str:
+    """
+    The node folder an engine anchor is rooted at (``.node-storage`` or ``.tmp``), for a refusal's words.
+
+    Args:
+        engine_root: A validated engine anchor (``users|teams|orgs/<id>/files/<folder>[/<org id>]``).
+
+    Returns:
+        The folder's name; ``.node-storage`` for an anchor that names none.
+    """
+    segments = engine_root.split('/')
+    return segments[3] if len(segments) > 3 else NODE_STORAGE
 
 
 def _resolve_team_name(account_info, name: str) -> str:
@@ -1155,8 +1173,9 @@ def resolve_scope(
 
     Who may resolve what (plan 2.5):
       - ``ctx.source == 'engine'`` (a node's ``self.files``): plain paths
-        only, landing in the ``.node-storage`` folder the door resolved
-        (``engine_root``, ``node_storage_root``); every root is rejected
+        only, landing in the ``.node-storage`` or ``.tmp`` folder the door
+        resolved (``engine_root``, ``node_storage_root``,
+        ``node_tmp_root``); every root is rejected
         (the door consumed the one scope word a path may begin with), so
         an LLM-generated path never leaves that folder.
       - ``'internal'`` sysPermission (trusted subsystems: the run-log writer,
@@ -1178,7 +1197,7 @@ def resolve_scope(
         ctx: The request's identity.
         client_id: The account id plain paths anchor to.
         normalized: The path, through ``normalize_path``.
-        engine_root: An engine context's ``.node-storage`` folder.
+        engine_root: An engine context's ``.node-storage`` or ``.tmp`` folder.
         fold_names: The store answers names that differ only in letter case
             or Unicode form as one (``IStore.folds_names``): a system tree
             is then refused by every such spelling, and a Windows short name
@@ -1205,16 +1224,18 @@ def resolve_scope(
 
     own = root.kind in (KIND_NONE, KIND_ME)
 
-    # -- Engine (a node's self.files): most restricted — plain paths under .node-storage
-    # Every path is relative to the .node-storage folder of the scope the
-    # door resolved (chroot semantics, node_storage_root). The root kinds are
-    # refused here whatever the door did before: normalization already
-    # refused '..', so nothing a node writes resolves outside that folder.
+    # -- Engine (a node's self.files): most restricted — plain paths under its folder
+    # Every path is relative to the .node-storage or .tmp folder of the scope
+    # the door resolved (chroot semantics, node_storage_root, node_tmp_root).
+    # The root kinds are refused here whatever the door did before:
+    # normalization already refused '..', so nothing a node writes resolves
+    # outside that folder.
     if ctx.source == 'engine':
         if root.kind != KIND_NONE:
+            folder = _node_folder(engine_root) if engine_root else NODE_STORAGE
             raise PermissionError(
-                f'{format_root(root.kind, root.ref, root.by_id)}/ leaves {NODE_STORAGE}: a node reaches only '
-                f'the {NODE_STORAGE} folder of its scope (name a scope word at most, first, as "@team/x")'
+                f'{format_root(root.kind, root.ref, root.by_id)}/ leaves {folder}: a node reaches only '
+                f'the {NODE_STORAGE} and {TMP} folders of its scope (name a scope word at most, first, as "@team/x")'
             )
         if not engine_root:
             raise PermissionError(f'a node has no {NODE_STORAGE} folder to resolve {normalized!r} in')
@@ -1397,8 +1418,9 @@ class FileStore:
                  RequestContext.internal()/engine() for server subsystems) —
                  omission is a TypeError, not a silently-unauthorized store.
             root: ENGINE contexts only, and required there — the
-                  ``.node-storage`` folder of the scope the binding resolved
-                  (``node_storage_root``); every path a node's ``self.files``
+                  ``.node-storage`` or ``.tmp`` folder of the scope the
+                  binding resolved (``node_storage_root``,
+                  ``node_tmp_root``); every path a node's ``self.files``
                   speaks resolves relative to it (chroot semantics).
                   Validated by ``validate_storage_root``; forbidden for other
                   identities (their anchor is their own namespace).
@@ -1473,14 +1495,15 @@ class FileStore:
             Handle ID string.
 
         Raises:
-            StorageError: If the path is already open for writing.
+            PathInUseError: If the path is already open for writing.
+            HandleLimitError: If the connection already holds ``MAX_HANDLES_PER_CONNECTION`` handles.
         """
         connection_id = self._ctx.conn_id
         full_path = self._full_path(path)
         if self._has_exclusive_conflict(full_path):
-            raise StorageError(f'File already open for writing: {path}')
+            raise PathInUseError(f'File already open for writing: {path}')
         if connection_id and self._count_handles_for(connection_id) >= MAX_HANDLES_PER_CONNECTION:
-            raise StorageError(f'Too many open handles for connection {connection_id}')
+            raise HandleLimitError(f'Too many open handles for connection {connection_id}')
 
         # Acquire lock before awaiting to prevent races at suspension points
         self._write_locks.add(full_path)
@@ -1610,11 +1633,14 @@ class FileStore:
 
         Returns:
             Dict with 'handle' (str) and 'size' (int).
+
+        Raises:
+            HandleLimitError: If the connection already holds ``MAX_HANDLES_PER_CONNECTION`` handles.
         """
         connection_id = self._ctx.conn_id
         full_path = self._full_path(path)
         if connection_id and self._count_handles_for(connection_id) >= MAX_HANDLES_PER_CONNECTION:
-            raise StorageError(f'Too many open handles for connection {connection_id}')
+            raise HandleLimitError(f'Too many open handles for connection {connection_id}')
         result = await self._store.open_read(full_path)
         handle = FileHandle(
             path=full_path,
@@ -1773,11 +1799,12 @@ class FileStore:
             Number of bytes written.
 
         Raises:
-            StorageError: If the file is already open for writing, or the write fails.
+            PathInUseError: If the file is already open for writing.
+            StorageError: If the write fails.
         """
         full_path = self._full_path(path)
         if self._has_exclusive_conflict(full_path):
-            raise StorageError(f'File already open for writing: {path}')
+            raise PathInUseError(f'File already open for writing: {path}')
         self._write_locks.add(full_path)
         try:
             # The bytes as given, so what read() returns through the handle
@@ -1858,9 +1885,10 @@ class FileStore:
                 version. It holds even when the file already holds exactly
                 these bytes: a create is a create-once claim, and a version
                 is the caller's view, not the content's.
+            PathInUseError: The path is open for writing here (a handle, or
+                an unconditional write in flight); nothing was written.
             StorageError: If the value is not serialisable, exceeds
-                MAX_CHUNK_SIZE, the path is open for writing here, or the
-                write fails.
+                MAX_CHUNK_SIZE, or the write fails.
         """
         # 1. The document's bytes, refused before any write when the value cannot be stored whole
         payload = self._json_payload(path, value)
@@ -1880,7 +1908,7 @@ class FileStore:
         full_path = self._full_path(path)
         if if_version is UNCONDITIONAL:
             if self._has_exclusive_conflict(full_path):
-                raise StorageError(f'File already open for writing: {path}')
+                raise PathInUseError(f'File already open for writing: {path}')
             self._write_locks.add(full_path)
             try:
                 # 3. One backend write. write_object stores the payload's bytes as given, which
@@ -1894,7 +1922,7 @@ class FileStore:
         if if_version is not None and (not isinstance(if_version, str) or not if_version):
             raise StorageError(f'A JSON write condition is a version string or None, not {if_version!r}: {path}')
         if full_path in self._write_locks:
-            raise StorageError(f'File already open for writing: {path}')
+            raise PathInUseError(f'File already open for writing: {path}')
         self._conditional_writes[full_path] = self._conditional_writes.get(full_path, 0) + 1
         try:
             if if_version is None:
@@ -1958,9 +1986,9 @@ class FileStore:
             True when this call created the document; False when a file was already there.
 
         Raises:
+            PathInUseError: The path is open for writing here; nothing was written.
             StorageError: If the value is not serialisable, exceeds
-                MAX_CHUNK_SIZE, the path is open for writing here, or the
-                write fails.
+                MAX_CHUNK_SIZE, or the write fails.
         """
         # 1. The document, bounded as put_json's is
         payload = self._json_payload(path, value)
@@ -1968,7 +1996,7 @@ class FileStore:
         # 2. The single-process write lock, as put_json holds it, then the backend's atomic create
         full_path = self._full_path(path)
         if self._has_exclusive_conflict(full_path):
-            raise StorageError(f'File already open for writing: {path}')
+            raise PathInUseError(f'File already open for writing: {path}')
         self._write_locks.add(full_path)
         try:
             return await self._store.write_bytes_if_absent(full_path, payload)

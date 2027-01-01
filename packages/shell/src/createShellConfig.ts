@@ -56,6 +56,10 @@ const API_CONFIG: ShellApiConfig = {
 	RR_ZITADEL_URL:            process.env.RR_ZITADEL_URL,
 	// OAuth2 client ID registered with Zitadel for this SPA
 	RR_ZITADEL_CLIENT_ID:      process.env.RR_ZITADEL_CLIENT_ID,
+	// Ids of the external identity providers linked to the login policy; a
+	// sign-in that names one goes straight to it. Unset = the IdP's own page.
+	RR_ZITADEL_IDP_GOOGLE:     process.env.RR_ZITADEL_IDP_GOOGLE,
+	RR_ZITADEL_IDP_MICROSOFT:  process.env.RR_ZITADEL_IDP_MICROSOFT,
 };
 
 // =============================================================================

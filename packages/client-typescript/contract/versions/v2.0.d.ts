@@ -24,7 +24,7 @@
 // FROZEN rocketride SDK contract — floor v2.0 — never edit by hand
 // =============================================================================
 // Floor key:     2.0 (MAJOR.MINOR of packages/client-typescript/package.json)
-// Source commit: 375e2102e841cc785edf8f933e9ef5776d62e090
+// Source commit: 2afb9f026c9675dac8f9b27d2d4635a8fdc01137
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder client-typescript:freeze
 //
@@ -198,10 +198,15 @@ export interface UpdateCredentialParams {
      */
     secretFields?: Record<string, string>;
     /**
-     * Held optional secret fields to remove, by path, at least one, none of
-     * them in `secretFields`. A required one is refused: it can only be
-     * replaced. One the credential does not hold removes nothing; `get` says
-     * which it holds.
+     * Held secret fields to remove, by path, at least one, none of them in
+     * `secretFields`. A field the connection's credential mode requires, the
+     * mode it is in after this update, is refused: it can only be replaced.
+     * A field of another mode is not required there: an update that changes
+     * the credential mode names here every secret field of the old mode the
+     * connection holds, a required one included, since a connection holds no
+     * field of another mode and a save that keeps one is refused (unless its
+     * `secretFields` replace the held ones whole, which drops them). One the
+     * credential does not hold removes nothing; `get` says which it holds.
      */
     clearSecretFields?: string[];
     /**
@@ -611,6 +616,12 @@ export interface ServiceCredentials {
      * named must hold one; with no `when`, the node always takes a connection.
      */
     when?: Record<string, Array<string | null>>;
+    /**
+     * The credential modes of the type the node takes a connection in (the
+     * branches of the type's `credentialMode` selector, e.g. `["apiKey"]`); a
+     * connection in any other mode refuses the run. Absent: every mode.
+     */
+    credentialModes?: string[];
 }
 /**
  * One setting of a node's own config that holds a secret (a property
@@ -671,6 +682,8 @@ export interface ServiceSummary {
      * own. Declared by sources only; a source that declares none is a scan.
      */
     sourceKind?: "request" | "listener" | "scan";
+    /** The most the node can do with any settings; a node that declares none counts as `destructive`. */
+    permission?: "read" | "write" | "destructive";
     /** Tile/card rendering hint for the pipeline editor. */
     tile?: Record<string, unknown>;
     /**
@@ -961,6 +974,20 @@ export interface MissingCredential {
     text: string;
 }
 /**
+ * One parameter a call passed that the server refused: one entry of a
+ * `TASK_PARAM_REJECTED` refusal's `errors`.
+ */
+export interface ParamRejection {
+    /** The parameter, by the public name the call gave it (`linkValidity`); empty when the call's `params` as a whole is refused (not a mapping). */
+    name: string;
+    /**
+     * Why, in the server's words: the choices, bounds or type the parameter
+     * allows, by its public name (`"linkValidity" must be one of [300, 900, 3600]`),
+     * or that the pipeline has no such parameter. Never the value sent.
+     */
+    reason: string;
+}
+/**
  * The Settings section of the Agent Connections page: where a
  * `TASK_AUTH_REQUIRED` refusal's `authUrl` sends a person. The server's
  * `CONNECTIONS_LANDING_SECTION`, the same value, so the section an `authUrl`
@@ -982,8 +1009,9 @@ export declare class DAPException extends Error {
      * Task failures carry one (`TASK_NOT_REGISTERED`, `TASK_AMBIGUOUS`,
      * `TASK_COMPLETED`, `TASK_STOPPED`; `TASK_AUTH_REQUIRED` when nodes
      * cannot run on the connection they name, listed in `missing`, with
-     * `authUrl`); classify on it rather than on the message text, which
-     * is written for people and may be reworded.
+     * `authUrl`; `TASK_PARAM_REJECTED` when the call's `params` are refused,
+     * each parameter's reason in `errors`); classify on it rather than on the
+     * message text, which is written for people and may be reworded.
      */
     readonly code?: string;
     /**
@@ -1003,6 +1031,15 @@ export declare class DAPException extends Error {
      * `err.missing ?? []`.
      */
     readonly missing?: readonly MissingCredential[];
+    /**
+     * The parameters a `TASK_PARAM_REJECTED` refusal names, each with why, by
+     * the public name the call gave it, so a caller fixes them all at once.
+     * Every exception this SDK constructs sets the field: an empty array for
+     * any other failure (another packet's `errors`, a validation's, whose
+     * entries have another shape, is not read as one). Optional in the type
+     * for the same contract floors as `missing`; read it as `err.errors ?? []`.
+     */
+    readonly errors?: readonly ParamRejection[];
     /**
      * Why a refusal was made when no node is to blame, so `missing` is
      * empty: `publisher_left` on a `TASK_AUTH_REQUIRED` refusal of a personal
@@ -1050,8 +1087,8 @@ export declare class DAPException extends Error {
     readonly fields?: string[];
     /**
      * Wraps a DAP error packet: its `message` becomes the error message, and
-     * its `code`, `hint`, `missing`, `reason`, `authUrl`, `consent`, `field`,
-     * `requires` and `fields` are read into typed fields.
+     * its `code`, `hint`, `missing`, `errors`, `reason`, `authUrl`, `consent`,
+     * `field`, `requires` and `fields` are read into typed fields.
      *
      * @param dapResult - The server's error packet (or one the SDK built).
      */
@@ -1302,6 +1339,8 @@ export interface DocFilter {
     nodeId?: string;
     /** Filter to documents from a specific parent file or folder path. */
     parent?: string;
+    /** Only return documents whose parent is one of these paths. An empty list returns none. */
+    parents?: string[];
     /** Filter to documents with names matching this pattern. */
     name?: string;
     /** Only return documents the user has these permission levels for. Respects access controls. */
@@ -1504,7 +1543,12 @@ export interface PIPELINE_RESULT {
      *
      * Field names and types are determined by the result_types object:
      * - Fields with type "text": string[] (array of text segments)
-     * - Fields with type "answers": string[] (AI-generated chat responses)
+     * - Fields with type "answers": one entry per AI answer. Never read an entry as a string:
+     *   read each with `Answer.fromEntry(entry)` (or `answerItems(entry)` for its items). This
+     *   server writes an Answer's dump, its content a list of items
+     *   (`{ answer: [{ type: 'text', value: '...' }], expectJson: false, stopReason: 'end_turn', ... }`),
+     *   or for a turn-mode Question the turn entry `{ message, stopReason, ... }`; the reader
+     *   refuses anything else, such as the string or JSON value an earlier version wrote.
      * - Other types: depends on pipeline configuration
      *
      * Common field names: "text", "output", "content", "data", "result", "answers"
@@ -1538,255 +1582,62 @@ export interface UPLOAD_RESULT {
     error?: string;
 }
 /**
- * A tool the model may call in a turn-mode Question. `name` is yours and may contain
- * dots; the engine maps it to a name the provider accepts and maps calls back.
+ * MIT License
+ *
+ * Copyright (c) 2026 Aparavi Software AG
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
  */
-export interface Tool {
-    name: string;
-    description?: string;
-    /** JSON Schema with `type: 'object'` at the top. Defaults to an object with no properties. */
-    inputSchema?: Record<string, unknown>;
-}
-/** Plain text inside a message. */
-export interface TextBlock {
-    type: "text";
-    text: string;
-}
-/**
- * A call the model asked for. Answer it with a ToolResultBlock carrying the same `id`.
- * `args` is the raw string when the provider's arguments were not valid JSON.
- */
-export interface ToolCallBlock {
-    type: "tool_call";
-    id: string;
-    name: string;
-    args: Record<string, unknown> | string;
-}
-/** The result of one tool call, sent back in the next user message. */
-export interface ToolResultBlock {
-    type: "tool_result";
-    callId: string;
-    content: string;
-    isError?: boolean;
-}
-/** Model reasoning the provider needs back. `text` is for display; keep `state` unchanged. */
-export interface ReasoningBlock {
-    type: "reasoning";
-    text?: string;
-    state?: unknown;
-}
-/** A user turn: text, and the results of the calls in the assistant turn before it. */
-export interface UserMessage {
-    role: "user";
-    content: string | Array<TextBlock | ToolResultBlock>;
-}
-/** A model turn: text, tool calls and reasoning. Append it to `Question.messages` as is. */
-export interface AssistantMessage {
-    role: "assistant";
-    content: string | Array<TextBlock | ToolCallBlock | ReasoningBlock>;
-}
-/** One turn of a turn-mode conversation. */
-export type Message = UserMessage | AssistantMessage;
-export type StopReason = "end_turn" | "tool_use" | "max_tokens" | "stop_sequence" | "refusal";
-/**
- * Why a turn produced no message. `tools_unsupported` and `invalid_request` are decided
- * before any provider call. `invalid_request` means two tool names become the same provider
- * name, or a node changed the Question so it breaks a turn rule: fix it, do not retry.
- * A Question sent with a broken turn rule is refused when the engine reads it.
- * `provider_error` gives only the exception type; the full text is in the engine log.
- * A value the node's connection does not allow (a model it does not list) is an
- * `invalid_request` whose `reason` is `not_allowed`: it is refused before any provider
- * call, and `message` is the server's sentence naming the connection.
- */
-export interface AnswerError {
-    code: "tools_unsupported" | "invalid_request" | "provider_error";
-    message: string;
-    /** Why, where the code alone does not say: `not_allowed` for a value the connection does not allow. */
-    reason?: "not_allowed";
-}
-/**
- * Defines different types of questions and queries you can ask.
- */
-export declare const QuestionType: {
-	readonly QUESTION: "question";
-	readonly SEMANTIC: "semantic";
-	readonly KEYWORD: "keyword";
-	readonly GET: "get";
-	readonly PROMPT: "prompt";
+/** Optional analytics context only; never used for authorization or account identity. */
+export type SignupProperties = {
+    schema_version: 1;
+    experiment: string;
+    experiment_revision: string;
+    variant_id: string;
+    assignment_id: string;
+    exposure_id: string;
+    landing_message_revision: string;
+    exposed_at: number;
+    expires_at: number;
+    consent_version: 1;
+    /**
+     * Present only when the visitor had not yet chosen whether to allow analytics. The context then rides the OAuth
+     * state instead of site storage, so it stays in browser history and reaches the identity provider's request logs.
+     */
+    consent_state?: "undecided";
 };
-export type QuestionType = string;
-/**
- * Represents a single message in a chat conversation history.
- */
-export interface QuestionHistory {
-    /** Who sent this message ('user', 'system', or 'assistant') */
-    role: string;
-    /** The actual message content */
-    content: string;
-}
-/**
- * Provides specific instructions to guide the AI's response.
- */
-export interface QuestionInstruction {
-    /** Brief description of what this instruction is about */
-    subtitle: string;
-    /** Detailed guidance for the AI */
-    instructions: string;
-}
-/**
- * Shows the AI an example of the kind of response you want.
- */
-export interface QuestionExample {
-    /** Example question or input */
-    given: string;
-    /** Example response you want for that input */
-    result: string;
-}
-/**
- * Represents a single question with optional AI embeddings.
- */
-export interface QuestionText {
-    /** The actual question text */
-    text: string;
-    /** AI model used for creating embeddings (if any) */
-    embedding_model?: string;
-    /** Vector representation of the question (if any) */
-    embedding?: number[];
-}
-/**
- * Handles AI responses from RocketRide chat operations.
- */
-export declare class Answer {
-    /** Set only for a turn-mode Question: the model's turn. */
-    message?: AssistantMessage;
-    /** Why the model stopped. `tool_use` means `toolCalls` are waiting for results. */
-    stopReason?: StopReason;
-    /** Set instead of `message` when the turn failed. */
-    error?: AnswerError;
-    /** Token usage of the turn. */
-    tokens?: Record<string, unknown>;
-    constructor(expectJson?: boolean);
+/** PKCE exchange credentials with optional, consent-aware signup analytics context. */
+export type PkceCredential = {
+    code: string;
+    verifier: string;
+    redirectUri: string;
     /**
-     * Read the answer a turn-mode `client.chat()` call returned (the last entry under `key`).
-     * A text entry, which an engine that predates turn mode returns, gives a text Answer.
+     * The Zitadel client that MINTED the code (VS Code native app, CLI, ...).
+     * Zitadel binds codes to their client — exchanging with any other id fails
+     * with invalid_client. Omitted = the server's default (web) client. Unlike
+     * {@link PkceCredential.signupProperties}, this IS credential identity and
+     * stays in the reconnect key.
      */
-    static fromResult(result: PIPELINE_RESULT, key?: string): Answer;
-    /** The calls in this turn, in the order the model made them. Empty for a text answer. */
-    get toolCalls(): ToolCallBlock[];
-    /**
-     * Extract Python code from AI response.
-     */
-    static parsePython(value: string): string;
-    /**
-     * Set the AI response value (used internally by the system).
-     */
-    setAnswer(value: string | object | unknown[]): void;
-    /**
-     * Get the response as plain text. For a turn, the text of `message`.
-     */
-    getText(): string;
-    /**
-     * Get the response as structured JSON data.
-     */
-    getJson(): unknown;
-    /**
-     * Check if this answer contains JSON data.
-     */
-    isJson(): boolean;
-}
-/**
- * Main class for asking questions to RocketRide's AI system.
- */
-export declare class Question {
-    type: QuestionType;
-    filter: DocFilter;
-    expectJson: boolean;
-    /**
-     * Set to true when this prompt will be sent again with only its context, documents,
-     * goals or questions changed (an agent loop). Providers that support prompt caching
-     * may then cache the unchanging start of the prompt. Providers without it ignore this.
-     */
-    cachePrefix: boolean;
-    role: string;
-    instructions: QuestionInstruction[];
-    history: QuestionHistory[];
-    examples: QuestionExample[];
-    context: string[];
-    goals: string[];
-    documents: Doc[];
-    questions: QuestionText[];
-    /**
-     * The conversation, sent as real provider turns. Non-empty switches the Question to
-     * turn mode: the system prompt is role + instructions + examples, context, documents
-     * and goals are added to the last user message, and history, questions and
-     * expectJson are not allowed.
-     */
-    messages: Message[];
-    /** Tools the model may call. Turn mode only. */
-    tools: Tool[];
-    constructor(options?: {
-        type?: QuestionType;
-        filter?: DocFilter;
-        expectJson?: boolean;
-        cachePrefix?: boolean;
-        role?: string;
-    });
-    /**
-     * Add a custom instruction to guide the AI's response.
-     */
-    addInstruction(title: string, instruction: string): void;
-    /**
-     * Add an example to show the AI the kind of response you want.
-     */
-    addExample(given: string, result: string | object | unknown[]): void;
-    /**
-     * Add context information to help the AI understand your question better.
-     */
-    addContext(context: string | object | string[] | object[]): void;
-    /**
-     * Add a conversation history item for multi-turn chat.
-     */
-    addHistory(item: QuestionHistory): void;
-    /**
-     * Add a high-level goal or objective for the AI to work towards.
-     */
-    addGoal(goal: string): void;
-    /**
-     * Add a question to ask the AI.
-     */
-    addQuestion(question: string): void;
-    /**
-     * Append a message to the conversation, switching the Question to turn mode.
-     * Throws, leaving the Question as it was, if the Question uses a field turn mode does not allow.
-     */
-    addMessage(message: Message): void;
-    /**
-     * Check the turn-mode rules. `fromDict` runs this; call it after editing fields by hand.
-     * Throws an Error naming the broken rule.
-     */
-    checkTurn(): void;
-    /**
-     * Add the result of a tool call to the user message that answers it, opening that
-     * message after an assistant turn. Throws if no assistant turn before it made the call.
-     */
-    addToolResult(callId: string, content: string, isError?: boolean): void;
-    /**
-     * Add specific documents for the AI to reference.
-     */
-    addDocuments(documents: Doc | Doc[]): void;
-    /**
-     * Generate the complete prompt text for the AI (used internally).
-     */
-    getPrompt(hasPreviousJsonFailed?: boolean): string;
-    /**
-     * Convert Question to dictionary for serialization.
-     */
-    toDict(): Record<string, unknown>;
-    /**
-     * Create Question from dictionary.
-     */
-    static fromDict(data: Record<string, unknown>): Question;
-}
+    clientId?: string;
+    /** Evaluated immediately before auth is sent; null or a thrown error omits attribution. */
+    signupProperties?: SignupProperties | (() => SignupProperties | null);
+};
 /**
  * MIT License
  *
@@ -3034,6 +2885,8 @@ export interface PipeParameter {
     minimum?: number;
     /** Upper bound, when one is declared. */
     maximum?: number;
+    /** Whether an LLM may set it; false keeps agents off safety switches and budgets. Absent on a server that predates it. */
+    tool?: boolean;
     /** The item type of a list parameter (`type` `array`) whose items are single values; absent otherwise. */
     items?: {
         type: string;
@@ -3051,10 +2904,20 @@ export interface PipeInterfaces {
     name?: string;
     /** The answering team on the `team` rung, as a deployment row names it (`=team/<id>`): pass it back unchanged. `handle` beside it is the name to show (`@Development`). */
     teamId?: string;
+    /** On your live run of an app's own pipe, the app version it was loaded from; absent on a server that predates it. */
+    app?: AppPipeRef;
+    /** On a live run: `deploy` for a publication's run (a run-now included, whose `version` may be null), `dev` for a pipeline you sent. */
+    runKind?: "dev" | "deploy";
     /** The map. */
     interfaces: PipeInterfaceMap;
     /** What each source is, by its address; absent on a server that predates it. */
     sources?: PipeSourceMap;
+    /**
+     * The most the pipeline can do with any settings: the most permissive of its
+     * nodes'. A node that declares none, one you are not served, and a node a
+     * user published count as `destructive`. Absent on a server that predates it.
+     */
+    permission?: "read" | "write" | "destructive";
     /** The pipeline's per-call parameters, in the map's order; absent on a server that predates them. */
     parameters?: PipeParameter[];
 }
@@ -3274,11 +3137,12 @@ export interface DeployHistoryEntry {
 export interface DeployFailureData {
     /** What happened. */
     kind?: "failed_to_start" | "stopped_unexpectedly" | "exited_with_error" | "schedule_refused";
-    /** The fixed sentence for the kind. */
+    /** The fixed sentence for the kind, or 'A node failed to start for a
+        request' for a node of a running engine that could not start. */
     sentence?: string;
     /** At most 2,048 characters: the engine's own text of a failed start
-        the publishing side started, or the server's own refusal of a
-        scheduled run. Absent on a crash and an error exit. */
+        the publishing side started (or the node's error), or the server's
+        own refusal of a scheduled run. Absent on a crash and an error exit. */
     text?: string;
     /** On a failed start, in place of `text`, when a caller outside the
         publishing team started the engine. Absent on every other kind. */
@@ -3287,8 +3151,9 @@ export interface DeployFailureData {
     audience?: string;
     /** The schedule's source, on a schedule refusal. */
     source?: string;
-    /** How many more failures of the same version and kind were held back
-        since the last row (a crash loop writes one row, not one per end). */
+    /** How many more failures like it (same version, kind and sentence, with
+        or without text) were held back since the last row (a crash loop
+        writes one row, not one per end). */
     repeated?: number;
 }
 /** One failure row of a deployment's history (action `engine_failed`) with its record. */
@@ -3422,8 +3287,9 @@ export interface LogChapter {
     endTime?: number | null;
     /** 'ok' | 'error' | 'cancelled'; null while the run is live. */
     outcome?: string | null;
-    /** The run's trace level (null/'none' = tracing off; absent on
-        chapters recorded before the stamp existed). */
+    /** The trace level the run was started with, or a higher one that a
+        request in it was recorded at (null/'none' = nothing traced; absent
+        on chapters recorded before the stamp existed). */
     traceLevel?: string | null;
 }
 /** One activity span (segment time range) for the activity bar. */
@@ -3534,6 +3400,8 @@ export interface LogReadResult {
     nextSeq?: number;
     /** Present when the request reached below the retention horizon. */
     truncatedAtSeq?: number;
+    /** Lines of the segment that could not be decoded and were skipped. */
+    corruptLines?: number;
 }
 /** Response of `client.log.delete()`. */
 export interface LogDeleteResult {
@@ -4641,6 +4509,209 @@ interface DashboardMonitorChanged extends DashboardEventBase {
 }
 /** Discriminated union of all dashboard activity events. */
 export type DashboardEvent = DashboardConnectionAdded | DashboardConnectionRemoved | DashboardTaskStarted | DashboardTaskStopped | DashboardTaskRemoved | DashboardTaskError | DashboardAuthFailed | DashboardMonitorChanged;
+/** One pipe a task has open on an engine: a request in progress. */
+export interface EngineMapOpenPipe {
+    /** The engine the pipe was opened on (`EngineMapEngine.id`). */
+    engineId: string;
+    /** The pipe's slot number on that engine. */
+    slot: number;
+    /** The request tree's trace id. */
+    traceId: string;
+    /** Bytes the pipe's writes carried so far. */
+    bytes: number;
+    /** The user who opened it (null for a caller with no user). */
+    openerId: string | null;
+    /** That user's display name, when the server knows it. */
+    openerName: string | null;
+}
+/** An engine a task moved off while requests it opened there are still finishing. */
+export interface EngineMapDrain {
+    /** The engine the requests are finishing on. */
+    engineId: string;
+    /** The global key those requests opened under. */
+    globalKey: string;
+    /** Unix time the drain began. */
+    since: number;
+}
+/** What a task's own requests did: counts and bytes, never its engine's totals. */
+export interface EngineMapStats {
+    /** Requests opened. */
+    total: number;
+    /** Requests that finished without failure. */
+    completed: number;
+    /** Requests that failed. */
+    failed: number;
+    /** Bytes written by requests that completed. */
+    completedSize: number;
+    /** Bytes written by requests that failed. */
+    failedSize: number;
+    /** Requests that failed since the last one that completed. */
+    failedStreak: number;
+}
+/** One task: a caller's run of a pipeline (the server's TaskControl). */
+export interface EngineMapControl {
+    /** The task's id: the control id every command names. Unique per task. */
+    controlId: string;
+    /** Display name: the pipeline's name, else its address. */
+    name: string;
+    /** `developerId.pipelineId.source`. Two tasks can share one address. */
+    address: string;
+    /** Pipeline id. */
+    projectId: string | null;
+    /** Entry source component id. */
+    source: string | null;
+    /** 'deploy' for a run of a publication, 'dev' for a pipeline the call sent. */
+    runKind: "dev" | "deploy";
+    /** The rung that answered: 'me', 'team', 'org' or 'public'. */
+    rung: string;
+    /** What fired a deployment run: '', 'manual', 'schedule' or 'submit'. */
+    trigger: string;
+    /** The run's ledger user. */
+    userId: string | null;
+    /** That user's display name, when the server knows it. */
+    userName: string | null;
+    /** The caller the task runs for (null for a run with no caller: a schedule, a listener). */
+    callerId: string | null;
+    /** The caller's display name, when the server knows it. */
+    callerName: string | null;
+    /** The ledger team. */
+    teamId: string | null;
+    /** The paying org. */
+    orgId: string | null;
+    /** The org's display name, when the server knows it. */
+    orgName: string | null;
+    /** Who owns the run. */
+    ownerKind: "user" | "team" | "org";
+    /** The owner's id. */
+    ownerId: string | null;
+    /** The team layer of the run's environment. */
+    envTeam: string | null;
+    /**
+     * What the task is doing: 'running' or 'starting' (its engine's
+     * availability), 'dormant' (its engine stopped; the next request starts
+     * it), 'awaiting' (a restart moved it; the next request starts or joins
+     * the new engine), 'stopped' (it holds no engine).
+     */
+    state: "running" | "starting" | "dormant" | "awaiting" | "stopped";
+    /** Status line (never a shared engine's, which is other holders' work too). */
+    status: string | null;
+    /** Whether its requests are not working right now. */
+    failing: boolean;
+    /** Why: 'requests' (its last requests all failed) or 'engine' (its engine crashed and has not come back). */
+    failingReason: "requests" | "engine" | null;
+    /** Unix time its engine started (0 without one). */
+    startTime: number;
+    /** Unix time of its last activity; count idle time from it. */
+    lastActivity: number;
+    /** Idle time-to-live in seconds (0 = no limit). */
+    ttl: number;
+    /** Its own requests still open. */
+    requestsInFlight: number;
+    /** The engine it points to (`EngineMapEngine.id`); null when dormant, awaiting or stopped. */
+    engineId: string | null;
+    /** The fingerprint of its resolved configuration: what keys its IGlobal sets. */
+    globalKey: string;
+    /** Engines it moved off and is still finishing requests on. */
+    draining: EngineMapDrain[];
+    /** Its own counts. */
+    stats: EngineMapStats;
+    /** The pipes it has open, on whichever engine each was opened. */
+    openPipes: EngineMapOpenPipe[];
+}
+/** One engine process. */
+export interface EngineMapEngine {
+    /** The engine's id in the map (not its engine key). */
+    id: string;
+    /** 'shared' (many tasks hold it), 'private' (one owner's) or 'self-driven' (a listener or scan source's own). */
+    kind: "shared" | "private" | "self-driven";
+    /** The provider of each component it runs, its entry source first. */
+    shape: string[];
+    /** The process's state. */
+    state: "starting" | "running" | "stopping" | "stopped" | "failed";
+    /** Unix time it started (0 before it did). */
+    startTime: number;
+    /** The engine key. */
+    key?: string;
+    /** Process id. */
+    pid?: number | null;
+    /** Thread count. */
+    threads?: number | null;
+    /** CPU use, whole percent. */
+    cpuPercent?: number;
+    /** Memory use, whole megabytes. */
+    memoryMb?: number;
+    /** How many tasks hold it, the viewer's and everyone else's. */
+    holders?: number;
+}
+/** The IGlobals one caller of one task has inside one engine. */
+export interface EngineMapGlobalSet {
+    /** The set's id in the map. */
+    id: string;
+    /** The engine it lives in. */
+    engineId: string;
+    /** The task it belongs to. */
+    controlId: string;
+    /** The caller it was built for (null for the task's own). */
+    callerId: string | null;
+    /** The caller's display name, when the server knows it. */
+    callerName: string | null;
+    /** The caller's org. */
+    orgId: string | null;
+    /** The org's display name, when the server knows it. */
+    orgName: string | null;
+    /** The configuration fingerprint it was built from. */
+    globalKey: string;
+    /** 'releasing': a release marked it and it ends when its last request lets go. */
+    state: "ready" | "releasing";
+    /** Unix time it was marked for release (null while it is not). */
+    releasingSince: number | null;
+    /** Whether the task's new requests run on it; false for a set of an earlier configuration. */
+    current: boolean;
+    /** The nodes it holds an IGlobal for. */
+    nodes: {
+        id: string;
+        provider: string | null;
+        releasing: boolean;
+    }[];
+    /** Unix time its first IGlobal was built. */
+    builtAt: number;
+}
+/** The whole engine map: sent once, when a wildcard DASHBOARD subscription is added. */
+export interface DashboardEngineMap {
+    action: "engine_map";
+    /** Unix timestamp of the snapshot. */
+    timestamp: number;
+    /** This connection's sequence number: 0 for a snapshot. */
+    seq: number;
+    controls: EngineMapControl[];
+    engines: EngineMapEngine[];
+    globalSets: EngineMapGlobalSet[];
+    /**
+     * Present, and true, on the empty map sent when the subscriber's
+     * permission lapsed while the subscription stands: the map is empty
+     * because they may not see it, not because nothing is running. The whole
+     * map follows, without this field, when the permission returns.
+     */
+    lapsed?: true;
+}
+/** What changed since the last event: whole rows to replace by id, and the ids of rows that left. */
+export interface DashboardEngineMapUpdate {
+    action: "engine_map_update";
+    /** Unix timestamp of the update. */
+    timestamp: number;
+    /** One more than the previous event's; a gap means an update was lost. */
+    seq: number;
+    controls: EngineMapControl[];
+    engines: EngineMapEngine[];
+    globalSets: EngineMapGlobalSet[];
+    removed: {
+        controls: string[];
+        engines: string[];
+        globalSets: string[];
+    };
+}
+/** The engine map events an apaevt_dashboard body can be, beside the activity events of {@link DashboardEvent}. */
+export type DashboardEngineMapEvent = DashboardEngineMap | DashboardEngineMapUpdate;
 /**
  * Event type enumeration for sophisticated client subscription and event routing.
  *
@@ -4652,7 +4723,8 @@ export type DashboardEvent = DashboardConnectionAdded | DashboardConnectionRemov
  * Event Categories:
  * ----------------
  * NONE: Unsubscribe from all events (cleanup and disconnection)
- * ALL: Every category except OPS (comprehensive monitoring; OPS is added explicitly)
+ * ALL: Every category except OPS and MODEL (comprehensive monitoring; those two are added explicitly)
+ * MODEL: Model server events (models, GPUs, connections, statistics) - sys.admin only
  * DEBUGGER: Debug-specific events for debugging protocol communication
  * DETAIL: Real-time processing events requiring immediate client attention
  * SUMMARY: Periodic status summaries suitable for dashboard monitoring
@@ -4669,6 +4741,8 @@ export type DashboardEvent = DashboardConnectionAdded | DashboardConnectionRemov
  *      complete visibility into task execution and debugging activities.
  *      It does not include OPS (1 << 10), the operator-only stream of a shared
  *      engine's engine-level output: an operator subscribes ALL | OPS.
+ *      Nor does it include MODEL (1 << 11), the operator-only stream of the
+ *      model server's events, which an operator names the same way.
  *
  * DEBUGGER: Debug protocol events including breakpoint hits, variable
  *           changes, stack traces, and debugging session management.
@@ -4731,6 +4805,7 @@ export declare const EVENT_TYPE: {
 	readonly BILLING: 256;
 	readonly DEPLOY: 512;
 	readonly OPS: 1024;
+	readonly MODEL: 2048;
 	readonly ALL: 1023;
 };
 export type EVENT_TYPE = number;
@@ -5258,186 +5333,6 @@ export interface TASK_METRICS {
      */
     avg_gpu_memory_mb: number;
 }
-/**
- * MIT License
- *
- * Copyright (c) 2026 Aparavi Software AG
- *
- * Permission is hereby granted, free of charge, to any person obtaining a copy
- * of this software and associated documentation files (the "Software"), to deal
- * in the Software without restriction, including without limitation the rights
- * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
- * copies of the Software, and to permit persons to whom the Software is
- * furnished to do so, subject to the following conditions:
- *
- * The above copyright notice and this permission notice shall be included in all
- * copies or substantial portions of the Software.
- *
- * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
- * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
- * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
- * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
- * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
- * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
- * SOFTWARE.
- */
-/** Optional analytics context only; never used for authorization or account identity. */
-export type SignupProperties = {
-    schema_version: 1;
-    experiment: string;
-    experiment_revision: string;
-    variant_id: string;
-    assignment_id: string;
-    exposure_id: string;
-    landing_message_revision: string;
-    exposed_at: number;
-    expires_at: number;
-    consent_version: 1;
-    /**
-     * Present only when the visitor had not yet chosen whether to allow analytics. The context then rides the OAuth
-     * state instead of site storage, so it stays in browser history and reaches the identity provider's request logs.
-     */
-    consent_state?: "undecided";
-};
-/** PKCE exchange credentials with optional, consent-aware signup analytics context. */
-export type PkceCredential = {
-    code: string;
-    verifier: string;
-    redirectUri: string;
-    /**
-     * The Zitadel client that MINTED the code (VS Code native app, CLI, ...).
-     * Zitadel binds codes to their client — exchanging with any other id fails
-     * with invalid_client. Omitted = the server's default (web) client. Unlike
-     * {@link PkceCredential.signupProperties}, this IS credential identity and
-     * stays in the reconnect key.
-     */
-    clientId?: string;
-    /** Evaluated immediately before auth is sent; null or a thrown error omits attribution. */
-    signupProperties?: SignupProperties | (() => SignupProperties | null);
-};
-/**
- * MIT License
- *
- * Copyright (c) 2026 Aparavi Software AG
- *
- * Permission is hereby granted, free of charge, to any person obtaining a copy
- * of this software and associated documentation files (the "Software"), to deal
- * in the Software without restriction, including without limitation the rights
- * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
- * copies of the Software, and to permit persons to whom the Software is
- * furnished to do so, subject to the following conditions:
- *
- * The above copyright notice and this permission notice shall be included in all
- * copies or substantial portions of the Software.
- *
- * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
- * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
- * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
- * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
- * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
- * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
- * SOFTWARE.
- */
-/**
- * SDK version — automatically synced from package.json during build.
- */
-export declare const SDK_VERSION: string;
-/**
- * Default protocol for connections when none is specified.
- */
-export declare const CONST_DEFAULT_WEB_PROTOCOL: string;
-/**
- * Default hostname for local RocketRide instances.
- */
-export declare const CONST_DEFAULT_WEB_HOST: string;
-/**
- * Default server port for self-hosted / local RocketRide instances.
- * Applied when no port is specified in the URI.
- */
-export declare const CONST_DEFAULT_WEB_PORT: string;
-/**
- * Default local RocketRide service endpoint URL.
- */
-export declare const CONST_DEFAULT_WEB_LOCAL: string;
-/**
- * Default cloud RocketRide service endpoint URL.
- * Used when no custom URI is provided in the client configuration.
- */
-export declare const CONST_DEFAULT_WEB_CLOUD: string;
-/**
- * @deprecated Use CONST_DEFAULT_WEB_CLOUD instead.
- */
-export declare const CONST_DEFAULT_SERVICE: string;
-/**
- * WebSocket connection timeout in seconds.
- * If no communication occurs within this period, the connection may be considered stale.
- */
-export declare const CONST_SOCKET_TIMEOUT: number;
-/**
- * submit() data up to this many bytes travels inline in ONE request; larger
- * payloads stream through pipe open/write/close. send() and chat() send a payload of that size in ONE request too.
- * One shared constant with the server and the Python SDK (1 MiB).
- */
-export declare const SUBMIT_INLINE_MAX: number;
-/**
- * What a server names in its login answer's `serverFeatures` when it runs a
- * whole small request in one `process` frame: it numbers its request trees and
- * sends a tree's SSE events to the connection that opened it, stamped with the
- * request's own number. A server that does not name it gets a pipe (open,
- * write, close) and the pipe's own SSE subscription.
- * One shared constant with the server and the Python SDK.
- */
-export declare const FEATURE_ONE_FRAME: string;
-/**
- * What a server names in `serverFeatures` when a pipe's data may be sent as
- * `rrext_write_stream` events (no response) with an acknowledged `write` every
- * STREAM_WINDOW events. Each frame names its place in the pipe's stream
- * (`streamSeq`, from 0); the task puts them in order, and an acknowledged write
- * is answered once every frame before it has reached the pipeline, with the
- * first error any of them hit. The last frame of one streamed write is a
- * `write` that says so (`streamEnd`).
- * One shared constant with the server and the Python SDK.
- */
-export declare const FEATURE_STREAM: string;
-/** The event a stream frame travels as. Its fields, the data among them, are in the event's body. */
-export declare const STREAM_EVENT: string;
-/** Bytes per stream frame (255 KB). One shared constant with the Python SDK. */
-export declare const STREAM_CHUNK: number;
-/** Events sent between two acknowledged writes: with the frame size, about 8 MB in flight per pipe. */
-export declare const STREAM_WINDOW: number;
-/** Acknowledged writes that may be unanswered before the sender waits for the oldest. */
-export declare const STREAM_ACKS_OUTSTANDING: number;
-/**
- * The wire protocol major this SDK speaks. It is sent as `protocol` in the login
- * arguments; the server refuses a login whose protocol it does not speak.
- * One shared constant with the server and the Python SDK.
- */
-export declare const WIRE_PROTOCOL: number;
-/**
- * WebSocket ping interval in seconds.
- * Ping frames are sent at this interval to detect dead connections.
- */
-export declare const CONST_WS_PING_INTERVAL: number;
-/**
- * WebSocket ping timeout in seconds.
- * If no pong response is received within this period after a ping,
- * the connection is considered dead and will be closed.
- */
-export declare const CONST_WS_PING_TIMEOUT: number;
-/**
- * The mask stored environment variables were listed with. Stored variables
- * have been removed (`account.getEnv` and `account.setEnv` reject), so
- * nothing answers with it; it stays exported because the public surface is
- * frozen.
- *
- * @deprecated Stored environment variables have been removed: nothing reads them. A node takes a secret from its connection (Settings > Agent Connections).
- */
-export declare const CONST_ENV_MASK: string;
-/**
- * Default store directory for project pipeline files.
- * Use this constant instead of hardcoding '.projects'.
- */
-export declare const PROJECT_DIR: string;
 declare abstract class TransportBase {
     /**
      * Connection info for the "connected" callback (e.g. URI). Default none.
@@ -6509,8 +6404,9 @@ export declare function createSequelize(opts: CreateSequelizeOptions): Sequelize
  * The server reaps a pipe that receives no call for 60 seconds and rolls its
  * transaction back. The SDK sends no keepalive: keep a transaction's
  * statements together, and do not hold one open across a wait for a person.
- * After a reap the next call on the transaction fails with the server's
- * error, and nothing of it is committed but what no rollback undoes (above).
+ * After a reap the next statement or commit fails with the code
+ * `PIPE_RECLAIMED` and the transaction has ended: nothing of it is committed
+ * but what no rollback undoes (above), and `rollback()` answers `ok: true`.
  */
 export interface DatabaseTransaction {
     /** Whether the transaction still takes statements (no commit, rollback or close yet). */
@@ -6553,7 +6449,10 @@ export interface DatabaseTransaction {
      * transaction has ended. A refusal carries the PipeException `code`
      * `TRANSACTION_NOT_COMMITTED` only when the transaction wrote nothing (no
      * statement or insert batch ran in it, savepoint statements aside), so
-     * nothing of it can be in the database. Every other failure (any other
+     * nothing of it can be in the database. The code `PIPE_RECLAIMED` says the
+     * pipe was reaped idle before the commit, which never ran (on MySQL a
+     * DDL statement in the transaction had already committed the work before
+     * it). Every other failure (any other
      * refusal, the database failing the COMMIT, an answer that never came)
      * leaves the outcome unknown: some or all of it may have been committed.
      */
@@ -6564,7 +6463,7 @@ export interface DatabaseTransaction {
      * Roll back and close the pipe. Once the transaction has ended it never
      * rejects, so a rollback in a `catch` never replaces the error it handles:
      * `ok: true` only when it certainly ended without a commit (rolled back,
-     * closed, or a commit refused with `TRANSACTION_NOT_COMMITTED`), answered
+     * closed, reaped idle, or a commit refused with `TRANSACTION_NOT_COMMITTED`), answered
      * once the pipe has closed when another rollback or close is still under
      * way; `ok: false` when it committed or when a commit's outcome is unknown
      * (any other commit failure, or an answer that never came or has not come
@@ -6940,6 +6839,48 @@ export declare class DatabaseApi {
         sequelizeOptions?: import("sequelize").Options;
     }): import("sequelize").Sequelize;
 }
+/**
+ * Whether a path's file name is `.npmrc`, the one file a pack is refused for
+ * by its content.
+ *
+ * Read as `isEnvFile` reads a name (any case, either reading of the name,
+ * without leading whitespace or trailing dots and whitespace), and by its 8.3
+ * short name (`NPMRC~1`). The name alone refuses nothing: an `.npmrc` is
+ * refused only when `npmrcHoldsToken` finds a registry credential in it.
+ * Mirrors the Python SDK's and the server's `is_npmrc_file`.
+ *
+ * @param path - A file path, relative or absolute, with `/` or `\` separators.
+ * @returns True when the file name is `.npmrc`.
+ */
+export declare function isNpmrcFile(path: string): boolean;
+/**
+ * Whether an `.npmrc`'s content holds a registry credential, which refuses
+ * the pack carrying it.
+ *
+ * The content is read as npm reads it (UTF-8, ini 2.0.0's `decode`): lines
+ * split at `\r` and `\n`; a key is the text before a line's first `=`, the
+ * value the text after it; each is trimmed of every whitespace JavaScript's
+ * `trim` drops (tab, form feed, vertical tab, NBSP, U+FEFF, the other Unicode
+ * spaces), unquoted from a matching pair of `"` or `'` (then JSON-parsed when
+ * it parses, and used as `String()` gives it: `'["_authToken"]'` is the key
+ * `_authToken`), and otherwise cut at an inline `;` or `#` comment; a key
+ * ending `[]` is an array key. A credential is a key whose last
+ * `:`-separated segment is `_authToken`, `_auth` or `_password` (any case),
+ * bare or under a registry scope (`//registry.npmjs.org/:_authToken=...`),
+ * quoted or not. A value that is exactly an environment reference after that
+ * reading (`${NPM_TOKEN}`, `"${NPM_TOKEN}"`, `'${NPM_TOKEN}'`) holds no secret
+ * and is not one; `${NPM_TOKEN}x`, `$NPM_TOKEN` and a literal value are. A
+ * commented-out credential ships in the file all the same, so a comment line
+ * is read without its markers, and every piece of a line between unescaped
+ * comment markers is read as a line too, however many markers stand before
+ * it (one pass, linear in the line's length). An `.npmrc` without one is
+ * plain registry config and packs. Mirrors the Python SDK's and the server's
+ * `npmrc_holds_token`.
+ *
+ * @param content - The file's bytes.
+ * @returns True when a line sets one of the credential keys.
+ */
+export declare function npmrcHoldsToken(content: Uint8Array): boolean;
 /** The result of {@link scaffoldPipe}. */
 export interface CreatedPipe {
     /** Workspace-relative POSIX path of the created folder. */
@@ -7301,7 +7242,8 @@ declare class DeployApi {
     /**
      * A deployment's failure record, newest first, as the standard list
      * envelope: why its shared engine failed to start, stopped unexpectedly
-     * or exited with an error, or why its schedule was refused.
+     * or exited with an error, why a node of it could not start for a
+     * request, or why its schedule was refused.
      *
      * Each row is a history row (action `engine_failed`) with its record in
      * `data`: `kind`, `sentence`, `text` (the engine's own text of a failed
@@ -7774,6 +7716,71 @@ declare class LogApi {
     }): Promise<LogDeleteResult>;
 }
 /**
+ * A file the SDK can upload to the caller's file space.
+ *
+ * - In a browser (and in Node): a `File` or `Blob`, bytes (`Uint8Array`, a Node `Buffer`, an
+ *   `ArrayBuffer`), or a `ReadableStream` of bytes.
+ * - In Node only: a local file's path (a `string`), or any async iterable of bytes, such as a
+ *   Node `Readable` stream.
+ */
+export type UploadSource = Blob | Uint8Array | ArrayBuffer | string | ReadableStream<Uint8Array> | AsyncIterable<Uint8Array>;
+/**
+ * What `submit()` takes: exactly one of `name`, `pipeline`, `filepath`, `app` or `token`, the
+ * payload, and the per-call options. Each option is described on `submit()`.
+ */
+export interface SubmitOptions {
+    /** The control id of a pipeline already running, or its address (XOR): the data is sent to it as `send()` sends it. */
+    token?: string;
+    name?: string;
+    pipeline?: PipelineConfig;
+    filepath?: string;
+    source?: string;
+    params?: Record<string, unknown>;
+    data?: string | Uint8Array;
+    objinfo?: Record<string, unknown>;
+    mimetype?: string;
+    onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>;
+    threads?: number;
+    args?: string[];
+    ttl?: number;
+    pipelineTraceLevel?: PipelineTraceLevel;
+    /** The app the spec is run for (`developerId.slug`); spec calls only, a name call lists it in `ignored`. */
+    appId?: string;
+    /** An app's own pipe, by reference (XOR with name/pipeline/filepath): the server loads it from a version of the app it serves you. */
+    app?: AppPipeRef;
+    /** The app whose code sent this run (`developerId.slug`; spec and `app` calls only): set by the shell for an app's client; leave it unset outside the shell. */
+    sentFrom?: string;
+    /** Cancels the request when it aborts, on every form: one cancel goes and its answer is awaited, not the request's; the call then rejects with PipeException code `TASK_CANCELLED` (also when the cancel is not answered within the client's `requestTimeout`, or 30 s without one: the error then says the server did not confirm the cancel), unless the cancel is refused because the request had already gone too far to stop, and the request answers with its result. */
+    signal?: AbortSignal;
+}
+/**
+ * What `chat()` takes beside its question: where to send it and the per-call options of `submit()`.
+ *
+ * Exactly one of `token` and `name`.
+ */
+export interface ChatOptions {
+    /** The control id of a pipeline already running (a `use()`/`submit()` result's `token`), or its address, which the open resolves. */
+    token?: string;
+    /** The pipeline's address, `[<root>/]developerId.pipelineId[.source]`, resolved as `submit()` resolves a name. */
+    name?: string;
+    /** The question. Its attachments are uploaded before it is sent (see `resolveAttachments()`). */
+    question: Question;
+    /** Callback for the request's SSE events. */
+    onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>;
+    /** The entry component; overrides the address's third segment (`name` calls only). */
+    source?: string;
+    /** Per-call parameter values by public name, such as `{ model: 'gpt-5' }`. */
+    params?: Record<string, unknown>;
+    /** Trace level for this request. */
+    pipelineTraceLevel?: PipelineTraceLevel;
+    /** Engine threads (`name` calls only; listed in `ignored` where not applied). */
+    threads?: number;
+    /** Engine arguments (`name` calls only; listed in `ignored` where not applied). */
+    args?: string[];
+    /** Cancels the request when it aborts, by `token` or by `name`, as on `submit()`; aborted while the attachments upload, no further one starts and nothing is sent. */
+    signal?: AbortSignal;
+}
+/**
  * Streaming data pipe for sending large datasets to RocketRide pipelines.
  *
  * DataPipe provides a stream-like interface for uploading data to an RocketRide
@@ -7899,7 +7906,9 @@ export declare class DataPipe {
      * that are part of an object, not the object. The server finishes no such
      * object: a `close()` on a streamed write it did not take whole fails. The
      * SDK also asks it to cancel the pipe's request, as a best effort: a refusal
-     * of the cancel is ignored.
+     * of the cancel is ignored, and no cancel goes when one of the pipe has
+     * already gone (a `cancel()`, or the call's signal). The write rejects once
+     * the cancel has answered (within the client's `requestTimeout`).
      *
      * @param buffer - Data to send, must be a Uint8Array
      * @throws Error if the pipe is not opened or buffer is invalid
@@ -7928,7 +7937,10 @@ export declare class DataPipe {
      * configured on the client still applies, as the caller's own bound).
      * Cancellation is cooperative: a node in the middle of its step finishes it
      * first, and a cancel that arrives while the LAST node runs lets that write
-     * complete.
+     * complete. A cancel() called while another cancel of the pipe is still out
+     * sends no second frame: it waits for that cancel's answer and ends as it does.
+     * The answer is waited for within the client's `requestTimeout`, or 30 s
+     * (`CANCEL_ANSWER_MS`) when it has none; past it the cancel rejects with a timeout.
      *
      * @throws Error if the pipe is not open
      * @throws PipeException if the server refuses the cancel, among others because it is too late: the engine's close pass has begun (the flush pass before it still takes a cancel)
@@ -8470,7 +8482,7 @@ export declare class RocketRideClient extends DAPClient {
         pipelineTraceLevel?: PipelineTraceLevel;
         /** Optional display name for the task (e.g. shown in dashboard). */
         name?: string;
-        /** @deprecated Ignored and never sent: a pipeline reads no environment, so a value is typed into the node or comes from an Agent Connection. */
+        /** @deprecated Ignored and never sent: a pipeline reads no environment, so a value is typed into the node or comes from an Agent Connection. Passing one warns on the console and is named in the result's `ignored`. */
         env?: Record<string, string>;
         /** The app this pipeline is run for (`developerId.slug`), attribution only: the server runs the spec in the app's namespace and stamps the usage with it; you pay as without it. */
         appId?: string;
@@ -8534,6 +8546,27 @@ export declare class RocketRideClient extends DAPClient {
      * `serverFeatures` (it stamps the request's events with the request's
      * number); to any other it streams.
      *
+     * A `token` (the control id of a pipeline already running, or an address the open resolves,
+     * as `send()` and `chat()` take it) sends the data to that pipeline exactly as `send()` does:
+     * in one request to a server that names one-frame requests among its features and when it fits
+     * in `SUBMIT_INLINE_MAX`, else through a pipe. Nothing is resolved or started, so the result is
+     * the close body alone, with no stamps, and `data` is required; `source`, `threads`, `args`,
+     * `ttl`, `appId` and `sentFrom` do not apply and are refused.
+     *
+     * A `signal` cancels the request when it aborts, on every form (token, name, pipeline,
+     * filepath, app) and whichever way the data went: the one request (`rrext_submit`, or a
+     * token's `process`) is cancelled by its number (one cancel frame, never resent), whether the
+     * server is still resolving or starting the pipeline or already running it; a pipe by its own
+     * `cancel()`. The call then waits for that cancel's answer, not the request's: landed, or not
+     * answered within the client's `requestTimeout` (30 s without one; the error then says the
+     * server did not confirm the cancel), it rejects with PipeException code
+     * `TASK_CANCELLED` at once and the request's own answer is dropped; refused, because the
+     * request had gone too far to stop, the request's answer is what it returns. A pipeline the
+     * call started stays, as it does when a call fails: it
+     * expires on its own idle ttl. A signal that has already aborted sends nothing and the call
+     * rejects with the same PipeException.
+     *
+     * @param options.token - The control id of a running pipeline, or its address (XOR with name/pipeline/filepath/app)
      * @param options.name - The pipeline's address (XOR with pipeline/filepath)
      * @param options.pipeline - An inline flat PipelineConfig (XOR; `project_id` required)
      * @param options.filepath - A `.pipe`/JSON file, loaded here (Node only, XOR)
@@ -8552,36 +8585,26 @@ export declare class RocketRideClient extends DAPClient {
      * @param options.appId - The app the spec is run for, `developerId.slug` (spec calls only)
      * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` (XOR; on the shell, in an app loaded from a deployed version, `{ pipe }`; a dev preview passes `version` itself)
      * @param options.sentFrom - The app whose code sent this run, `developerId.slug` (spec and `app` calls only), exactly as on {@link use}: set by the shell for an app's client; leave it unset outside the shell
-     * @returns The pipe close body plus `token` (the control id: opaque, transient, valid for the life of the control; never persist it), `address`, `resolved`, `team`, `version`, `engineKey`, `converged`, `ignored` and, for a spec run started for an app, `appId`
-     * @throws Error when not exactly one of name/pipeline/filepath/app is given, when `app` lacks `appId` or `version` or comes with `appId`, when the retired `team` option is passed, when the pipeline holds a `NaN` or `Infinity` (named by its path, before anything is sent), when the server refuses, or when the server does not support `submit`
-     *
+     * @param options.signal - Cancels the request when it aborts
+     * @returns The pipe close body plus `token` (the control id: opaque, transient, valid for the life of the control; never persist it), `address`, `resolved`, `team`, `version`, `engineKey`, `converged`, `ignored` and, for a spec run started for an app, `appId`. By `token`: the close body alone, as `send()` returns it
+     * @throws PipeException code `TASK_CANCELLED` when `signal` aborted before the call or cancelled the request
+     * @throws Error when not exactly one of name/pipeline/filepath/app/token is given, when `app` lacks `appId` or `version` or comes with `appId`, when a `token` comes without `data` or with an option that does not apply to it, when the retired `team` option is passed, when the pipeline holds a `NaN` or `Infinity` (named by its path, before anything is sent), when the server refuses, or when the server does not support `submit`
      * @example
      * ```typescript
      * const result = await client.submit({ name: 'acme.docBrain', data: 'What is in this file?' });
      * console.log(result.resolved, result.answers);
+     *
+     * // The same request to the run that answered, by its token
+     * const again = await client.submit({ token: result.token, data: 'And this one?' });
      * ```
      */
-    submit(options?: {
-        name?: string;
-        pipeline?: PipelineConfig;
-        filepath?: string;
-        source?: string;
-        params?: Record<string, unknown>;
-        data?: string | Uint8Array;
-        objinfo?: Record<string, unknown>;
-        mimetype?: string;
-        onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>;
-        threads?: number;
-        args?: string[];
-        ttl?: number;
-        pipelineTraceLevel?: PipelineTraceLevel;
-        /** The app the spec is run for (`developerId.slug`); spec calls only, a name call lists it in `ignored`. */
-        appId?: string;
-        /** An app's own pipe, by reference (XOR with name/pipeline/filepath): the server loads it from a version of the app it serves you. */
-        app?: AppPipeRef;
-        /** The app whose code sent this run (`developerId.slug`; spec and `app` calls only): set by the shell for an app's client; leave it unset outside the shell. */
-        sentFrom?: string;
+    submit(options: SubmitOptions & {
+        token: string;
+    }): Promise<PIPELINE_RESULT | undefined>;
+    submit(options?: SubmitOptions & {
+        token?: undefined;
     }): Promise<SUBMIT_RESULT>;
+    submit(options?: SubmitOptions): Promise<SUBMIT_RESULT | PIPELINE_RESULT | undefined>;
     /**
      * Terminate a running pipeline.
      *
@@ -8714,7 +8737,9 @@ export declare class RocketRideClient extends DAPClient {
      * (`acme.docBrain`, the default source). A front end filters with plain
      * equality on the classType word: `chat`, `dropper`, `database`.
      * `sources` says what each source is (its kind, entry, title and lanes),
-     * from its service's declaration, by the same address.
+     * from its service's declaration, by the same address. `permission` is the
+     * most the pipeline can do (`read`, `write` or `destructive`), the most
+     * permissive of its nodes'.
      *
      * @param address - `[<root>/]developerId.pipelineId[.source]`; a source segment resolves as it does for
      *                  `submit()`, and the map covers the whole pipe whichever source is named.
@@ -8742,8 +8767,13 @@ export declare class RocketRideClient extends DAPClient {
      *
      * `token` is the control id, or an address (bare or rooted) resolved by the open.
      * `team` is retired: pass `undefined` (any value throws); a rooted address names the rung.
+     * `signal` cancels the request when it aborts, as on `submit()` by token: one cancel frame for
+     * the one request, `cancel()` for a pipe, and the call waits for that cancel's answer, not the
+     * request's (PipeException code `TASK_CANCELLED` when it landed or went unanswered; the
+     * request's own answer when it was refused as too late). A signal that has already aborted
+     * sends nothing and rejects with that PipeException.
      */
-    send(token: string, data: string | Uint8Array, objinfo?: Record<string, unknown>, mimetype?: string, onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>, team?: string, params?: Record<string, unknown>): Promise<PIPELINE_RESULT | undefined>;
+    send(token: string, data: string | Uint8Array, objinfo?: Record<string, unknown>, mimetype?: string, onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>, team?: string, params?: Record<string, unknown>, signal?: AbortSignal): Promise<PIPELINE_RESULT | undefined>;
     /**
      * Upload multiple files to a pipeline with progress tracking and parallel execution.
      *
@@ -8792,13 +8822,87 @@ export declare class RocketRideClient extends DAPClient {
         mimetype?: string;
     }>, token: string, maxConcurrent?: number): Promise<UPLOAD_RESULT[]>;
     /**
-     * Ask a question to RocketRide's AI and get an intelligent response.
+     * Ask a question and get the answer: the one call for a question.
+     *
+     * The question is checked (a broken turn rule fails here, before anything is
+     * sent); its attachments are uploaded to the caller's `.tmp/` and put in it
+     * by path ({@link resolveAttachments}: a question never carries inline
+     * media); it is written out as JSON; and it is sent with {@link submit},
+     * marked `application/rocketride-question`, which routes it down the
+     * `questions` lane. `submit()` decides between one request and a pipe, so
+     * the two calls send a question alike.
+     *
+     * By `token` (a pipeline already running, or an address the open resolves)
+     * the result is the close body, as it always was. By `name` the pipeline is
+     * resolved, or started, as `submit()` resolves a name, and the close body
+     * carries `submit()`'s stamps beside it (`token`, `resolved`, ...). No
+     * provider is named, so a chat, webhook or dropper source takes it.
+     *
+     * The attachments are replaced on the question itself, so a question sent
+     * again (the next round of a conversation) uploads none of them twice.
+     *
+     * @param options.token - The control id of a running pipeline, or its address (XOR with `name`)
+     * @param options.name - The pipeline's address, resolved as `submit()` resolves a name (XOR with `token`)
+     * @param options.question - The question
+     * @param options.onSSE - Callback for the request's SSE events
+     * @param options.source - The entry component; overrides the address's third segment (`name` calls only)
+     * @param options.params - Per-call parameter values by public name, such as the model: `{ model: 'gpt-5' }`
+     * @param options.pipelineTraceLevel - Trace level for this request
+     * @param options.threads - Engine threads (`name` calls only), as on `submit()`
+     * @param options.args - Engine arguments (`name` calls only), as on `submit()`
+     * @param options.signal - Cancels the request when it aborts, by `token` or by `name`, as on `submit()`. Aborted before the call, nothing is uploaded or sent; aborted while the attachments upload, the upload under way finishes, no further one starts and the question is not sent
+     * @returns The close body (the answers); by `name`, with `submit()`'s stamps beside it
+     * @throws PipeException code `TASK_CANCELLED` when `signal` aborted before the question was sent or cancelled the request
+     * @throws Error when the question is missing or breaks a turn rule, when not exactly one of `token` and `name` is given, or when an option `submit()` refuses beside a token is passed with one; an upload's or the request's own failure as it was raised (a typed SDK exception keeps its class, `code` and `hint`)
+     *
+     * @example
+     * ```typescript
+     * const question = new Question();
+     * question.addQuestion('What is in this picture?');
+     * const result = await client.chat({ name: 'acme.vision', question, params: { model: 'gpt-5' } });
+     * ```
      */
-    chat(options: {
+    chat(options: ChatOptions & {
         token: string;
-        question: Question;
-        onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>;
+        name?: undefined;
     }): Promise<PIPELINE_RESULT>;
+    chat(options: ChatOptions & {
+        name: string;
+        token?: undefined;
+    }): Promise<PIPELINE_RESULT & SUBMIT_RESULT>;
+    chat(options: ChatOptions): Promise<PIPELINE_RESULT | (PIPELINE_RESULT & SUBMIT_RESULT)>;
+    /**
+     * Upload a question's attachments and put them in it by path.
+     *
+     * Every media item (`image`, `audio`, `video`) of the question's `items`,
+     * and of each `history` entry whose `content` is a list of items, that
+     * holds a local file (`value.file`: a `Blob` or `File`, bytes or a stream
+     * of bytes; a string is refused, never read as a local path) or inline
+     * bytes (`value.data`, base64 text or a `data:` URL, or a `Uint8Array`) is
+     * uploaded with {@link fsUpload} to `.tmp/<unique id><extension>` (`tmpFileName`) in the
+     * caller's file space, and its value replaced with `{ mimeType, path }`.
+     * An item that already holds a `path`, or only a `url`, is left as it is.
+     * The extension follows the MIME type, else the file's own name, else
+     * `.bin`; an item with no `mimeType` takes a `Blob`'s type, a `data:` URL's
+     * type, or the one a `File`'s name's extension names.
+     *
+     * `chat()` runs this itself; call it to build the wire data by hand (and
+     * send it with `submit()`). The question is changed in place, so running it
+     * again uploads nothing twice; the items are uploaded one after another, in
+     * order, and one that fails stops the rest, leaving those already uploaded
+     * replaced.
+     *
+     * @param question - A Question, or the wire form of one (an object with `items` and `history`)
+     * @returns The same question, its attachments replaced
+     * @throws Error when an attachment's `file` is a string, it has no MIME type to be found, its inline data is not base64, or its upload fails
+     *
+     * @example
+     * ```typescript
+     * await client.resolveAttachments(question);
+     * await client.submit({ name: 'acme.vision', data: JSON.stringify(question.toDict()), mimetype: 'application/rocketride-question' });
+     * ```
+     */
+    resolveAttachments<T extends object>(question: T): Promise<T>;
     /**
      * Hear every server event this client receives, beside the caller's own
      * `onEvent`. For the SDK's own sessions: a `LogEventStream` takes its
@@ -8849,6 +8953,7 @@ export declare class RocketRideClient extends DAPClient {
     onDisconnected(reason: string, hasError: boolean): Promise<void>;
     /**
      * Subscribe to specific types of events from the server.
+     * @throws TypeError if `eventTypes` is not an array of strings (for example, a bare string).
      * @deprecated Use {@link addMonitor} / {@link removeMonitor} instead.
      */
     setEvents(token: string, eventTypes: string[], pipeId?: number): Promise<void>;
@@ -8858,6 +8963,7 @@ export declare class RocketRideClient extends DAPClient {
      *
      * @param key - Monitor key: `{ token }` (the control id) for one control, or `{ projectId, source }` for a project.
      * @param types - Event types to subscribe to (e.g. `['summary', 'flow']`).
+     * @throws TypeError if `types` is not an array of strings (for example, a bare string).
      */
     addMonitor(key: MonitorKey, types: string[]): Promise<void>;
     /**
@@ -8866,6 +8972,7 @@ export declare class RocketRideClient extends DAPClient {
      *
      * @param key - Monitor key (must match the key used in addMonitor).
      * @param types - Event types to unsubscribe from.
+     * @throws TypeError if `types` is not an array of strings (for example, a bare string).
      */
     removeMonitor(key: MonitorKey, types: string[]): Promise<void>;
     /**
@@ -9030,8 +9137,43 @@ export declare class RocketRideClient extends DAPClient {
      *
      * @param handle - Handle ID returned by fsOpen
      * @param mode - 'r' or 'w' (must match the mode used in fsOpen)
+     * @param options - `discard`: for a write handle, end the write without committing it, so the
+     *   file keeps the content it had before the open (as the Python client's `discard`)
      */
-    fsClose(handle: string, mode: "r" | "w"): Promise<void>;
+    fsClose(handle: string, mode: "r" | "w", options?: {
+        discard?: boolean;
+    }): Promise<void>;
+    /**
+     * Upload a file to the caller's file space, written in chunks through one write handle.
+     *
+     * The file is read in chunks of `STREAM_CHUNK` bytes, as `fsWriteString`
+     * writes, and each is sent with `fsWrite` on the handle `fsOpen(path, 'w')`
+     * opened; the close commits it. The first chunk is read before the handle
+     * is opened, so a source that cannot be read (a missing path) fails with
+     * the store untouched. A failure after the open discards the handle
+     * (`fsClose(handle, 'w', { discard: true })`), so the file keeps what it had
+     * and a new one is not created.
+     *
+     * What it takes, by platform:
+     * - In a browser and in Node: a `File` or `Blob`, bytes (`Uint8Array`, a
+     *   Node `Buffer`, an `ArrayBuffer`) or a `ReadableStream` of bytes.
+     * - In Node only: a local file's path, or an async iterable of bytes (a
+     *   Node `Readable` stream).
+     *
+     * @param path - The destination: a relative path in the caller's file space, such as `.tmp/photo.png`
+     * @param file - The file (see {@link UploadSource})
+     * @returns The stored path and its size in bytes
+     * @throws Error when the path is refused, a local path is given in a browser, the file cannot be read, or a store call fails
+     *
+     * @example
+     * ```typescript
+     * const { path, size } = await client.fsUpload('.tmp/photo.png', fileInput.files[0]);
+     * ```
+     */
+    fsUpload(path: string, file: UploadSource): Promise<{
+        path: string;
+        size: number;
+    }>;
     /**
      * Delete a file; with `options.ifVersion`, only while it is at that version.
      *
@@ -9300,7 +9442,8 @@ export declare class RocketRideClient extends DAPClient {
     /**
      * Wait for one app version's server build to finish — deploying returns
      * at once with `buildStatus: 'queued'`, and publish/submit/serve all
-     * gate on a finished ('ok') build. Polls the version rail.
+     * gate on a finished ('ok') build. Polls the version rail. A version with
+     * no build at all (a pipeline) has nothing to wait for.
      *
      * @param appId - App id
      * @param registryVersion - Registry version number from the rail
@@ -9308,8 +9451,8 @@ export declare class RocketRideClient extends DAPClient {
      * @param options.intervalMs - Poll interval (default 3 seconds)
      * @param options.onStatus - Called whenever the build status changes, without being awaited
      *   (an async one's rejection is reported on the debug channel)
-     * @returns The version's rail entry once its build is 'ok'
-     * @throws Error when the build failed, the version is unknown, or the wait timed out
+     * @returns The version's rail entry once its build is 'ok', or at once when it has no build
+     * @throws Error when the build or the deploy failed, the version is unknown, or the wait timed out
      */
     waitForAppBuild(appId: string, registryVersion: number, options?: {
         timeoutMs?: number;
@@ -9507,13 +9650,15 @@ export declare class RocketRideClient extends DAPClient {
      * Stop the active cProfile profiling session.
      *
      * @param target - Control id if profiling a pipeline, or undefined for server.
+     * @param session - Optional expected session name; when provided, the server
+     *          refuses to stop a different active session.
      * @returns Result with session name and runtime. With no active session, or a
      *          server-process session another connection started, status is
      *          'error' with a message instead.
      * @throws Error if the caller lacks task.control, or the target is not a
      *         task the caller may control.
      */
-    cprofileStop(target?: string | null): Promise<CProfileStopResponse>;
+    cprofileStop(target?: string | null, session?: string | null): Promise<CProfileStopResponse>;
     /**
      * Get the current cProfile profiling status.
      *
@@ -9787,6 +9932,711 @@ export declare class RocketRideClient extends DAPClient {
     }): Promise<T>;
 }
 /**
+ * A tool the model may call (conversation in `messages` or `history`). `name` is yours and may contain
+ * dots; the engine maps it to a name the provider accepts and maps calls back.
+ */
+export interface Tool {
+    name: string;
+    description?: string;
+    /** JSON Schema with `type: 'object'` at the top. Defaults to an object with no properties. */
+    inputSchema?: Record<string, unknown>;
+}
+/** Plain text inside a message. */
+export interface TextBlock {
+    type: "text";
+    text: string;
+}
+/**
+ * A call the model asked for. Answer it with a ToolResultBlock carrying the same `id`.
+ * `args` is the raw string when the provider's arguments were not valid JSON.
+ */
+export interface ToolCallBlock {
+    type: "tool_call";
+    id: string;
+    name: string;
+    args: Record<string, unknown> | string;
+}
+/** The result of one tool call, sent back in the next user message. */
+export interface ToolResultBlock {
+    type: "tool_result";
+    callId: string;
+    content: string;
+    isError?: boolean;
+}
+/** Model reasoning the provider needs back. `text` is for display; keep `state` unchanged. */
+export interface ReasoningBlock {
+    type: "reasoning";
+    text?: string;
+    state?: unknown;
+}
+/** A user turn: text, and the results of the calls in the assistant turn before it. */
+export interface UserMessage {
+    role: "user";
+    content: string | Array<TextBlock | ToolResultBlock>;
+}
+/**
+ * A content block of an assistant turn of a type this version does not know. Kept as it came, every
+ * field, so the message sent back with `addMessage` does not lose it (the Python SDK keeps it alike);
+ * `items()` gives it as an UnknownItem of type `block` holding the block, and `getText()` and
+ * `toolCalls` skip it.
+ */
+export interface UnknownBlock {
+    type: string;
+    [key: string]: unknown;
+}
+/**
+ * A model turn: text, tool calls and reasoning. Append it to `Question.messages` as is. A block of a
+ * type this version does not know is kept as an UnknownBlock, so the turn goes back as it came.
+ * Because of that open member TypeScript cannot narrow a block on `type` alone: use the checks
+ * (`isTextBlock(block)`, `isToolCallBlock(block)`, `isReasoningBlock(block)`).
+ */
+export interface AssistantMessage {
+    role: "assistant";
+    content: string | Array<TextBlock | ToolCallBlock | ReasoningBlock | UnknownBlock>;
+}
+/** True for a text block. */
+export declare function isTextBlock(block: {
+    type: string;
+}): block is TextBlock;
+/** True for a tool call block. */
+export declare function isToolCallBlock(block: {
+    type: string;
+}): block is ToolCallBlock;
+/** True for a reasoning block. */
+export declare function isReasoningBlock(block: {
+    type: string;
+}): block is ReasoningBlock;
+/** One turn of a turn-mode conversation. */
+export type Message = UserMessage | AssistantMessage;
+/**
+ * Why the model stopped. The five named here are today's; a newer server may add one, and a client
+ * keeps a reason it does not know as it came (an addition stays within protocol 2), so compare
+ * with the values named, never switch on them as the only ones. `string & {}` keeps the names
+ * offered by the editor while any other string is taken.
+ */
+export type StopReason = "end_turn" | "tool_use" | "max_tokens" | "stop_sequence" | "refusal" | (string & {});
+/**
+ * How generated media comes back: stored in the caller's file storage (`download`, the
+ * default) or as base64 in the answer (`inline`, honoured only under 16 MiB).
+ */
+export type MediaReturn = "download" | "inline";
+/**
+ * Why a turn produced no message. `tools_unsupported` and `invalid_request` are decided
+ * before any provider call. `invalid_request` means two tool names become the same provider
+ * name, or a node changed the Question so it breaks a turn rule: fix it, do not retry.
+ * A Question sent with a broken turn rule is refused when the engine reads it.
+ * `provider_error` is a call the provider failed or refused: a refused key, a rate
+ * limit, a model it lacks, an outage. Where the node knows the cause, `message` is the
+ * node's own sentence for it, naming where to fix it; otherwise only the exception type.
+ * Never the provider's own words: they are in the engine log.
+ * A value the node's connection does not allow (a model it does not list) is an
+ * `invalid_request` whose `reason` is `not_allowed`: it is refused before any provider
+ * call, and `message` is the server's sentence naming the connection.
+ *
+ * `code` and `reason` take any string beside the values named: a newer server may add a code or a
+ * reason, and a client keeps one it does not know as it came (an addition stays within protocol 2).
+ * Treat an unknown code as a failure, as any error is.
+ */
+export interface AnswerError {
+    code: "tools_unsupported" | "invalid_request" | "provider_error" | (string & {});
+    message: string;
+    /** Why, where the code alone does not say: `not_allowed` for a value the connection does not allow. */
+    reason?: "not_allowed" | (string & {});
+}
+/**
+ * An image, audio or video file inside an item.
+ *
+ * `path` is in the caller's file storage and is permanent. `url` is a signed HTTP GET link to
+ * the same file; it expires at `urlExpires`, so anything that stores an item keeps the path.
+ * `data` is the bytes as base64, when the item is sent or returned inline. An item has at least
+ * one of `path`, `url`, `data` and `file`.
+ */
+export interface MediaValue {
+    mimeType: string;
+    /** In the caller's file storage. Permanent. */
+    path?: string;
+    /** A signed HTTP GET link to the same file. Expires. */
+    url?: string;
+    /** When `url` expires (ISO 8601). */
+    urlExpires?: string;
+    /** The bytes as base64, when sent or returned inline. */
+    data?: string;
+    /**
+     * A local file not uploaded yet: a `Blob` or `File`, bytes, or a stream of bytes (in Node, a
+     * file is `fs.createReadStream(path)`). Never a string: a string is never read as a local path,
+     * so an item forwarded from someone else's JSON cannot name a file on this machine; `addItem`,
+     * `setItems` and `chat()` refuse one. `chat()` uploads it to the caller's `.tmp/` and replaces
+     * the value with `{ mimeType, path }` before anything is sent. Never on the wire: `toDict()`
+     * leaves it out, and an item read from its wire form (`parseItem`, `fromDict`, `fromEntry`)
+     * has none. `addItem` and `setItems` keep it.
+     */
+    file?: Exclude<UploadSource, string>;
+}
+/**
+ * A call the model asked for. Answer it with a toolResult item whose `callId` is this `id`.
+ * `args` is the raw string when the provider's arguments were not valid JSON.
+ */
+export interface ToolCallValue {
+    id: string;
+    name: string;
+    args: Record<string, unknown> | string;
+}
+/** The result of one tool call, sent back in the next user history entry. */
+export interface ToolResultValue {
+    callId: string;
+    content: string;
+    /** True when the tool failed. Read back as `false` when absent. */
+    isError?: boolean;
+}
+/** Model reasoning. `text` is for display; keep `state` unchanged when sending it back. */
+export interface ReasoningValue {
+    text?: string;
+    state?: unknown;
+}
+/** Text. */
+export interface TextItem {
+    type: "text";
+    value: string;
+}
+/** A JSON object or list: the answer to a Question with `expectJson`. */
+export interface JsonItem {
+    type: "json";
+    value: Record<string, unknown> | unknown[];
+}
+/** An image. */
+export interface ImageItem {
+    type: "image";
+    value: MediaValue;
+}
+/** An audio clip. */
+export interface AudioItem {
+    type: "audio";
+    value: MediaValue;
+}
+/** A video. */
+export interface VideoItem {
+    type: "video";
+    value: MediaValue;
+}
+/** A tool call the model made. */
+export interface ToolCallItem {
+    type: "toolCall";
+    value: ToolCallValue;
+}
+/** The result of a tool call, sent back to the model. */
+export interface ToolResultItem {
+    type: "toolResult";
+    value: ToolResultValue;
+}
+/** The model's reasoning. */
+export interface ReasoningItem {
+    type: "reasoning";
+    value: ReasoningValue;
+}
+/**
+ * An item of a type this version does not know. Kept as it came, so an Answer passed on does
+ * not lose it; `getText()`, `getJson()`, `media()` and `toolCalls` skip it.
+ */
+export interface UnknownItem {
+    type: string;
+    value: unknown;
+}
+/** An item of a type this version knows. */
+export type KnownItem = TextItem | JsonItem | ImageItem | AudioItem | VideoItem | ToolCallItem | ToolResultItem | ReasoningItem;
+/** An image, audio or video item. */
+export type MediaItem = ImageItem | AudioItem | VideoItem;
+/**
+ * One piece of content. Because of the open `UnknownItem` member TypeScript cannot narrow on
+ * `type` alone: use the checks (`isTextItem(item)`, `isImageItem(item)`, ...).
+ */
+export type Item = KnownItem | UnknownItem;
+/** The item types this version knows. */
+export declare const ITEM_TYPES: readonly [
+    "text",
+    "json",
+    "image",
+    "audio",
+    "video",
+    "toolCall",
+    "toolResult",
+    "reasoning"
+];
+/** True for a text item. */
+export declare function isTextItem(item: Item): item is TextItem;
+/** True for a JSON item. */
+export declare function isJsonItem(item: Item): item is JsonItem;
+/** True for an image item. */
+export declare function isImageItem(item: Item): item is ImageItem;
+/** True for an audio item. */
+export declare function isAudioItem(item: Item): item is AudioItem;
+/** True for a video item. */
+export declare function isVideoItem(item: Item): item is VideoItem;
+/** True for an image, audio or video item. */
+export declare function isMediaItem(item: Item): item is MediaItem;
+/** True for a tool call item. */
+export declare function isToolCallItem(item: Item): item is ToolCallItem;
+/** True for a tool result item. */
+export declare function isToolResultItem(item: Item): item is ToolResultItem;
+/** True for a reasoning item. */
+export declare function isReasoningItem(item: Item): item is ReasoningItem;
+/** True for an item of a type this version knows; false for an UnknownItem. */
+export declare function isKnownItem(item: Item): item is KnownItem;
+/**
+ * Validate one item from its wire form, as the Python SDK's `parse_item` does.
+ *
+ * Returns a new item holding only the fields of its type; an `UnknownItem` for a type this
+ * version does not know. A `toolResult` without `isError` is read with `isError: false`.
+ * A media value's `file` is ignored: a local file never comes from the wire.
+ * Throws an Error naming the item type and the field when a known type's value is malformed.
+ */
+export declare function parseItem(raw: unknown): Item;
+/**
+ * An Answer on the wire: what `Answer.toDict()` returns and the server writes under `answers`.
+ * The same keys as the Python Answer's `model_dump()`.
+ */
+export interface AnswerDict {
+    /** The items, in the model's order. */
+    answer: Item[];
+    expectJson?: boolean;
+    stopReason?: StopReason;
+    error?: AnswerError;
+    tokens?: Record<string, unknown> | null;
+    /** Set only for a turn-mode answer. */
+    message?: AssistantMessage;
+}
+/**
+ * Defines different types of questions and queries you can ask.
+ */
+export declare const QuestionType: {
+	readonly QUESTION: "question";
+	readonly SEMANTIC: "semantic";
+	readonly KEYWORD: "keyword";
+	readonly GET: "get";
+	readonly PROMPT: "prompt";
+};
+export type QuestionType = string;
+/**
+ * Represents a single message in a chat conversation history.
+ */
+export interface QuestionHistory {
+    /** Who sent this message ('user', 'system', or 'assistant') */
+    role: string;
+    /**
+     * The message content: a string, or a list of items (text, media, tool calls and results,
+     * reasoning). A string is written into the prompt as text, as it always has been. Append an
+     * answer as `{ role: 'assistant', content: answer.items() }`.
+     */
+    content: string | Item[];
+}
+/**
+ * Provides specific instructions to guide the AI's response.
+ */
+export interface QuestionInstruction {
+    /** Brief description of what this instruction is about */
+    subtitle: string;
+    /** Detailed guidance for the AI */
+    instructions: string;
+}
+/**
+ * Shows the AI an example of the kind of response you want.
+ */
+export interface QuestionExample {
+    /** Example question or input */
+    given: string;
+    /** Example response you want for that input */
+    result: string;
+}
+/**
+ * Represents a single question with optional AI embeddings.
+ */
+export interface QuestionText {
+    /** The actual question text */
+    text: string;
+    /** AI model used for creating embeddings (if any) */
+    embedding_model?: string;
+    /** Vector representation of the question (if any) */
+    embedding?: number[];
+}
+/**
+ * Handles AI responses from RocketRide chat operations.
+ *
+ * The content of an Answer is a list of items, in the order the model issued them: text, JSON,
+ * images, audio, video, tool calls and reasoning. A text answer is one text item; a JSON answer
+ * is one JSON item. `stopReason` says why the model stopped; `error` is set when the call failed,
+ * and the Answer then has no content. Read one from a result with `Answer.fromResult` or
+ * `Answer.fromEntry`, which read the two forms this release writes and refuse anything else.
+ */
+export declare class Answer {
+    /** Set only for a turn-mode Question: the model's turn. */
+    message?: AssistantMessage;
+    /**
+     * Why the model stopped. `tool_use` means `toolCalls` are waiting for results.
+     * Set to `end_turn` by `setAnswer`, `setItems` and `addItem` when the node set none.
+     */
+    stopReason?: StopReason;
+    /** Set when the call failed; the Answer then has no content. */
+    error?: AnswerError;
+    /** Token usage of the turn. */
+    tokens?: Record<string, unknown>;
+    constructor(expectJson?: boolean);
+    /**
+     * Read one entry under a result's `answers` key, in one of the two forms this release writes:
+     *
+     * - the items form, an Answer's dump: `{ answer: [items], expectJson, tokens, stopReason?, error? }`;
+     * - the turn form, for a turn-mode Question: `{ message, stopReason?, error?, tokens? }`;
+     *   `message` is set, and `items()` gives its content as items.
+     *
+     * An entry holding `answer` and `expectJson` is the items form, and its `answer` must be a list
+     * of `{ type, ... }` items (a `message` beside them is read too); otherwise an entry holding a
+     * `message` object is the turn form, which reads `message`, `stopReason`, `error` and `tokens`
+     * alone. Anything else is refused, naming what it is: a string, a list, any other object (the
+     * answers an earlier version wrote or saved). A key this version does not know is ignored
+     * (inside `error` and a known content block too), and a value it does not know is kept as it
+     * came: an item or a content block of an unknown type (an UnknownItem, an UnknownBlock sent back
+     * with the message), and a `stopReason`, `error.code` or `error.reason`. A value of the wrong kind
+     * (a `stopReason` that is no string, a block that is no object with a string `type`, a block an
+     * assistant turn does not hold) and a `message` with no content are refused; a `message` with
+     * no `role` is the assistant's.
+     * Throws if the entry is neither form, or an item or the message is malformed.
+     */
+    static fromEntry(entry: unknown): Answer;
+    /**
+     * Read the answer a `client.chat()` call returned: the last entry under `key`, read with
+     * `fromEntry`. Throws if there is no entry, or as `fromEntry` does.
+     */
+    static fromResult(result: PIPELINE_RESULT, key?: string): Answer;
+    /**
+     * The calls in this answer, in the order the model made them: for a turn-mode answer the
+     * calls in `message`, otherwise the toolCall items as blocks. Empty when it made no calls.
+     */
+    get toolCalls(): ToolCallBlock[];
+    /**
+     * The answer's items, in the order the model issued them. For a turn-mode answer (`message`
+     * set), the message's content as items: text, toolCall and reasoning, and a block of a type
+     * this version does not know as an UnknownItem of type `block` holding the block as it came.
+     * Items of a type this version does not know are kept; skip them. The list is a copy.
+     */
+    items(): Item[];
+    /** The image, audio and video items, in order. */
+    media(): MediaItem[];
+    /**
+     * Set the answer's items, replacing any it had (used by the node that makes the answer).
+     * A turn answer's `message` is cleared: the items are its content now. `stopReason` becomes
+     * `end_turn` when it is not set yet. Throws if an item is malformed.
+     */
+    setItems(items: Item[]): void;
+    /**
+     * Append one item (used by the node that makes the answer). A turn answer's `message` becomes
+     * its items first, then is cleared, so the item follows the message's content. `stopReason`
+     * becomes `end_turn` when it is not set yet. Throws if the item is malformed, leaving the
+     * answer as it was.
+     */
+    addItem(item: Item): void;
+    /**
+     * The Answer on the wire: the same keys as the Python Answer's `model_dump()`. `message`,
+     * `stopReason` and `error` are left out when not set; `tokens` is null when not set.
+     */
+    toDict(): AnswerDict;
+    /**
+     * Extract Python code from AI response.
+     */
+    static parsePython(value: string): string;
+    /**
+     * Set the AI response value (used internally by the system). The value becomes the answer's
+     * one item, replacing any it had. With `expectJson`, an object or a list (or a string holding
+     * one) becomes a JSON item; otherwise a string becomes a text item, and an object or a list a
+     * text item of its JSON. A turn answer's `message` is cleared. `stopReason` becomes `end_turn`
+     * when it is not set yet.
+     */
+    setAnswer(value: string | object | unknown[]): void;
+    /**
+     * Get the response as plain text: the text items joined; with no text item, the JSON item
+     * serialised. For a turn, the text of `message`. Media, tool calls and reasoning are not text.
+     */
+    getText(): string;
+    /**
+     * Get the response as structured JSON data: the JSON item's value; else the text parsed as
+     * JSON; null when the answer has neither. Throws if the text is not valid JSON.
+     */
+    getJson(): unknown;
+    /**
+     * Check if this answer contains JSON data: it was made to be JSON (`expectJson`) or holds a
+     * JSON item.
+     */
+    isJson(): boolean;
+}
+/**
+ * The items of one answer entry, in either form this release writes: the same as
+ * `Answer.fromEntry(entry).items()`; see there for the forms read. Throws as `fromEntry` does.
+ */
+export declare function answerItems(entry: unknown): Item[];
+/**
+ * Items with each run of consecutive text items joined into one text item, as the Python SDK's
+ * `join_text_items` does: text split across items (markdown above all) then reads as one piece.
+ * Every other item is kept as it is, in order, and ends the run before it; a run of one text item
+ * is kept as it is. The list given is not changed. A caller that draws only some item types
+ * filters them out first, so a skipped item does not split the text around it.
+ */
+export declare function joinTextItems(items: readonly Item[]): Item[];
+/**
+ * Main class for asking questions to RocketRide's AI system.
+ */
+export declare class Question {
+    type: QuestionType;
+    filter: DocFilter;
+    expectJson: boolean;
+    /**
+     * Set to true when this prompt will be sent again with only its context, documents,
+     * goals or questions changed (an agent loop). Providers that support prompt caching
+     * may then cache the unchanging start of the prompt. Providers without it ignore this.
+     */
+    cachePrefix: boolean;
+    role: string;
+    instructions: QuestionInstruction[];
+    history: QuestionHistory[];
+    examples: QuestionExample[];
+    context: string[];
+    goals: string[];
+    documents: Doc[];
+    questions: QuestionText[];
+    /**
+     * The question's own content as items, in order: text with an image, audio or video. Text
+     * items are written into the prompt after the questions; media is sent beside the prompt.
+     */
+    items: Item[];
+    /**
+     * The conversation, sent as real provider turns. Non-empty switches the Question to
+     * turn mode: the system prompt is role + instructions + examples, context, documents
+     * and goals are added to the last user message, and history, questions and
+     * expectJson are not allowed.
+     */
+    messages: Message[];
+    /** Tools the model may call, with the conversation in `messages` or in `history`. */
+    tools: Tool[];
+    /**
+     * How generated media comes back: `download` (stored in the caller's file storage; the
+     * default when unset) or `inline` (base64 in the answer, honoured only under 16 MiB).
+     * Sent only when set.
+     */
+    mediaReturn?: MediaReturn;
+    constructor(options?: {
+        type?: QuestionType;
+        filter?: DocFilter;
+        expectJson?: boolean;
+        cachePrefix?: boolean;
+        role?: string;
+        mediaReturn?: MediaReturn;
+    });
+    /**
+     * Add a custom instruction to guide the AI's response.
+     */
+    addInstruction(title: string, instruction: string): void;
+    /**
+     * Add an example to show the AI the kind of response you want.
+     */
+    addExample(given: string, result: string | object | unknown[]): void;
+    /**
+     * Add context information to help the AI understand your question better.
+     */
+    addContext(context: string | object | string[] | object[]): void;
+    /**
+     * Add a conversation history item for multi-turn chat.
+     */
+    addHistory(item: QuestionHistory): void;
+    /**
+     * Add a high-level goal or objective for the AI to work towards.
+     */
+    addGoal(goal: string): void;
+    /**
+     * Add a question to ask the AI.
+     */
+    addQuestion(question: string): void;
+    /**
+     * Add an item to the question's own content: text, or an image, audio or video. Items are
+     * sent in the order they were added. Throws, leaving the Question as it was, if the item is
+     * malformed or the Question is in turn mode.
+     */
+    addItem(item: Item): void;
+    /**
+     * True when the question's items or a history entry hold something that is not text: an
+     * image, audio, video, tool call, tool result or reasoning item. `getPrompt()` writes only
+     * text, so such a question must be sent to the model as structured messages, not as the
+     * prompt text. Text and JSON items, string history entries and items of a type this version
+     * does not know do not count. `messages` (turn mode) and `tools` are not looked at.
+     */
+    hasStructuredContent(): boolean;
+    /**
+     * Append a message to the conversation, switching the Question to turn mode.
+     * Throws, leaving the Question as it was, if the Question uses a field turn mode does not allow.
+     */
+    addMessage(message: Message): void;
+    /**
+     * Check the turn-mode rules. `fromDict` runs this; call it after editing fields by hand.
+     * Throws an Error naming the broken rule.
+     */
+    checkTurn(): void;
+    /**
+     * Add the result of a tool call to the user message that answers it, opening that
+     * message after an assistant turn. Throws if no assistant turn before it made the call.
+     */
+    addToolResult(callId: string, content: string, isError?: boolean): void;
+    /**
+     * Add specific documents for the AI to reference.
+     */
+    addDocuments(documents: Doc | Doc[]): void;
+    /**
+     * Generate the complete prompt text for the AI (used internally).
+     */
+    getPrompt(hasPreviousJsonFailed?: boolean): string;
+    /**
+     * The system prompt the engine sends the model: role, instructions and examples, or ''
+     * when the Question has none of the three. With `expectJson` the instructions start with
+     * the JSON response format, and with `hasPreviousJsonFailed` they add the repair
+     * instruction a reply that was not valid JSON is sent again with.
+     *
+     * The same text as the Python SDK's `getSystemPrompt`, with which the engine's prompt
+     * starts. `getPrompt()` above is this SDK's older rendering of its own, kept as it was.
+     */
+    getSystemPrompt(hasPreviousJsonFailed?: boolean): string;
+    /**
+     * The material the question is asked about: its context, documents and goals, or '' when
+     * the Question has none of the three. The same text as the Python SDK's
+     * `getMaterialPrompt`, which the engine adds to the question's own user message.
+     */
+    getMaterialPrompt(): string;
+    /**
+     * Convert Question to dictionary for serialization.
+     */
+    toDict(): Record<string, unknown>;
+    /**
+     * Create Question from dictionary.
+     */
+    static fromDict(data: Record<string, unknown>): Question;
+}
+/**
+ * MIT License
+ *
+ * Copyright (c) 2026 Aparavi Software AG
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
+/**
+ * SDK version — automatically synced from package.json during build.
+ */
+export declare const SDK_VERSION: string;
+/**
+ * Default protocol for connections when none is specified.
+ */
+export declare const CONST_DEFAULT_WEB_PROTOCOL: string;
+/**
+ * Default hostname for local RocketRide instances.
+ */
+export declare const CONST_DEFAULT_WEB_HOST: string;
+/**
+ * Default server port for self-hosted / local RocketRide instances.
+ * Applied when no port is specified in the URI.
+ */
+export declare const CONST_DEFAULT_WEB_PORT: string;
+/**
+ * Default local RocketRide service endpoint URL.
+ */
+export declare const CONST_DEFAULT_WEB_LOCAL: string;
+/**
+ * Default cloud RocketRide service endpoint URL.
+ * Used when no custom URI is provided in the client configuration.
+ */
+export declare const CONST_DEFAULT_WEB_CLOUD: string;
+/**
+ * @deprecated Use CONST_DEFAULT_WEB_CLOUD instead.
+ */
+export declare const CONST_DEFAULT_SERVICE: string;
+/**
+ * WebSocket connection timeout in seconds.
+ * If no communication occurs within this period, the connection may be considered stale.
+ */
+export declare const CONST_SOCKET_TIMEOUT: number;
+/**
+ * submit() data up to this many bytes travels inline in ONE request; larger
+ * payloads stream through pipe open/write/close. send() and chat() send a payload of that size in ONE request too.
+ * One shared constant with the server and the Python SDK (1 MiB).
+ */
+export declare const SUBMIT_INLINE_MAX: number;
+/**
+ * What a server names in its login answer's `serverFeatures` when it runs a
+ * whole small request in one `process` frame: it numbers its request trees and
+ * sends a tree's SSE events to the connection that opened it, stamped with the
+ * request's own number. A server that does not name it gets a pipe (open,
+ * write, close) and the pipe's own SSE subscription.
+ * One shared constant with the server and the Python SDK.
+ */
+export declare const FEATURE_ONE_FRAME: string;
+/**
+ * What a server names in `serverFeatures` when a pipe's data may be sent as
+ * `rrext_write_stream` events (no response) with an acknowledged `write` every
+ * STREAM_WINDOW events. Each frame names its place in the pipe's stream
+ * (`streamSeq`, from 0); the task puts them in order, and an acknowledged write
+ * is answered once every frame before it has reached the pipeline, with the
+ * first error any of them hit. The last frame of one streamed write is a
+ * `write` that says so (`streamEnd`).
+ * One shared constant with the server and the Python SDK.
+ */
+export declare const FEATURE_STREAM: string;
+/** The event a stream frame travels as. Its fields, the data among them, are in the event's body. */
+export declare const STREAM_EVENT: string;
+/** Bytes per stream frame (255 KB). One shared constant with the Python SDK. */
+export declare const STREAM_CHUNK: number;
+/** Events sent between two acknowledged writes: with the frame size, about 8 MB in flight per pipe. */
+export declare const STREAM_WINDOW: number;
+/** Acknowledged writes that may be unanswered before the sender waits for the oldest. */
+export declare const STREAM_ACKS_OUTSTANDING: number;
+/**
+ * The wire protocol major this SDK speaks. It is sent as `protocol` in the login
+ * arguments; the server refuses a login whose protocol it does not speak.
+ * One shared constant with the server and the Python SDK.
+ */
+export declare const WIRE_PROTOCOL: number;
+/**
+ * WebSocket ping interval in seconds.
+ * Ping frames are sent at this interval to detect dead connections.
+ */
+export declare const CONST_WS_PING_INTERVAL: number;
+/**
+ * WebSocket ping timeout in seconds.
+ * If no pong response is received within this period after a ping,
+ * the connection is considered dead and will be closed.
+ */
+export declare const CONST_WS_PING_TIMEOUT: number;
+/**
+ * The mask stored environment variables were listed with. Stored variables
+ * have been removed (`account.getEnv` and `account.setEnv` reject), so
+ * nothing answers with it; it stays exported because the public surface is
+ * frozen.
+ *
+ * @deprecated Stored environment variables have been removed: nothing reads them. A node takes a secret from its connection (Settings > Agent Connections).
+ */
+export declare const CONST_ENV_MASK: string;
+/**
+ * Default store directory for project pipeline files.
+ * Use this constant instead of hardcoding '.projects'.
+ */
+export declare const PROJECT_DIR: string;
+/**
  * Validate transport context; the account service additionally checks its experiment/catalog.
  *
  * @param value - Untrusted signup properties to validate.
@@ -9954,5 +10804,50 @@ export declare function resolveTeamArg(input: string, _teams: DeployTeamRef[]): 
  * @returns The basename without its `.pipe` extension.
  */
 export declare function pipelineNameFromPath(filePath: string): string;
+/**
+ * The app-folder-relative path the server will look for when a manifest declares an icon or
+ * readme, or why it would look for none.
+ *
+ * Asked of the declaration as the manifest wrote it, before anything is resolved: the pack carries
+ * it as written, and the server validates it again (`_safe_asset_rel`) and SKIPS an asset it
+ * refuses without a word, so the app publishes without the icon its manifest promises. Resolving
+ * first hid two of these: `missing/../icon.png` collapses into a file that does exist, and an
+ * absolute path pointing INSIDE the folder resolves to itself.
+ *
+ * @param declared - The path as the manifest wrote it, with or without a leading `./`.
+ * @returns The path as the server reads it, or the reason as a fragment that follows the asset name.
+ */
+export declare function appAssetPath(declared: string): {
+    rel: string;
+    why?: undefined;
+} | {
+    rel?: undefined;
+    why: string;
+};
+/**
+ * Why what stands at a declared asset's path is not an asset.
+ *
+ * @param declared - The path as the manifest wrote it.
+ * @param rel - The path `appAssetPath` read from it.
+ * @param kind - What is there: null for nothing, 'other' for neither a file nor a folder.
+ * @returns The reason as a fragment that follows the asset name, or undefined for a file.
+ */
+export declare function appAssetProblem(declared: string, rel: string, kind: "file" | "dir" | "other" | null): string | undefined;
+/**
+ * One `appManifest.include` entry as the packer reads it, and what is wrong with it.
+ *
+ * Normalization and validation travel together on purpose. They were split once -- preflight
+ * repeated the normalization and left the validation behind -- and the result ACCEPTED an entry
+ * the pack refuses: an entry of a single backslash normalizes to nothing, so both of preflight's
+ * checks then asked about the workspace root itself and passed. A preflight that approves what the
+ * deploy will reject is worse than one that is merely strict.
+ *
+ * @param item - The entry exactly as the manifest spells it.
+ * @returns The normalized entry, and `problem` naming why it is unusable, or null when it is fine.
+ */
+export declare function readIncludeEntry(item: string): {
+    entry: string;
+    problem: string | null;
+};
 export {};
 // ===== END FROZEN BUNDLE =====

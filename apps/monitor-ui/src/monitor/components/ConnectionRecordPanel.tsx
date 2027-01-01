@@ -7,11 +7,14 @@
 // CONNECTION RECORD PANEL — DetailPanel slide-out for one active connection
 // =============================================================================
 
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import type { CSSProperties } from 'react';
-import { DetailPanel } from 'shell';
+import { Button, DetailPanel } from 'shell';
 import { Section, LabelValue } from 'shell';
 import type { DashboardConnection } from '../types';
+import type { IEngineMapView, ITaskView } from '../engineMap/model';
+import { Mono, StateTag } from '../engineMap/visuals';
+import type { PickHandler } from '../engineMap/visuals';
 import { commonStyles } from 'shell';
 import { formatNumber, formatTime } from 'shell';
 
@@ -31,6 +34,14 @@ export interface IConnectionRecordPanelProps {
 	connections: DashboardConnection[];
 	/** Fired when the user dismisses the panel (close glyph or Escape). */
 	onClose: () => void;
+	/**
+	 * The engine map view. With it and `onPick`, each attached task that
+	 * matches exactly one task of the map (by name) links to that task;
+	 * without them the names are listed as plain tags.
+	 */
+	map?: IEngineMapView;
+	/** Open a task in the host's detail pane; the record panel closes so the pane shows. */
+	onPick?: PickHandler;
 }
 
 // =============================================================================
@@ -110,6 +121,32 @@ const styles = {
 		gap: 4,
 	} as CSSProperties,
 
+	// The attached tasks as rows, when they can link to the engine map.
+	taskList: {
+		display: 'flex',
+		flexDirection: 'column',
+		gap: 4,
+	} as CSSProperties,
+
+	// One attached task: its name (a link when matched), its address, its state.
+	taskRow: {
+		display: 'flex',
+		alignItems: 'center',
+		gap: 8,
+		minWidth: 0,
+		fontSize: 12,
+	} as CSSProperties,
+
+	// The matched task's address, between its link and its state.
+	taskAddress: {
+		flex: 1,
+		minWidth: 0,
+		overflow: 'hidden',
+		textOverflow: 'ellipsis',
+		whiteSpace: 'nowrap',
+		color: 'var(--rr-text-secondary)',
+	} as CSSProperties,
+
 	// Tinted tag for one attached task name.
 	tag: {
 		display: 'inline-block',
@@ -121,6 +158,27 @@ const styles = {
 		border: '1px solid var(--rr-border)',
 	} as CSSProperties,
 };
+
+// =============================================================================
+// HELPERS
+// =============================================================================
+
+/**
+ * Index the map's tasks by display name: a connection's attached tasks are
+ * names, and a name links only when exactly one task carries it.
+ *
+ * @param map - The engine map view, when the host passes one.
+ * @returns The tasks of each name; empty without a map.
+ */
+function tasksByName(map: IEngineMapView | undefined): Map<string, ITaskView[]> {
+	const byName = new Map<string, ITaskView[]>();
+	for (const task of map?.tasks ?? []) {
+		const list = byName.get(task.control.name);
+		if (list) list.push(task);
+		else byName.set(task.control.name, [task]);
+	}
+	return byName;
+}
 
 // =============================================================================
 // COMPONENT
@@ -141,7 +199,7 @@ const styles = {
  * @param props - {@link IConnectionRecordPanelProps}.
  * @returns The record panel, or null while closed.
  */
-export const ConnectionRecordPanel: React.FC<IConnectionRecordPanelProps> = ({ connectionId, connections, onClose }) => {
+export const ConnectionRecordPanel: React.FC<IConnectionRecordPanelProps> = ({ connectionId, connections, onClose, map, onPick }) => {
 	// Step 1: live record resolution — look the stored id up in the CURRENT
 	// rows so every parent re-render (each 3s poll) refreshes the open panel.
 	const lastKnownRef = useRef<DashboardConnection | null>(null);
@@ -153,6 +211,9 @@ export const ConnectionRecordPanel: React.FC<IConnectionRecordPanelProps> = ({ c
 			lastKnownRef.current = live;
 		}
 	}, [live]);
+
+	// The map's tasks by name, for the Attached Tasks links (empty without a map).
+	const byName = useMemo(() => tasksByName(map), [map]);
 
 	// Step 2: fall back to the last-known snapshot when the row is absent from
 	// the current rows — the id guard ensures a stale cache from a previously
@@ -208,16 +269,56 @@ export const ConnectionRecordPanel: React.FC<IConnectionRecordPanelProps> = ({ c
 				))}
 			</Section>
 
-			{/* ── Attached Tasks — one tag per monitored task name ─────────── */}
+			{/* ── Attached Tasks ───────────────────────────────────────────────
+			    With the engine map: one row per name; a name exactly one task
+			    carries links to that task, any other is plain text. Without
+			    it: one tag per monitored task name. */}
 			<Section label={`Attached Tasks (${record.attachedTasks.length})`}>
-				<div style={styles.tagList}>
-					{record.attachedTasks.map((task) => (
-						<span key={task} style={styles.tag}>
-							{task}
-						</span>
-					))}
-					{record.attachedTasks.length === 0 && <span style={commonStyles.textMuted}>none</span>}
-				</div>
+				{map && onPick && record.attachedTasks.length > 0 ? (
+					<div style={styles.taskList}>
+						{record.attachedTasks.map((name) => {
+							const matches = byName.get(name) ?? [];
+							if (matches.length === 1) {
+								const task = matches[0];
+								return (
+									<div key={name} style={styles.taskRow}>
+										<Button
+											variant="ghost"
+											small
+											title={`Open task ${name}`}
+											onClick={() => {
+												// The detail pane shows the task: this panel steps aside
+												onPick({ type: 'task', id: task.control.controlId });
+												onClose();
+											}}
+										>
+											{name}
+										</Button>
+										<span style={styles.taskAddress}>
+											<Mono>{task.control.address}</Mono>
+										</span>
+										<StateTag state={task.cell} />
+									</div>
+								);
+							}
+							return (
+								<div key={name} style={styles.taskRow}>
+									<span>{name}</span>
+									<span style={commonStyles.textMuted}>{matches.length > 1 ? `${matches.length} tasks have this name` : 'not in the engine map'}</span>
+								</div>
+							);
+						})}
+					</div>
+				) : (
+					<div style={styles.tagList}>
+						{record.attachedTasks.map((task) => (
+							<span key={task} style={styles.tag}>
+								{task}
+							</span>
+						))}
+						{record.attachedTasks.length === 0 && <span style={commonStyles.textMuted}>none</span>}
+					</div>
+				)}
 			</Section>
 
 			{/* ── Traffic counters ─────────────────────────────────────────── */}

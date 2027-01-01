@@ -69,7 +69,11 @@ appear in the shell, in the App Builder preview and in VS Code.
   row, open the connection screen over the editor. A connection keeps the
   server's address and login encrypted, and says what it allows: whether its
   node may write, and the databases it may open. Then type the **Database**
-  on that connection, and a label for the sidebar. Save checks the node with
+  on that connection, and a label for the sidebar. An engine whose
+  connection names the database itself (ClickHouse's **Database** field) is
+  asked for none: it opens the connection's, and a record saved with a
+  database of its own before is refused when opened until you edit it and
+  save it again. Save checks the node with
   the server first, and a connection that cannot serve it (disabled, signed
   out, or not allowing the database or writing) is named in the server's
   words, and nothing is saved. The app never changes what a connection
@@ -84,8 +88,8 @@ appear in the shell, in the App Builder preview and in VS Code.
 
 A direct database's entry in your per-user file on the server holds its
 label, the engine, the connection's type and name, whose that connection was
-when you saved the entry, and the database: no address, no login, no
-password. If the name later finds someone else's connection (you deleted
+when you saved the entry, and the database (none for an engine whose
+connection names it): no address, no login, no password. If the name later finds someone else's connection (you deleted
 your own `Sales DB`, and your team has one), the app says so before running
 anything: `The name "Sales DB" now finds your team's connection; when
 Inventory was saved it found yours. Nothing was run.` **Continue on your

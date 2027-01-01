@@ -174,9 +174,17 @@ def _extract_return_value(result: dict, return_type: str) -> str:
 
     value = result.get(return_type)
 
-    # answers is a list — return the first item
+    # answers is a list of Answers (the response node writes each whole) — return the first one's text
     if return_type == 'answers' and isinstance(value, list):
-        return str(value[0]) if value else ''
+        if not value:
+            return ''
+        from ai.common.schema import Answer
+
+        answer = Answer.fromEntry(value[0])
+        if answer.error is not None:
+            # A failed model call has no text: the tool call fails, in the answer's own words
+            raise RuntimeError(f'the sub-pipeline answered with an error: {answer.error.message}')
+        return answer.getText()
 
     # documents / table — serialise to JSON string for the agent
     if isinstance(value, (list, dict)):

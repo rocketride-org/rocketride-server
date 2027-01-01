@@ -83,8 +83,7 @@ can still be emitted.
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `preprocessor_llm.numberOfTokens` | `number` | **Number of tokens per document chunk. Needs to match your embedding model.** | `384` |
-| `preprocessor_llm.profile` | `string` |  | `"default"` |
+| `numberOfTokens` | `integer` | **Number of tokens per document chunk**<br/>Needs to match your embedding model. | `384` |
 
 ## Dependencies
 

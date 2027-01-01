@@ -27,7 +27,9 @@ community node (`n8n-nodes-rocketride`) is released separately on
 The
 [CHANGELOG](https://github.com/rocketride-org/rocketride-server/blob/develop/CHANGELOG.md)
 follows Keep a Changelog and covers 1.0.3 and 3.3.0 onward, labeled by server
-version. Changes that are not released yet are listed under Unreleased.
+version. Changes that are not released yet are listed under Unreleased and, one
+file for each, in
+[changelog.d](https://github.com/rocketride-org/rocketride-server/tree/develop/changelog.d).
 [GitHub Releases](https://github.com/rocketride-org/rocketride-server/releases)
 has every stable release and the latest prerelease (a new prerelease replaces
 the previous one). Experimental builds are also marked as prereleases there, and

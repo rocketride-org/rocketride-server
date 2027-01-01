@@ -1,3 +1,7 @@
+---
+description: "Agent guide to building RocketRide dev tools: apps the workbench mounts as a sidebar panel and editor documents, how to declare one and how the mounts work."
+---
+
 # Building RocketRide Dev Tools
 
 A **dev tool** is a RocketRide app that the host workbench mounts *inside its

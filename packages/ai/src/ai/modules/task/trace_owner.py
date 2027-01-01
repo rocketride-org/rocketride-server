@@ -91,6 +91,7 @@ class TraceOwner:
     version: Optional[int] = None
     app_id: str = ''
     request_seq: Optional[int] = None
+    index_map: Any = None
     trace_level: str = ''
 
 
@@ -114,6 +115,9 @@ class TraceOwners:
         self._released: 'OrderedDict[str, Tuple[TraceOwner, float]]' = OrderedDict()
         self._last_released_at: float = float('-inf')
         self._released_ordered: bool = True
+        # traceId -> forgotten_at for trees whose owning control was removed, oldest first like _released
+        self._forgotten: 'OrderedDict[str, float]' = OrderedDict()
+        self._forgotten_ordered: bool = True
 
     def claim(
         self,
@@ -128,6 +132,7 @@ class TraceOwners:
         version: Optional[int] = None,
         app_id: str = '',
         request_seq: Optional[int] = None,
+        index_map: Any = None,
         trace_level: str = '',
     ) -> None:
         """
@@ -148,6 +153,7 @@ class TraceOwners:
         """
         if not trace_id:
             return
+        self._forgotten.pop(trace_id, None)
         # A re-claim (the idempotent open served the same binding twice) keeps
         # the first owner: a tree never changes hands
         self._live.setdefault(
@@ -162,6 +168,7 @@ class TraceOwners:
                 version=version,
                 app_id=app_id,
                 request_seq=request_seq,
+                index_map=index_map,
                 trace_level=trace_level,
             ),
         )
@@ -221,17 +228,18 @@ class TraceOwners:
             version=owner.version,
             app_id=owner.app_id,
             request_seq=owner.request_seq,
+            index_map=owner.index_map,
             trace_level=owner.trace_level,
         )
 
     def sweep(self, now: Optional[float] = None) -> None:
         """
-        Forget every released tree whose grace lapsed.
+        Forget every released or forgotten tree whose grace lapsed.
 
         Args:
             now: ``time.monotonic()``.
         """
-        if not self._released:
+        if not self._released and not self._forgotten:
             return
         now = time.monotonic() if now is None else now
         if self._released_ordered:
@@ -248,21 +256,66 @@ class TraceOwners:
         if not self._released:
             self._last_released_at = float('-inf')
             self._released_ordered = True
+        if self._forgotten_ordered:
+            while self._forgotten:
+                _trace_id, at = next(iter(self._forgotten.items()))
+                if now - at < CONST_BINDING_GRACE_SECONDS:
+                    break
+                self._forgotten.popitem(last=False)
+        else:
+            for trace_id in [t for t, at in self._forgotten.items() if now - at >= CONST_BINDING_GRACE_SECONDS]:
+                self._forgotten.pop(trace_id, None)
+        if not self._forgotten:
+            self._forgotten_ordered = True
 
-    def forget_control(self, control_key: str) -> None:
+    def forget_control(self, control_key: str, now: Optional[float] = None) -> None:
         """
         Drop every tree of a control that is gone (its records went with it).
 
+        Forgotten trace ids are remembered for the grace window so late events
+        for the gone control's in-flight trees never fall back to another
+        holder on a private engine.
+
         Args:
             control_key: The removed control's registry key.
+            now: ``time.monotonic()`` (injectable for tests).
         """
+        now = time.monotonic() if now is None else now
         for trace_id in [t for t, o in self._live.items() if o.control_key == control_key]:
             self._live.pop(trace_id, None)
+            self._forget(trace_id, now)
         for trace_id in [t for t, (o, _at) in self._released.items() if o.control_key == control_key]:
             self._released.pop(trace_id, None)
+            self._forget(trace_id, now)
         if not self._released:
             self._last_released_at = float('-inf')
             self._released_ordered = True
+        self.sweep(now)
+
+    def _forget(self, trace_id: str, now: float) -> None:
+        """Remember a removed control's tree for the grace window, keeping ``_forgotten`` oldest first."""
+        self._forgotten.pop(trace_id, None)
+        last = next(reversed(self._forgotten.values()), None)
+        if last is not None and now < last:
+            self._forgotten_ordered = False
+        self._forgotten[trace_id] = now
+
+    def is_forgotten(self, trace_id: str, now: Optional[float] = None) -> bool:
+        """
+        Whether ``trace_id`` belonged to a removed control within the grace window.
+
+        Args:
+            trace_id: The wire traceId an event carries.
+            now: ``time.monotonic()``.
+
+        Returns:
+            True while the forgotten tree is within its grace window, else False.
+        """
+        at = self._forgotten.get(trace_id)
+        if at is None:
+            return False
+        now = time.monotonic() if now is None else now
+        return now - at < CONST_BINDING_GRACE_SECONDS
 
     def opened_by(self, conn_id: Any) -> List[Tuple[str, TraceOwner]]:
         """

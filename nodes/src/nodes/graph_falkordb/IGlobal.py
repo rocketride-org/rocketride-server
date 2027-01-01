@@ -58,6 +58,10 @@ from falkordb import FalkorDB
 
 #: The credential type the node asks the server for (services.json "credentials")
 CONNECTION_TYPE = 'falkordb'
+#: The connection's credential modes (its ``credentialMode`` selector): a host and port, or a URL
+MODE_SERVER = 'server'
+MODE_URL = 'url'
+CONNECTION_MODES = (MODE_SERVER, MODE_URL)
 
 DEFAULT_PORT = 6379
 DEFAULT_GRAPH = 'agent'
@@ -154,17 +158,22 @@ class IGlobal(GraphGlobalBase):
         """
         The FalkorDB connection, fetched from the server for this control, as ``_connect`` reads it.
 
-        The login goes only to the connection's server: its host and port, or
-        its URL. The graph stays the node's.
+        The connection's credential mode says how it connects: ``server``, its
+        host and port (with username and TLS), or ``url``, its URL; the
+        password goes with either. The node reads the mode and that mode's
+        fields only, and never infers the mode from which fields hold a value.
+        The login goes only to the connection's server. The graph stays the
+        node's.
 
         Returns:
-            ``{'url', 'password'}`` for a connection that holds a URL, else
+            ``{'url', 'password'}`` for a connection in the ``url`` mode, else
             ``{'host', 'port', 'username', 'password', 'tls'}``.
 
         Raises:
             ValueError: No connection could be had (the server's words, and
-                what to do), or one holding neither or both of a host and a
-                URL, or a login in its host. Never quotes a secret or the host.
+                what to do), or one stating no mode the node knows, holding
+                no host or no URL for its mode, or a login in its host. Never
+                quotes a secret or the host.
         """
         try:
             fields = self.server.credentials(CONNECTION_TYPE).fields
@@ -173,15 +182,22 @@ class IGlobal(GraphGlobalBase):
                 f'graph_falkordb connects with a FalkorDB connection, but none could be had ({e}); choose a '
                 'connection for this node in its settings, or add one under Settings > Agent Connections'
             ) from None
-        url = str(fields.get('url') or '').strip()
-        host = str(fields.get('host') or '').strip()
-        if bool(url) == bool(host):
-            held = 'both a host and a URL' if url else 'neither a host nor a URL'
-            raise ValueError(f'graph_falkordb: the FalkorDB connection holds {held}; it holds exactly one of them')
+        mode = str(fields.get('credentialMode') or '').strip()
+        if mode not in CONNECTION_MODES:
+            raise ValueError(
+                'graph_falkordb: the FalkorDB connection states no connection mode the node knows; choose Host '
+                'and port or URL in the FalkorDB connection'
+            )
         # Do NOT strip the password: whitespace is valid in passwords
         password = str(fields.get('password') or '')
-        if url:
+        if mode == MODE_URL:
+            url = str(fields.get('url') or '').strip()
+            if not url:
+                raise ValueError('graph_falkordb: the FalkorDB connection connects with a URL but holds none')
             return {'url': url, 'password': password}
+        host = str(fields.get('host') or '').strip()
+        if not host:
+            raise ValueError('graph_falkordb: the FalkorDB connection connects with a host and port but holds no host')
         # The host is a plain field, and the client quotes it in its connection errors: no login in it (the URL
         # field is secret, and may carry one)
         refuse_login(host, "graph_falkordb: the FalkorDB connection's host")

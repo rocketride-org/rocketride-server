@@ -32,8 +32,8 @@ GONE = 'models/gemini-1.0-pro'
 
 
 def _stored(ring, scopes):
-    """A gemini connection of the caller's, holding ``scopes``."""
-    ring.add('own-gemini', ORG, 'user', USER, provider='gemini')
+    """A google connection of the caller's (a Gemini key), holding ``scopes``."""
+    ring.add('own-gemini', ORG, 'user', USER, provider='google')
     ring.rows['own-gemini'] = dataclasses.replace(ring.rows['own-gemini'], scopes=scopes)
     return 'own-gemini'
 

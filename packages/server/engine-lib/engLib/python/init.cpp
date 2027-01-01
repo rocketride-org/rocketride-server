@@ -358,10 +358,11 @@ void setupDebug() noexcept {
             // One more attempt
             tls_debug_processed++;
 
-            // Check what debugging modules are available
-            auto sys_modules = py::module_::import("sys").attr("modules");
-
             try {
+                // Check what debugging modules are available. Inside the try:
+                // while Python shuts down this import can fail too
+                auto sys_modules = py::module_::import("sys").attr("modules");
+
                 // If debugpy is loaded, we can attach to it
                 if (sys_modules.contains("debugpy")) {
                     // Get the module
@@ -760,22 +761,38 @@ Error init() noexcept {
     // the original. Should the wrap fail, an atexit hook (later: after the
     // threads are joined and the script's own handlers ran) is the fallback
     const auto mark = [] { engine::monitor::sink::exitBegun(); };
+
+    // The same wrapper stops the idle sweep, whose thread calls into Python:
+    // after the original, so the script's threads are done, and before the
+    // finalization goes on. A child forked from this process runs the wrapper
+    // too, but has no sweep thread to wait for
+    const auto stopSweep = [owner = async::processId()] {
+        if (async::processId() != owner)
+            return;
+        py::gil_scoped_release release;
+        store::pythonBase::IPythonGlobalBase::stopSweep(std::chrono::seconds(
+            store::pythonBase::CONST_IGLOBAL_STOP_SECONDS));
+    };
     try {
         py::module_ threading = py::module_::import("threading");
         py::object original = threading.attr("_shutdown");
         threading.attr("_shutdown") =
-            py::cpp_function([mark, original]() -> py::object {
+            py::cpp_function([mark, stopSweep, original]() -> py::object {
                 mark();
+                // Also when the original raises
+                util::Guard stop{[&] { stopSweep(); }};
                 return original();
             });
     } catch (const py::error_already_set &e) {
-        LOG(Python, "Warning: the sink's exit mark falls back to atexit",
-            e.what());
+        LOG(Python, "Warning: the exit hook falls back to atexit", e.what());
         try {
             py::module_::import("atexit").attr("register")(
-                py::cpp_function(mark));
+                py::cpp_function([mark, stopSweep] {
+                    mark();
+                    stopSweep();
+                }));
         } catch (const py::error_already_set &e2) {
-            LOG(Python, "Warning: the sink's exit mark could not be set up",
+            LOG(Python, "Warning: the exit hook could not be set up",
                 e2.what());
         }
     }

@@ -53,9 +53,10 @@ hub that respects access permissions and client preferences.
 """
 
 import json
+import math
 import time
 import asyncio
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Optional, Set, Tuple
 from ai.common.dap import DAPConn, TransportBase
 from ai.account.audience import deploy_scope_of, parse_audience
 from ai.account.models import (
@@ -69,6 +70,7 @@ from rocketride import EVENT_TYPE, TASK_STATE, TASK_STATUS
 from rocketride.core.constants import STREAM_EVENT
 from .. import run_log_seal
 from ..address import in_endpoint_scope
+from ..engine_map import feed_of
 from ai.account.app_deploy import _developer_id_of
 from ai.account.roots import KIND_ME, KIND_ORG, KIND_TEAM, format_root
 from ai.modules.task.address import ENDPOINT_ANY_SOURCE, build_address, refuse_team_option
@@ -77,6 +79,58 @@ from ai.modules.task.types import SessionChanged, TaskError, TaskPermissionDenie
 
 #: The refusal of a monitor change whose session was replaced while it awaited (R314)
 MONITOR_SESSION_CHANGED = 'The session changed while the monitor was set: set it again'
+
+#: The event types that describe the platform, no one caller's runs: subscribed
+#: and delivered only to a platform operator (``_is_platform_operator``).
+#: DASHBOARD is not one of them: it needs task.monitor (``_dashboard_admitted``),
+#: and only its events about the platform are an operator's
+PLATFORM_WIDE_TYPES = EVENT_TYPE.OPS | EVENT_TYPE.MODEL
+
+#: The platform-wide types no run carries: subscribed on the ``*`` wildcard only
+WILDCARD_ONLY_TYPES = EVENT_TYPE.OPS | EVENT_TYPE.MODEL
+
+#: Told when a connection's subscription gains an event type (``register_subscription_listener``)
+SubscriptionListener = Callable[['MonitorCommands'], Awaitable[None]]
+
+#: The listeners, each with the event types it is told about.
+_SUBSCRIPTION_LISTENERS: List[Tuple[EVENT_TYPE, SubscriptionListener]] = []
+
+
+def register_subscription_listener(event_type: EVENT_TYPE, listener: SubscriptionListener) -> None:
+    """
+    Register a listener told when a connection newly subscribes one of ``event_type``'s bits.
+
+    For whatever serves an event type from outside the task server (a deployment's
+    model server relay serves ``MODEL``): it sends the new subscriber the current
+    state, as the server does for ``SUMMARY`` and ``TASK``, and can start the
+    source it relays. The listener is awaited inside the subscription request,
+    after the subscription is registered and its permission checked; what it
+    raises is dropped, and the subscription stands.
+
+    What a listener sends the connection, then or later, goes through
+    ``send_server_event``, never the connection's raw ``send_event``: that is
+    the path that reads the subscription, the endpoint scope and the operator
+    privilege as they stand when the event leaves. A session replaced while
+    the listener awaited has had its subscriptions cleared, so it is sent
+    nothing unless it subscribed and qualifies itself.
+
+    Args:
+        event_type: The bits to be told about.
+        listener: Called with the subscribing connection.
+    """
+    _SUBSCRIPTION_LISTENERS.append((event_type, listener))
+
+
+def unregister_subscription_listener(listener: SubscriptionListener) -> None:
+    """
+    Remove a listener; one that is not registered is ignored.
+
+    Compared by equality, not identity: a bound method is a new object each
+    time it is read off its instance (``relay.subscribed is relay.subscribed``
+    is False), and two reads of it compare equal.
+    """
+    _SUBSCRIPTION_LISTENERS[:] = [entry for entry in _SUBSCRIPTION_LISTENERS if entry[1] != listener]
+
 
 _MONITOR_ARGS = frozenset(
     {
@@ -384,6 +438,7 @@ class MonitorCommands(DAPConn):
         org_id: str = None,
         *,
         prepared: Optional[PreparedBroadcastEvent] = None,
+        operator: bool = False,
     ) -> None:
         """
         Send a server-level event if this connection is subscribed via the '*' wildcard.
@@ -400,6 +455,8 @@ class MonitorCommands(DAPConn):
             event: DAP event payload with 'event' and 'body' keys.
             user_id: Optional user scope -- only deliver to this user.
             org_id: Optional org scope -- only deliver to connections in this org.
+            operator: The event is about the platform, not about one user's
+                account or runs (a failed sign-in): only an operator receives it.
         """
         # Step 1: must be subscribed to wildcard
         if '*' not in self._monitors:
@@ -415,10 +472,15 @@ class MonitorCommands(DAPConn):
         # Step 3: bitmask must match
         if not (event_type & self._monitors['*']):
             return
-        # Step 3b: the platform-wide streams (OPS, DASHBOARD) are masked at
-        # DELIVERY too (plan 7.5, B31): a permission that lapsed mid-session
+        # Step 3b: OPS is every shared engine's internals and MODEL the
+        # model server every tenant's models run on, an operator's alone;
+        # DASHBOARD needs task.monitor, and an event of it that is about
+        # the platform is an operator's too. All are masked at
+        # DELIVERY (plan 7.5, B31): a permission that lapsed mid-session
         # stops them at once, whatever the retained subscription says
-        if event_type & (EVENT_TYPE.OPS | EVENT_TYPE.DASHBOARD) and not self._is_platform_operator():
+        if (event_type & PLATFORM_WIDE_TYPES or operator) and not self._is_platform_operator():
+            return
+        if event_type & EVENT_TYPE.DASHBOARD and not self._dashboard_admitted():
             return
         # Step 4: org scoping
         if org_id is not None and hasattr(self, '_account_info') and self._account_info:
@@ -439,13 +501,72 @@ class MonitorCommands(DAPConn):
 
     def _is_platform_operator(self) -> bool:
         """
-        Whether this connection may see platform-wide streams (``OPS``, ``DASHBOARD`` on ``*``).
+        Whether this connection may see what is platform-wide: ``OPS`` and ``MODEL``, and the operator's part of ``DASHBOARD``.
 
         Returns:
             True for ``sys.admin`` or the server's own ``internal`` identity.
         """
         perms = getattr(getattr(self, '_account_info', None), 'sysPermissions', None) or []
         return 'sys.admin' in perms or 'internal' in perms
+
+    def _on_standalone_server(self) -> bool:
+        """
+        Whether this session is the one person of a standalone (single-tenant) server.
+
+        Read from the session's own ``capabilities``, which the account
+        edition sets when it builds the session: the standalone edition tags
+        every session ``'oss'``, a multi-tenant edition never does. Nothing
+        of the environment and nothing the client sends is read.
+
+        Returns:
+            True when ``'oss'`` is among the session's capabilities.
+        """
+        return 'oss' in (getattr(getattr(self, '_account_info', None), 'capabilities', None) or ())
+
+    def _dashboard_admitted(self) -> bool:
+        """
+        Whether this connection may receive the ``DASHBOARD`` stream: an operator, or a credential with ``task.monitor``.
+
+        The stream then carries only what the connection may see: the events
+        of its own user (each broadcast names one), and in the engine map the
+        runs ``run_view`` shows it (``engine_map_scope``). A key scoped to
+        endpoints receives no server event at all (``send_server_event``).
+
+        Returns:
+            True when the stream is the connection's to receive.
+        """
+        if self._is_platform_operator():
+            return True
+        try:
+            self.verify_permission('task.monitor')
+            return True
+        except PermissionError:
+            return False
+
+    def engine_map_scope(self, controls: List['TaskControl']) -> Optional[Tuple[Optional[Set[str]], bool]]:
+        """
+        What this connection sees of the engine map right now (``engine_map.EngineMapFeed``).
+
+        Args:
+            controls: The server's controls.
+
+        Returns:
+            None when the connection may not receive the map. Otherwise
+            ``(visible, figures)``: for an operator every control (``visible``
+            is None) and the shared engines' process figures; for anyone else
+            the registry keys of the runs ``run_view`` shows them and their
+            credential admits, and no shared engine's figures. The one
+            exception is a standalone server: it has one person, every task
+            on a shared engine there is theirs and the machine is their own,
+            so they are sent the figures too. What they see is unchanged.
+        """
+        if getattr(getattr(self, '_account_info', None), 'endpoints', None) is not None:
+            return None
+        if not self._dashboard_admitted():
+            return None
+        if self._is_platform_operator():
+            return None, True
+        return {control.key for control in controls if self._may_monitor(control)}, self._on_standalone_server()
 
     async def send_task_event(
         self,
@@ -616,13 +737,18 @@ class MonitorCommands(DAPConn):
         # so each subscriber receives the event at most once.
         merged_preference = EVENT_TYPE(0)
 
-        # Pipe-scoped check (most specific) — SSE events carry the slot as pipeId
-        pipe_id = (event or {}).get('body', {}).get('pipeId')
-        # (under the run's own key, or under the control's for a subscription by token)
-        if pipe_id is not None:
-            for pipe_key in (f'{project_key}.{pipe_id}', f'{control_key(control)}.{pipe_id}'):
-                if pipe_key in self._monitors:
-                    merged_preference |= self._monitors[pipe_key]
+        # Pipe-scoped check (most specific) — SSE carries the slot as `pipeId`,
+        # FLOW (`apaevt_flow`) carries it as `id` (under the run's own key, or
+        # under the control's for a subscription by token)
+        body = event.get('body') if isinstance(event, dict) else None
+        if isinstance(body, dict):
+            pipe_id = body.get('pipeId')
+            if pipe_id is None and event_type == EVENT_TYPE.FLOW:
+                pipe_id = body.get('id')
+            if pipe_id is not None:
+                for pipe_key in (f'{project_key}.{pipe_id}', f'{control_key(control)}.{pipe_id}'):
+                    if pipe_key in self._monitors:
+                        merged_preference |= self._monitors[pipe_key]
 
         # The run's own key, its owner's project wildcard, for a pinned run
         # the all-sources key of its version, and the control's own key
@@ -723,6 +849,7 @@ class MonitorCommands(DAPConn):
         project_id: str = None,
         source: str = None,
         epoch: Optional[int] = None,
+        wildcard: bool = False,
     ) -> None:
         """
         Send immediate catch-up events for newly enabled subscription bits.
@@ -738,6 +865,11 @@ class MonitorCommands(DAPConn):
           so the client can display a "not running" indicator.
         - TASK: Sends the list of all currently active tasks owned by this user,
           so the client knows which tasks are already in-progress.
+        - DASHBOARD, on the wildcard: sends the engine map (every task the
+          caller sees, the engine each points to, the IGlobal sets) and has
+          the feed send what changes from then on (``engine_map``).
+        - A type served from outside the task server (MODEL): its registered
+          listener is told, and sends its own (``register_subscription_listener``).
 
         The running-task snapshot and the active task list are sent only to a
         connection that holds ``task.monitor``, the permission the live
@@ -762,6 +894,8 @@ class MonitorCommands(DAPConn):
                 lock's wait is behind; otherwise ``SessionChanged`` is raised
                 (never swallowed) and nothing more is sent. None checks
                 nothing.
+            wildcard (bool): The subscription is the wildcard's ('*'), the
+                only one the DASHBOARD stream is delivered through.
 
         Raises:
             SessionChanged: ``epoch`` moved before a catch-up was sent.
@@ -783,11 +917,18 @@ class MonitorCommands(DAPConn):
                     # Task is running: send current status, under the same
                     # permission as a live status update
                     if self._may_monitor(control):
-                        # The same view polled status and task lists read (handles moved controls)
+                        # The same view polled status and task lists read (handles moved controls), with the
+                        # identity every task event body carries: a client tells a publication's run from a
+                        # sent one by it, as it does on the live status
+                        # Deferred: the server module imports this one
+                        from ..task_server import TaskServer
+
+                        status = control.status_view()
+                        status.update(TaskServer._control_identity(control))
                         await self.send_event(
                             event='apaevt_status_update',
                             id=control.id,
-                            body=control.status_view(),
+                            body=status,
                         )
                 elif project_id is not None and source is not None:
                     # Task is not running: send empty state so client shows "not running"
@@ -824,6 +965,37 @@ class MonitorCommands(DAPConn):
                     still_the_session()
                     if self._may_monitor():
                         await self._send_running_snapshot()
+            except SessionChanged:
+                raise
+            except Exception:
+                pass
+
+        # A dashboard subscription on the wildcard is answered with the whole
+        # engine map, so the monitor draws from this one event, and the feed
+        # then sends it what changes. EVERY such subscription is answered, not
+        # only the first: asking again is how a client gets a new snapshot (an
+        # update it lost, a second view sharing the connection's one
+        # subscription). A subscription to one run that names every type
+        # ('all') carries the bit too, and is sent no map. Neither is a key
+        # scoped to endpoints: it receives no server event (``engine_map_scope``),
+        # and its scope cannot change within the session, so the feed would
+        # keep a viewer it never sends to
+        endpoint_scoped = getattr(getattr(self, '_account_info', None), 'endpoints', None) is not None
+        if wildcard and curr & EVENT_TYPE.DASHBOARD and not endpoint_scoped:
+            still_the_session()
+            try:
+                await feed_of(self._server).attach(self)
+            except Exception as e:
+                self.debug_message(f'Failed to send the engine map: {e}')
+
+        # What serves a type from outside the task server sends its own
+        # catch-up (register_subscription_listener), to this session only
+        for listened, listener in list(_SUBSCRIPTION_LISTENERS):
+            if not (new & listened):
+                continue
+            still_the_session()
+            try:
+                await listener(self)
             except SessionChanged:
                 raise
             except Exception:
@@ -972,25 +1144,29 @@ class MonitorCommands(DAPConn):
         session_changed = MONITOR_SESSION_CHANGED
 
         # OPS is engine-level and reachable only through the wildcard, by an
-        # operator (plan 7.5): a control-scoped subscription never carries it
-        if token != '*' and type & EVENT_TYPE.OPS:
-            raise PermissionError('OPS is subscribed on the wildcard, by sys.admin')
+        # operator (plan 7.5): a control-scoped subscription never carries it.
+        # MODEL is the model server's, no run's, and is held to the same rule
+        if token != '*' and type & WILDCARD_ONLY_TYPES:
+            refused = 'OPS' if type & EVENT_TYPE.OPS else 'MODEL'
+            raise PermissionError(f'{refused} is subscribed on the wildcard, by sys.admin')
 
         # If we are supposed to monitor all tasks...
         if token == '*':
             # Only token can be specified
             if project_id or source:
                 raise ValueError('You must specifiy either token or project_id/source, not both')
-            # Platform-wide bits on the wildcard are an operator's (plan 7.5):
-            # OPS is every shared engine's internals, DASHBOARD every connection
-            if type & (EVENT_TYPE.OPS | EVENT_TYPE.DASHBOARD) and not self._is_platform_operator():
-                if type & EVENT_TYPE.DASHBOARD:
-                    raise PermissionError(
-                        'OPS and DASHBOARD subscriptions require sys.admin '
-                        '(ALL includes DASHBOARD; name individual event types instead, '
-                        'e.g. TASK, SUMMARY, FLOW, OUTPUT, SSE)'
-                    )
-                raise PermissionError('OPS and DASHBOARD subscriptions require sys.admin')
+            # OPS and MODEL on the wildcard are an operator's (plan 7.5): every
+            # shared engine's internals, and the model server every tenant's
+            # models run on. DASHBOARD needs task.monitor: it carries the
+            # caller's own account events and the runs they see
+            if type & PLATFORM_WIDE_TYPES and not self._is_platform_operator():
+                raise PermissionError('OPS and MODEL subscriptions require sys.admin')
+            if type & EVENT_TYPE.DASHBOARD and not self._dashboard_admitted():
+                raise PermissionError(
+                    'DASHBOARD subscriptions require task.monitor '
+                    '(ALL includes DASHBOARD; name individual event types instead, '
+                    'e.g. TASK, SUMMARY, FLOW, OUTPUT, SSE)'
+                )
 
             event_key = '*'
             event_id = None
@@ -1169,7 +1345,9 @@ class MonitorCommands(DAPConn):
                 # broadcast's await had the subscription cleared with it, and
                 # is sent nothing of the previous session's run
                 require_session(self, epoch, session_changed)
-                await self._send_updates(control, prev, type, project_id=project_id, source=source, epoch=epoch)
+                await self._send_updates(
+                    control, prev, type, project_id=project_id, source=source, epoch=epoch, wildcard=event_key == '*'
+                )
 
             # The change is done (a removal stays removed), but its completion
             # (the event id, the success reply) goes only to the session that
@@ -1219,31 +1397,44 @@ class MonitorCommands(DAPConn):
                 retired ``team`` option
             Exception: If subscription setup or status update fails
         """
+        valid_event_names = ', '.join(sorted(EVENT_TYPE.__members__.keys()))
+        all_valid_bits = 0
+        for member in EVENT_TYPE.__members__.values():
+            all_valid_bits |= member.value
 
-        def strings_to_bitmask(event_strings: List[str]) -> int:
+        def strings_to_bitmask(event_strings: List[Any]) -> int:
             """
             Convert an array of event type name strings into a combined integer bitmask.
 
-            Each string is matched case-insensitively against the EVENT_TYPE enum.
-            Unrecognised strings are silently ignored (with a console warning) so that
-            clients sending unknown type names do not cause a hard failure.
+            Each entry must be a string matching an EVENT_TYPE member name
+            (case-insensitive). Unknown names or non-string entries raise
+            ``TaskError(TASK_INVALID_ARGUMENT)`` instead of being dropped so a
+            typo can never silently narrow or remove a subscription.
 
             Args:
-                event_strings (List[str]): List of EVENT_TYPE member names, e.g.
+                event_strings (List[Any]): List of EVENT_TYPE member names, e.g.
                     ['SUMMARY', 'TASK', 'SSE'].
 
             Returns:
                 int: OR-combination of the matching EVENT_TYPE values.
-                    Returns 0 if the list is empty or all names are unrecognised.
+                    Returns 0 for an empty list (explicit unsubscribe).
             """
             bitmask = 0
             for event_str in event_strings:
-                try:
-                    # Convert string to enum and OR it into the bitmask
-                    event_type = EVENT_TYPE[event_str.upper()]
-                    bitmask |= event_type.value
-                except KeyError:
-                    print(f"Warning: Unknown event type '{event_str}' ignored")
+                if not isinstance(event_str, str):
+                    raise TaskError(
+                        TaskError.INVALID_ARGUMENT,
+                        f'types entries must be EVENT_TYPE names (got {type(event_str).__name__})',
+                        field='types',
+                    )
+                event_type = EVENT_TYPE.__members__.get(event_str.upper())
+                if event_type is None:
+                    raise TaskError(
+                        TaskError.INVALID_ARGUMENT,
+                        f"Unknown event type '{event_str}'; valid names are: {valid_event_names}",
+                        field='types',
+                    )
+                bitmask |= event_type.value
             return bitmask
 
         # Parse monitoring configuration from request arguments
@@ -1299,22 +1490,51 @@ class MonitorCommands(DAPConn):
             else:
                 team_id, run_kind = deploy_scope_of(team_id, str(self._account_info.userId or ''))
 
+        def parse_bitmask(value: Any, field: str) -> int:
+            """Read an integer bitmask: an int, a whole-number float, or a string of ASCII digits."""
+
+            def refuse(message: str) -> TaskError:
+                return TaskError(TaskError.INVALID_ARGUMENT, message, field=field)
+
+            if isinstance(value, bool):
+                raise refuse(f'{field} must not be a boolean')
+            if isinstance(value, int):
+                return value
+            if isinstance(value, float):
+                if math.isfinite(value) and value.is_integer():
+                    return int(value)
+                raise refuse(f'{field} must be a whole-number bitmask, got {value!r}')
+            if isinstance(value, str) and value.isascii() and value.isdigit():
+                return int(value)
+            if field == 'types':
+                raise refuse('types must be a list of EVENT_TYPE names or an integer bitmask')
+            raise refuse(f'{field} must be an integer bitmask')
+
         # Determine the desired event subscription level
         types = args.get('types', None)
 
         # Handle string array, integer bitmask, and legacy listenType formats
-        if isinstance(types, list):
-            bitmask_value = strings_to_bitmask(types)
-        elif isinstance(types, int):
-            bitmask_value = types
-        elif isinstance(types, str) and types.isdigit():
-            bitmask_value = int(types)
+        bitmask_field = 'types'
+        if types is not None:
+            if isinstance(types, list):
+                bitmask_value = strings_to_bitmask(types)
+            else:
+                bitmask_value = parse_bitmask(types, 'types')
+        elif args.get('listenType', None) is not None:
+            # Fallback to legacy listenType
+            bitmask_field = 'listenType'
+            bitmask_value = parse_bitmask(args['listenType'], 'listenType')
         else:
-            # Fallback to legacy listenType or no events
-            listen_type = args.get('listenType', 0)
-            bitmask_value = int(listen_type) if isinstance(listen_type, (int, float)) else 0
+            bitmask_value = 0
 
-        # Create EVENT_TYPE enum from the bitmask
+        if bitmask_value < 0 or (bitmask_value & ~all_valid_bits) != 0:
+            raise TaskError(
+                TaskError.INVALID_ARGUMENT,
+                f'Invalid event type bitmask {bitmask_value}; valid names are: {valid_event_names}',
+                field=bitmask_field,
+            )
+
+        # Create EVENT_TYPE enum from the validated bitmask
         event_type = EVENT_TYPE(bitmask_value)
 
         # Update the subscription registry. A refusal for want of permission

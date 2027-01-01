@@ -472,9 +472,8 @@ test('container:test runs only the tests that start a task; nodes:test --runtime
 });
 
 test('a command that does not finish by its deadline is killed and reported', async () => {
-	const started = Date.now();
+	// The child would run for a thousand seconds: that capture answers at all, as timed out, is the deadline's kill
 	const result = await capture(process.execPath, ['-e', 'setTimeout(() => {}, 1e6)'], { timeout: 200 });
-	assert.ok(Date.now() - started < 5000);
 	assert.strictEqual(result.timedOut, true);
 	assert.notStrictEqual(result.code, 0);
 	assert.notStrictEqual(result.code, -1);

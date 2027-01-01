@@ -377,7 +377,9 @@ class DatabaseBackend:
         # commit or rollback operation, so the handle's record of its transaction stays right
         verb = rules.transaction_verb(statement)
         if verb is not None:
-            return {**_EMPTY, **(self._begin({}) if verb == 'begin' else self._finish(commit=verb == 'commit'))}
+            if verb == 'begin':
+                return {**_EMPTY, **self._begin({})}
+            return {**_EMPTY, **self._finish(commit=verb == 'commit', as_sql=True)}
         # BEGIN ISOLATION LEVEL ... (or READ ONLY, DEFERRABLE): begin, with those modes
         opened = rules.begin_modes(statement)
         if opened is not None:
@@ -464,12 +466,15 @@ class DatabaseBackend:
                     self._send(conn, modes.sql())
         return {'inTransaction': self._pc.in_transaction}
 
-    def _finish(self, *, commit: bool) -> Dict[str, Any]:
-        """End the handle's transaction; a commit of an aborted one is rolled back and says so."""
+    def _finish(self, *, commit: bool, as_sql: bool = False) -> Dict[str, Any]:
+        """End the handle's transaction; a commit of an aborted one is rolled back and says so.
+
+        ``as_sql`` marks an end sent as SQL through execute (``PipeConnection.finish``).
+        """
         try:
             # PipeConnection commits or rolls back. A commit of a transaction an earlier statement aborted is rolled
             # back there, and refused in words, so a node is never told a discarded write succeeded
-            self._pc.finish(commit=commit)
+            self._pc.finish(commit=commit, as_sql=as_sql)
         except (pipe.AbortedCommitError, pipe.NoTransactionOpenError):
             raise
         except pipe.TransactionAbortedError as exc:

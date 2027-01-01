@@ -4,10 +4,6 @@ date: 2026-04-13
 sidebar_position: 2
 ---
 
-<head>
-  <title>DeepAgent Subagent - RocketRide Documentation</title>
-</head>
-
 ## What it does
 
 Managed sub-agent driven by a `Deep Agent` orchestrator over the `deepagent` invoke channel. The orchestrator fans out `describe` to collect this sub-agent's description, system prompt, and instructions, then builds it into a `deepagents.SubAgent` record callable via the orchestrator LLM's `task` tool.

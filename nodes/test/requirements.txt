@@ -49,3 +49,6 @@ redis                       # tool_redis: real redis-py exceptions for unit test
 luxor-ai                    # tool_tenki: test_tool_tenki_sdk.py; the engine constraints pin it
 imageio-ffmpeg              # video_composer: test_ffmpeg_lookup.py; media_inspect: test_review_regressions.py
 python-arango               # graph_arango: test_arango_no_environment.py (brings PyJWT, which it also imports)
+# Not crewai (agent_crewai/test_structured_answer.py skips without it): every crewai>=1.8.1 caps json5<0.11, and the engine's packages hold the newest json5
+deepagents                  # agent_deepagent: agent_deepagent/test_structured_answer.py
+llama-index-core            # agent_llamaindex: agent_llamaindex/test_structured_answer.py

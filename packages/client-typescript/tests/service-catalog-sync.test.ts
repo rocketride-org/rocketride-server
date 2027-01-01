@@ -848,11 +848,9 @@ describe('syncServiceCatalog: an entry that vanished, a pipe in place of a file'
 		let said = '';
 		writer.stdout.on('data', (chunk) => (said += String(chunk)));
 		try {
-			const started = Date.now();
-
 			const error = await syncError(ws, listing({ a: 'ha' }), new FakeServer({ a: definition('a') }).getService);
 
-			expect(Date.now() - started).toBeLessThan(3000);
+			// A sync that opened the pipe to read it would have let the writer in, which then says so: it never did
 			expect(said).toBe('');
 			expect(error).toBeNull();
 		} finally {

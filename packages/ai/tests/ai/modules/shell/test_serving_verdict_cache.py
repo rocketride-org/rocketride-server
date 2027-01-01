@@ -35,9 +35,12 @@ from __future__ import annotations
 import asyncio
 from types import SimpleNamespace
 
+import pytest
+
 import ai.account
 import ai.account.app_deploy as app_deploy_mod
 import ai.modules.shell.shell as shell_mod
+from ai.account.store import Store
 
 
 class _Clock:
@@ -297,7 +300,7 @@ def test_the_refusal_is_the_one_404_and_is_never_stored(monkeypatch):
     account = _Account()
     account.subscription_versions = (1,)
     _setup(monkeypatch, account)
-    request = SimpleNamespace(cookies={shell_mod._APP_COOKIE: 'tok'})
+    request = SimpleNamespace(cookies={shell_mod._APP_COOKIE: 'tok'}, headers={})
 
     try:
         asyncio.run(shell_mod._serve_versioned(request, 'app', 'app.x', 1, ['remoteEntry.js']))
@@ -306,3 +309,73 @@ def test_the_refusal_is_the_one_404_and_is_never_stored(monkeypatch):
         assert refused.headers == {'Cache-Control': 'no-store'}
     else:
         raise AssertionError('a subscription app was served without the subscription')
+
+
+def _served_as(monkeypatch):
+    """Serve files of app.x v1 through the route and its own verdict; returns name -> 'page' or 'download'."""
+
+    async def read_bytes(path):
+        return b'x'
+
+    store = SimpleNamespace(_store=SimpleNamespace(read_bytes=read_bytes))
+    monkeypatch.setattr(Store, 'instance', classmethod(lambda cls: store))
+    request = SimpleNamespace(cookies={shell_mod._APP_COOKIE: 'tok'}, headers={}, method='GET')
+
+    def served_as(name):
+        response = asyncio.run(shell_mod._serve_versioned(request, 'app', 'app.x', 1, [name]))
+        sandboxed = response.headers.get('content-security-policy') == 'sandbox'
+        assert sandboxed == ('content-disposition' in response.headers)
+        return 'download' if sandboxed else 'page'
+
+    return served_as
+
+
+def test_a_withheld_apps_icon_is_never_a_page_and_its_other_files_are(monkeypatch):
+    """A non-subscriber gets the icon as a sandboxed download and nothing else; a subscriber the app's pages as pages."""
+    account = _Account()
+    account.subscription_versions = (1,)
+    account.previews = ('icon.svg',)
+    _setup(monkeypatch, account)
+    served_as = _served_as(monkeypatch)
+
+    assert served_as('icon.svg') == 'download'
+    with pytest.raises(shell_mod.HTTPException):
+        served_as('page.html')
+
+    account.subscribed = True
+    assert served_as('icon.svg') == 'download'
+    assert served_as('page.html') == 'page'
+
+
+def test_an_icon_stays_a_download_when_a_deploy_replaces_the_verdict_during_the_lookup(monkeypatch):
+    """The verdict that let the file out decides how it is served, not the one cached by the time the answer is built."""
+    account = _Account()
+    account.subscription_versions = (1,)
+    account.previews = ('icon.svg',)
+    _setup(monkeypatch, account)
+    served_as = _served_as(monkeypatch)
+
+    async def replaced_meanwhile(org_id, artifact_id):
+        for key, entry in list(shell_mod._version_dir_cache.items()):
+            shell_mod._version_dir_cache[key] = {**entry, 'dirs': {}, 'previews': {}}
+        return False
+
+    monkeypatch.setattr(app_deploy_mod, 'org_subscribed', replaced_meanwhile)
+
+    assert served_as('icon.svg') == 'download'
+
+
+def test_an_expired_verdict_opens_no_page_while_authentication_is_down(monkeypatch):
+    """The expired verdict stays in the cache through an outage; it must not decide anything."""
+    account = _Account()
+    clock = _setup(monkeypatch, account)
+    served_as = _served_as(monkeypatch)
+    assert served_as('page.html') == 'page'
+
+    async def public_only(info, artifact_id, kind='app'):
+        return {1: f'{artifact_id}/v1/dist'}
+
+    monkeypatch.setattr(app_deploy_mod, 'entitled_version_dirs', public_only)
+    clock.now += 301
+    account.outages = 1
+    assert served_as('page.html') == 'download'

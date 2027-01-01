@@ -362,7 +362,8 @@ async def test_a_fatal_error_before_the_monitor_stops_its_task(server):
         # run's own arguments reach its engine
         with pytest.raises(RuntimeError) as stopped:
             await client.use(pipeline=_pipeline(server['provider']), args=['--isolated', '--log.file=missing/task.log'])
-        assert str(stopped.value) == 'Stopped', server['log'].read_text(errors='replace')
+        assert 'Failed to open log file' in str(stopped.value), server['log'].read_text(errors='replace')
+        assert str(stopped.value) != 'Stopped unexpectedly', server['log'].read_text(errors='replace')
     finally:
         await client.disconnect()
 
@@ -378,8 +379,9 @@ async def test_log_file_keeps_monitor_protocol_on_stdout(server, tmp_path):
         log_arg = shlex.quote(log_arg)
     client = await _connect(server['uri'], None)
     try:
+        # Isolated: a shared engine drops a run's own args. Traced: a stopped engine logs nothing on Windows
         run = await asyncio.wait_for(
-            client.use(pipeline=_pipeline(server['provider']), args=[log_arg]),
+            client.use(pipeline=_pipeline(server['provider']), args=['--isolated', '--trace=Python', log_arg]),
             timeout=30,
         )
         await client.terminate(run['token'])

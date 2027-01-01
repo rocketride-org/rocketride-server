@@ -55,7 +55,7 @@ _depends(os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt')
 import ipaddress
 from typing import Any, Dict, List, Optional, Tuple, Union
 
-from rocketlib import debug
+from rocketlib import debug, warning
 
 from ai.common.server_env import CLIENT_KEY_ONLY_MESSAGE, server_api_key
 
@@ -244,7 +244,7 @@ class Account(AccountBase):
             capabilities=self.capabilities,
         )
 
-    async def _assemble_apps(self) -> List[Dict]:
+    async def _assemble_apps(self, *, coalesce: bool = True) -> List[Dict]:
         """The full OSS app list — registry-only (single source of truth).
 
         Built-ins are seeded into the deployment registry at init
@@ -256,11 +256,39 @@ class Account(AccountBase):
         everything is free; ``onDesktop`` is the local user's stored desktop,
         seeded with this whole inventory on the first sign-in.
 
+        Concurrent callers on the same event loop coalesce onto one in-flight
+        assembly when ``coalesce`` is True so bursts of HTTP/WebSocket connects
+        do not stack full registry scans behind each other. Explicit post-mutation
+        refreshes pass ``coalesce=False`` to start a fresh scan and replace the
+        in-flight slot.
+
         Raises:
             InventoryUnavailableError: The registry did not answer. Distinct
                 from an empty inventory so no caller seeds a desktop from an
                 outage; the first successful assembly seeds.
         """
+        loop = asyncio.get_running_loop()
+        if coalesce:
+            inflight = getattr(self, '_assemble_apps_inflight', None)
+            if inflight is not None and inflight[0] is loop and not inflight[1].done():
+                return [dict(entry) for entry in await asyncio.shield(inflight[1])]
+
+        task: asyncio.Task[List[Dict]]
+
+        async def _run() -> List[Dict]:
+            try:
+                return await self._assemble_apps_fresh()
+            finally:
+                if getattr(self, '_assemble_apps_inflight', None) == (loop, task):
+                    self._assemble_apps_inflight = None
+
+        task = loop.create_task(_run())
+        task.add_done_callback(lambda t: t.exception() if not t.cancelled() else None)
+        self._assemble_apps_inflight = (loop, task)
+        return [dict(entry) for entry in await asyncio.shield(task)]
+
+    async def _assemble_apps_fresh(self) -> List[Dict]:
+        """Run one uncoalesced OSS app assembly from the publish registry and desktop."""
         from ai.account.app_deploy import resolve_app_pins
 
         try:
@@ -345,19 +373,19 @@ class Account(AccountBase):
         try:
             await self._seed_builtin_apps()
         except Exception as exc:
-            debug(f'[oss] built-in app seeding failed: {exc}')
+            warning(f'[oss] built-in app seeding failed: {exc}')
 
         # Step 5: the seeded nodes
         try:
             await self._seed_nodes()
         except Exception as exc:
-            debug(f'[oss] seeded node seeding failed: {exc}')
+            warning(f'[oss] seeded node seeding failed: {exc}')
 
         # Step 6: the platform's pipelines, checked against the nodes just seeded
         try:
             await self._seed_pipes()
         except Exception as exc:
-            debug(f'[oss] platform pipeline seeding failed: {exc}')
+            warning(f'[oss] platform pipeline seeding failed: {exc}')
 
     async def _recover_incomplete_deploys(self) -> None:
         """Fail pipe/node/app versions left ``'private'`` by a killed deploy (OSS promotes every finished one to ``'ready'``)."""
@@ -461,8 +489,8 @@ class Account(AccountBase):
 
         try:
             entries = load_manifest_entries()
-        except FileNotFoundError as exc:
-            debug(f'[oss] app seed skipped: {exc}')
+        except (OSError, ValueError) as exc:
+            warning(f'[oss] app seed skipped: {exc}')
             return
         seeded = 0
         for entry in entries:
@@ -724,7 +752,7 @@ class Account(AccountBase):
         Returns:
             List of all app manifest dicts.
         """
-        return await self._assemble_apps()
+        return await self._assemble_apps(coalesce=False)
 
     # =========================================================================
     # HANDLE ACCOUNT — the commands OSS answers

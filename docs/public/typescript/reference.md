@@ -1,5 +1,7 @@
 ---
-title: API Reference
+title: "API Reference (TypeScript SDK)"
+sidebar_label: API Reference
+description: "API reference for the RocketRide TypeScript SDK: the client's public methods, sub-clients and result types, in one page."
 sidebar_position: 10
 ---
 
@@ -121,7 +123,12 @@ belongs to one pipe: `transaction()` opens a pipe, sends `begin` on it, runs its
 statements there and ends with `commit` or `rollback` and the pipe's close. The
 server reaps a pipe that receives no call for 60 seconds and rolls its
 transaction back; the SDK sends no keepalive, so keep a transaction's statements
-together. The node's insert lanes on that pipe join the open transaction and
+together. After that the next statement or commit fails with `code`
+`PIPE_RECLAIMED`, the transaction has ended, and `rollback()` answers `ok: true`.
+The callback form rejects with that error even when `fn` caught it and resolved,
+unless `fn` called `rollback()` or `close()`.
+The server remembers the last 1,024 pipes it reaped: a call on one reaped before those fails as on an unknown pipe, without the code. Of the pipes one task token opened, it keeps only the last 256 whose slot went to a later request, so on a busy token a late call can lose the code sooner. After a commit that failed so, `rollback()` answers `ok: false`; after a statement that did, `rollback()` throws an error too, not always the same one (keep the statement's own error if you need it), and the transaction has then ended.
+The node's insert lanes on that pipe join the open transaction and
 see its uncommitted writes, each batch in a savepoint that a failed batch is
 rolled back to (what that undoes is what a rollback undoes, below). Its
 generated-query tools and its questions lane are refused while
@@ -132,8 +139,8 @@ commit or roll back first.
 | --- | --- | --- |
 | `database.query` | `database.query({ token, sql, nodeId?, sessionId?, params?, rowMode? }): Promise<{ rows, affected_rows, truncated? }>` | Execute raw SQL or Cypher through the pipeline's `execute` tool function, as one committed statement. `params` is a positional array for SQL nodes, or an object keyed by placeholder name for the graph nodes (`rocketride_graph`, `graph_neo4j`, `graph_falkordb`). When `graph_falkordb` saves a write but cuts its rows, at `max_execute_rows` or at the server's `RESULTSET_SIZE`, the result also carries `truncated: true`. `rowMode: 'array'` returns positional rows (TypeScript only; the Python SDK has no `row_mode`). A non-empty `sessionId` rejects naming `transaction()`. |
 | `database.transaction` | `database.transaction({ token, nodeId? }): Promise<DatabaseTransaction>`; `database.transaction({ token, nodeId? }, fn): Promise<T>` | Begin a transaction on a pipe of its own. With `fn`: commits when it resolves, rolls back when it rejects, closes the pipe either way, and returns its result. With no `nodeId` only `begin` is broadcast: the transaction's later calls go to the node that answered it (`begin`'s answer names it as `nodeId`). A server whose `begin` names no node leaves them broadcast, so pass `nodeId` when the pipeline has more than one node with an `execute` tool. |
-| `DatabaseTransaction.query` | `tx.query({ sql, params?, rowMode? }): Promise<{ rows, affected_rows, truncated? }>` | Run a statement inside the transaction. A failed statement leaves it open for a rollback (or a rollback to a savepoint). |
-| `DatabaseTransaction.commit` | `tx.commit(): Promise<{ ok }>` | Commit and close the pipe, whatever the commit answers. A refused commit rejects with a `PipeException` whose `code` is `TRANSACTION_NOT_COMMITTED` only when nothing was written in the transaction (a savepoint statement aside), and then nothing was committed. Every other failure, an answer that never came included, leaves the outcome unknown: once any statement or insert-lane batch was sent in the transaction, whatever its SQL, some of it may be in the database, so neither a transaction of plain inserts lost with its connection nor, on PostgreSQL, a commit refused after a failed statement carries the code. |
+| `DatabaseTransaction.query` | `tx.query({ sql, params?, rowMode? }): Promise<{ rows, affected_rows, truncated? }>` | Run a statement inside the transaction. A failed statement leaves it open for a rollback (or a rollback to a savepoint), except one that fails with `code` `PIPE_RECLAIMED` (the pipe was reaped idle), which ends it. |
+| `DatabaseTransaction.commit` | `tx.commit(): Promise<{ ok }>` | Commit and close the pipe, whatever the commit answers. A refused commit rejects with a `PipeException` whose `code` is `TRANSACTION_NOT_COMMITTED` only when nothing was written in the transaction (a savepoint statement aside), and then nothing was committed; with `code` `PIPE_RECLAIMED` the pipe was reaped idle and the commit never ran, but on MySQL a DDL statement in the transaction had already committed the work before it. Every other failure, an answer that never came included, leaves the outcome unknown: once any statement or insert-lane batch was sent in the transaction, whatever its SQL, some of it may be in the database, so neither a transaction of plain inserts lost with its connection nor, on PostgreSQL, a commit refused after a failed statement carries the code. |
 | `DatabaseTransaction.rollback` | `tx.rollback(): Promise<{ ok }>` | Roll back and close the pipe; once the transaction has ended it never rejects. `ok: true` only when it certainly ended without a commit; `ok: false` when it committed or a commit's outcome is unknown, so its work must not be repeated then. A rollback undoes only what the database itself can roll back, though it answers `ok: true`: not work a statement commits by itself (MySQL DDL, which commits the transaction's earlier work too), and not writes to a table engine without transactions (MySQL's MyISAM) or to a database without them (ClickHouse). |
 | `DatabaseTransaction.close` | `tx.close(): Promise<void>` | Close the pipe; an uncommitted transaction is rolled back by the server. Never rejects. |
 | `DatabaseTransaction.isOpen` | `tx.isOpen: boolean` | Whether the transaction still takes statements. |
@@ -171,7 +178,7 @@ See [Deployments](/clients/typescript/deploy) for the model.
 | `deploy.pauseSchedule(projectId, sourceId, teamId)` | Pause ONE schedule — cron/ttl kept, it just stops firing. |
 | `deploy.resumeSchedule(projectId, sourceId, teamId)` | Resume a paused schedule. |
 | `deploy.setSourceConfig(projectId, sourceId, teamId, options?)` | Per-source execution settings for deploy runs (`traceLevel`, `debugOut`). |
-| `deploy.run(projectId, sourceId, teamId)` | Start one deployed source NOW (manual trigger); returns `{ token, version }`. |
+| `deploy.run(projectId, sourceId, teamId)` | Start one deployed source NOW (manual trigger); returns `{ token, address, version }`. |
 | `deploy.artifact(projectId, version)` | One immutable version's pipeline JSON, sha256-verified server-side. |
 | `deploy.preview(schedule, count?)` | THE single cron evaluator: validity + next occurrences. |
 
@@ -186,7 +193,7 @@ Returns mirror the Python table: `add`/`addApp` → `PublishResult`; `createApp`
 `CreatedApp`; `verifyApp` → `AppVerifyReport`; `deploy`, `get`,
 `disable`, `enable`, `remove`, `setSchedule`, `pauseSchedule`, `resumeSchedule`,
 `setSourceConfig` → `Deployment`; `list`/`versions`/`history`/`failures` →
-`DeployListEnvelope<T>`; `run` → `{ token, version }`; `artifact` →
+`DeployListEnvelope<T>`; `run` → `{ token, address, version }`; `artifact` →
 `PipelineConfig`; `preview` → `SchedulePreview`; `delete` → `DeployDeleteResult`.
 
 ### Credentials (`client.credentials`)
@@ -379,8 +386,8 @@ constructor(expectJson?: boolean)  // default false
 | `Answer.parsePython` | `parsePython(value: string): string` | Static. Extracts Python code from a code block in the response. |
 | `Answer.fromResult` | `fromResult(result: PIPELINE_RESULT, key?: string): Answer` | Static. Reads the answer a turn-mode `client.chat()` returned. A text entry gives a text `Answer`. Throws if `result` has no entry under `key`. |
 | `message` | field | The model's turn (`AssistantMessage`). Set only in turn mode. |
-| `stopReason` | field | `end_turn`, `tool_use`, `max_tokens`, `stop_sequence` or `refusal`. Set only in turn mode. |
-| `error` | field | `{ code, message }` when a turn failed; `code` is `tools_unsupported`, `invalid_request` or `provider_error`. |
+| `stopReason` | field | `end_turn`, `tool_use`, `max_tokens`, `stop_sequence` or `refusal` today; the type takes any string, so a reason a newer server adds is kept as it came ([how an answer may change](/clients/typescript/chat#the-answer-entry-and-how-it-may-change)). Set on every answer with content (`end_turn` when the node set none) and on a turn. |
+| `error` | field | `{ code, message, reason? }` when the call failed, on any question (the answer then has no content); `code` is `tools_unsupported`, `invalid_request` or `provider_error` today, and a code or `reason` a newer server adds is kept as it came. |
 | `toolCalls` | getter | The calls in `message`, in order. Empty for a text answer. |
 | `tokens` | field | Turn token usage, set by `fromResult`. |
 
@@ -389,7 +396,7 @@ constructor(expectJson?: boolean)  // default false
 - **DAPMessage**: `{ type, seq, command?, arguments?, body?, success?, message?, request_seq?, event?, token?, data?, trace? }`.
 - **TASK_STATUS**: Task status with `completedCount`, `totalCount`, `completed`, `state`, `exitCode`, and many more fields. `awaitingRequestAfterRestart?: boolean` is `true` only on a control a restart moved off its engine, and absent otherwise.
 - **TaskEvent**: the `apaevt_task` body union (`running`, `begin`, `end`, `restart`). The `end` body has an optional `reason?: string`: `'restart'` when a restart moved the control off its engine or let an engine go, otherwise the stop's reason (`'user'`, `'ttl'`, ...).
-- **Exceptions**: every `DAPException` exposes `code?` and `hint?` beside `dapResult`, and for a `TASK_AUTH_REQUIRED` refusal `missing` (`MissingCredential[]`), `reason?` (`publisher_left` when no node is to blame) and `authUrl?` (the Agent Connections page); see [Error Handling](/clients/typescript/errors#connection-refusals).
+- **Exceptions**: every `DAPException` exposes `code?` and `hint?` beside `dapResult`, and for a `TASK_AUTH_REQUIRED` refusal `missing` (`MissingCredential[]`), `reason?` (`publisher_left` when no node is to blame) and `authUrl?` (the Agent Connections page); see [Error Handling](/clients/typescript/errors#connection-refusals). For a `TASK_PARAM_REJECTED` refusal, `errors` (`ParamRejection[]`, `{ name, reason }`, one per refused parameter by its public name); see [Parameter refusals](/clients/typescript/errors#parameter-refusals).
 - **PIPELINE_RESULT**: `{ name, path, objectId, result_types?, [key: string]: any }`.
 - **PipelineConfig**: Pipeline definition with `name`, `description`, `schema` (the format marker, `2`; a pipeline without it is refused), `version`, `components`, `source`, `project_id`.
 - **UPLOAD_RESULT**: Per-file result with e.g. `action` (`'complete'` \| `'error'`), `filepath`, `error?`, `result?`, `upload_time?`.

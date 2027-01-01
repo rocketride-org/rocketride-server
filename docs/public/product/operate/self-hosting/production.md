@@ -21,6 +21,93 @@ For high-throughput workloads, run the vector store and embedding service on the
 same network as the engine to minimise round-trip latency on the embedding and
 upsert steps.
 
+## Run agents with Docker Compose
+
+This runs RocketRide agents on a machine you control: one engine container, two volumes, your connections and your clients. Kubernetes has its [own page](/operate/self-hosting/kubernetes).
+
+Save this as `compose.yaml` next to an `.env` file that holds `RR_APIKEY`, the engine's key (a long random value that starts with `rr_`). Do not put the engine's key in `.env` as `ROCKETRIDE_APIKEY`: that name belongs to clients, and an engine that has it without `RR_APIKEY` refuses to start. Pin the version tag you run instead of `latest`:
+
+```yaml
+services:
+  engine:
+    image: ghcr.io/rocketride-org/rocketride-engine:<version>
+    platform: linux/amd64
+    stdin_open: true
+    ports:
+      - '127.0.0.1:5565:5565'
+    volumes:
+      - rocketride-data:/opt/data
+      - rocketride-home:/home/rocketride
+    env_file: .env
+    restart: unless-stopped
+
+volumes:
+  rocketride-data:
+  rocketride-home:
+```
+
+```bash
+docker compose up -d
+docker compose ps
+curl http://localhost:5565/version
+```
+
+`/version` needs no key and answers `{"status":"OK","data":{"version":"<version>","hash":"...","stamp":"..."}}`. The image is `linux/amd64` only and runs as a non-root user (uid 1000); see [Run the Engine in Docker](/operate/self-hosting/docker) for the image details.
+
+### Volumes and backups
+
+- `/opt/data` holds the engine's runtime data. The engine checks at start that uid 1000 can write to it and refuses to start if it cannot.
+- `/home/rocketride` holds `.rocketlib`: the file store (`store/`: deploy versions, their history, schedules and run logs) and the saved connections (`credentials.json` and `credentials.key`, the key that opens them). Without this volume all of it is lost when the container is recreated.
+
+Back up both volumes and your `.pipe` files, and restore both volumes together. Back up `credentials.key` with `credentials.json`: without the key the connections and sealed run-log values cannot be opened. If `.env` sets `RR_STORE_URL`, the file store is in that store, not on the home volume: back it up as well. `docker compose down` followed by `docker compose up -d` keeps named volumes; `docker compose down -v` deletes them and everything in them.
+
+### Keys and exposure
+
+- **Engine key.** Clients send the `RR_APIKEY` value as their own `ROCKETRIDE_APIKEY`. The built-in MCP server at `/mcp` accepts only keys that start with `rr_`. An engine without `RR_APIKEY` starts only when it listens on `127.0.0.1` or `localhost`, and then accepts any non-empty key; the image listens on all interfaces, so the container needs `RR_APIKEY`.
+- **Model and database keys** are connections. Each node names its connection in its config (`"connection": "Anthropic"`); add a connection by that name in Settings > Agent Connections. A pipeline file holds no key, so keep every `.pipe` file in git. Nothing fills a `${...}` in a pipeline, and no `ROCKETRIDE_*` variable from the engine's environment reaches a pipeline. See [Security](/operate/security).
+- **Models.** Hosted providers take their key from a connection. `llm_ollama` reaches an Ollama server by its address and needs no key; [Run agents on local models](/guides/local-models) covers Ollama and llama.cpp.
+- **Exposure.** The `127.0.0.1:` prefix keeps the port on the host. To reach the engine from other machines, put TLS and authentication in front of it first. [Security](/operate/security) covers ports and TLS, and [MCP self-hosting](/connect/mcp/http/self-hosting) covers MCP clients on other machines.
+
+### Run and call an agent
+
+With the engine up, start the [example agent](/guides/agent-to-production#the-agent) on the engine host. From another machine, set `ROCKETRIDE_URI` to the engine's address behind your TLS proxy (for example `wss://engine.example.com`):
+
+```bash
+export ROCKETRIDE_URI=ws://localhost:5565   # on the engine host; from another machine, your wss:// address
+export ROCKETRIDE_APIKEY=rr_your_key   # the RR_APIKEY value from .env
+rocketride validate agent.pipe
+rocketride start --pipeline ./agent.pipe
+```
+
+`start` prints `Pipeline started.` and the run's control id after `Token:`. It sends no question. To ask the run a question, call `chat()` from an SDK, as [Take an Agent to Production](/guides/agent-to-production#3-call-it-from-code) does, or send data over HTTP as [Run RocketRide with curl](/connect/curl) shows. That guide also has the deploy commands.
+
+A run that crashes is not resumed: the work it was doing is lost. The engine of a listener or a scheduled run restarts by itself with backoff, at most 5 times an hour; any other engine starts again on its next request.
+
+### Upgrade the engine
+
+Change the `image` tag in `compose.yaml` to the new version, then pull it and replace the container. The volumes stay:
+
+```bash
+docker compose pull
+docker compose up -d
+curl http://localhost:5565/version
+```
+
+Read the [CHANGELOG](https://github.com/rocketride-org/rocketride-server/blob/develop/CHANGELOG.md) first and re-validate your pipelines afterwards. [Upgrade from 3.6](/operate/self-hosting/upgrade-from-3-6) lists the 4.0 changes and the SDK and CLI steps.
+
+## Signed fetch URLs
+
+The engine signs `/task/fetch` capability JWTs and local-filesystem `FileStore`
+download URLs with an HMAC secret and builds those URLs from its base
+origin. Cloud storage backends (S3 and Azure Blob) return native presigned/SAS
+download URLs directly from the storage provider, so `RR_SIGNING_KEY` and
+`RR_BASE_URL` do not control the signer or origin of cloud download URLs.
+
+| Variable         | Effect                                                                                                                                                                                                                                                                                    |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `RR_SIGNING_KEY` | HMAC secret (HS256) used to sign and verify `/task/fetch` capability JWTs and local-filesystem `FileStore` URLs. Unset or empty, the engine generates a random ephemeral per-process key at startup and logs a warning — signed links will not survive restarts or validate across replicas. Set a persistent random secret in production and multi-replica deployments (for example `python3 -c 'import secrets; print(secrets.token_urlsafe(48))'`). |
+| `RR_BASE_URL`    | Public base URL (`scheme://host[:port]`, no trailing slash) used when minting signed `/task/fetch` and local-filesystem `FileStore` URLs. Unset, the engine derives it from its bind host and port (for example `http://localhost:5565`). Set it to the externally reachable URL whenever the engine runs behind a reverse proxy, TLS terminator, or public hostname. |
+
 ## Public pages
 
 An engine that serves a public site builds its page map from the
@@ -49,7 +136,7 @@ Both are optional. Unset, the nodes connect exactly as before.
 **Nodes that take the setting.** These nodes build their clients through the shared helpers that apply it. The list is generated from the source, and a test fails when it falls out of date:
 
 <!-- outbound-nodes:begin (generated by scripts/outbound-nodes.py --write) -->
-73 nodes: `accessibility_describe`, `aparavi_aql`, `authoritative_overlay`, `cloud_tts`, `db_clickhouse`, `db_hotdata`, `db_mysql`, `db_postgres`, `embedding_openai`, `graph_arango`, `graph_falkordb`, `graph_hydradb`, `graph_neo4j`, `image_orient`, `landing_ai`, `llamaparse`, `llm_anthropic`, `llm_baidu_qianfan`, `llm_deepseek`, `llm_gemini`, `llm_glm`, `llm_gmi_cloud`, `llm_kimi`, `llm_minimax`, `llm_mistral`, `llm_ollama`, `llm_openai`, `llm_openai_api`, `llm_perplexity`, `llm_qwen`, `llm_vision_gemini`, `llm_vision_mistral`, `llm_vision_ollama`, `llm_vision_openai`, `llm_xai`, `reducto`, `rerank_cohere`, `search_exa`, `store_astra`, `store_atlas`, `store_chroma`, `store_elasticsearch`, `store_milvus`, `store_postgres`, `store_qdrant`, `store_weaviate`, `telegram`, `tool_bland_ai`, `tool_cognee`, `tool_crustdata`, `tool_deepl`, `tool_exa_search`, `tool_firecrawl`, `tool_gcs`, `tool_github`, `tool_gohighlevel`, `tool_google_workspace`, `tool_guild`, `tool_http_request`, `tool_masky`, `tool_mcp_client`, `tool_mem0`, `tool_microsoft_365`, `tool_n8n`, `tool_notion`, `tool_oura`, `tool_pipedrive`, `tool_redis`, `tool_slack`, `tool_tavily`, `tool_v0`, `tool_xtrace_memory`, `twelvelabs`.
+75 nodes: `accessibility_describe`, `aparavi_aql`, `authoritative_overlay`, `cloud_tts`, `db_clickhouse`, `db_hotdata`, `db_mysql`, `db_postgres`, `embedding_openai`, `generate_gemini`, `graph_arango`, `graph_falkordb`, `graph_hydradb`, `graph_neo4j`, `image_generate_openai`, `image_orient`, `landing_ai`, `llamaparse`, `llm_anthropic`, `llm_baidu_qianfan`, `llm_deepseek`, `llm_gemini`, `llm_glm`, `llm_gmi_cloud`, `llm_kimi`, `llm_minimax`, `llm_mistral`, `llm_ollama`, `llm_openai`, `llm_openai_api`, `llm_perplexity`, `llm_qwen`, `llm_vision_gemini`, `llm_vision_mistral`, `llm_vision_ollama`, `llm_vision_openai`, `llm_xai`, `reducto`, `rerank_cohere`, `search_exa`, `store_astra`, `store_atlas`, `store_chroma`, `store_elasticsearch`, `store_milvus`, `store_postgres`, `store_qdrant`, `store_weaviate`, `telegram`, `tool_bland_ai`, `tool_cognee`, `tool_crustdata`, `tool_deepl`, `tool_exa_search`, `tool_firecrawl`, `tool_gcs`, `tool_github`, `tool_gohighlevel`, `tool_google_workspace`, `tool_guild`, `tool_http_request`, `tool_masky`, `tool_mcp_client`, `tool_mem0`, `tool_microsoft_365`, `tool_n8n`, `tool_notion`, `tool_oura`, `tool_pipedrive`, `tool_redis`, `tool_slack`, `tool_tavily`, `tool_v0`, `tool_xtrace_memory`, `twelvelabs`.
 <!-- outbound-nodes:end -->
 
 A listed node builds its clients through the helpers. Most take both the proxy and the CA. These take the CA only and connect directly, past the proxy:
@@ -97,3 +184,4 @@ The message never repeats the value. The proxy's password is never written to a 
 - [Self-hosting overview](/operate/self-hosting): install and run the engine.
 - [Security](/operate/security): credentials, ports, and TLS before you expose anything.
 - [Performance](/guides/performance): tuning levers inside the pipeline.
+- [Take an Agent to Production](/guides/agent-to-production): deploy, roll back and observe an agent.

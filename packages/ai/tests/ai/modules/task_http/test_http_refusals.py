@@ -474,14 +474,22 @@ def test_json_arrives_as_text_where_nothing_reads_json(send, reads, content):
         b'[' * 257 + b']' * 257,
         b'[' + b'9' * 400 + b']',
         b'[-' + b'9' * 400 + b']',
+        b'[12345678901234567890123]',
+        b'[-9223372036854775809]',
         b'["\\ud800"]',
     ],
     ids=['caption', 'number', 'null', 'word', 'empty', 'bom', 'nan', 'infinity', 'overflow']
-    + ['unclosed', 'too-deep', 'too-big', 'too-small', 'half-a-character'],
+    + ['unclosed', 'too-deep', 'too-big', 'too-small', 'inexact', 'inexact-below', 'half-a-character'],
 )
 def test_json_the_json_lane_refuses_stays_text(send, content):
     """Android sends each plain field as a bare JSON value; it arrived as text, and must not fail now."""
     assert _read(send, ['json', 'text'], 'application/json', content) == ('text', content.decode('utf-8'))
+
+
+@pytest.mark.parametrize('content', [b'[18446744073709551615]', b'[-9223372036854775808]', b'[18446744073709551616]'])
+def test_json_a_whole_number_kept_exactly_reaches_the_json_lane(send, content):
+    """Inside 64 bits, or a double that is the number itself: the json lane takes it."""
+    assert _read(send, ['json', 'text'], 'application/json', content) == ('json', content.decode('utf-8'))
 
 
 @pytest.mark.parametrize('content_type', ['application/json', 'application/json; charset=iso-8859-1'])
@@ -1463,6 +1471,135 @@ def test_a_gzip_form_that_unpacks_past_the_kept_bound_answers_413(send, monkeypa
     status, answer = send(pipeline, [*headers, GZIP], gzip.compress(body, 9))
     assert status == 413 and answer['status'] == 'Error'
     assert pipeline.objects == []
+
+
+def _arriving(body, read):
+    """``body`` as a sender streams it, in 64 KiB chunks, each counted in ``read`` as the server pulls it."""
+
+    async def chunks():
+        for start in range(0, len(body), 64 * 1024):
+            piece = body[start : start + 64 * 1024]
+            read.append(len(piece))
+            yield piece
+
+    return chunks()
+
+
+FORM_TOO_LARGE = (
+    'A form may be at most 4 MiB in all, its files included: send fewer or smaller files, '
+    "or send one large file alone as the request's body"
+)
+
+
+@pytest.mark.parametrize(
+    'question',
+    [[('question', 'application/rocketride-question', None, b'{"questions":[{"text":"hi"}]}')], []],
+    ids=['question form', 'plain form'],
+)
+def test_a_form_whose_parts_add_up_past_the_bound_answers_413_as_it_arrives(send, monkeypatch, question):
+    """The parser keeps a form whole before any part is used, so the whole form is bounded while it streams in."""
+    monkeypatch.setattr(body_mod, 'CONST_HTTP_KEPT_MAX_BYTES', 4 * 1024 * 1024)
+    files = [(f'f{i}', 'image/png', f'{i}.png', b'\0' * (3 * 1024 * 1024)) for i in range(4)]
+    headers, body = _form(*question, *files)
+    pipeline, read = _Pipeline(), []
+
+    status, answer = send(pipeline, headers, _arriving(body, read))
+
+    assert (status, answer['status'], answer.get('error', {}).get('message')) == (413, 'Error', FORM_TOO_LARGE)
+    assert pipeline.objects == []
+    assert sum(read) < 6 * 1024 * 1024 < len(body)  # refused once past the bound; the rest was never read
+
+
+def test_a_plain_form_just_under_the_bound_is_read_whole(send, monkeypatch):
+    monkeypatch.setattr(body_mod, 'CONST_HTTP_KEPT_MAX_BYTES', 4 * 1024 * 1024)
+    headers, body = _form(*[(f'f{i}', 'text/plain', f'{i}.txt', b'a' * (1024 * 1024)) for i in range(3)])
+    assert len(body) < 4 * 1024 * 1024
+    pipeline = _Pipeline()
+
+    status, answer = send(pipeline, headers, _arriving(body, []))
+
+    assert (status, answer['status']) == (200, 'OK') and len(pipeline.objects) == 3
+
+
+def test_a_gzip_form_whose_packed_bytes_pass_the_bound_answers_413_as_it_arrives(send, monkeypatch):
+    """Empty deflate blocks unpack to nothing, so neither the ratio nor the unpacked bound stops them: what is received is bounded too."""
+    monkeypatch.setattr(body_mod, 'CONST_HTTP_KEPT_MAX_BYTES', 4 * 1024 * 1024)
+    headers, form = _form(('0', 'text/plain', '0.txt', b'hello'))
+    cut = form.index(b'hello') + len(b'hello')
+    packer = zlib.compressobj(6, wbits=31)
+    packed = packer.compress(form[:cut]) + packer.flush(zlib.Z_SYNC_FLUSH)
+    # 8 MiB of empty stored blocks inside the member, then the rest of the form and the gzip trailer
+    packed += b'\x00\x00\x00\xff\xff' * (8 * 1024 * 1024 // 5)
+    packed += packer.compress(form[cut:]) + packer.flush()
+    assert gzip.decompress(packed) == form
+    pipeline, read = _Pipeline(), []
+
+    status, answer = send(pipeline, [*headers, GZIP], _arriving(packed, read))
+
+    assert (status, answer['status'], answer.get('error', {}).get('message')) == (413, 'Error', FORM_TOO_LARGE)
+    assert pipeline.objects == []
+    assert sum(read) <= 4 * 1024 * 1024 + 64 * 1024 < len(packed)  # refused once past the bound; the rest never read
+
+
+class _ClosedByNobody(list):
+    """Starlette's list of the files it closes on a failure, kept empty: Starlette 1.5.0 closes them for its own errors and OSError only."""
+
+    def append(self, file):
+        """Keep nothing."""
+
+
+@pytest.mark.parametrize('starlette', ['closes on any failure', 'closes on its own errors only'])
+def test_a_form_refused_for_its_bound_closes_every_file_it_opened(starlette):
+    """A ``BodyTooLarge`` (a ``ValueError``) closes the parts' spooled files whatever Starlette closes itself."""
+    headers, body = _form(('a', 'text/plain', 'a.txt', b'a' * 1000), ('b', 'text/plain', 'b.txt', b'b' * 100_000))
+    stream = body_mod._at_most(_in_chunks(body, 4096), 50_000, body_mod._form_too_large)
+    parser = body_mod._FormParser(Headers(dict(headers)), stream)
+    if starlette == 'closes on its own errors only':
+        parser._files_to_close_on_error = _ClosedByNobody()
+
+    with pytest.raises(body_mod.BodyTooLarge):
+        asyncio.run(parser.parse())
+
+    # The first part ended and was kept; the second was being written when the bound was passed
+    ((_, first),) = parser.items
+    second = parser._current_part.file
+    assert (first.file.closed, second.file.closed) == (True, True)
+
+
+def _padded_form(pad):
+    """``(headers, body)`` of a form of one file part that also carries the header ``X-Pad`` of ``pad`` bytes."""
+    body = (
+        b'--BB\r\nContent-Disposition: form-data; name="f"; filename="f.txt"\r\nX-Pad: '
+        + b'x' * pad
+        + b'\r\n\r\nhello\r\n--BB--\r\n'
+    )
+    return [('Content-Type', 'multipart/form-data; boundary=BB')], body
+
+
+def test_a_long_part_header_is_refused_as_it_arrives(send):
+    """
+    The form parser bounds each header line of a part to 4 KiB and 128 bytes (python-multipart 0.0.34 and later).
+
+    Without that bound (python-multipart 0.0.22), a part's header was held whole and parsed
+    at about 2 MB/s on the event loop, so one of 32 MiB took 18 s. Here one of 1 MiB is
+    refused in its first chunk.
+    """
+    headers, body = _padded_form(1024 * 1024)
+    pipeline, read = _Pipeline(), []
+
+    status, answer = send(pipeline, headers, _arriving(body, read))
+
+    assert (status, pipeline.objects) == (400, []) and 'Invalid multipart data' in answer['error']['message']
+    assert sum(read) <= 2 * 64 * 1024 < len(body)  # refused in the chunk that passed the bound; the rest never read
+
+
+def test_a_part_header_of_4_kib_is_read(send):
+    """A long header a form library may write (a 4 KiB line) is read as any other."""
+    pipeline = _Pipeline()
+
+    status, answer = send(pipeline, *_padded_form(4096))
+
+    assert (status, answer['status'], len(pipeline.objects)) == (200, 'OK', 1)
 
 
 def test_a_small_gzip_body_does_not_unpack_to_100_mib(send):

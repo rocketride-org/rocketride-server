@@ -137,12 +137,42 @@ async def test_send_server_event_dispatches_when_subscribed():
 
 
 @pytest.mark.asyncio
-async def test_a_retained_dashboard_subscription_is_masked_once_the_operator_permission_lapses():
-    """DASHBOARD, like OPS, is checked at DELIVERY: the subscription outlives the permission, the stream does not (B31)."""
+async def test_a_retained_subscription_is_masked_once_its_permission_lapses():
+    """DASHBOARD and OPS are checked at DELIVERY: the subscription outlives the permission, the stream does not (B31)."""
     conn = _make_conn(monitors={'*': EVENT_TYPE.DASHBOARD | EVENT_TYPE.OPS}, account_info=_account_info())
+    conn.verify_permission = MagicMock(side_effect=PermissionError('no task.monitor'))
     await MonitorCommands.send_server_event(conn, EVENT_TYPE.DASHBOARD, {'event': 'evt', 'body': {}})
     await MonitorCommands.send_server_event(conn, EVENT_TYPE.OPS, {'event': 'apaevt_ops', 'body': {}})
     conn.send_event.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_task_monitor_receives_the_dashboard_stream_but_nothing_that_is_an_operators():
+    """DASHBOARD needs task.monitor; OPS, and a dashboard event about the platform, need sys.admin."""
+    conn = _make_conn(monitors={'*': EVENT_TYPE.DASHBOARD | EVENT_TYPE.OPS}, account_info=_account_info())
+
+    await MonitorCommands.send_server_event(conn, EVENT_TYPE.OPS, {'event': 'apaevt_ops', 'body': {}})
+    await MonitorCommands.send_server_event(
+        conn, EVENT_TYPE.DASHBOARD, {'event': 'apaevt_dashboard', 'body': {'action': 'auth_failed'}}, operator=True
+    )
+    conn.send_event.assert_not_called()
+
+    await MonitorCommands.send_server_event(
+        conn, EVENT_TYPE.DASHBOARD, {'event': 'apaevt_dashboard', 'body': {'action': 'connection_added'}}
+    )
+    conn.send_event.assert_awaited_once_with('apaevt_dashboard', body={'action': 'connection_added'})
+
+
+@pytest.mark.asyncio
+async def test_an_operator_receives_a_dashboard_event_about_the_platform():
+    """A failed sign-in is told to operators."""
+    conn = _make_conn(monitors={'*': EVENT_TYPE.DASHBOARD}, account_info=_account_info(sys_permissions=('sys.admin',)))
+
+    await MonitorCommands.send_server_event(
+        conn, EVENT_TYPE.DASHBOARD, {'event': 'apaevt_dashboard', 'body': {'action': 'auth_failed'}}, operator=True
+    )
+
+    conn.send_event.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -194,6 +224,8 @@ def _control(
         control_id=KEY,
         index_key=f'me.{user_id}.{user_id}.{ADDRESS}',
         run_kind=run_kind,
+        # A publication's run names who it answers for; a sent pipeline's has none
+        audience=(f'=team/{team_id}' if kind == 'team' else f'=user/{user_id}') if run_kind == 'deploy' else '',
         owner_kind=kind,
         owner_id=team_id if kind == 'team' else user_id,
         owner=f'={kind}/{team_id if kind == "team" else user_id}',
@@ -432,7 +464,8 @@ async def test_the_catch_up_holds_an_org_run_to_the_live_rule():
     admin.send_event.reset_mock()
     await MonitorCommands._send_updates(admin, control, EVENT_TYPE.NONE, EVENT_TYPE.SUMMARY)
     _, kwargs = admin.send_event.await_args
-    assert kwargs['event'] == 'apaevt_status_update' and kwargs['body'] == status_dict
+    assert kwargs['event'] == 'apaevt_status_update'
+    assert {name: kwargs['body'][name] for name in status_dict} == status_dict
 
 
 @pytest.mark.asyncio
@@ -598,7 +631,29 @@ async def test_send_updates_summary_with_running_control():
     args, kwargs = conn.send_event.await_args
     assert kwargs['event'] == 'apaevt_status_update'
     assert kwargs['id'] == 'task-1'
-    assert kwargs['body'] == status_dict
+    # The status as the control reads it, with the identity a live status update carries
+    body = kwargs['body']
+    assert {name: body[name] for name in status_dict} == status_dict
+    assert body['runKind'] == 'dev' and body['controlId'] == KEY and body['rung'] == 'me'
+    assert body['project_id'] == 'proj-1' and body['source'] == 'src-1' and body['address'] == ADDRESS
+
+
+@pytest.mark.asyncio
+async def test_the_current_status_of_a_publications_run_says_it_is_one():
+    """The status a newly enabled SUMMARY sends for a publication's run names it a deploy run, as its live status does.
+
+    A canvas tells the person's sent run from a publication's by ``runKind``: an unstamped status was drawn as
+    the sent run's, with a Stop that ended the publication's run.
+    """
+    control = _control(run_kind='deploy', owner_kind='user')
+    control.status_view = lambda: {'name': 'example', 'state': 3}
+
+    conn = _make_conn(account_info=_account_info())
+    await MonitorCommands._send_updates(conn, control, EVENT_TYPE.NONE, EVENT_TYPE.SUMMARY)
+
+    body = conn.send_event.await_args.kwargs['body']
+    assert body['runKind'] == 'deploy'
+    assert body['rung'] == 'me' and body['controlId'] == KEY and body['audience'] == '=user/user-1'
 
 
 @pytest.mark.asyncio
@@ -616,7 +671,7 @@ async def test_the_current_status_carries_the_controls_own_measured_counts():
     control.own_advisory = lambda: counts
     projected = []
 
-    def project(body, shared, tokens=None, advisory=None):
+    def project(body, shared, tokens=None, advisory=None, *, multi_holder=False):
         projected.append(advisory)
         return {**body, 'advisoryUsage': dict(advisory or {})}
 
@@ -1029,18 +1084,89 @@ async def test_on_rrext_monitor_with_int_types():
 
 
 @pytest.mark.asyncio
-async def test_on_rrext_monitor_with_unknown_string_in_list_is_ignored():
-    """An unknown name in the string list is silently skipped (warning printed)."""
+@pytest.mark.parametrize(
+    ('arguments', 'expected'),
+    [
+        ({'types': 36.0}, EVENT_TYPE.SUMMARY | EVENT_TYPE.TASK),
+        ({'types': 4.0}, EVENT_TYPE.SUMMARY),
+        ({'types': '36'}, EVENT_TYPE.SUMMARY | EVENT_TYPE.TASK),
+        ({'listenType': 36.0}, EVENT_TYPE.SUMMARY | EVENT_TYPE.TASK),
+        ({'listenType': '32'}, EVENT_TYPE.TASK),
+    ],
+)
+async def test_on_rrext_monitor_accepts_whole_float_and_digit_str_bitmasks(arguments, expected):
+    """Whole-number floats and digit strings subscribe consistently across types and listenType."""
+    conn = _make_conn(account_info=_account_info())
+    conn.set_monitor = AsyncMock()
+    conn.get_token_slot = MagicMock(return_value=ADDRESS)
+
+    await MonitorCommands.on_rrext_monitor(conn, {'arguments': arguments})
+    assert conn.set_monitor.await_args.kwargs['type'] == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'arguments',
+    [
+        {'types': True},
+        {'types': False},
+        {'types': 32.5},
+        {'types': float('nan')},
+        {'types': float('inf')},
+        {'types': {'TASK': 1}},
+        {'listenType': True},
+        {'listenType': False},
+        {'listenType': 32.5},
+        {'listenType': {'TASK': 1}},
+    ],
+)
+async def test_on_rrext_monitor_rejects_bool_fractional_float_and_object_bitmasks(arguments):
+    """Booleans, non-whole floats, and objects are rejected without touching subscriptions."""
+    from ai.modules.task.types import TaskError
+
+    conn = _make_conn(account_info=_account_info())
+    conn.set_monitor = AsyncMock()
+    conn.get_token_slot = MagicMock(return_value=ADDRESS)
+
+    with pytest.raises(TaskError) as raised:
+        await MonitorCommands.on_rrext_monitor(conn, {'arguments': arguments})
+    assert raised.value.code == TaskError.INVALID_ARGUMENT
+    assert raised.value.field == next(iter(arguments))
+    conn.set_monitor.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_on_rrext_monitor_rejects_unknown_string_in_list_and_preserves_subscription():
+    """An unknown name in types raises TASK_INVALID_ARGUMENT and leaves any existing monitor untouched."""
+    from ai.modules.task.types import TaskError
+
     server = MagicMock()
     server.resolve_target = AsyncMock(return_value=SimpleNamespace(control=_control()))
     server.broadcast_server_event = AsyncMock()
     conn = _make_conn(account_info=_account_info(), server=server)
     conn.get_token_slot = MagicMock(return_value=ADDRESS)
+    key = BY_TOKEN
+    conn._monitors[key] = EVENT_TYPE.TASK | EVENT_TYPE.SUMMARY
 
-    request = {'arguments': {'types': ['SUMMARY', 'NOPE_NOT_AN_EVENT']}}
-    await MonitorCommands.on_rrext_monitor(conn, request)
-    monitor_value = conn._monitors.get(BY_TOKEN)
-    assert monitor_value & EVENT_TYPE.SUMMARY
+    for bad_types in (
+        ['SUMMARY', 'NOPE_NOT_AN_EVENT'],
+        ['apaevt_status_upload', 'apaevt_status_error'],
+        'TASK',
+        '²',
+        True,
+        [123],
+        4096,
+        -1,
+    ):
+        with pytest.raises(TaskError) as raised:
+            await MonitorCommands.on_rrext_monitor(conn, {'arguments': {'types': bad_types}})
+        assert raised.value.code == TaskError.INVALID_ARGUMENT
+        assert raised.value.field == 'types'
+        assert conn._monitors[key] == (EVENT_TYPE.TASK | EVENT_TYPE.SUMMARY)
+
+    # Explicit empty list still unsubscribes cleanly
+    await MonitorCommands.on_rrext_monitor(conn, {'arguments': {'types': []}})
+    assert key not in conn._monitors
 
 
 @pytest.mark.asyncio
@@ -1320,10 +1446,23 @@ async def test_ops_on_a_control_is_refused_with_the_permission_code():
 
 
 @pytest.mark.asyncio
-async def test_non_admin_wildcard_all_refusal_mentions_dashboard_and_alternative():
+async def test_model_on_a_control_is_refused_with_the_permission_code():
+    """MODEL is the model server's, no run's: on a control it is refused as OPS is, naming itself."""
     from ai.modules.task.types import TaskPermissionDenied
 
     conn = _make_conn(account_info=_account_info())
+    conn.get_token_slot = MagicMock(return_value=KEY)
+
+    with pytest.raises(TaskPermissionDenied, match='MODEL is subscribed on the wildcard'):
+        await MonitorCommands.on_rrext_monitor(conn, {'arguments': {'types': ['model']}})
+
+
+@pytest.mark.asyncio
+async def test_wildcard_all_refusal_without_task_monitor_mentions_dashboard_and_alternative():
+    from ai.modules.task.types import TaskPermissionDenied
+
+    conn = _make_conn(account_info=_account_info())
+    conn.verify_permission = MagicMock(side_effect=PermissionError('no task.monitor'))
     conn.get_token_slot = MagicMock(return_value='*')
 
     for args in ({'types': ['ALL']}, {'types': 1023}, {'types': 255}, {'listenType': 1023}):
@@ -1336,7 +1475,27 @@ async def test_non_admin_wildcard_all_refusal_mentions_dashboard_and_alternative
 
     with pytest.raises(TaskPermissionDenied) as raised:
         await MonitorCommands.on_rrext_monitor(conn, {'arguments': {'types': ['OPS']}})
-    assert str(raised.value) == 'OPS and DASHBOARD subscriptions require sys.admin'
+    assert str(raised.value) == 'OPS and MODEL subscriptions require sys.admin'
+
+
+@pytest.mark.asyncio
+async def test_a_wildcard_dashboard_subscription_needs_task_monitor_and_no_more():
+    """A credential with task.monitor subscribes the dashboard; one without it is refused and nothing is registered."""
+    from ai.modules.task.engine_map import feed_of
+
+    admitted = _make_conn(account_info=_account_info(), server=_map_server())
+    admitted._server.broadcast_server_event = AsyncMock()
+    try:
+        await MonitorCommands.set_monitor(admitted, token='*', type=EVENT_TYPE.DASHBOARD)
+    finally:
+        feed_of(admitted._server).stop()
+    assert admitted._monitors == {'*': EVENT_TYPE.DASHBOARD}
+
+    refused = _make_conn(account_info=_account_info(), server=_map_server())
+    refused.verify_permission = MagicMock(side_effect=PermissionError('no task.monitor'))
+    with pytest.raises(PermissionError, match='DASHBOARD subscriptions require task.monitor'):
+        await MonitorCommands.set_monitor(refused, token='*', type=EVENT_TYPE.DASHBOARD)
+    assert refused._monitors == {}
 
 
 @pytest.mark.asyncio
@@ -1566,3 +1725,186 @@ async def test_prepared_broadcast_event_serializes_once_across_many_subscribers(
         EVENT_TYPE.FLOW, key=KEY, event=event, prepared=PreparedBroadcastEvent.for_task(control, event)
     )
     assert sent_raw == []
+
+
+@pytest.mark.asyncio
+async def test_pipe_scoped_monitor_delivers_flow_and_sse_for_matching_pipe_only():
+    """Pipe-scoped subscriptions match SSE via body.pipeId and FLOW via body.id (including slot 0)."""
+    control = _control(project_id='proj-1', source='src-1')
+    server = MagicMock()
+    server.control_by_key = MagicMock(return_value=control)
+
+    conn = _make_conn(account_info=_account_info(), server=server)
+    pipe_key_0 = owner_key('dev', 'user-1', 'proj-1', 'src-1') + '.0'
+    conn._monitors = {pipe_key_0: EVENT_TYPE.FLOW | EVENT_TYPE.SSE | EVENT_TYPE.TASK}
+
+    flow_0 = {'event': 'apaevt_flow', 'body': {'id': 0, 'op': 'enter', 'pipes': ['a'], 'component': 'a'}}
+    flow_1 = {'event': 'apaevt_flow', 'body': {'id': 1, 'op': 'enter', 'pipes': ['a'], 'component': 'a'}}
+    sse_0 = {'event': 'apaevt_sse', 'body': {'pipeId': 0, 'type': 'x', 'data': {}}}
+    task_with_id = {'event': 'apaevt_task', 'body': {'id': 0, 'action': 'begin'}}
+
+    await MonitorCommands._deliver_task_event(conn, EVENT_TYPE.FLOW, KEY, flow_0)
+    await MonitorCommands._deliver_task_event(conn, EVENT_TYPE.FLOW, KEY, flow_1)
+    await MonitorCommands._deliver_task_event(conn, EVENT_TYPE.SSE, KEY, sse_0)
+    await MonitorCommands._deliver_task_event(conn, EVENT_TYPE.TASK, KEY, task_with_id)
+
+    delivered = [call.args[0] for call in conn.send_event.await_args_list]
+    assert delivered == ['apaevt_flow', 'apaevt_sse']
+
+
+# ---------------------------------------------------------------------------
+# _send_updates — DASHBOARD catch-up: the engine map
+# ---------------------------------------------------------------------------
+
+
+#: Another user's own run, which user-1 does not see
+OTHER_KEY = '=control/9999abcd9999abcd9999abcd9999abcd'
+
+
+def _map_server():
+    """A server with user-1's own run and another user's own run, neither holding an engine, and no connection."""
+    own = TaskControl(
+        id=ADDRESS, control_id=KEY, key=KEY, address=ADDRESS, userId='user-1', owner_kind='user', source='src-1'
+    )
+    other = TaskControl(
+        id='acme.proj-2.src-1',
+        control_id=OTHER_KEY,
+        key=OTHER_KEY,
+        address='acme.proj-2.src-1',
+        userId='user-2',
+        owner_kind='user',
+        source='src-1',
+    )
+    server = MagicMock()
+    server._task_control = {KEY: own, OTHER_KEY: other}
+    server._connections = {}
+    return server
+
+
+async def _subscribe_dashboard(conn, prev=EVENT_TYPE.NONE):
+    """
+    Run the catch-up of a DASHBOARD subscription on ``conn``, then end the feed's timer.
+
+    The connection is set up as ``set_monitor`` leaves it before its catch-up: open on its server, with the
+    wildcard subscription registered (the feed judges the snapshot by both).
+    """
+    from ai.modules.task.engine_map import feed_of
+
+    conn._server._connections[conn.get_connection_id()] = conn
+    conn._monitors['*'] = EVENT_TYPE.DASHBOARD
+    try:
+        await MonitorCommands._send_updates(conn, None, prev, EVENT_TYPE.DASHBOARD, wildcard=True)
+    finally:
+        feed_of(conn._server).stop()
+
+
+@pytest.mark.asyncio
+async def test_subscribing_to_dashboard_sends_an_operator_the_whole_engine_map():
+    """The first DASHBOARD subscription answers with every control, engine and IGlobal set in one event."""
+    conn = _make_conn(account_info=_account_info(sys_permissions=('sys.admin',)), server=_map_server())
+
+    await _subscribe_dashboard(conn)
+
+    conn.send_event.assert_awaited_once()
+    assert conn.send_event.await_args.args == ('apaevt_dashboard',)
+    body = conn.send_event.await_args.kwargs['body']
+    assert (body['action'], body['seq']) == ('engine_map', 0)
+    assert [row['controlId'] for row in body['controls']] == [KEY, OTHER_KEY]
+    assert body['controls'][0]['engineId'] is None
+    assert (body['engines'], body['globalSets']) == ([], [])
+
+
+@pytest.mark.asyncio
+async def test_subscribing_to_dashboard_again_sends_a_new_snapshot():
+    """Asking again is how a client gets a new snapshot: a subscription already held is answered too."""
+    conn = _make_conn(account_info=_account_info(sys_permissions=('sys.admin',)), server=_map_server())
+
+    await _subscribe_dashboard(conn, prev=EVENT_TYPE.DASHBOARD)
+
+    conn.send_event.assert_awaited_once()
+    assert conn.send_event.await_args.kwargs['body']['action'] == 'engine_map'
+
+
+@pytest.mark.asyncio
+async def test_a_subscription_to_one_run_that_names_every_type_is_sent_no_map():
+    """'all' on one run carries the DASHBOARD bit, but the map is the wildcard subscription's."""
+    conn = _make_conn(account_info=_account_info(sys_permissions=('sys.admin',)), server=_map_server())
+
+    await MonitorCommands._send_updates(conn, None, EVENT_TYPE.NONE, EVENT_TYPE.DASHBOARD)
+
+    conn.send_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_task_monitor_is_sent_the_map_of_the_runs_it_sees_and_no_other():
+    """Without sys.admin the map holds the runs ``run_view`` shows the caller: their own, not another user's."""
+    conn = _make_conn(account_info=_account_info(), server=_map_server())
+
+    await _subscribe_dashboard(conn)
+
+    body = conn.send_event.await_args.kwargs['body']
+    assert [row['controlId'] for row in body['controls']] == [KEY]
+    assert OTHER_KEY not in str(body)
+
+
+def test_the_one_person_of_a_standalone_server_is_sent_shared_engine_figures_and_a_cloud_viewer_is_not():
+    """The figures flag follows the session's edition tag; what each viewer sees (their own runs) is the same."""
+    server = _map_server()
+    controls = list(server._task_control.values())
+
+    cloud_account = _account_info()
+    cloud_account.capabilities = ['saas']
+    cloud = _make_conn(account_info=cloud_account, server=server)
+
+    standalone_account = _account_info()
+    standalone_account.capabilities = ['oss']
+    standalone = _make_conn(account_info=standalone_account, server=server)
+
+    untagged = _make_conn(account_info=_account_info(), server=server)
+
+    assert MonitorCommands.engine_map_scope(cloud, controls) == ({KEY}, False)
+    assert MonitorCommands.engine_map_scope(standalone, controls) == ({KEY}, True)
+    # A session with no edition tag is never taken for a standalone one
+    assert MonitorCommands.engine_map_scope(untagged, controls) == ({KEY}, False)
+
+
+@pytest.mark.asyncio
+async def test_the_engine_map_is_not_sent_without_task_monitor_nor_to_an_endpoints_key():
+    """No task.monitor: an empty map that says so. A key scoped to endpoints (which receives no server event): nothing."""
+    without = _make_conn(account_info=_account_info(), server=_map_server())
+    without.verify_permission = MagicMock(side_effect=PermissionError('no task.monitor'))
+    await _subscribe_dashboard(without)
+    without.send_event.assert_awaited_once()
+    body = without.send_event.await_args.kwargs['body']
+    assert (body['action'], body['lapsed']) == ('engine_map', True)
+    assert (body['controls'], body['engines'], body['globalSets']) == ([], [], [])
+
+    scoped_account = _account_info()
+    scoped_account.endpoints = [ADDRESS]
+    scoped = _make_conn(account_info=scoped_account, server=_map_server())
+    await _subscribe_dashboard(scoped)
+    scoped.send_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_an_endpoints_key_is_not_kept_as_a_viewer_and_a_lapsed_permission_is():
+    """A key scoped to endpoints can never be sent the map, so the feed keeps no viewer for it; a permission can return."""
+    from ai.modules.task.engine_map import feed_of
+
+    scoped_account = _account_info()
+    scoped_account.endpoints = [ADDRESS]
+    scoped = _make_conn(account_info=scoped_account, server=_map_server())
+    lapsed = _make_conn(account_info=_account_info(), server=_map_server())
+    lapsed.verify_permission = MagicMock(side_effect=PermissionError('no task.monitor'))
+
+    viewers = []
+    for conn in (scoped, lapsed):
+        conn._server._connections[conn.get_connection_id()] = conn
+        conn._monitors['*'] = EVENT_TYPE.DASHBOARD
+        try:
+            await MonitorCommands._send_updates(conn, None, EVENT_TYPE.NONE, EVENT_TYPE.DASHBOARD, wildcard=True)
+            viewers.append(feed_of(conn._server).viewers)
+        finally:
+            feed_of(conn._server).stop()
+
+    assert viewers == [0, 1]

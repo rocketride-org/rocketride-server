@@ -175,12 +175,19 @@ CASES = [
         'llm_xai', 'rocketride.llm_xai', {'xai': {'apikey': _KEY}}, {'model': 'grok-4-1-fast-reasoning'}, '_chat', _xai
     ),
     _Case('llm_anthropic', 'rocketride.llm_anthropic', {'anthropic': {'apikey': _KEY}}, {}, '_chat', _anthropic),
-    _Case('llm_ollama', 'rocketride.llm_ollama', {}, {'serverbase': 'http://127.0.0.1:11434'}, '_chat', _openai),
+    _Case(
+        'llm_ollama',
+        'rocketride.llm_ollama',
+        {'ollama': {'serverbase': 'http://127.0.0.1:11434'}},
+        {},
+        '_chat',
+        _openai,
+    ),
     _Case(
         'llm_vision_ollama',
         'rocketride.image_vision_ollama',
+        {'ollama': {'serverbase': 'http://127.0.0.1:11434'}},
         {},
-        {'serverbase': 'http://127.0.0.1:11434'},
         '_chat',
         _openai,
     ),
@@ -188,10 +195,29 @@ CASES = [
     _Case(
         'llm_vision_mistral', 'rocketride.image_vision_mistral', {'mistral': {'apikey': _KEY}}, {}, '_chat', _mistral
     ),
-    _Case('llm_gemini', 'rocketride.llm_gemini', {'gemini': {'apikey': _KEY}}, {}, '_chat', _gemini),
-    _Case('llm_vision_gemini', 'rocketride.image_vision_gemini', {'gemini': {'apikey': _KEY}}, {}, '_chat', _gemini),
     _Case(
-        'accessibility_describe', 'rocketride.accessibility_describe', {'gemini': {'apikey': _KEY}}, {}, 'chat', _gemini
+        'llm_gemini',
+        'rocketride.llm_gemini',
+        {'google': {'credentialMode': 'apiKey', 'apikey': _KEY}},
+        {},
+        '_chat',
+        _gemini,
+    ),
+    _Case(
+        'llm_vision_gemini',
+        'rocketride.image_vision_gemini',
+        {'google': {'credentialMode': 'apiKey', 'apikey': _KEY}},
+        {},
+        '_chat',
+        _gemini,
+    ),
+    _Case(
+        'accessibility_describe',
+        'rocketride.accessibility_describe',
+        {'google': {'credentialMode': 'apiKey', 'apikey': _KEY}},
+        {},
+        'chat',
+        _gemini,
     ),
 ]
 

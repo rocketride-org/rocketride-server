@@ -29,13 +29,12 @@ and hands its key and region to this chat, which talks to that region's
 MiniMax API.
 """
 
-import re
 from typing import Any, Dict
 from ai.common.chat import ChatBase, UNBOUND_MODEL
 from ai.common.provider_errors import first_use_error
 from rocketlib import warning
 from ai.common.utils import close_async_client, openai_ignores_the_environment
-from ai.common.llm_adapter import report_usage_metadata
+from ai.common.util import EmptyResponseError
 from langchain_openai import ChatOpenAI
 from openai import DefaultHttpxClient
 from openai import DefaultAsyncHttpxClient
@@ -45,12 +44,6 @@ MINIMAX_URLS = {
     'global': 'https://api.minimax.io/v1',
     'china': 'https://api.minimaxi.com/v1',
 }
-
-# MiniMax M2-series models return chain-of-thought wrapped in <think>...</think>
-# inside the `content` field (per the OpenAI-compatible spec at
-# https://platform.minimax.io/docs/api-reference/text-chat-openai). The block is
-# stripped here so downstream pipeline nodes only see the final answer.
-_THINK_BLOCK_RE = re.compile(r'<think>.*?</think>\s*', re.DOTALL | re.IGNORECASE)
 
 
 class Chat(ChatBase):
@@ -140,8 +133,8 @@ class Chat(ChatBase):
         The sentence is ``ai.common.provider_errors.first_use_error``'s: a
         refused key, a model that does not exist, an unreachable / timed-out /
         TLS-refused API, a rate limit, or any other answer named by its HTTP
-        status; every answer but a 401 adds the provider's own message,
-        sanitized; never a host, URL or key. It is asked for only after the
+        status; none carries the provider's words (they are in the run log),
+        nor a host, URL or key. It is asked for only after the
         base's retries are spent. An error that is not an answer from the API
         keeps the base's handling.
 
@@ -149,7 +142,7 @@ class Chat(ChatBase):
             error: The exception the call raised.
 
         Returns:
-            A ``ValueError`` with the sentence, caused by ``error``; else what
+            An ``ExplainedError`` with the sentence; else what
             ``ChatBase.map_exception`` returns.
         """
         return first_use_error(error, 'MiniMax', 'MiniMax') or super().map_exception(error)
@@ -166,19 +159,18 @@ class Chat(ChatBase):
         """
         return {**super().call_kwargs(), **self.temperature_kwargs(0)}
 
-    def _chat(self, prompt: str) -> str:
+    def output_limit_error(self) -> Exception:
         """
-        Invoke the LLM and strip any <think>...</think> reasoning block from the response.
+        Name what a MiniMax user can change when the output limit ended a reply before any answer.
 
-        Args:
-            prompt: The complete prompt.
+        The listed models fix their output limit and MiniMax-M4 cannot stop thinking, so only
+        a shorter answer or Custom model with more Output Tokens helps.
 
         Returns:
-            The answer, without its reasoning block.
+            An ``EmptyResponseError`` that says so.
         """
-        llm = self.bound_llm()
-        results = llm.invoke(prompt)
-        # This override bypasses LangChainAdapter.collect(), the capture point that
-        # meters every other non-streaming call, so report from here or the call is not counted.
-        report_usage_metadata(getattr(results, 'usage_metadata', None), llm, provider=self.usage_provider)
-        return _THINK_BLOCK_RE.sub('', results.content)
+        return EmptyResponseError(
+            'MiniMax: the model reached its output limit while still reasoning and gave no answer; '
+            'ask for a shorter answer, or choose Custom model and raise its Output Tokens '
+            f'(now {self.getOutputTokens()})'
+        )

@@ -50,7 +50,7 @@ const CSS = [
 	`.${C.from}{font-size:12px;line-height:1.45;color:var(--rr-text-secondary)}`,
 	// Under the list's class too, so a host's own button reset never takes the border
 	`.${C.list} .${C.add}{flex:none;height:28px;margin:0;padding:0 10px;box-sizing:border-box;border:1px solid var(--rr-border-hover);border-radius:8px;background:var(--rr-bg-card);color:var(--rr-text-primary);font-family:inherit;font-size:13px;font-weight:600;line-height:1;white-space:nowrap;cursor:pointer;outline:none;transition:background-color .15s,transform .1s,opacity .15s}`,
-	`.${C.add}:hover{background:var(--rr-bg-panel)}`,
+	`.${C.add}:hover{background:linear-gradient(var(--rr-bg-toolbar-hover),var(--rr-bg-toolbar-hover)) var(--rr-bg-card)}`,
 	`.${C.add}:active{-webkit-transform:scale(.97);transform:scale(.97)}`,
 	`.${C.add}[disabled]{opacity:.45;cursor:default;-webkit-transform:none;transform:none}`,
 	`[data-rr-kbd] .${C.add}:focus{outline:2px solid var(--rr-border-focus);outline-offset:2px}`,

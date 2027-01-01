@@ -37,7 +37,7 @@
  */
 
 import { ModelFailure, type ChatModel, type KeyTrouble, type ModelRequest, type ModelResponse } from '../../model';
-import { tokenProps, type AgentEvents, type TurnReport } from '../../turn';
+import { stopKind, tokenProps, type AgentEvents, type TurnReport } from '../../turn';
 import type { Meter, Tokens } from '../../usage';
 import type { HistoryTurn, PromptPrefix, ResultEntry, ToolCall } from '../plan';
 import { nativeConversation } from './native';
@@ -360,7 +360,7 @@ class Session implements ModelSession {
 				return response;
 			}
 			if (response.tokens) held?.settle(response.tokens);
-			this.reported(sent, started, { outcome: 'answered', billed: true, stop: response.kind === 'turn' ? response.stop : 'none' }, response.tokens);
+			this.reported(sent, started, { outcome: 'answered', billed: true, stop: response.kind === 'turn' ? stopKind(response.stop) : 'none' }, response.tokens);
 			return response;
 		} catch (error) {
 			const failure = error instanceof ModelFailure ? error : undefined;

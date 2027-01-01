@@ -34,7 +34,8 @@
 
 import { isJsonObject, redactText, workspacePath } from '../toolkits/common';
 import { stripAppsPrefix } from '../toolkits/inventory';
-import { PIPELINE_METHODS } from '../toolkits/rocketrideClient';
+import { folderArg } from '../toolkits/nodeTools';
+import { PIPELINE_METHODS, runRole } from '../toolkits/rocketrideClient';
 import type { SecretMarkers } from '../toolkits/secretMarkers';
 import { RefusedError, type AgentTool, type ToolAct, type ToolStep, type UserTime } from '../tools';
 import { ownName, type AgentEvents, type TurnReport } from '../turn';
@@ -405,6 +406,7 @@ function cleanPath(value: unknown): string[] {
  * the user has open, which a show_view of the app can move and restart.
  * deploy_app and publish_app hold it too: a deploy packs the app's files, so an edit planned before
  * it is in the version, and a publish picks the newest built version, so a deploy planned before it is.
+ * check_node and publish_node hold their node's folder the same way: each reads its files, and a publish packs them.
  * show_view holds the app folder or pipeline file it shows: an edit planned before it is in place
  * when the view opens, and one planned after it lands while the user watches.
  */
@@ -428,6 +430,18 @@ function writePaths(call: ToolCall): string[] {
 		case 'deploy_app':
 		case 'publish_app':
 			return typeof args.app === 'string' ? cleanPath(`apps/${stripAppsPrefix(args.app)}`) : [];
+		// each node tool refuses anything but one folder under nodes/, bare or as nodes/<folder>. create_node's folder starts
+		// with the user's developer id, which the call does not hold, so it holds nodes/ itself
+		case 'create_node':
+			return ['nodes'];
+		case 'check_node':
+		case 'publish_node':
+			try {
+				return [`nodes/${folderArg(args)}`];
+			} catch {
+				// a folder the tool refuses holds nothing
+				return [];
+			}
 		// show_view refuses any path but apps/<folder> or a pipelines/ .pipe file, spelled as here, so the key is the view's own
 		case 'show_view':
 			return cleanPath(args.path);
@@ -493,6 +507,7 @@ function readPaths(call: ToolCall): string[] {
 	switch (call.tool) {
 		case 'read_file':
 		case 'stat_file':
+		case 'file_url':
 			return cleanPath(args.path);
 		case 'rocketride_client': {
 			const first: unknown = Array.isArray(args.params) ? args.params[0] : undefined;
@@ -507,6 +522,11 @@ function readPaths(call: ToolCall): string[] {
 		default:
 			return [];
 	}
+}
+
+/** A call's part in its wave's run order (rocketrideClient.ts runRole): a start of a pipeline run, a request into a run, or neither. */
+function roleOf(call: ToolCall): 'start' | 'request' | undefined {
+	return call.tool === 'rocketride_client' ? runRole(call.args.method, call.args.params) : undefined;
 }
 
 /** True when one path equals the other or is a folder holding it (`apps/x` holds `apps/x/a.ts`, not `apps/xy`). */
@@ -538,14 +558,23 @@ function notStarted(ms: number): CallOutcome {
 	return { ok: false, error: STOPPED_BEFORE_START, ms, timedOut: false, unstarted: true };
 }
 
+/** Where a call stands in its wave's run order (runWave): what it waits for before its approval, and whom it tells once its run began. */
+interface RunOrder {
+	/** Settles once every start of the wave began its run or ended without one; a request is approved only after it. */
+	readonly after?: Promise<unknown>;
+	/** Called once the call's run began, so a request of the wave can be approved against it. */
+	readonly began: () => void;
+}
+
 /**
  * Runs one call and settles with its outcome; never rejects. prepare is timed, and a failure,
  * timeout or stop there is `unstarted`. approve runs only when the step names an act, with the
- * clock stopped; a refusal is `unstarted`. run gets what the limit has left, and a timeout or stop
- * cuts it loose into `late`. `ms` counts prepare and run, never the approval wait or an open tool
- * question. A RefusedError from the run is `unstarted`.
+ * clock stopped, and after `order.after`; a refusal is `unstarted`. run gets what the limit has
+ * left, and a timeout or stop cuts it loose into `late`. `ms` counts prepare and run, never the
+ * approval wait, the wait for the wave's starts or an open tool question. A RefusedError from the
+ * run is `unstarted`.
  */
-async function runOne(call: ToolCall, held: string[], steps: CallSteps, limitMs: number, late: Map<Promise<unknown>, LateCall>, signal: AbortSignal, userTime?: UserTime): Promise<CallOutcome> {
+async function runOne(call: ToolCall, held: string[], steps: CallSteps, limitMs: number, late: Map<Promise<unknown>, LateCall>, signal: AbortSignal, order: RunOrder, userTime?: UserTime): Promise<CallOutcome> {
 	// a call that waited on an overlapping write starts after a stop through here
 	if (signal.aborted) return notStarted(0);
 	const ready = await timed(() => steps.prepare(call), limitMs, signal, undefined, 0, userTime);
@@ -555,6 +584,8 @@ async function runOne(call: ToolCall, held: string[], steps: CallSteps, limitMs:
 	const { act, run } = ready.value;
 	let work = run;
 	if (act) {
+		// step: a request is decided once the wave's starts began, so against the runs they put their pipelines on
+		if (order.after && (await untilAborted(order.after, signal)) === null) return notStarted(ready.ms);
 		try {
 			work = await steps.approve(act, run);
 		} catch (error) {
@@ -563,7 +594,10 @@ async function runOne(call: ToolCall, held: string[], steps: CallSteps, limitMs:
 		if (signal.aborted) return notStarted(ready.ms);
 	}
 
-	const done = await timed(work, limitMs, signal, (running) => trackLate(late, call, held, running), ready.clockMs, userTime);
+	// step: timed() calls the work before it returns, so a start the approvals track is in place when `began` is heard
+	const running = timed(work, limitMs, signal, (cut) => trackLate(late, call, held, cut), ready.clockMs, userTime);
+	order.began();
+	const done = await running;
 	if (done.ok) return { ok: true, result: done.value, ms: ready.ms + done.ms };
 	return { ok: false, error: done.error, ms: ready.ms + done.ms, timedOut: done.timedOut, ...(done.refused ? { unstarted: true as const } : {}) };
 }
@@ -718,6 +752,15 @@ async function runWave(calls: ToolCall[], steps: CallSteps, opts: { timeoutMs: (
 	/** A call not run for a reason of its own, which holds back no other call. */
 	const refused = (error: string): CallOutcome => ({ ok: false, error, ms: 0, timedOut: false, unstarted: true });
 
+	// step: the calls of a wave start in no fixed order, so a request into a run is approved only once every start of the
+	// wave began its run or ended without one (roleOf): it is then decided against what the start puts on its run
+	// (approval.ts afterStarts), whichever the model planned first. A start never waits on a request: a request holds no path
+	const roles = calls.map(roleOf);
+	const begins: Array<() => void> = [];
+	const begun = calls.map((_, i) => new Promise<void>((resolve) => (begins[i] = resolve)));
+	const startsBegun = roles.includes('start') ? Promise.all(begun.filter((_, i) => roles[i] === 'start')) : undefined;
+	const orderOf = (i: number): RunOrder => ({ after: roles[i] === 'request' ? startsBegun : undefined, began: begins[i] });
+
 	// step: the timed-out calls that may still write a package.json, so move an id resolved above, and the one bounded wait for them all
 	const writers = running.filter((late) => manifestFolders(late.call).length > 0);
 	let writersEnd: Promise<unknown> | null = null;
@@ -754,7 +797,7 @@ async function runWave(calls: ToolCall[], steps: CallSteps, opts: { timeoutMs: (
 		refreshed[i] = holds;
 		const writing = [...opts.late.values()].find((late) => !late.ended && overlaps([...readPaths(calls[i]), ...holds], late.paths));
 		if (writing) return holdBack(i, writing.call);
-		return moved ? runOne(calls[i], holds, steps, opts.timeoutMs(calls[i].tool), opts.late, opts.signal, opts.userTime) : run();
+		return moved ? runOne(calls[i], holds, steps, opts.timeoutMs(calls[i].tool), opts.late, opts.signal, orderOf(i), opts.userTime) : run();
 	};
 
 	calls.forEach((call, i) => {
@@ -764,7 +807,7 @@ async function runWave(calls: ToolCall[], steps: CallSteps, opts: { timeoutMs: (
 			return;
 		}
 		const earlier = outcomes.flatMap((outcome, j) => (overlaps(touched[i], held[j]) ? [{ outcome, j }] : []));
-		const run = (): Promise<CallOutcome> => runOne(call, held[i], steps, opts.timeoutMs(call.tool), opts.late, opts.signal, opts.userTime);
+		const run = (): Promise<CallOutcome> => runOne(call, held[i], steps, opts.timeoutMs(call.tool), opts.late, opts.signal, orderOf(i), opts.userTime);
 		// step: a call naming its app by id first waits, bounded, for a timed-out call that may still move the id; no other call does
 		const start = byId[i] && writers.length > 0 ? (): Promise<CallOutcome> => afterWriters(i, run) : run;
 		// With nothing to wait for, the call starts now, in this turn, so unrelated calls overlap fully.
@@ -785,6 +828,8 @@ async function runWave(calls: ToolCall[], steps: CallSteps, opts: { timeoutMs: (
 			})
 		);
 	});
+	// step: a call that ended without a run (held back, refused, failed to prepare, stopped) no longer holds a request back
+	outcomes.forEach((outcome, i) => void outcome.then(begins[i]));
 
 	return Promise.all(outcomes);
 }

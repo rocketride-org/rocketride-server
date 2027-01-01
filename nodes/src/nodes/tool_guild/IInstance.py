@@ -105,8 +105,8 @@ class IInstance(IInstanceBase):
         g = self.IGlobal
         if not g.owner or not g.workspace:
             raise ValueError(
-                'Guild workspace is not configured — set the Workspace owner and Workspace fields '
-                '(they are the two path segments in the Guild app URL, app.guild.ai/<owner>/<workspace>).'
+                "Guild workspace is not configured: set the Workspace owner and Workspace of this node's Guild "
+                'connection (they are the two path segments in the Guild app URL, app.guild.ai/<owner>/<workspace>).'
             )
 
     def _run_agent(self, text: str, agent: str, *, wait: bool) -> Dict[str, Any]:

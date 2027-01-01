@@ -608,13 +608,16 @@ export function fallbackSkippedRemote(appId: string): boolean {
  * hold on BOTH outcomes: registerDevRemote on success, failDevRemoteWait
  * when the conventional prefix serves no dev app (stale rrdev URL on a
  * non-proxy origin), which drops the hold into its published fallback.
+ * An AUTHORED page (the web App Builder's blob preview and debug tab) is one
+ * by its injected boot config (devBootConfig) alone: it carries no `rrdev=1`,
+ * and a framed shell's tab session starts empty on every load.
  */
 export function isDevPreviewPage(): boolean {
 	try {
-		// A production build is never a dev preview, whatever the URL or the
-		// persisted tab session says.
+		// A production build is never a dev preview, whatever the URL, the
+		// persisted tab session or an injected boot config says.
 		if (!isDevHooksEnabled()) return false;
-		return tabSession().dev;
+		return devBootConfig() !== null || tabSession().dev;
 	} catch {
 		return false;
 	}

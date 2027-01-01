@@ -135,21 +135,24 @@ def _host(parts: SplitResult, what: str) -> str:
         return str(ipaddress.ip_address(host))
     except ValueError:
         pass
-    if host.endswith('.'):
-        host = host[:-1]
-    if not host or '..' in host or host.startswith('.') or host.endswith('.'):
-        raise ConnectionOriginError(f'{what} has an empty host label')
     # The name compared must be the name the HTTP client puts on the wire. requests, urllib3 and httpx all send an
     # ASCII host as written, lower-cased, and encode any other host with the idna package (IDNA 2008 with the UTS 46
     # mapping: requests calls idna.encode(host, uts46=True)). Python's own 'idna' codec is IDNA 2003, which maps 'ß'
     # to 'ss': it would make faß.de the host fass.de, so the check would admit another server and refuse the
     # connection's own. A host the idna package cannot encode is one no client sends to, and is refused.
-    if host.isascii():
-        return host.lower()
-    try:
-        return idna.encode(host, uts46=True).decode('ascii').lower()
-    except (idna.IDNAError, UnicodeError):
-        raise ConnectionOriginError(f'{what} has a host that is not a valid DNS name') from None
+    if not host.isascii():
+        try:
+            host = idna.encode(host, uts46=True).decode('ascii')
+        except (idna.IDNAError, UnicodeError):
+            raise ConnectionOriginError(f'{what} has a host that is not a valid DNS name') from None
+    # The dots are read on the encoded name: the mapping turns three other full stops (U+3002, U+FF0E, U+FF61)
+    # into '.', so a host may end with a dot only once it is encoded
+    host = host.lower()
+    if host.endswith('.'):
+        host = host[:-1]
+    if not host or '..' in host or host.startswith('.') or host.endswith('.'):
+        raise ConnectionOriginError(f'{what} has an empty host label')
+    return host
 
 
 def _segments(path: str, what: str) -> Tuple[str, ...]:

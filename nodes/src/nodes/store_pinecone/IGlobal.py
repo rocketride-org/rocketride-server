@@ -28,6 +28,10 @@ from typing import Any, Dict, Mapping
 
 from ai.common.store import StoreGlobalBase
 
+# What the store is handed from the connection: its type of index (its credential mode) and that mode's
+# fields, by short name; never the key, which only the client holds
+INDEX_FIELDS = ('credentialMode', 'region', 'environment', 'podType')
+
 
 class IGlobal(StoreGlobalBase):
     """The Pinecone client of one caller, built from the node's ``pinecone`` connection, and the stores on it."""
@@ -40,10 +44,11 @@ class IGlobal(StoreGlobalBase):
     SCOPED_SETTINGS = ('collection',)
 
     def _build_client(self, creds: Any) -> Any:
-        """Refuse a blank key, then build the caller's one Pinecone client from the connection's key; the base closes it at the end.
+        """Refuse a blank key or no type of index, then build the caller's one Pinecone client from the connection's key; the base closes it at the end.
 
         Raises:
-            ValueError: The connection's key is blank; no Pinecone client is built with it.
+            ValueError: The connection's key is blank, or it states no type of index; no Pinecone client
+                is built with it.
         """
         # A blank key would reach the SDK constructor, whose own complaint does
         # not say where the key comes from; refuse it here, before any client exists
@@ -51,12 +56,24 @@ class IGlobal(StoreGlobalBase):
         if not key:
             raise ValueError('Pinecone: no API key: check the connection chosen for this node in Agent Connections')
 
-        from .pinecone import Pinecone
+        from .pinecone import INDEX_TYPES, NO_INDEX_TYPE, Pinecone
+
+        # The type of index is the connection's: one that states none is refused when the pipeline starts,
+        # not at the first new collection; the region or the environment is read when an index is created
+        if creds.fields.get('credentialMode') not in INDEX_TYPES:
+            raise ValueError(NO_INDEX_TYPE)
 
         return Pinecone(api_key=key)
 
     def _open_store(self, logical_type: str, config: Mapping, bag: Dict[str, Any], client: Any = None):
-        """Return the driver's Store on the caller's client, imported lazily so the validator path never loads the driver."""
+        """Return the driver's Store on the caller's client, with the connection's type of index; imported lazily so the validator path never loads the driver.
+
+        The shared store base hands a store the client alone, so the type of
+        index and its fields (what a new collection is created as) are
+        handed here from the caller's connection.
+        """
         from .pinecone import Store
 
-        return Store(logical_type, config, bag, client)
+        fields = self.connection.fields
+        index = {name: fields[name] for name in INDEX_FIELDS if name in fields}
+        return Store(logical_type, config, bag, client, index)

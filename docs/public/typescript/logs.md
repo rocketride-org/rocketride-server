@@ -1,6 +1,7 @@
 ---
-title: Run Logs (client.log)
+title: "Run Logs (TypeScript SDK)"
 sidebar_label: Run Logs
+description: "Read RocketRide run logs from TypeScript with client.log: the DVR event stream, getTraces() and getTrace(), chapters, reads and deletes."
 sidebar_position: 8
 ---
 
@@ -77,6 +78,43 @@ const detail = await session.getTrace(traces.closed[0].beginSeq);
 
 session.pause();            // freeze the position
 session.closeEventStream(); // dispose
+```
+
+### Read traces with `getTraces()` and `getTrace()`
+
+`getTraces(n)` returns the traces at the session's position: `open` holds every
+trace still in flight and `closed` the `n` most recently completed. Each entry is
+a `LogTraceSummary` (`beginSeq`, `doc`, `beginTime`, `elapsed`, `calls`, `open`).
+`getTrace(beginSeq)` returns one trace's `summary` and all of its `events`. A
+complete program that prints the latest traces of a source:
+
+```typescript
+import { RocketRideClient } from 'rocketride';
+
+const client = new RocketRideClient({
+	auth: process.env.ROCKETRIDE_APIKEY!,
+	uri: 'https://api.rocketride.ai',
+});
+await client.connect();
+
+// Your own dev stream for one source; add teamId to read a team's deploy runs.
+const session = client.log.openEventStream({ projectId: 'proj-1', source: 'chat_1' });
+await session.seek('live');
+
+const { open, closed } = await session.getTraces(10);
+console.log(`${open.length} in flight, ${closed.length} recently closed`);
+for (const t of closed) {
+	console.log(t.beginSeq, t.doc, `${t.elapsed ?? 0}s`, `${t.calls ?? 0} calls`);
+}
+
+const last = closed.at(-1);
+if (last?.beginSeq !== undefined) {
+	const { summary, events } = await session.getTrace(last.beginSeq);
+	console.log(summary.doc, events.length, 'events');
+}
+
+session.closeEventStream();
+await client.disconnect();
 ```
 
 `getTraces(n)` errors when `n > 50`: the session exposes all in-flight traces

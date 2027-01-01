@@ -1,0 +1,1 @@
+- **billing (credit check)**: when an organization runs out of credit, its new requests and starts are refused at once and its running pipelines are told, so a scan or a listener stops at its next item. Work already in flight finishes and is charged, so a balance can end slightly below zero.

@@ -31,16 +31,26 @@
  * fake host built from the in-memory workspace.
  */
 
-import type { ComponentType, ReactNode } from 'react';
+import type { ComponentType } from 'react';
 import type { AgentWatchPlace, AppErrorRow, ConsoleRow, WatchStatus } from '../../tools/appdev/types';
 import type { IWorkspaceFileSystem } from '../vfs/vfsTypes';
 import { GRANTS, type Grant } from './grants';
-import type { ModelChoice, Provider, ProviderId, ProviderOffer } from './model';
+import type { MediaChoice, MediaKind, MediaSettings, ModelChoice, Provider, ProviderId } from './model';
 import type { AgentReport } from './turn';
 
 // =============================================================================
 // THE SEAM
 // =============================================================================
+
+/**
+ * How a boot approval let the app's code run (Approvals.confirmBoot): `asked`, the user answered its card;
+ * `settings`, the settings let it through with no card (Auto, the grant, or a change of them that approved the
+ * card while it waited); `free`, nothing needed asking (the user's own code in their own builder).
+ */
+export type BootApproval = 'asked' | 'settings' | 'free';
+
+/** The folder's boot approval again, right before a build reads the files: how it was given, or a rejection that stops the build. */
+export type BootConfirm = () => Promise<BootApproval>;
 
 /** A running dev session for one app: rebuilds and live console, error and build feeds. */
 export interface AgentDevSession {
@@ -59,7 +69,7 @@ export interface AgentDevSession {
 	 * @param confirm - Called once the file changes being read in are in, right before the build reads
 	 *   the files; a rejection stops the rebuild and rejects with it (check_app's boot approval again).
 	 */
-	rebuild(confirm?: () => Promise<void>): Promise<void>;
+	rebuild(confirm?: BootConfirm): Promise<void>;
 	/**
 	 * Listens to the preview's console output.
 	 *
@@ -197,7 +207,7 @@ export interface AppPage {
 	 *   read in are in (use_app's boot approval again); a rejection rejects the use, and nothing is built or run.
 	 * @throws PageGoneError once the page has closed (its turn ended) or left the app; a fresh copy needs a new openAppPage.
 	 */
-	use(actions: readonly PageAction[], signal: AbortSignal, confirm?: () => Promise<void>): Promise<PageUse>;
+	use(actions: readonly PageAction[], signal: AbortSignal, confirm?: BootConfirm): Promise<PageUse>;
 	/**
 	 * Lends the page's preview to one check (check_app), after any use under way; no use starts until
 	 * release(). The check rebuilds the app, so refs from before it may be gone.
@@ -286,7 +296,7 @@ export interface AgentHost {
 	 * @param confirm - The folder's boot approval again, which a hidden preview's first build asks right
 	 *   before it reads the files, re-reading them (and asking again) when the folder changed meanwhile.
 	 */
-	leasePreview(app: PreviewApp, signal?: AbortSignal, confirm?: () => Promise<void>): Promise<PreviewLease>;
+	leasePreview(app: PreviewApp, signal?: AbortSignal, confirm?: BootConfirm): Promise<PreviewLease>;
 	/**
 	 * Opens the agent's own copy of an app: always a new hidden preview, never the user's. use_app reads
 	 * and acts on it. It lives until `lifetime` aborts and then closes itself, which holds for a boot still
@@ -300,7 +310,7 @@ export interface AgentHost {
 	 *   rejection builds nothing. Every later build asks it through AppPage.use.
 	 * @throws When the preview could not start (the message says why) or the team changed.
 	 */
-	openAppPage?(app: PreviewApp, opts: { lifetime: AbortSignal; conversationId: string; confirm?: () => Promise<void> }): Promise<AppPage>;
+	openAppPage?(app: PreviewApp, opts: { lifetime: AbortSignal; conversationId: string; confirm?: BootConfirm }): Promise<AppPage>;
 	/**
 	 * The chat's view of the agent's copies of apps, for the chat's UI. A run never reads it. Hosts that
 	 * open no app pages leave it out, and the chat shows no live view.
@@ -329,7 +339,7 @@ export interface AgentHost {
 	 * @throws When another team's workspace is current, the editor area is gone or closes during the open,
 	 *   or the view did not open.
 	 */
-	showView?(view: UserView, opts: { conversationId: string; confirmBuild: () => Promise<void> }): Promise<void>;
+	showView?(view: UserView, opts: { conversationId: string; confirmBuild: BootConfirm }): Promise<void>;
 	/**
 	 * Calls `closed` once, when a conversation's chat is really gone: the last tab of it closed (by the
 	 * user, or by deleting the conversation), or this team's editor area was torn down (a team switch,
@@ -355,12 +365,21 @@ export interface AgentHost {
 	 */
 	lastModel?: { read(): ModelChoice | undefined; write(choice: ModelChoice): void };
 	/**
+	 * The person's media settings, the same in every chat and on the start screen: each kind's node and model,
+	 * or the kind turned off. A turn reads them as it starts. Hosts without settings leave it out, and every kind
+	 * takes mediaAmong's start.
+	 */
+	media?: MediaSettingsStore;
+	/**
 	 * Opens a workspace file in its editor, for a file link on a turn's card.
 	 * Hosts without editors leave it out, and the link does nothing.
 	 *
 	 * @returns Whether an editor opened.
 	 */
 	openFile?(path: string): Promise<boolean>;
+
+	/** Opens a running upload page (a dropper source) by its address, for a sample the agent asked for. */
+	openUpload?(address: string, node: string): void;
 	/**
 	 * Where the agent's events go: the shell's reporter for the app, read once at the app's root, which
 	 * renders inside the shell's TelemetryProvider (rocket-ui's RocketApp). A component under the sidebar
@@ -389,8 +408,21 @@ export interface AgentStartViewProps {
 	readonly draft?: { get(): string; set(text: string): void };
 	/** Sends the first message of this conversation; the thread then replaces the start screen. */
 	onSend(text: string): void;
-	/** The conversation's model, so the start screen can connect a provider and show the picker. */
+	/** The conversation's model, so the start screen can connect a provider and change the model. */
 	readonly model: AgentStartModel;
+}
+
+/** The person's media settings as a host keeps them (AgentHost.media). */
+export interface MediaSettingsStore {
+	/** The settings as they stand: the same object until one changes, so a view can read it directly. */
+	read(): MediaSettings;
+	/** Calls `listener` whenever read() may have changed; returns the unsubscribe. */
+	subscribe(listener: () => void): () => void;
+	/**
+	 * Sets one kind's node and model for the person, or clears it (undefined: the kind is off, which is the
+	 * default, so nothing is stored); every chat and the start screen follow, and a running turn keeps its own.
+	 */
+	write(kind: MediaKind, setting: MediaChoice | undefined): void;
 }
 
 /** The conversation's model, as its start screen connects and shows it. */
@@ -409,23 +441,13 @@ export interface AgentStartModel {
 	pick(providers: readonly Provider[], ready: readonly Provider[], unread: readonly ProviderId[]): ModelChoice | undefined;
 	/** Sets the conversation's model for its next turn; it is also the last pick, which a new conversation starts from. */
 	set(choice: ModelChoice): void;
-	/** The conversation's model picker, as the composer shows it. */
-	readonly picker: ReactNode;
 	/**
 	 * Opens the connection screen over the conversation for a connection of the type and the name: the one the
 	 * name finds for the person, or a new one of that type with that name offered; on the choices of `service`
-	 * (the provider's chat node). A new connection saved there starts the conversation on that provider.
+	 * (the provider's chat node, or a media node). A new connection saved there for a chat node starts the
+	 * conversation on that provider.
 	 */
 	openConnection(type: string, name: string, service: string): void;
-	/**
-	 * Adds the person's own connection of the provider's type from its key alone, under the type's standard
-	 * name, then starts the conversation on the provider's default model.
-	 *
-	 * @param provider - A provider whose type takes only a key (the shell's keyFieldOf), and that has no connection of its name yet.
-	 * @param key - The key, as pasted.
-	 * @throws The server's refusal, or why it was not sent; the message never holds the key.
-	 */
-	addKey(provider: ProviderOffer, key: string): Promise<void>;
 }
 
 /** A host's start screen for an empty conversation (AgentHost.startScreen). */

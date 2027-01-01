@@ -1,5 +1,7 @@
 ---
-title: Sending Data
+title: "Sending Data (TypeScript SDK)"
+sidebar_label: Sending Data
+description: "Send data to a running pipeline from TypeScript: one-shot sends, concurrent file uploads with progress, and chunked streaming."
 sidebar_position: 5
 ---
 

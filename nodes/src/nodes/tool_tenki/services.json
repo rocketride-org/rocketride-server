@@ -127,9 +127,11 @@
 			"advanced": true,
 			"type": "array",
 			"title": "Allowed outbound domains",
-			"description": "Restricts the sandbox's outbound traffic to these hostnames, such as pypi.org, on any port; one leading *. wildcard is accepted. Leave empty for open outbound access to any host and port. List every host the agent's work needs (pip needs pypi.org and files.pythonhosted.org, for example), and no more: a listed host is somewhere data can be sent. An entry Luxor would refuse (a URL, a port, an underscore) stops the pipeline at startup.",
+			"description": "Restricts the sandbox's outbound traffic to these hostnames, such as pypi.org, on any port; one leading *. wildcard is accepted. Leave empty for open outbound access to any host and port. List every host the agent's work needs (pip needs pypi.org and files.pythonhosted.org, for example), and no more: a listed host is somewhere data can be sent. An entry Luxor would refuse (a URL, a port, an underscore), or an IP address, which Luxor takes but its filter never matches, is refused when the pipeline is validated, published or started.",
 			"items": {
-				"type": "string"
+				"type": "string",
+				"patternDescription": "must be a bare hostname of at most 253 characters such as pypi.org, optionally starting with one *. wildcard label, with no scheme, path or port, and not an IP address in any form (10.0.0.5, 127.1, 0x7f000001): the sandbox's egress filter matches hostnames only",
+				"pattern": "^[\\t\\n\\v\\f\\r \\x1c-\\x1f\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*((?![*A-Za-z0-9.-]{253}[*A-Za-z0-9.-]*[*A-Za-z0-9-])(?!(\\*\\.)?([A-Za-z0-9-]+\\.)*[0-9]+\\.*[\\t\\n\\v\\f\\r \\x1c-\\x1f\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$)(?!(\\*\\.)?(([0-9]+|0[xX][0-9A-Fa-f]*)\\.){0,3}0[xX][0-9A-Fa-f]+\\.*[\\t\\n\\v\\f\\r \\x1c-\\x1f\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$)(\\*\\.)?[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\\.*)?[\\t\\n\\v\\f\\r \\x1c-\\x1f\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
 			},
 			"default": [],
 			"optional": true
@@ -140,7 +142,9 @@
 			"title": "Private repositories: URL prefix",
 			"description": "git_clone clones the private repositories under this https prefix, such as https://github.com/acme/, with the Luxor secret named below as their credential; clones of anything else are sent with no credential, as before. Only used when a secret is named. Make an attached secret policy cover the same URLs: a clone under the prefix that no policy covers is refused by Luxor (403 secret_injection_denied), public repositories included. The host must be in Allowed outbound domains.",
 			"default": "https://github.com/",
-			"optional": true
+			"optional": true,
+			"patternDescription": "must be an https URL on a hostname, not an IP address, with an optional path, such as https://github.com/acme/, and no login, port, query or fragment",
+			"pattern": "^[\\t\\n\\v\\f\\r \\x1c-\\x1f\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*([Hh][Tt][Tt][Pp][Ss]://(?!([A-Za-z0-9-]+\\.)*[0-9]+(:|/|[\\t\\n\\v\\f\\r \\x1c-\\x1f\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$))(?!(([0-9]+|0[xX][0-9A-Fa-f]*)\\.){0,3}0[xX][0-9A-Fa-f]+(:|/|[\\t\\n\\v\\f\\r \\x1c-\\x1f\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$))[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*:?(/(?!\\.\\.?(/|[\\t\\n\\v\\f\\r \\x1c-\\x1f\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$))[A-Za-z0-9._~-]*)*)?[\\t\\n\\v\\f\\r \\x1c-\\x1f\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
 		},
 		"tenki.git_auth_secret": {
 			"advanced": true,

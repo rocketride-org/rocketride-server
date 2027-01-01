@@ -863,6 +863,8 @@ def app_changed(app_id: str) -> None:
     Args:
         app_id: The id of the app whose deployment changed.
     """
+    # Any app may be on the public list, named by a page or not.
+    data_sources.drop_public_apps()
     if _named_by_a_page(app_id):
         data_sources.invalidate('app')
     if is_privileged(app_id):

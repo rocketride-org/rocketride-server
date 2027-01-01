@@ -16,6 +16,7 @@
 import React from 'react';
 import { LocalPanel } from './panels/LocalPanel';
 import { CloudPanel } from './panels/CloudPanel';
+import { RefusedCredentialNotice } from './panels/RefusedCredentialNotice';
 import { OnPremPanel } from './panels/OnPremPanel';
 import { DockerPanel } from './panels/DockerPanel';
 import { ServicePanel } from './panels/ServicePanel';
@@ -66,6 +67,9 @@ export interface ConnectionConfigProps {
 	isSaas?: boolean;
 	/** The probe could not reach the server (transport failure). */
 	probeUnreachable?: boolean;
+	/** The server refused the credential this connection presented (the saved
+	 * sign-in, the API key, or the key its mode connects with). */
+	credentialRefused?: boolean;
 	/** Whether the user has an active subscription. */
 	isSubscribed?: boolean;
 	/** Checkout callbacks for CloudPanel's embedded CheckoutModal. */
@@ -213,7 +217,12 @@ export const ConnectionConfig: React.FC<ConnectionConfigProps> = (props) => {
 
 			{/* Mode-specific panel — hidden when no mode selected or mode has a conflict */}
 			{connectionMode && !modeConflict && <div style={{ ...S.modeConfigBox, marginTop: 8 }}>
-				{connectionMode === 'cloud' && <CloudPanel idPrefix={idPrefix} cloudSignedIn={cloudSignedIn} cloudUserName={cloudUserName} cloudSignedInUrl={props.cloudSignedInUrl} waitlisted={props.cloudWaitlisted} waitlistedName={props.cloudWaitlistedName} onCloudSignIn={onCloudSignIn} onCloudSignOut={onCloudSignOut} pending={props.cloudPending} onUndoPending={props.onCloudUndoPending} simplified={simplified} useCustomServer={groupSettings.useCustomServer} customUrl={groupSettings.cloudUrl} defaultCloudUrl={groupSettings.defaultCloudUrl} onUseCustomServerChange={(v) => changeGroup({ useCustomServer: v })} onCustomUrlChange={(url) => changeGroup({ cloudUrl: url })} isSaas={props.isSaas} probeUnreachable={props.probeUnreachable} onProbeServer={props.onProbeCloudServer} isSubscribed={props.isSubscribed} onFetchPlans={props.onFetchPlans} onCreateCheckout={props.onCreateCheckout} onConfirmPending={props.onConfirmPending} onCheckoutSuccess={props.onCheckoutSuccess} />}
+				{/* A refused credential, in the modes whose panel has no state of
+				    its own for it (the cloud panel draws the same notice with
+				    its sign-in actions). */}
+				{props.credentialRefused && connectionMode !== 'cloud' && <RefusedCredentialNotice facts={{ mode: connectionMode }} />}
+
+				{connectionMode === 'cloud' && <CloudPanel idPrefix={idPrefix} cloudSignedIn={cloudSignedIn} cloudUserName={cloudUserName} cloudSignedInUrl={props.cloudSignedInUrl} waitlisted={props.cloudWaitlisted} waitlistedName={props.cloudWaitlistedName} onCloudSignIn={onCloudSignIn} onCloudSignOut={onCloudSignOut} pending={props.cloudPending} onUndoPending={props.onCloudUndoPending} simplified={simplified} useCustomServer={groupSettings.useCustomServer} customUrl={groupSettings.cloudUrl} defaultCloudUrl={groupSettings.defaultCloudUrl} onUseCustomServerChange={(v) => changeGroup({ useCustomServer: v })} onCustomUrlChange={(url) => changeGroup({ cloudUrl: url })} isSaas={props.isSaas} probeUnreachable={props.probeUnreachable} sessionRejected={props.credentialRefused} onProbeServer={props.onProbeCloudServer} isSubscribed={props.isSubscribed} onFetchPlans={props.onFetchPlans} onCreateCheckout={props.onCreateCheckout} onConfirmPending={props.onConfirmPending} onCheckoutSuccess={props.onCheckoutSuccess} />}
 
 				{connectionMode === 'onprem' && <OnPremPanel idPrefix={idPrefix} hostUrl={groupSettings.hostUrl} onHostUrlChange={(url) => changeGroup({ hostUrl: url })} apiKey={groupSettings.apiKey} onApiKeyChange={(key) => changeGroup({ apiKey: key, hasApiKey: key.trim().length > 0 })} onClearApiKey={onClearCredentials} onTestConnection={(hostUrl, apiKey) => onTestConnection('onprem', { hostUrl, apiKey })} testMessage={testMessage} />}
 

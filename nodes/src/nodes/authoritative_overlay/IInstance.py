@@ -126,7 +126,17 @@ class IInstance(IInstanceBase):
         the node abstains (drops the answer). On a match this method returns
         normally so the engine forwards the unchanged answer once — do not
         also call ``self.instance.writeAnswers``, or the answer is emitted twice.
+
+        An answer with no text and no JSON (only images, audio or video, or a
+        failed call's ``error``) holds no figure to check: it passes through
+        unchanged, every item in its place, rather than failing the JSON parse
+        and being dropped. A checked answer that matches is forwarded whole,
+        its media included.
         """
+        if not answer.isJson() and not answer.getText().strip():
+            debug('Passing through an answer with no text to check')
+            return
+
         # The regulator and the company are this call's settings
         settings = self.settings
         regulator_type = settings.regulator_type.strip()

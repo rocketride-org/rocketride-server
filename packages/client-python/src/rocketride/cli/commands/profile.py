@@ -277,7 +277,7 @@ def format_profile_list(entries: List[Dict[str, Any]], active_only: bool = False
                     'active' if active else 'inactive',
                     _seconds(status.get('runtime') or 0) if active else '-',
                     '-' if active else ('yes' if status.get('has_report') else 'no'),
-                    (status.get('session') if active else None) or '-',
+                    str(status.get('session')) if active and status.get('session') else '-',
                 ]
             )
         widths = [max(len(title), *(len(row[i]) for row in rows)) for i, title in enumerate(header)]
@@ -364,7 +364,7 @@ async def run_profile(args) -> int:
                 await interrupt.wait(seconds)
             finally:
                 interrupt.release()
-            stopped = await client.cprofile_stop(target=token)
+            stopped = await client.cprofile_stop(target=token, session=started.get('session'))
             if stopped.get('status') == 'error':
                 return out.fail(stopped.get('message') or 'Profiling did not stop')
             _print_stopped(out, stopped, token)

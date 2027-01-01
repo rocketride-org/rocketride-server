@@ -82,6 +82,7 @@
   "dependencies": {
     "@cfworker/json-schema": "^4.1.1",
     "@rsbuild/plugin-svgr": "^2.0.3",
+    "fflate": "^0.8.2",
     "lucide-react": "^0.577.0",
     "rocketride": "workspace:*",
     "shell": "file:../../.rocketride/shell/shell.tgz",

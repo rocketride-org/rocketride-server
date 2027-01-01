@@ -39,6 +39,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 import ai.modules.task.commands.cmd_log as cmd_mod
+import ai.modules.task.run_log as run_log
 from ai.modules.task.commands.cmd_log import LogCommands
 from ai.account.file_store import FileStore
 from ai.account.models import resolve_team_permissions
@@ -656,6 +657,25 @@ class TestReaderView:
         assert served[1]['body'] == {'userId': 'user-2', 'state': 1}
         assert served[2]['body'] == {'userId': 'user-1', 'advisoryUsage': {'m': 2}, 'state': 2}
 
+    @pytest.mark.asyncio
+    async def test_segment_missing_mid_walk_raises_while_offset_zero_stays_empty_final(self, reader_stub, monkeypatch):
+        """A segment deleted mid-walk (offset > 0) raises FileNotFoundError instead of faking completion."""
+        built = cmd_mod.RunLogReader
+
+        class MissingSegment(built):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.segment_raw = AsyncMock(side_effect=FileNotFoundError('segment 0 not found'))
+
+        monkeypatch.setattr(cmd_mod, 'RunLogReader', MissingSegment)
+        conn = _make_conn(_account_info(user_id='user-1'))
+
+        with pytest.raises(FileNotFoundError, match='segment 0 not found'):
+            await conn._log_segment({}, _args(segment=0, offset=183, maxBytes=262144))
+
+        body = (await conn._log_segment({}, _args(segment=0, offset=0, maxBytes=262144)))['body']
+        assert body == {'segment': 0, 'offset': 0, 'data': '', 'size': 0, 'nextOffset': None, 'final': True}
+
 
 # ============================================================================
 # Who reads a tree, and which lines: the one rule (run_view)
@@ -820,3 +840,30 @@ class TestStreamsVisibility:
         conn = _conn('task.data')
         conn.verify_permission.side_effect = _data_key
         assert [s['runKind'] for s in await _streams(conn)] == ['dev']
+
+    @pytest.mark.asyncio
+    async def test_corrupt_team_stream_is_withheld_without_suppressing_healthy_streams(
+        self, real_store, tmp_path, monkeypatch
+    ):
+        """A corrupt line in one own-lines candidate stream must not wipe out healthy streams in discovery."""
+        import rocketlib
+
+        await _write_run('dev', real_store, tmp_path)
+        await _write_team_run_of('user-2', real_store, tmp_path)
+
+        # Corrupt the team stream's segment 0 so scanning it raises ValueError
+        seg_files = [f for f in await real_store.list_files('') if TEAM_UUID in f and f.endswith('.jsonl')]
+        assert seg_files
+        await real_store.write_bytes(seg_files[0], b'{not valid json\n')
+
+        warnings = []
+        monkeypatch.setattr(rocketlib, 'warning', lambda msg: warnings.append(msg))
+        # The reader logs its corrupt line with the warning run_log imports, discovery with rocketlib's
+        monkeypatch.setattr(run_log, 'warning', lambda msg: warnings.append(msg))
+
+        conn = _conn('task.data')
+        conn.verify_permission.side_effect = _data_key
+        streams = await _streams(conn)
+
+        assert [s['runKind'] for s in streams] == ['dev']
+        assert any('corrupt' in w.lower() or 'unreadable' in w.lower() for w in warnings)

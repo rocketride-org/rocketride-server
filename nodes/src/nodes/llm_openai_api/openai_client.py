@@ -40,13 +40,13 @@ import httpx
 from pydantic import PrivateAttr
 from rocketlib import warning
 from ai.common.chat import KEYLESS_API_KEY, ChatBase, ChatCall, SettingMissing, UNBOUND_MODEL
+from ai.common.provider_errors import first_use_error
 from ai.common.utils import close_async_client, openai_ignores_the_environment
 from langchain_openai import ChatOpenAI as _LangChainChatOpenAI
 from openai import (
     APIConnectionError,
     APIError,
     APIStatusError,
-    APITimeoutError,
     AuthenticationError,
     DefaultAsyncHttpxClient,
     DefaultHttpxClient,
@@ -236,6 +236,10 @@ class Chat(ChatBase):
 
     _llm: ChatOpenAI
 
+    #: The node's logical type, which names it in a failed call's sentence; a chat built without
+    #: ``__init__`` (a test's ``__new__``) is the OpenAI-Compatible API one
+    _provider: str = ''
+
     SUPPORTS_NATIVE_TOOLS = True
 
     def __init__(
@@ -266,6 +270,7 @@ class Chat(ChatBase):
 
         # Init the base
         super().__init__(provider, connConfig, bag)
+        self._provider = provider
 
         # Every client is built inside the try: a chat that fails to build closes the
         # clients it built, as the engine calls no endGlobal after a failed start
@@ -361,24 +366,22 @@ class Chat(ChatBase):
         """
         Determine if the error is retryable.
         """
-        if isinstance(error, (AuthenticationError, APIError)):
-            return False
         if isinstance(error, (RateLimitError, APIConnectionError)):
             return True
+        if isinstance(error, (AuthenticationError, APIError)):
+            return False
         return super().is_retryable_error(error)
 
-    def map_exception(self, error):
+    def map_exception(self, error: Exception) -> Exception:
         """
-        Convert unfriendly openai exceptions to friendlier ones.
+        Word a failed openai call as one of this node's own sentences (``ExplainedError``), never the provider's text.
+
+        The sentence is ``ai.common.provider_errors.first_use_error``'s: a refused key, a model that does not exist,
+        an unreachable / timed-out / TLS-refused endpoint, a rate limit, or any other answer named by its HTTP
+        status; the provider's words are in the run log only.
         """
-        if isinstance(error, AuthenticationError):
-            return ValueError('Invalid API key.')
-        if isinstance(error, APITimeoutError):
-            return ValueError('Request to the API timed out.')
-        if isinstance(error, APIError):
-            return ValueError('An error occurred with the API.')
-        if isinstance(error, RateLimitError):
-            return ValueError('Rate limit exceeded. Please try again later.')
-        if isinstance(error, APIConnectionError):
-            return ValueError('Failed to connect to the API.')
-        return super().map_exception(error)
+        if self._provider == 'rocketride.llm_nebius':
+            node, service = 'Nebius', 'Nebius'
+        else:
+            node, service = 'OpenAI-Compatible API', 'the endpoint'
+        return first_use_error(error, node, service) or super().map_exception(error)

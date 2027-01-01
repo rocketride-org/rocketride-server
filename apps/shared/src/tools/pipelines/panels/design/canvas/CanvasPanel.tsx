@@ -106,7 +106,7 @@ export interface ICanvasPanelProps {
 	onRunPipeline?: (source: string, project: IProject) => void | Promise<boolean>;
 
 	/** Stops a running pipeline for the given source node. */
-	onStopPipeline?: (source: string) => void;
+	onStopPipeline?: (source: string, controlId?: string) => void | Promise<void>;
 
 	/** Opens the status page for a source node. */
 	onOpenStatus?: (source: string) => void;

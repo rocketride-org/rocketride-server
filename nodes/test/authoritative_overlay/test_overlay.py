@@ -1079,6 +1079,87 @@ def test_write_answers_historical_value_wrong_year_abstains():
             inst.writeAnswers(_answer(payload))
 
 
+# --- Answers of items -----------------------------------------------------------
+#
+# A real Answer (a list of items): one with no text to check passes through; one
+# whose text is the figure is checked and, on a match, forwarded whole.
+
+
+def _image(path='.tmp/run-1/chart.png'):
+    """One image item, stored by path."""
+    from ai.common.schema import ImageItem, MediaValue
+
+    return ImageItem(value=MediaValue(mimeType='image/png', path=path))
+
+
+def test_an_answer_with_only_media_passes_through_unchecked():
+    """No text and no JSON: nothing to check, so the engine forwards it as it arrived (no abstain, no query)."""
+    from ai.common.schema import Answer
+
+    inst = _make_instance()
+    answer = Answer()
+    answer.setItems([_image(), _image('.tmp/run-1/second.png')])
+
+    with patch.object(_iinstance_module, 'query_sec') as query:
+        inst.writeAnswers(answer)
+
+    query.assert_not_called()
+    inst.preventDefault.assert_not_called()
+    inst.instance.writeAnswers.assert_not_called()
+    assert [item.value.path for item in answer.items()] == ['.tmp/run-1/chart.png', '.tmp/run-1/second.png']
+
+
+def test_a_failed_calls_answer_passes_through_with_its_error():
+    """An answer with an error and no content is not the node's to drop: the caller must see the error."""
+    from ai.common.schema import Answer, AnswerError
+
+    inst = _make_instance()
+    answer = Answer(error=AnswerError(code='provider_error', message='the model failed'))
+
+    with patch.object(_iinstance_module, 'query_sec') as query:
+        inst.writeAnswers(answer)
+
+    query.assert_not_called()
+    inst.preventDefault.assert_not_called()
+    assert answer.error.message == 'the model failed'
+
+
+def test_a_matching_answer_of_text_image_text_is_forwarded_whole_and_in_order():
+    """The figure's JSON is the text items joined; on a match the answer goes on with the image between them."""
+    from ai.common.schema import Answer, TextItem
+
+    inst = _make_instance()
+    answer = Answer()
+    answer.tokens = {'input': 5, 'output': 3}
+    answer.setItems(
+        [
+            TextItem(value='{"concept": "AccountsPayableCurrent", '),
+            _image(),
+            TextItem(value='"value": "$69,860,000,000", "form": "10-K", "fy": 2025}'),
+        ]
+    )
+
+    with patch.object(_iinstance_module, 'query_sec', return_value=[69860000000.0]):
+        inst.writeAnswers(answer)
+
+    inst.preventDefault.assert_not_called()
+    inst.instance.writeAnswers.assert_not_called()
+    assert [item.type for item in answer.items()] == ['text', 'image', 'text']
+    assert (answer.stopReason, answer.tokens) == ('end_turn', {'input': 5, 'output': 3})
+
+
+def test_prose_with_an_image_still_abstains():
+    """Text that is not the figure's JSON still fails the check: the image does not carry it through."""
+    from ai.common.schema import Answer, TextItem
+
+    inst = _make_instance()
+    answer = Answer()
+    answer.setItems([TextItem(value='Here is the chart.'), _image()])
+
+    with pytest.raises(_PreventDefault):
+        inst.writeAnswers(answer)
+
+
 # --- What the engine log carries ----------------------------------------------
 #
 # The value is the answer's content: a log line names the outcome, the regulator

@@ -59,11 +59,12 @@ if TYPE_CHECKING:
 
 def _names(value: Sequence[str], argument: str) -> list[str]:
     """
-    A list of names from an argument that takes several, refusing one bare text.
+    A list of names from an argument that takes several, refusing one bare text or mapping.
 
     A text is itself a sequence of its characters, so ``list('sslkey')`` would
-    send ``s``, ``s``, ``l``, ``k``, ``e`` and ``y`` as six names. One name is
-    passed as a list of one.
+    send ``s``, ``s``, ``l``, ``k``, ``e`` and ``y`` as six names. A mapping
+    iterated as a list sends its keys and drops its values. One name is passed
+    as a list of one.
 
     Args:
         value: The names.
@@ -73,10 +74,13 @@ def _names(value: Sequence[str], argument: str) -> list[str]:
         The names, as a list.
 
     Raises:
-        TypeError: ``value`` is a ``str`` (or ``bytes``) rather than a sequence of names.
+        TypeError: ``value`` is a ``str``, ``bytes``, ``bytearray``, or ``Mapping``
+            rather than a sequence of names.
     """
-    if isinstance(value, (str, bytes)):
+    if isinstance(value, (str, bytes, bytearray)):
         raise TypeError(f'{argument} is a list of names, not one text: pass [{value!r}]')
+    if isinstance(value, Mapping):
+        raise TypeError(f'{argument} is a list of names, not a mapping')
     return list(value)
 
 
@@ -292,11 +296,18 @@ class CredentialsApi:
                 replaces the whole map. A setting or a choice no node of the
                 type knows now is dropped, with a warning, when the connection
                 already holds it.
-            clear_secret_fields: Held optional secret fields to remove, by
-                path, at least one, none of them in ``secret_fields`` (wire
-                ``clearSecretFields``). A required one is refused: it can only
-                be replaced. One the credential does not hold removes nothing;
-                :meth:`get` says which it holds.
+            clear_secret_fields: Held secret fields to remove, by path, at
+                least one, none of them in ``secret_fields`` (wire
+                ``clearSecretFields``). A field the connection's credential
+                mode requires, the mode it is in after this update, is
+                refused: it can only be replaced. A field of another mode is
+                not required there: an update that changes the credential
+                mode names here every secret field of the old mode the
+                connection holds, a required one included, since a connection
+                holds no field of another mode and a save that keeps one is
+                refused (unless its ``secret_fields`` replace the held ones
+                whole, which drops them). One the credential does not hold
+                removes nothing; :meth:`get` says which it holds.
             revision: The credential's ``revision`` as the editor loaded it.
                 When it has been written since, nothing is written and the
                 update is refused naming ``revision``: reload it. Without it

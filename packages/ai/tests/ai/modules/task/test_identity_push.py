@@ -389,6 +389,47 @@ async def test_an_expired_key_gets_no_event_while_its_sign_out_waits_for_a_sign_
 
 
 @pytest.mark.asyncio
+async def test_a_sign_in_with_a_key_that_expires_arms_the_expiry_timer(monkeypatch):
+    """The sign-in itself watches the expiry: a connection that only listens after it is still signed out."""
+    from ai.modules.task.task_conn import TaskConn
+
+    server, _service, _store = _server_with(monkeypatch, None)
+    account = _identity()
+    account.credentialExpiresAt = time.time() + 3600
+    account.to_connect_result = MagicMock(return_value={})
+    server._server = MagicMock()
+    server._server.authenticate_credential = AsyncMock(return_value=account)
+    server.release_unauthed_slot = MagicMock()
+    server.broadcast_server_event = AsyncMock()
+    conn = _make_conn(authenticated=False, server=server)
+
+    await TaskConn.on_auth(conn, {'command': 'auth', 'arguments': {'auth': 'rr_key'}})
+
+    assert conn._authenticated is True and conn._account_info is account
+    assert conn._expiry_timer is not None
+    await conn.on_closing()
+
+
+@pytest.mark.asyncio
+async def test_a_refresh_to_an_identity_that_expires_arms_the_expiry_timer(monkeypatch):
+    """A refreshed identity is watched from the refresh on, though the one it replaced had no end."""
+    fresh = _identity()
+    fresh.credentialExpiresAt = time.time() + 3600
+    server, _service, _store = _server_with(monkeypatch, fresh)
+    held = _identity()
+    held.credentialExpiresAt = None
+    conn = _connected(server, held)
+    conn._watch_expiry()
+    assert conn._expiry_timer is None
+
+    await server.push_account_update('u1')
+
+    assert conn._account_info is fresh
+    assert conn._expiry_timer is not None
+    await conn.on_closing()
+
+
+@pytest.mark.asyncio
 async def test_a_key_with_no_expiry_or_a_later_one_is_left_alone(monkeypatch):
     server, _service, _store = _server_with(monkeypatch, None)
     for ends in (None, time.time() + 3600):

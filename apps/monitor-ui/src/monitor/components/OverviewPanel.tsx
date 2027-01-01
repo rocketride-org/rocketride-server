@@ -1,194 +1,96 @@
 // =============================================================================
 // MIT License
-// Copyright (c) 2026 Aparavi Software AG Inc.
+// Copyright (c) 2026 Aparavi Software AG
 // =============================================================================
 
 /**
- * OverviewPanel — the Monitor Overview page: hero stat strip, live activity
- * ticker, the unified Connections & Tasks grid, recent activity feed, and
- * resource summary.
+ * OverviewPanel — the Monitor Overview page: a picture of the running server.
  *
- * The table is the shared {@link OverviewGrid} (CardDataGrid with record
- * panels and persisted layout); the surrounding chrome — stat tiles, ticker,
- * feed, and resources card — stays here. Data arrives entirely by props
- * (data-in, callbacks-out): the host owns polling and event subscription.
+ * Top to bottom: the pulse (the model's verdict and five live numbers, each
+ * with its recent line), where the load is (every task traced from its agent
+ * to its engine to its state), every engine as one mark, tasks by org, what
+ * needs attention grouped by why, and the last hour of activity. Every node,
+ * mark, chip and cell that names a task, engine or agent opens it.
+ *
+ * Data arrives entirely by props (data-in, callbacks-out): the host owns the
+ * dashboard snapshot, the activity feed and the engine map. The only timers
+ * here are local: they sample the props for the sparklines and tick the
+ * uptime, and never ask the server for anything.
  */
 
-import React, { CSSProperties } from 'react';
-import type { DashboardResponse, DashboardTask, ActivityEvent, DashboardEvent } from '../types';
-import { OverviewGrid } from './OverviewGrid';
-import { getEventDisplay } from './ActivityPanel';
-import type { EventTone } from './ActivityPanel';
-import { formatUptime, formatTime, formatNumber } from 'shell';
-import { commonStyles } from 'shell';
+import React from 'react';
+import type { CSSProperties } from 'react';
+import { Banner, Card, commonStyles } from 'shell';
+import type { IEngineMapView, NavigateHandler } from '../engineMap/model';
+import type { PickHandler } from '../engineMap/visuals';
+import type { IEngineMapData } from '../useEngineMap';
+import type { ActivityEvent, DashboardResponse } from '../types';
+import { AttentionCard } from './overview/AttentionCard';
+import { CPU_FULL_SHADE, ENGINE_COLOR } from './overview/common';
+import { EngineField } from './overview/EngineField';
+import { useOverviewHistory } from './overview/history';
+import type { IOverviewReading } from './overview/history';
+import { LastHour } from './overview/LastHour';
+import { LoadFlow } from './overview/LoadFlow';
+import { OrgBars } from './overview/OrgBars';
+import { LiveLine, PulseStrip } from './overview/PulseStrip';
 
 // =============================================================================
 // STYLES
 // =============================================================================
 
-const S = {
-	// ── Hero stat strip ─────────────────────────────────────────────────────
-	heroStrip: {
-		...commonStyles.card,
-		display: 'flex',
-		borderRadius: 12,
+const styles = {
+	banner: {
+		marginBottom: 12,
+	} as CSSProperties,
+	section: {
 		marginBottom: 16,
 	} as CSSProperties,
-	heroCell: {
-		flex: 1,
-		padding: '18px 22px',
-		position: 'relative',
-	} as CSSProperties,
-	heroCellBorder: {
-		borderLeft: '1px solid color-mix(in srgb, var(--rr-border) 40%, transparent)',
-	} as CSSProperties,
-	heroLabel: {
-		...commonStyles.labelUppercase,
-		fontSize: 10,
-		letterSpacing: '1.2px',
-		color: 'var(--rr-text-disabled)',
-		marginBottom: 6,
-	} as CSSProperties,
-	heroValue: {
-		fontSize: 28,
-		fontWeight: 700,
-		fontVariantNumeric: 'tabular-nums',
-		lineHeight: 1.1,
-	} as CSSProperties,
-	heroSub: {
-		fontSize: 11,
-		color: 'var(--rr-text-disabled)',
-		marginTop: 4,
-	} as CSSProperties,
-
-	// ── Live activity ticker ────────────────────────────────────────────────
-	ticker: {
-		display: 'flex',
+	key: {
+		...commonStyles.textMuted,
+		display: 'inline-flex',
+		flexWrap: 'wrap',
 		alignItems: 'center',
-		gap: 12,
-		padding: '8px 16px',
-		marginBottom: 16,
-		borderRadius: 8,
-		background: 'color-mix(in srgb, var(--rr-brand) 6%, transparent)',
-		border: '1px solid color-mix(in srgb, var(--rr-brand) 15%, transparent)',
-		fontSize: 12,
-		color: 'var(--rr-text-secondary)',
-		overflow: 'hidden',
+		justifyContent: 'flex-end',
+		gap: '4px 16px',
+		fontWeight: 400,
 	} as CSSProperties,
-	tickerDot: {
-		width: 7,
-		height: 7,
-		borderRadius: '50%',
-		backgroundColor: 'var(--rr-color-success)',
-		flexShrink: 0,
-		animation: 'rr-pulse 2s infinite',
+	ramp: {
+		display: 'inline-block',
+		width: 56,
+		height: 9,
+		margin: '0 6px',
+		verticalAlign: -1,
+		boxSizing: 'border-box',
+		border: `1px solid ${ENGINE_COLOR}`,
+		borderRadius: 2,
+		background: `linear-gradient(90deg, color-mix(in srgb, ${ENGINE_COLOR} 18%, transparent), ${ENGINE_COLOR})`,
 	} as CSSProperties,
-	tickerItems: {
-		display: 'flex',
-		gap: 20,
-		overflow: 'hidden',
-		flex: 1,
-	} as CSSProperties,
-	tickerItem: {
-		whiteSpace: 'nowrap',
-		color: 'var(--rr-text-secondary)',
-	} as CSSProperties,
-	tickerHighlight: {
-		color: 'var(--rr-text-primary)',
-		fontWeight: 500,
-	} as CSSProperties,
-	tickerTime: {
-		marginLeft: 'auto',
-		fontSize: 11,
-		color: 'var(--rr-text-disabled)',
-		...commonStyles.fontMono,
-		fontVariantNumeric: 'tabular-nums',
-		flexShrink: 0,
-	} as CSSProperties,
-
-	// ── Bottom grid ─────────────────────────────────────────────────────────
-	bottomGrid: {
-		display: 'grid',
-		gridTemplateColumns: '1fr 340px',
-		gap: 16,
-		marginTop: 16,
-	} as CSSProperties,
-
-	// ── Activity feed (mini) ────────────────────────────────────────────────
-	feedItem: {
-		display: 'grid',
-		gridTemplateColumns: '60px 70px 1fr',
-		gap: 10,
-		alignItems: 'center',
-		padding: '8px 16px',
-		fontSize: 12,
-		borderBottom: '1px solid color-mix(in srgb, var(--rr-border) 30%, transparent)',
-	} as CSSProperties,
-	feedTime: {
-		fontSize: 11,
-		color: 'var(--rr-text-disabled)',
-		...commonStyles.fontMono,
-		fontVariantNumeric: 'tabular-nums',
-	} as CSSProperties,
-	feedType: {
-		...commonStyles.labelUppercase,
-		fontSize: 10,
-	} as CSSProperties,
-	feedMsg: {
-		color: 'var(--rr-text-secondary)',
-	} as CSSProperties,
-
-	// ── Resource summary ────────────────────────────────────────────────────
-	resourceSummary: {
+	loading: {
+		...commonStyles.textMuted,
 		padding: 16,
+	} as CSSProperties,
+	foot: {
 		display: 'flex',
-		flexDirection: 'column',
+		flexWrap: 'wrap',
+		gap: '14px 40px',
+		padding: '12px 16px 16px',
+		borderTop: '1px solid var(--rr-border)',
+	} as CSSProperties,
+	footWide: {
+		flex: '2 1 420px',
+		minWidth: 0,
+	} as CSSProperties,
+	footNarrow: {
+		flex: '1 1 280px',
+		minWidth: 0,
+	} as CSSProperties,
+	columns: {
+		display: 'grid',
+		gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))',
 		gap: 16,
+		alignItems: 'start',
 	} as CSSProperties,
-	resHeader: {
-		display: 'flex',
-		justifyContent: 'space-between',
-		marginBottom: 6,
-	} as CSSProperties,
-	resLabel: {
-		fontSize: 11,
-		color: 'var(--rr-text-secondary)',
-	} as CSSProperties,
-	resValue: {
-		fontSize: 13,
-		fontWeight: 600,
-		fontVariantNumeric: 'tabular-nums',
-	} as CSSProperties,
-	resBarTrack: {
-		height: 8,
-		background: 'color-mix(in srgb, var(--rr-border) 30%, transparent)',
-		borderRadius: 4,
-		overflow: 'hidden',
-	} as CSSProperties,
-	/**
-	 * Resource bar fill in the given color.
-	 *
-	 * @param color - CSS color of the fill.
-	 */
-	resBarFill: (color: string): CSSProperties => ({
-		height: '100%',
-		borderRadius: 4,
-		background: color,
-		transition: 'width 0.4s ease',
-	}),
-	resDivider: {
-		marginTop: 'auto',
-		paddingTop: 16,
-		borderTop: '1px solid color-mix(in srgb, var(--rr-border) 30%, transparent)',
-	} as CSSProperties,
-};
-
-/** Feed label color per event tone (Recent Activity card). */
-const feedColors: Record<EventTone, CSSProperties> = {
-	connection: { color: 'var(--rr-color-success)' },
-	task: { color: 'var(--rr-border-focus)' },
-	warning: { color: 'var(--rr-color-warning)' },
-	system: { color: 'var(--rr-text-disabled)' },
 };
 
 // =============================================================================
@@ -196,66 +98,21 @@ const feedColors: Record<EventTone, CSSProperties> = {
 // =============================================================================
 
 /**
- * Sum the live resource metrics across running tasks (completed tasks are
- * excluded; their metrics are stale).
+ * Read the pulse numbers off the current props, for the history sampler.
  *
- * @param tasks - All dashboard tasks.
- * @returns Aggregate CPU percent, CPU memory MB, and completion count.
+ * @param view - The engine map view.
+ * @param data - The dashboard snapshot.
+ * @returns One reading; map numbers are null until the map arrived.
  */
-function aggregateMetrics(tasks: DashboardTask[]) {
-	let totalCpu = 0;
-	let totalMem = 0;
-	let totalCompletions = 0;
-
-	// Walk running tasks only; each contributes its current metric snapshot.
-	for (const t of tasks) {
-		if (t.completed) continue;
-		const m = t.metrics as Record<string, number> | null;
-		if (m) {
-			totalCpu += m.cpu_percent ?? 0;
-			totalMem += m.cpu_memory_mb ?? 0;
-		}
-		totalCompletions += t.completedCount ?? 0;
-	}
-
-	return { totalCpu, totalMem, totalCompletions };
-}
-
-/**
- * Short ticker summary of an event (just the key info, no prefix).
- *
- * @param event - The wrapped activity event.
- * @returns Highlighted subject plus the trailing verb phrase.
- */
-function getTickerSummary(event: ActivityEvent): { highlight: string; rest: string } {
-	if (event.source === 'task') {
-		const body = event.body;
-		switch (body.action) {
-			case 'begin':
-				return { highlight: body.name ?? 'task', rest: 'started' };
-			case 'end':
-				return { highlight: body.name ?? 'task', rest: 'completed' };
-			case 'restart':
-				return { highlight: body.name ?? 'task', rest: 'restarted' };
-			case 'running':
-				return { highlight: `${body.tasks.length} task(s)`, rest: 'running' };
-		}
-		// An action outside the known lifecycle set (a newer server) must
-		// never fall through to the dashboard-event shape below.
-		const unknown = body as { action?: string; name?: string };
-		return { highlight: unknown.name ?? 'task', rest: unknown.action ?? 'event' };
-	}
-	const body = event.body as DashboardEvent;
-	switch (body.action) {
-		case 'connection_added':
-			return { highlight: body.clientName ?? `#${body.connectionId}`, rest: 'connected' };
-		case 'connection_removed':
-			return { highlight: body.clientName ?? `#${body.connectionId}`, rest: 'disconnected' };
-		case 'task_error':
-			return { highlight: body.taskId ?? 'task', rest: `failed (exit ${body.exitCode})` };
-		default:
-			return { highlight: body.action?.replace(/_/g, ' ') ?? 'event', rest: '' };
-	}
+function readPulse(view: IEngineMapView, data: DashboardResponse): IOverviewReading {
+	const measured = view.engines.filter((engine) => engine.engine.cpuPercent != null && engine.engine.memoryMb != null);
+	return {
+		pipes: view.ready ? view.inFlight : null,
+		completedByTask: view.ready ? Object.fromEntries(view.tasks.map((task) => [task.control.controlId, task.control.stats.completed])) : null,
+		cpu: view.ready && measured.length > 0 ? measured.reduce((sum, engine) => sum + (engine.engine.cpuPercent ?? 0), 0) : null,
+		memory: view.ready && measured.length > 0 ? measured.reduce((sum, engine) => sum + (engine.engine.memoryMb ?? 0), 0) : null,
+		connections: data.overview.totalConnections,
+	};
 }
 
 // =============================================================================
@@ -264,145 +121,79 @@ function getTickerSummary(event: ActivityEvent): { highlight: string; rest: stri
 
 /** Props for the {@link OverviewPanel} component. */
 export interface IOverviewPanelProps {
-	/** Full dashboard snapshot (the hosting view gates on it being loaded). */
+	/** Dashboard snapshot: uptime, connection count. */
 	data: DashboardResponse;
-	/** Activity events pushed from the server (newest first). */
+	/** Activity, newest first (server events merged with engine map changes). */
 	events: ActivityEvent[];
-	/** Callback to request a manual data refresh from the host. */
+	/** The engine map (from useEngineMap). */
+	map: IEngineMapData;
+	/** Open a task, engine, IGlobal set or connection in the detail pane. */
+	onPick: PickHandler;
+	/** Switch page, optionally with a filter (e.g. onNavigate('engines', { attentionOnly: true })). */
+	onNavigate: NavigateHandler;
+	/** Manual refresh of the dashboard snapshot. */
 	onRefresh?: () => void;
 }
 
 /**
- * The Overview page body: stat tiles, ticker, the shared unified grid, and
- * the activity / resources cards.
+ * The Overview page body.
  *
  * @param props - {@link IOverviewPanelProps}.
  * @returns The overview page content.
  */
-export const OverviewPanel: React.FC<IOverviewPanelProps> = ({ data, events, onRefresh }) => {
-	// Snapshot-derived slices (small arrays; recomputed per poll).
-	const { overview, connections, tasks } = data;
-	const runningTasks = tasks.filter((t) => !t.completed);
-	const completedTasks = tasks.filter((t) => t.completed);
-	const agg = aggregateMetrics(tasks);
-	const recentEvents = events.slice(0, 5);
-	const tickerEvents = events.slice(0, 4);
+export const OverviewPanel: React.FC<IOverviewPanelProps> = ({ data, events, map, onPick, onNavigate, onRefresh }) => {
+	const { view, error } = map;
+
+	// The sparklines' history: sampled locally from these props, no request
+	const samples = useOverviewHistory(() => readPulse(view, data));
+
+	const flowKey = (
+		<span style={styles.key}>
+			<span>band width: tasks</span>
+			<span>
+				engine shade: CPU
+				{/* Raw span: the shell has no colour-ramp legend */}
+				<span style={styles.ramp} aria-hidden />0 to {CPU_FULL_SHADE}%+, outline only without a figure
+			</span>
+			<span>hover a node to trace it, click to open</span>
+		</span>
+	);
 
 	return (
 		<div>
-			{/* Pulse animation keyframe for the ticker dot. */}
-			<style>{`@keyframes rr-pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.3; } }`}</style>
-
-			{/* ── Hero Stat Strip ─────────────────────────────────────── */}
-			<div style={S.heroStrip}>
-				<div style={S.heroCell}>
-					<div style={S.heroLabel}>Connections</div>
-					<div style={{ ...S.heroValue, color: 'var(--rr-color-success)' }}>{overview.totalConnections}</div>
-					<div style={S.heroSub}>{connections.length} active</div>
-				</div>
-				<div style={{ ...S.heroCell, ...S.heroCellBorder }}>
-					<div style={S.heroLabel}>Tasks</div>
-					<div style={{ ...S.heroValue, color: 'var(--rr-border-focus)' }}>{overview.activeTasks}</div>
-					<div style={S.heroSub}>
-						{runningTasks.length} running{completedTasks.length > 0 ? ` · ${completedTasks.length} completed` : ''}
-					</div>
-				</div>
-				<div style={{ ...S.heroCell, ...S.heroCellBorder }}>
-					<div style={S.heroLabel}>Uptime</div>
-					<div style={{ ...S.heroValue, color: 'var(--rr-color-info)' }}>{formatUptime(overview.serverUptime)}</div>
-					<div style={S.heroSub}>since {formatTime(Date.now() / 1000 - overview.serverUptime)}</div>
-				</div>
-				<div style={{ ...S.heroCell, ...S.heroCellBorder }}>
-					<div style={S.heroLabel}>Completions</div>
-					<div style={{ ...S.heroValue, color: 'var(--rr-accent)' }}>{formatNumber(agg.totalCompletions)}</div>
-					{runningTasks.length > 0 && (
-						<div style={S.heroSub}>
-							across {runningTasks.length} task{runningTasks.length > 1 ? 's' : ''}
-						</div>
-					)}
-				</div>
-			</div>
-
-			{/* ── Live Activity Ticker ────────────────────────────────── */}
-			{tickerEvents.length > 0 && (
-				<div style={S.ticker}>
-					<div style={S.tickerDot} />
-					<div style={S.tickerItems}>
-						{tickerEvents.map((evt, i) => {
-							const { highlight, rest } = getTickerSummary(evt);
-							return (
-								<div key={i} style={S.tickerItem}>
-									<span style={S.tickerHighlight}>{highlight}</span> {rest}
-								</div>
-							);
-						})}
-					</div>
-					<div style={S.tickerTime}>{formatTime(Date.now() / 1000)}</div>
+			{error && (
+				<div style={styles.banner}>
+					<Banner variant="warning">{error}</Banner>
 				</div>
 			)}
 
-			{/* ── Unified Connections & Tasks grid (shared, with record panels) ── */}
-			<OverviewGrid data={data} onRefresh={onRefresh} />
+			<LiveLine uptime={data.overview.serverUptime} onRefresh={onRefresh} />
 
-			{/* ── Bottom Grid: Activity + Resources ──────────────────── */}
-			<div style={S.bottomGrid}>
-				{/* Recent activity feed */}
-				<div style={commonStyles.card}>
-					<div style={commonStyles.cardHeader}>
-						<span>Recent Activity</span>
-						<span style={commonStyles.textMuted}>{events.length} events</span>
-					</div>
-					<div>
-						{recentEvents.map((event, i) => {
-							const { tone, label, message, timestamp } = getEventDisplay(event);
-							return (
-								<div key={i} style={S.feedItem}>
-									{/* formatTime takes Unix seconds; timestamps arrive as epoch ms. */}
-									<div style={S.feedTime}>{formatTime(timestamp / 1000)}</div>
-									<div style={{ ...S.feedType, ...feedColors[tone] }}>{label}</div>
-									<div style={S.feedMsg}>{message}</div>
+			<PulseStrip view={view} mapError={error} data={data} samples={samples} onNavigate={onNavigate} />
+
+			<div style={styles.section}>
+				<Card header="Where the load is" headerActions={flowKey} noBodyPadding>
+					{view.ready ? (
+						<>
+							<LoadFlow view={view} onPick={onPick} onNavigate={onNavigate} />
+							<div style={styles.foot}>
+								<div style={styles.footWide}>
+									<EngineField view={view} onPick={onPick} />
 								</div>
-							);
-						})}
-						{recentEvents.length === 0 && <div style={commonStyles.empty}>No activity yet</div>}
-					</div>
-				</div>
+								<div style={styles.footNarrow}>
+									<OrgBars view={view} onNavigate={onNavigate} />
+								</div>
+							</div>
+						</>
+					) : (
+						<div style={styles.loading}>{error ? 'The engine map is not available.' : 'Loading the engine map...'}</div>
+					)}
+				</Card>
+			</div>
 
-				{/* Resource summary */}
-				<div style={commonStyles.card}>
-					<div style={commonStyles.cardHeader}>
-						<span>Resources</span>
-						<span style={commonStyles.textMuted}>
-							{runningTasks.length} task{runningTasks.length !== 1 ? 's' : ''}
-						</span>
-					</div>
-					<div style={S.resourceSummary}>
-						<div>
-							<div style={S.resHeader}>
-								<span style={S.resLabel}>CPU (total)</span>
-								<span style={S.resValue}>{agg.totalCpu.toFixed(1)}%</span>
-							</div>
-							<div style={S.resBarTrack}>
-								<div style={{ ...S.resBarFill('var(--rr-border-focus)'), width: `${Math.min(agg.totalCpu, 100)}%` }} />
-							</div>
-						</div>
-						<div>
-							<div style={S.resHeader}>
-								<span style={S.resLabel}>Memory (total)</span>
-								<span style={S.resValue}>{agg.totalMem.toFixed(0)} MB</span>
-							</div>
-							<div style={S.resBarTrack}>
-								<div style={{ ...S.resBarFill('var(--rr-accent)'), width: `${Math.min((agg.totalMem / 2048) * 100, 100)}%` }} />
-							</div>
-						</div>
-						<div style={S.resDivider}>
-							<div style={S.resHeader}>
-								<span style={S.resLabel}>Completions</span>
-								<span style={{ ...S.resValue, color: 'var(--rr-accent)' }}>{formatNumber(agg.totalCompletions)}</span>
-							</div>
-						</div>
-					</div>
-				</div>
+			<div style={styles.columns}>
+				<AttentionCard view={view} mapError={error} onPick={onPick} onNavigate={onNavigate} />
+				<LastHour events={events} view={view} onPick={onPick} onNavigate={onNavigate} />
 			</div>
 		</div>
 	);

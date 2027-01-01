@@ -1,5 +1,6 @@
 ---
-title: Error Handling
+title: "Error Handling (TypeScript SDK)"
+sidebar_label: Error Handling
 sidebar_position: 9
 description: "What the RocketRide TypeScript SDK throws and when: authentication, connection, pipe and command errors, plus the exception hierarchy."
 ---
@@ -95,8 +96,10 @@ context (mirroring Python's `dap_result`), plus two fields:
   the request, and the message says what to do: send it again when its
   engine stopped before taking it; after an operator stopped the engine,
   call again by address on a new pipe; at the organization's limit of
-  active runs, stop one or wait, then start again; with `mayHaveRun: true` the run was withdrawn
-  while your pipe was open on it, the request may have run in part, and
+  active runs, stop one or wait, then start again; while the server is stopping,
+  call again once it is back; with `mayHaveRun: true` the run was withdrawn
+  while your pipe was open on it, or the server's stop ended the run of a
+  scan or listener source as it started: it may have run in part, and
   whether to send it again is your call),
   `TASK_PERMISSION_DENIED` (the address or control id names something you may
   not reach: a control id not yours or gone, a team or org root that is not
@@ -124,7 +127,9 @@ context (mirroring Python's `dap_result`), plus two fields:
 
 A `TASK_AUTH_REQUIRED` refusal (a run whose nodes cannot run on the connections
 they name) also carries `missing`, `reason` and `authUrl`; see
-[Connection refusals](#connection-refusals).
+[Connection refusals](#connection-refusals). A `TASK_PARAM_REJECTED` refusal (a
+call whose `params` the pipeline does not take) carries `errors`; see
+[Parameter refusals](#parameter-refusals).
 
 ```typescript
 try {
@@ -198,3 +203,39 @@ try {
 	if (err.authUrl) console.log('Set up connections at', err.authUrl);
 }
 ```
+
+## Parameter refusals
+
+A call's `params` (`send`, `pipe`, `chat`, `submit`) name a pipeline's
+parameters by their public names, the names its `parameters` map gives them. A
+name the pipeline does not expose, or a value its setting does not take, is
+refused before anything runs, with `code` `TASK_PARAM_REJECTED`. The message
+names the refused parameters
+(`params rejected on '<address>' (<place>): linkValidity`); the exception also
+carries:
+
+- `errors`: one `ParamRejection` per refused parameter, so all of them can be
+  fixed at once. Read it as `err.errors ?? []`; it is empty for any other failure.
+
+Each entry is `{ name, reason }`:
+
+- `name`: the parameter, by the public name the call gave it. Empty when `params`
+  as a whole is refused (it is not an object of names to values).
+- `reason`: why, naming the parameter by that public name and never by the
+  setting inside the pipeline it targets: `"linkValidity" must be one of [300, 900, 3600]`,
+  `"returnBy" is set to a value that is not one of its options ['reference', 'value']`,
+  `not a parameter of this pipeline`. It names the choices, bounds or type the
+  parameter takes, never the value sent.
+
+```typescript
+import { PipeException } from 'rocketride';
+
+try {
+	await client.send(token, data, {}, 'image/png', undefined, undefined, { linkValidity: 7200 });
+} catch (err) {
+	if (!(err instanceof PipeException) || err.code !== 'TASK_PARAM_REJECTED') throw err;
+	for (const entry of err.errors ?? []) console.log(`${entry.name}: ${entry.reason}`);
+}
+```
+
+The `rocketride` command prints the same lines beneath its error.

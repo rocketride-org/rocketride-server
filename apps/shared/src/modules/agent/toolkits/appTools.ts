@@ -85,10 +85,22 @@ const DEFAULT_BUILD_WAIT_MS = 540_000;
 /** How often `deploy_app` asks for the build's progress, unless the host says otherwise. */
 const DEFAULT_POLL_MS = 3_000;
 
+/** RECIPE_UI.md's hues and looks: the two a new app is offered are picked here, so that apps do not all open alike. */
+const HUES = ['25 red', '50 orange', '85 gold', '145 green', '195 teal', '235 blue', '270 indigo', '305 purple', '350 pink'];
+const LOOKS = ['block', 'dark', 'split'];
+
+/** Two starting looks for a new app, apart in hue and in look, picked by its folder name. */
+function looksFor(folder: string): string {
+	const seed = [...folder].reduce((sum, ch) => (sum * 31 + ch.charCodeAt(0)) >>> 0, 0);
+	// hues four places apart in the list are at least 60 degrees apart
+	const look = (n: number): string => `hue ${HUES[(seed + 4 * n) % HUES.length]}, look ${LOOKS[(seed + n) % LOOKS.length]}`;
+	return `Two starting looks, in RECIPE_UI.md's terms: (a) ${look(0)}; (b) ${look(1)}. Use the one that suits this customer, or the look the request itself calls for.`;
+}
+
 /** The group's instructions, joined into the system prompt when the group is mounted. */
 const INSTRUCTIONS = `## Apps
 
-- The app's preview rebuilds from your saves, and the user may be watching it.
+- A preview the user opened themselves holds your changes until they press Reload preview, so tell them to; one you opened with show_view takes them in when check_app rebuilds it.
 - Make a new app with create_app, not by writing its files, because the scaffold sets up the manifest and the build.
 - Publish only when the user asks you to, because it puts the app in front of other people. publish_app asks the user first; if they say no, don't retry, ask what they want instead.
 - If deploy_app or publish_app says the organization has no developer id, tell the user an org admin must set one, because you can't.`;
@@ -101,7 +113,7 @@ Use it:
 - to put a fix in front of the server build, which type-checks the app again.
 
 Don't use it:
-- to preview a change: the open app already rebuilds when you save;
+- to preview a change: check_app builds it, and show_view shows it to the user;
 - to put the version in front of people: use publish_app once the build is OK;
 - again after it reports a build failure, until you've fixed the source, because each call adds a version.
 
@@ -200,13 +212,15 @@ export class AppToolkit extends AgentToolkit {
 	private readonly created?: (path: string) => void;
 	/** Told just before a scaffold writes the new app's files. */
 	private readonly onScaffold?: () => void;
+	/** Reads a file the way read_file does, so the run counts it as read. */
+	private readonly page?: (path: string) => Promise<string>;
 
 	/**
 	 * Builds the toolkit.
 	 *
 	 * @param opts - Timing: how often to read the build's progress (default 3 s) and how long to wait for it (default 540 s); the run's stop signal; what hides the values the run's file tools hid before a build log is cut; what hears each file create_app wrote; and who to tell before a scaffold writes files.
 	 */
-	constructor(client: ClientGetter, host: AgentHost, opts: { pollMs?: number; buildWaitMs?: number; signal?: AbortSignal; hide?: (text: string) => string; created?: (path: string) => void; onScaffold?: () => void } = {}) {
+	constructor(client: ClientGetter, host: AgentHost, opts: { pollMs?: number; buildWaitMs?: number; signal?: AbortSignal; hide?: (text: string) => string; created?: (path: string) => void; onScaffold?: () => void; page?: (path: string) => Promise<string> } = {}) {
 		super();
 		this.client = client;
 		this.host = host;
@@ -216,6 +230,7 @@ export class AppToolkit extends AgentToolkit {
 		this.hide = opts.hide ?? ((text) => text);
 		this.created = opts.created;
 		this.onScaffold = opts.onScaffold;
+		this.page = opts.page;
 	}
 
 	/**
@@ -248,6 +263,17 @@ export class AppToolkit extends AgentToolkit {
 		return { act: { name: 'create_app', params: [path] }, run: () => this.create(appName, displayName, template) };
 	}
 
+	/** A new app's files, looks and starter screen, so the next step can write the screen. Empty when the run gave no reader, or the screen cannot be read. */
+	private async starter(folder: string): Promise<string> {
+		if (!this.page) return '';
+		const root = `apps/${folder}/`;
+		const screen = `${root}src/App.tsx`;
+		const names = this.host.vfs.listEntries().filter((entry) => entry.type === 'file' && entry.path.startsWith(root)).map((entry) => entry.path.slice(root.length));
+		const shown = await this.page(screen).catch(() => null);
+		if (shown === null) return '';
+		return `\nFiles: ${names.join(', ')}. Pipelines go in ${root}pipelines/<name>.pipe.\n${looksFor(folder)}\nThis is its starter screen. It counts as read: replace it with write_file, no read_file needed.\n${shown}`;
+	}
+
 	/** The folder names under apps/; none when apps/ does not exist yet. */
 	private async appFolders(): Promise<string[]> {
 		if ((await this.host.vfs.stat('apps')) === null) return [];
@@ -266,7 +292,7 @@ export class AppToolkit extends AgentToolkit {
 		try {
 			const made = await this.host.scaffoldApp({ appName, displayName, template: template as (typeof TEMPLATES)[number] });
 			folder = made.folder;
-			return `Created ${made.appId} in apps/${made.folder}.`;
+			return `Created ${made.appId} in apps/${made.folder}.${await this.starter(made.folder)}`;
 		} finally {
 			// step: the scaffold writes past the file toolkit, and its folder was new, so every file in it is one
 			// the run created, also when the scaffold failed after writing some of them
@@ -441,7 +467,7 @@ export class AppToolkit extends AgentToolkit {
 		return [
 			new AgentTool({
 				name: 'create_app',
-				description: ['Create a new app from a template, in apps/<appName>-ui.', '- appName is a short lowercase name that starts with a letter, such as daybook; the folder is named after it, and a name already taken is refused.', '- template is Blank (the default) or Dashboard.', "- It returns the new app's id. Edit the app with the file tools, then run check_app on it."].join('\n'),
+				description: ['Create a new app from a template, in apps/<appName>-ui.', '- appName is a short lowercase name that starts with a letter, such as daybook; the folder is named after it, and a name already taken is refused.', '- template is Blank (the default) or Dashboard.', "- It returns the new app's id, its file names and its starter screen, src/App.tsx, which then counts as read: write your screen over it, then run check_app on it."].join('\n'),
 				parameters: {
 					type: 'object',
 					properties: {
@@ -453,6 +479,8 @@ export class AppToolkit extends AgentToolkit {
 					additionalProperties: false,
 				},
 				prepare: (args) => this.prepareCreate(args),
+				// whole, because the starter screen in it counts as read and is one read page at most
+				show: (result) => result,
 			}),
 			new AgentTool({
 				name: 'deploy_app',

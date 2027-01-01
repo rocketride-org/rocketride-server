@@ -24,9 +24,9 @@
 // MONITOR SIDEBAR — the page menu that replaced the top tab strip
 // =============================================================================
 //
-// One SidebarMenu over the monitor's four pages (Overview / Connections /
-// Tasks / Activity), with the same count badges the old TabControl strip
-// carried. Badge counts come from the shared useDashboardData singleton —
+// One SidebarMenu over the monitor's five pages (Overview / Engines /
+// Connections / Tasks / Activity), with the same count badges the old
+// TabControl strip carried. Badge counts come from the shared useDashboardData singleton —
 // in-app that is the very poll MonitorSurface already runs (no extra
 // traffic); as a devToolSidebar the mount document has its own connection
 // and runs its own poll.
@@ -39,6 +39,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { SidebarMenu, typedToolChannel, useShellEvent } from 'shell';
 import { useDashboardData } from './monitor/useDashboardData';
+import { useEngineMap } from './monitor/useEngineMap';
 import type { DevToolProps, ViewMenu } from 'shell';
 import type { MonitorPageId } from './monitor';
 import { serveMonitorOps } from './ops';
@@ -57,7 +58,7 @@ export interface IMonitorSidebarProps {
 }
 
 /**
- * The monitor's page menu: four rows with live count badges, rendered with
+ * The monitor's page menu: five rows with live count badges, rendered with
  * the stock SidebarMenu (collapse-aware in the shell frame; plain list as a
  * devToolSidebar).
  *
@@ -69,17 +70,22 @@ export const MonitorSidebar: React.FC<IMonitorSidebarProps> = ({ activeId, onSel
 	// through its own host-connected client.
 	const { data, events } = useDashboardData();
 
-	// Same entries + counts the old TabControl strip declared.
+	// The engine map: the Engines and Tasks counts, and the engine and IGlobal changes the Activity count includes
+	const { view, changes } = useEngineMap();
+	const activityCount = events.length + changes.length;
+
+	// The five pages, with the counts the pages themselves show.
 	const menu = useMemo<ViewMenu>(
 		() => ({
 			entries: [
 				{ id: 'overview', label: 'Overview' },
+				{ id: 'engines', label: 'Engines', ...(view.ready ? { count: view.engines.length } : {}) },
 				{ id: 'connections', label: 'Connections', ...(data ? { count: data.overview.totalConnections } : {}) },
-				{ id: 'tasks', label: 'Tasks', ...(data ? { count: data.overview.activeTasks } : {}) },
-				{ id: 'activity', label: 'Activity', ...(events.length > 0 ? { count: events.length } : {}) },
+				{ id: 'tasks', label: 'Tasks', ...(view.ready ? { count: view.tasks.length } : data ? { count: data.overview.activeTasks } : {}) },
+				{ id: 'activity', label: 'Activity', ...(activityCount > 0 ? { count: activityCount } : {}) },
 			],
 		}),
-		[data, events.length]
+		[data, view.ready, view.engines.length, view.tasks.length, activityCount]
 	);
 
 	return <SidebarMenu menu={menu} activeId={activeId} onSelect={(id) => onSelect(id as MonitorPageId)} />;

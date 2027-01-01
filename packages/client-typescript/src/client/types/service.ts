@@ -88,6 +88,12 @@ export interface ServiceCredentials {
 	 * named must hold one; with no `when`, the node always takes a connection.
 	 */
 	when?: Record<string, Array<string | null>>;
+	/**
+	 * The credential modes of the type the node takes a connection in (the
+	 * branches of the type's `credentialMode` selector, e.g. `["apiKey"]`); a
+	 * connection in any other mode refuses the run. Absent: every mode.
+	 */
+	credentialModes?: string[];
 }
 
 /**

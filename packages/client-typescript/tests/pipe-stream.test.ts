@@ -30,13 +30,13 @@
  */
 
 import { DataPipe, RocketRideClient } from '../src/client/client';
-import { STREAM_CHUNK, STREAM_EVENT, STREAM_WINDOW } from '../src/client/constants';
+import { FEATURE_STREAM, STREAM_CHUNK, STREAM_EVENT, STREAM_WINDOW } from '../src/client/constants';
 import { PipeException } from '../src/client/exceptions';
 
 type Packet = Record<string, unknown>;
 
-/** A client stub that records every frame in the order sent and answers requests from `answer`. */
-function stubClient(answer: (request: Packet) => Packet = () => ({ success: true, body: {} })): { client: RocketRideClient; sent: Packet[] } {
+/** A client stub that records every frame in the order sent and answers requests from `answer` (at once, or when its promise settles). */
+function stubClient(answer: (request: Packet) => Packet | Promise<Packet> = () => ({ success: true, body: {} })): { client: RocketRideClient; sent: Packet[] } {
 	const sent: Packet[] = [];
 	const client = {
 		buildRequest: (command: string, extra: Packet) => ({ type: 'request', command, ...extra }),
@@ -53,6 +53,40 @@ function stubClient(answer: (request: Packet) => Packet = () => ({ success: true
 		},
 		didFail: (r: Packet) => r.success === false,
 	} as unknown as RocketRideClient;
+	return { client, sent };
+}
+
+/**
+ * A client of a server that takes streamed writes and has no one-frame requests. The acknowledged writes of a
+ * stream stay out until a cancel lands: the cancel fails them `TASK_CANCELLED` and is then answered, and the close
+ * answers as the close of a cancelled pipe does.
+ *
+ * @returns The client, and every frame in the order sent
+ */
+function cancelLandsClient(): { client: RocketRideClient; sent: Packet[] } {
+	const sent: Packet[] = [];
+	const held: Array<(answer: Packet) => void> = [];
+	const cancelled: Packet = { success: false, code: 'TASK_CANCELLED', message: 'Pipe 7: the request was cancelled' };
+	const client = new RocketRideClient({ env: {}, persist: false });
+	// The private seams a fake server replaces: what the server named at login, the request, and the send of an event
+	const seams = client as unknown as { _connectResult: Packet; request: (request: Packet) => Promise<Packet>; _sendFrame: (event: Packet) => Promise<void> };
+	seams._connectResult = { serverFeatures: [FEATURE_STREAM] };
+	seams.request = (request: Packet): Promise<Packet> => {
+		sent.push(request);
+		const subcommand = (request.arguments as Packet).subcommand;
+		if (subcommand === 'open') return Promise.resolve({ success: true, body: { pipeId: 7, traceId: '1.2.9' } });
+		if (subcommand === 'write') return new Promise<Packet>((resolve) => held.push(resolve));
+		if (subcommand === 'cancel') {
+			// Landed: the writes in flight fail, and the cancel is answered
+			for (const settle of held.splice(0)) settle(cancelled);
+			return Promise.resolve({ success: true, body: {} });
+		}
+		if (subcommand === 'close') return Promise.resolve(cancelled);
+		return Promise.resolve({ success: true, body: {} });
+	};
+	seams._sendFrame = async (event: Packet) => {
+		sent.push(event);
+	};
 	return { client, sent };
 }
 
@@ -161,9 +195,88 @@ describe('DataPipe.writeStreamed()', () => {
 		await expect(pipe.writeStreamed(new Uint8Array(1))).rejects.toThrow('frame 3 never arrived');
 
 		const subcommands = sent.filter((f) => f.type === 'request').map((f) => fields(f).subcommand);
-		expect(subcommands).toEqual(['open', 'write', 'cancel', 'write', 'cancel']);
+		// The request of the pipe is cancelled once: the second failed write finds the cancel gone, and sends none
+		expect(subcommands).toEqual(['open', 'write', 'cancel', 'write']);
 		// The pipe stays open for the close that releases it
 		expect(pipe.isOpened).toBe(true);
+	});
+
+	it("a streamed write that fails while the pipe's cancel is out waits for that cancel", async () => {
+		// The stream's write and the cancel stay out until the test answers them
+		const answers: Record<string, (answer: Packet) => void> = {};
+		const { client, sent } = stubClient((request) => {
+			const subcommand = String((request.arguments as Packet).subcommand);
+			return new Promise<Packet>((resolve) => (answers[subcommand] = resolve));
+		});
+		const pipe = new DataPipe(client, 'ctl-1', {}, 'application/octet-stream');
+		await pipe.open();
+
+		let settled = false;
+		const writing = pipe.writeStreamed(new Uint8Array(3)).finally(() => (settled = true));
+		const failed = expect(writing).rejects.toThrow('frame 3 never arrived');
+		await turns();
+		const cancelling = pipe.cancel();
+		await turns();
+		expect(sent.filter((f) => f.type === 'request').map((f) => fields(f).subcommand)).toEqual(['open', 'write', 'cancel']);
+		// The write is refused while the cancel is still out
+		answers.write({ success: false, message: 'frame 3 never arrived' });
+		await turns();
+		expect(settled).toBe(false);
+		answers.cancel({ success: true, body: {} });
+		await turns();
+		expect(settled).toBe(true);
+		await failed;
+		await cancelling;
+		expect(sent.filter((f) => f.type === 'request').map((f) => fields(f).subcommand)).toEqual(['open', 'write', 'cancel']);
+	});
+
+	it('a refused streamed write raises once its cancel has answered', async () => {
+		// The answer of the cancel is held until the test gives it; the refused write is answered
+		let answerCancel: (answer: Packet) => void = () => undefined;
+		const { client, sent } = stubClient((request) => {
+			const subcommand = (request.arguments as Packet).subcommand;
+			if (subcommand !== 'cancel') return { success: false, message: 'frame 3 never arrived' };
+			return new Promise<Packet>((resolve) => (answerCancel = resolve));
+		});
+		const pipe = new DataPipe(client, 'ctl-1', {}, 'application/octet-stream');
+		await pipe.open();
+
+		let settled = false;
+		const writing = pipe.writeStreamed(new Uint8Array(STREAM_CHUNK * 2)).finally(() => (settled = true));
+		const failed = expect(writing).rejects.toThrow('frame 3 never arrived');
+		await turns();
+		// The write sends one cancel and waits for its answer
+		expect(settled).toBe(false);
+		answerCancel({ success: true, body: {} });
+		await turns();
+		expect(settled).toBe(true);
+		await failed;
+		expect(sent.filter((f) => f.type === 'request').map((f) => fields(f).subcommand)).toEqual(['open', 'write', 'cancel']);
+	});
+
+	it("a streamed write after the pipe's cancel has gone sends no second cancel", async () => {
+		const { client, sent } = cancelLandsClient();
+		const controller = new AbortController();
+
+		let settled = false;
+		const call = client.submit({ token: 'ctl-1', data: new Uint8Array(STREAM_CHUNK + 1), signal: controller.signal });
+		const outcome = call.then(
+			() => 'resolved',
+			(error: unknown) => error
+		);
+		void outcome.then(() => (settled = true));
+		await turns();
+		expect(sent.filter((f) => f.type === 'request').map((f) => fields(f).subcommand)).toEqual(['open', 'write']);
+		// The signal's cancel lands while the acknowledged write of the stream is out
+		controller.abort();
+		await turns();
+
+		// The call ends cancelled once the cancel has answered, with one cancel sent
+		expect(settled).toBe(true);
+		expect(await outcome).toMatchObject({ name: 'PipeException', code: 'TASK_CANCELLED' });
+		expect(sent.map((f) => f.type)).toEqual(['request', 'event', 'request', 'request', 'request']);
+		expect(sent[1].event).toBe(STREAM_EVENT);
+		expect(sent.filter((f) => f.type === 'request').map((f) => fields(f).subcommand)).toEqual(['open', 'write', 'cancel', 'close']);
 	});
 
 	it('throws the error of the stream when the cancel is refused too', async () => {

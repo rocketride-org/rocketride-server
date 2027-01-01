@@ -26,20 +26,24 @@ import { randomUUID } from 'crypto';
 import type { RocketRideClient } from '../src/client';
 
 /**
- * The keyring connection an LLM node runs on: its credential type and the
- * env key that becomes its secret field. A node's config carries no key (the
- * converted schemas refuse one); it names the connection instead
- * (`"connection": "<name>"`).
+ * The keyring connection an LLM node runs on: its credential type, the env
+ * key that becomes its secret field, and its plain fields (Ollama's server
+ * address, from the env host, with no key; for Gemini, a Google connection in
+ * its `apiKey` credential mode, whose key is stored under that mode as
+ * `apiKey.apikey`). A node's config carries neither a
+ * key nor a server address (the converted schemas refuse both); it names the
+ * connection instead (`"connection": "<name>"`).
  */
 interface LLMConnection {
 	type: string;
-	apikey: string;
+	secretFields: Record<string, string>;
+	fields?: Record<string, unknown>;
 }
 
-/** The LLM node the chat pipeline uses, and the connection it needs (none for Ollama). */
+/** The LLM node the chat pipeline uses, and the connection it needs. */
 interface ChatLLM {
 	component: { id: string; provider: string; config: Record<string, unknown>; input: Array<{ lane: string; from: string }> };
-	connection?: LLMConnection;
+	connection: LLMConnection;
 }
 
 /**
@@ -66,24 +70,25 @@ function chooseLLM(): ChatLLM {
 	if (openaiKey) {
 		return {
 			component: { id: "llm_openai_1", provider: "rocketride.llm_openai", config: { model: "gpt-5.5" }, input: [{ lane: "questions", from: "chat_1" }] },
-			connection: { type: "openai", apikey: openaiKey },
+			connection: { type: "openai", secretFields: { apikey: openaiKey } },
 		};
 	}
 	else if (anthropicKey) {
 		return {
 			component: { id: "llm_anthropic_1", provider: "rocketride.llm_anthropic", config: { model: "claude-sonnet-5-5" }, input: [{ lane: "questions", from: "chat_1" }] },
-			connection: { type: "anthropic", apikey: anthropicKey },
+			connection: { type: "anthropic", secretFields: { apikey: anthropicKey } },
 		};
 	}
 	else if (geminiKey) {
 		return {
 			component: { id: "llm_gemini_1", provider: "rocketride.llm_gemini", config: { model: "models/gemini-helium" }, input: [{ lane: "questions", from: "chat_1" }] },
-			connection: { type: "gemini", apikey: geminiKey },
+			connection: { type: "google", secretFields: { "apiKey.apikey": geminiKey }, fields: { credentialMode: "apiKey" } },
 		};
 	}
 	else if (ollamaHost) {
 		return {
-			component: { id: "llm_ollama_1", provider: "rocketride.llm_ollama", config: { model: "qwen3.8:latest", serverbase: ollamaHost }, input: [{ lane: "questions", from: "chat_1" }] },
+			component: { id: "llm_ollama_1", provider: "rocketride.llm_ollama", config: { model: "qwen3.8:latest" }, input: [{ lane: "questions", from: "chat_1" }] },
+			connection: { type: "ollama", secretFields: {}, fields: { serverbase: ollamaHost } },
 		};
 	}
 	else {
@@ -103,7 +108,7 @@ function chooseLLM(): ChatLLM {
  * This function creates the pipeline lazily on demand, avoiding the need
  * for LLM API keys to be present at module load time.
  *
- * @param connection - The connection the LLM node names, from {@link connectChatLLM}; none for Ollama
+ * @param connection - The connection the LLM node names, from {@link connectChatLLM}; none to show the pipeline without one
  * @returns Complete pipeline configuration for chat-based LLM interactions
  */
 export function getChatPipeline(connection?: string) {
@@ -137,30 +142,33 @@ export function getChatPipeline(connection?: string) {
 
 /** The connection {@link connectChatLLM} made: the name the LLM node gives, and its removal. */
 export interface ChatLLMConnection {
-	/** The name for the LLM node's `connection`; undefined for Ollama, which needs none. */
-	connection?: string;
-	/** Removes the connection, rejecting when the removal fails; a no-op when none was made. */
+	/** The name for the LLM node's `connection`. */
+	connection: string;
+	/** Removes the connection, rejecting when the removal fails. */
 	disconnect: () => Promise<void>;
 }
 
 /**
  * Makes the chat pipeline's LLM node its connection: a keyring connection of
  * the caller's own, made from the env key under a name of its own, which the
- * node names ({@link getChatPipeline}). Ollama needs no connection. The
- * connection's summary never carries the key, and nothing here logs it.
+ * node names ({@link getChatPipeline}). An Ollama connection holds the env
+ * host as its server address and no key; Gemini's is a Google connection in
+ * its `apiKey` mode. The connection's summary never
+ * carries the key, and nothing here logs it.
  *
  * @param client - A connected client
  * @returns The connection's name and its removal
  */
 export async function connectChatLLM(client: RocketRideClient): Promise<ChatLLMConnection> {
 	const { connection } = chooseLLM();
-	if (!connection) return { disconnect: async () => undefined };
 	const name = `chat-test-${randomUUID().slice(0, 12)}`;
 	const created = await client.credentials.create({
 		type: connection.type,
 		scope: 'user',
 		name,
-		secretFields: { apikey: connection.apikey },
+		secretFields: connection.secretFields,
+		// Plain fields only where the type has some (Ollama's server address, Google's credential mode)
+		...(connection.fields ? { fields: connection.fields } : {}),
 	});
 	// Teardown raises a removal that fails: a connection left in the developer's keyring is never hidden
 	return {

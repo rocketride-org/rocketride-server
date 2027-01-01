@@ -1,3 +1,7 @@
+---
+description: "Agent reference for pipeline components: how to read the component catalog and schemas, the .pipe file format, required fields and component structure."
+---
+
 # RocketRide Component Reference
 
 **Last Updated:** August 2026
@@ -87,13 +91,14 @@ Each schema file contains:
 - `lanes`: input/output lane mappings (same as catalog)
 - `invoke`: control-plane connection requirements (same as catalog, if applicable)
 - `properties`: the fields of the component's `config` object. Each field has a `path` (where its value goes in `config`), a `type`, usually a `default` and a `description`, and `required` when it must be set. A selector (such as `model` or `profile`) lists its choices under `enum`, each with its own `properties`. A field, group, choice or branch marked `"deprecated": true` still works where a pipeline already uses it, but do not write it in a new pipeline: it is never a default, and validation warns about it
-- `credentials`: only on a node that takes a connection. It names the connection `type` and its `label`; the key and server are the connection's, never `config`. The node's config names the connection by name: `"connection": "<name>"`, by convention the type's standard name (the label with characters other than letters, digits, space, `-`, `_` and `.` turned into spaces). A `when` (`{ "authType": ["connection"] }`) means the node takes a connection only while its config matches it; otherwise it takes none and names none. `scopes` (`[{ "field": "model" }]`) names the settings a connection may narrow: the value you write there must be one the person's connection allows
+- `credentials`: only on a node that takes a connection. It names the connection `type` and its `label`; the key and server are the connection's, never `config`. The node's config names the connection by name: `"connection": "<name>"`, by convention the type's standard name (the label with characters other than letters, digits, space, `-`, `_` and `.` turned into spaces), followed by the title of the one mode the node takes when that is not the type's default mode (`Google Service account`, `Google API key`). `credentialModes` (`["serviceAccount"]`) lists the ways of signing in (the connection's credential modes) the node takes: a connection in another mode is refused; without it the node takes every mode. A `when` (`{ "authType": ["connection"] }`) means the node takes a connection only while its config matches it; otherwise it takes none and names none. `scopes` (`[{ "field": "model" }]`) names the settings a connection may narrow: the value you write there must be one the person's connection allows
 - `documentation`: link to external documentation (if available)
 
-**Example:** To find what models `llm_openai` supports:
+**Example:** To find what models `llm_openai` or `llm_anthropic` supports:
 
 ```text
 Read .rocketride/schema/rocketride.llm_openai.json → the `enum` of the property named `model`
+Read .rocketride/schema/rocketride.llm_anthropic.json → the `enum` of the property named `model`
 ```
 
 ---
@@ -283,11 +288,19 @@ Some components require control-plane connections: typically an LLM, tools, or m
   "input": [{"lane": "questions", "from": "chat_1"}]
 }
 
-// The LLM declares it is controlled BY the agent:
+// The LLM declares it is controlled BY the agent (OpenAI):
 {
   "id": "llm_openai_1",
   "provider": "rocketride.llm_openai",
-  "config": { "model": "gpt-6.2-sol" },
+  "config": { "connection": "OpenAI", "model": "gpt-6.2-sol" },
+  "control": [{"classType": "llm", "from": "agent_rocketride_1"}]
+}
+
+// The same LLM node with Anthropic: provider, model and the connection it names change
+{
+  "id": "llm_anthropic_1",
+  "provider": "rocketride.llm_anthropic",
+  "config": { "connection": "Anthropic", "model": "claude-sonnet-5-5" },
   "control": [{"classType": "llm", "from": "agent_rocketride_1"}]
 }
 
@@ -385,11 +398,19 @@ Replace `"rocketride.chat"` with the source's full name, the same value as its `
 
 ### LLM Nodes
 
-The `model` field selects the model. Every LLM node for a hosted provider takes a connection and holds no key: its config names the connection (over MCP, `describe_component` gives the setup steps), and a run whose name finds no connection of the node's type is refused. Validate refuses an `apikey` written for such a node. `model` must be one the connection allows. A local model node (`llm_ollama`, `llm_vision_ollama`) declares no connection: its config holds the server address (`serverbase`) and takes no `connection`. Read the schema file for available models. Pipeline file:
+The `model` field selects the model. Every LLM node for a hosted provider takes a connection and holds no key: its config names the connection (over MCP, `describe_component` gives the setup steps), and a run whose name finds no connection of the node's type is refused. Validate refuses an `apikey` written for such a node. `model` must be one the connection allows. A local model node (`llm_ollama`, `llm_vision_ollama`) takes an Ollama connection, which holds the server address (`serverbase`) and no key; its config holds no address. Read the schema file for available models. Pipeline file:
 
 ```json
 "config": { "connection": "OpenAI", "model": "gpt-6.2-sol" }
 ```
+
+The same for `llm_anthropic`:
+
+```json
+"config": { "connection": "Anthropic", "model": "claude-sonnet-5-5" }
+```
+
+On RocketRide Cloud, over MCP and on a self-hosted engine alike, the key comes from the connection: add an Anthropic or OpenAI connection by the name the node gives in Settings > Agent Connections (the web app, or the VS Code extension), then validate the pipeline. From code, `client.credentials.create()` adds the connection.
 
 ### Embedding Nodes
 
@@ -412,9 +433,12 @@ placeholder). Pipeline file:
 ```
 
 `milvus`, `postgres`, `chroma`, `astra_db`, `pinecone` and `weaviate` reach their servers through
-a connection too: the address and the key are the connection's, never the node's. `pinecone` and
-`weaviate` keep a `profile` in config (the index type; your own server or Weaviate Cloud); their
-schemas (`.rocketride/schema/<provider>.json`) give each one's fields.
+a connection too: the address and the key are the connection's, never the node's. So is the kind
+of server, as the connection's credential mode: Pinecone's index type and where a new index is
+created (a serverless index on AWS, Google Cloud or Azure and its region, or a pod-based index),
+Weaviate's host (your own server with its gRPC port, or Weaviate Cloud). Neither node has a
+`profile`: their config holds the connection's name, the collection and the score; their schemas
+(`.rocketride/schema/<provider>.json`) give each one's fields.
 
 ### RocketRide Cloud Database Nodes
 
@@ -503,7 +527,7 @@ Nothing fills a `${ROCKETRIDE_<NAME>}` placeholder. A `${...}` in a pipeline is 
 }
 ```
 
-- **A secret (API key, token, password, sign-in grant) is a field of the node's connection.** No node holds a secret in its settings. A node that needs one has a `credentials` block, and its config names a connection of that type: `"connection": "<name>"`. A run finds the name as the person's own connection, else their home team's, else the workspace's. Google and Microsoft 365 nodes take a sign-in connection (standard names `Google`, `Microsoft 365`), signed in on the connection screen. See ROCKETRIDE_PIPELINES.md "Connections".
+- **A secret (API key, token, password, sign-in grant) is a field of the node's connection.** No node holds a secret in its settings. A node that needs one has a `credentials` block, and its config names a connection of that type: `"connection": "<name>"`. A run finds the name as the person's own connection, else their home team's, else the workspace's. Google and Microsoft 365 nodes take one connection type each (`google`, `microsoft`), in the ways of signing in the node takes (its `credentialModes`): the Google Workspace nodes a person's sign-in or a service account, the Microsoft 365 nodes a person's sign-in or an app registration (Excel the sign-in only), with the standard names `Google` and `Microsoft 365`, a sign-in signed in on the connection screen; Firestore, Cloud Storage and Vertex AI Vector Search a Google service account (`Google Service account`); the Gemini nodes a Gemini API key (`Google API key`). See ROCKETRIDE_PIPELINES.md "Connections".
 - **Any other value is written in the node's setting:** model name, URL, collection, ids, paths, prompts. A setting the connection narrows (its `credentials.scopes`, such as `model` or Azure Blob Storage's `containers`) must hold a value the connection allows.
 - **A value that should vary per request is a pipeline parameter:** a field the node marks `"param": true`, mapped in the pipeline's `parameters` and passed per call with `submit`/`pipe`/`send` params. Only a param field can be one, never a secret, never `connection`. A narrowed setting may be one: the node refuses a value its connection does not allow.
 
@@ -657,6 +681,8 @@ text → question → questions → llm → answers
 ```text
 tags → parse → text → preprocessor_langchain → documents → embedding_transformer → documents → qdrant (stored)
 ```
+
+In the flows below, `llm_anthropic` can take the place of `llm_openai` in the model step: both take `questions` and give `answers`. The model node then names an Anthropic connection (`"connection": "Anthropic"`): a name finds only a connection of the node's own type, so add an Anthropic connection by that name and validate the changed pipeline. `embedding_openai` is a separate node with its own OpenAI connection; `embedding_transformer` needs none.
 
 **Question to RAG answer (simple):**
 

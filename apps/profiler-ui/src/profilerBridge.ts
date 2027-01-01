@@ -59,6 +59,8 @@ export interface ProfilerControlsState {
 	connected: boolean;
 	/** A profiling session is running (start becomes stop, pickers lock). */
 	active: boolean;
+	/** True when the active session is owned by a different connection (Stop disabled). */
+	ownedByOther?: boolean;
 	/** The rendered status line, e.g. 'Idle (report available)'. */
 	statusLine: string;
 	/** A finished report exists (enables View Report). */

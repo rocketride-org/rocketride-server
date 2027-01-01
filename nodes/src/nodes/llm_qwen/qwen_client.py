@@ -32,6 +32,7 @@ region's OpenAI-compatible API.
 from typing import Any, Dict
 from ai.common.chat import ChatBase, UNBOUND_MODEL
 from rocketlib import warning
+from ai.common.util import ExplainedError
 from ai.common.utils import close_async_client, openai_ignores_the_environment
 from langchain_openai import ChatOpenAI
 from openai import APIError, AuthenticationError, RateLimitError, APIConnectionError, DefaultHttpxClient
@@ -130,15 +131,17 @@ class Chat(ChatBase):
 
     def map_exception(self, error):
         """
-        Convert unfriendly exceptions to friendlier ones.
+        Word a failed DashScope call as one of this node's own sentences (``ExplainedError``), never the provider's text.
+
+        A rate limit and a connection error are told apart before any other API error, which both are.
         """
         if isinstance(error, AuthenticationError):
-            return ValueError('Invalid DashScope API key.')
-        elif isinstance(error, APIError):
-            return ValueError('An error occurred with the DashScope API.')
+            return ExplainedError('Invalid DashScope API key.')
         elif isinstance(error, RateLimitError):
-            return ValueError('Rate limit exceeded. Please try again later.')
+            return ExplainedError('Rate limit exceeded. Please try again later.')
         elif isinstance(error, APIConnectionError):
-            return ValueError('Failed to connect to the DashScope API.')
+            return ExplainedError('Failed to connect to the DashScope API.')
+        elif isinstance(error, APIError):
+            return ExplainedError('An error occurred with the DashScope API.')
         else:
             return super().map_exception(error)

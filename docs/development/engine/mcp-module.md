@@ -1,3 +1,7 @@
+---
+description: "Contributor notes for the engine's built-in HTTP MCP server. The public endpoint, auth and tool docs live on the MCP HTTP pages."
+---
+
 # MCP Module (`ai.modules.mcp`)
 
 Contributor notes for the engine's built-in HTTP MCP server. The public doc —

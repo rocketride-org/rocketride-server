@@ -289,6 +289,8 @@ export interface IParamsPanelProps {
 	servicesJson: Record<string, { title?: string; params?: ServiceParamDescriptor[]; properties?: ServiceProperty[] } | undefined>;
 	/** Fetches a provider's full definition (its `params` descriptors); absent = summaries only. */
 	getNodeSchema?: (provider: string) => Promise<Record<string, unknown> | undefined>;
+	/** Full definitions the host fetched, by provider: their settings say which source the pipe address reaches. */
+	definitions?: Record<string, { properties?: unknown } | undefined>;
 	/** Writes the document with a new `parameters` map; absent = read-only. */
 	onContentChanged?: (project: IParamsProject) => void;
 	/** The pipeline's address for the examples (`developerId.pipeId`). */
@@ -578,7 +580,7 @@ function TargetPicker({ id, value, options, parameters, autoOpen, disabled, onPi
  * @param props - {@link IParamsPanelProps}.
  * @returns The page body.
  */
-export default function ParamsPanel({ project, servicesJson, getNodeSchema, onContentChanged, address, serverHost }: IParamsPanelProps): ReactElement {
+export default function ParamsPanel({ project, servicesJson, getNodeSchema, definitions, onContentChanged, address, serverHost }: IParamsPanelProps): ReactElement {
 	const readonly = !onContentChanged;
 	const parameters = useMemo(() => project.parameters ?? {}, [project.parameters]);
 	const components = useMemo(() => (project.components ?? []).filter((c) => c && typeof c.id === 'string' && typeof c.provider === 'string'), [project.components]);
@@ -771,7 +773,7 @@ export default function ParamsPanel({ project, servicesJson, getNodeSchema, onCo
 	);
 
 	// The HTTP example's body: what the source the pipe address reaches accepts
-	const exampleLanes = useMemo(() => pipeAddressLanes(project, servicesJson), [project, servicesJson]);
+	const exampleLanes = useMemo(() => pipeAddressLanes(project, servicesJson, definitions), [project, servicesJson, definitions]);
 
 	// --- Render ------------------------------------------------------------------
 	return (

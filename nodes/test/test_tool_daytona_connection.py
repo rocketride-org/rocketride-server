@@ -27,9 +27,9 @@
 Daytona on its Daytona connection: the node always runs on the key the server holds.
 
 The node asks the server for its ``daytona`` connection when the control starts and builds its client, held on the
-IGlobal instance, on the connection's key, API URL (Daytona's cloud API when it names none) and region (the node's own
-Target Region when it names none): the key goes only there. A Target Region of the node's own other than the
-connection's is refused. The node has no code path for a key or API URL of its own. The SDK is faked and the server is rocketlib's stand-in: nothing reaches a network.
+IGlobal instance, on the connection's key, API URL (Daytona's cloud API when it names none) and region (the
+organization default when it names none): the key goes only there. The node has no code path for a key, an API URL
+or a region of its own. The SDK is faked and the server is rocketlib's stand-in: nothing reaches a network.
 """
 
 from __future__ import annotations
@@ -107,16 +107,26 @@ def test_the_service_always_takes_a_daytona_connection():
     assert api_url['format'] == 'url' and api_url['default'] == CLOUD and not api_url.get('secret')
     target = definitions['tool_daytona_connection.target']
     assert 'required' not in target and not target.get('secret')
-    # The key and the API URL are the connection's only: the node declares neither, and no secret of its own
-    for name in ('tool_daytona.apikey', 'tool_daytona.api_url'):
-        assert name not in definitions, name
+    # The key, the API URL and the region are the connection's only: the node declares none, and no secret of its own
+    for name in ('tool_daytona.apikey', 'tool_daytona.api_url', 'tool_daytona.target'):
+        assert name not in definitions and name not in _SERVICES['properties'], name
     own_secrets = [
         name for name, field in definitions.items() if field.get('secret') and name not in block['properties']
     ]
     assert own_secrets == []
     # The connection's fields are the connection's: none is in the node's own settings
     assert not set(block['properties']) & set(_SERVICES['properties'])
-    assert 'tool_daytona.target' in _SERVICES['properties']
+
+
+def test_a_stored_target_region_is_refused_by_the_schema():
+    """Red on the services file whose node setting duplicated the connection's region: a stored one is unknown now."""
+    import rocketlib
+    from rocketlib.config import ConfigError, resolveConfig
+
+    schema = rocketlib.getServiceSchema('rocketride.tool_daytona')
+    assert schema is not None, 'rocketride.tool_daytona is not registered with the engine'
+    with pytest.raises(ConfigError, match='target'):
+        resolveConfig(schema, {'target': 'us'})
 
 
 # ==== The connection ======================================================================
@@ -166,33 +176,29 @@ def test_the_connections_api_url_and_region_are_where_the_key_goes(monkeypatch):
     glb.endGlobal()
 
 
-def test_a_connection_naming_no_region_takes_the_nodes_own(monkeypatch):
+@pytest.mark.parametrize('blank', ['', '   ', None])
+def test_a_connection_naming_no_region_leaves_it_to_the_organization_default(monkeypatch, blank):
+    _served(monkeypatch, {**CONNECTION, 'target': blank})
+    glb, built = _global(monkeypatch, {})
+
+    glb.beginGlobal()
+
+    assert built == [{'api_key': CONNECTION_KEY, 'api_url': CLOUD}]
+
+
+def test_the_node_has_no_code_path_for_a_region_of_its_own(monkeypatch):
+    """Red on the code that took the node's own Target Region, beside or in place of the connection's."""
+    _served(monkeypatch, {**CONNECTION, 'target': 'eu'})
+    # A view written by hand: the schema refuses a stored target before the node starts
+    glb, built = _global(monkeypatch, {'target': 'us'})
+
+    glb.beginGlobal()
+
+    assert built == [{'api_key': CONNECTION_KEY, 'api_url': CLOUD, 'target': 'eu'}]
     _served(monkeypatch, {**CONNECTION, 'target': ''})
     glb, built = _global(monkeypatch, {'target': 'us'})
-
     glb.beginGlobal()
-
-    assert built == [{'api_key': CONNECTION_KEY, 'api_url': CLOUD, 'target': 'us'}]
-
-
-def test_the_nodes_region_naming_the_connections_in_another_case_is_the_same_region(monkeypatch):
-    _served(monkeypatch, {**CONNECTION, 'target': 'eu'})
-    glb, built = _global(monkeypatch, {'target': 'EU'})
-
-    glb.beginGlobal()
-
-    assert built[0]['target'] == 'eu'
-
-
-def test_a_region_of_the_nodes_own_other_than_the_connections_is_refused(monkeypatch):
-    served = _served(monkeypatch, {**CONNECTION, 'target': 'eu'})
-    glb, built = _global(monkeypatch, {'target': 'us'})
-
-    with pytest.raises(ValueError, match="clear the node's Target Region") as refused:
-        glb.beginGlobal()
-
-    assert served.fetches == ['daytona'] and built == [] and glb.client is None
-    assert CONNECTION_KEY not in str(refused.value)
+    assert built == [{'api_key': CONNECTION_KEY, 'api_url': CLOUD}]
 
 
 def test_a_caller_keeps_a_sandbox_per_account(monkeypatch):
@@ -248,16 +254,10 @@ def test_a_connection_with_no_key_is_refused_before_a_client_exists(monkeypatch,
 # ==== No error names a secret ===========================================================
 
 
-@pytest.mark.parametrize(
-    ('fields', 'node'),
-    [
-        ({**CONNECTION, 'target': 'eu'}, {'target': 'us'}),
-        ({'apikey': ''}, {}),
-    ],
-)
-def test_no_refusal_on_a_connection_quotes_its_key(monkeypatch, fields, node):
+@pytest.mark.parametrize('fields', [{'apikey': ''}])
+def test_no_refusal_on_a_connection_quotes_its_key(monkeypatch, fields):
     _served(monkeypatch, fields)
-    glb, built = _global(monkeypatch, node)
+    glb, built = _global(monkeypatch, {})
 
     with pytest.raises(Exception) as refused:
         glb.beginGlobal()

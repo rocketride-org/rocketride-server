@@ -1,3 +1,7 @@
+---
+description: "Start here for coding agents: what is in a RocketRide workspace, which guide to read for each job, mandatory project setup and the command line."
+---
+
 # RocketRide — Start Here
 
 RocketRide is an open source AI meta-harness with an enterprise-grade runtime built on C++, for companies and pro-builders building durable AI at production scale.

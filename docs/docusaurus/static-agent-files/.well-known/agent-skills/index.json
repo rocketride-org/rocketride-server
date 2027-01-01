@@ -1,0 +1,12 @@
+{
+  "$schema": "https://schemas.agentskills.io/discovery/0.2.0/schema.json",
+  "skills": [
+    {
+      "name": "rocketride-agent-onboarding",
+      "type": "skill-md",
+      "description": "Use when a coding agent needs to start using RocketRide, the open source AI meta-harness. Connects to the hosted MCP server with an rr_ API key, signs in with the rocketride CLI, or runs a local engine, and checks each path works.",
+      "url": "/agent-onboarding/SKILL.md",
+      "digest": "sha256:13cec9d26ba4638b6a80ee45a50899af86b5c771c5ace433f7442784279da365"
+    }
+  ]
+}

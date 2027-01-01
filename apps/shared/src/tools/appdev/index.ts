@@ -36,7 +36,7 @@ export { toHistoryEntries, toRungPins, toVersionInfos, walkDeploymentHistory } f
 export { createBusAppBuilderHost } from './busHost';
 export type { IAppBuilderBus, IBusAppBuilderHostOptions } from './busHost';
 export type { WireHistoryRow, WirePin, WireRailEntry } from './wire';
-export { runListingPreflight } from './preflight';
+export { checkAppSource, runListingPreflight } from './preflight';
 export type { PreflightIO } from './preflight';
 export { applyListing, projectListing } from './listing';
 export type { PackageJsonLike } from './listing';

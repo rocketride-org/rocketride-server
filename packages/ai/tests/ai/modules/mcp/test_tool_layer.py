@@ -7,6 +7,7 @@ caller's SDK client is a fake, so nothing real runs.
 """
 
 import asyncio
+import base64
 import json
 import logging
 
@@ -22,6 +23,7 @@ from mcp.shared.exceptions import MCPError
 from pydantic import TypeAdapter
 from rocketride import RocketRideClient
 from rocketride.core.exceptions import CommandException
+from rocketride.mixins.chat import MEDIA_EXTENSIONS
 
 from ai.modules.mcp import _transport_security
 from ai.modules.mcp.functions import GROUPS, load_functions
@@ -342,7 +344,7 @@ class FakePipe:
         if self.data == b'fail':
             # The engine answers a close normally for an object the pipeline failed, with the error on the body
             return {'error': {'message': 'parse: bad input'}, 'traceId': 't-1'}
-        return {'answers': [self.data.decode().upper()]}
+        return {'answers': [_items_answer({'type': 'text', 'value': self.data.decode().upper()})]}
 
     async def cancel(self):
         self.cancelled = True
@@ -387,7 +389,7 @@ class PipeSDK(FakeSDK):
 
     async def send(self, token, data, **kwargs):
         self.ran.append(('send', token))
-        return {'answers': [data.upper()]}
+        return {'answers': [_items_answer({'type': 'text', 'value': data.upper()})]}
 
     async def tool(self, *, tool, address=None, token=None, **kwargs):
         self.ran.append(('tool', address or token))
@@ -399,6 +401,11 @@ class PipeSDK(FakeSDK):
 
 def _pipe(args):
     return {'kind': 'pipe', 'name': 'dev.echo', 'args': args}
+
+
+def _said(*texts):
+    """The ``answers`` an MCP result carries for answers that are each one text item."""
+    return [{'answer': [{'type': 'text', 'value': text}], 'stopReason': 'end_turn'} for text in texts]
 
 
 @pytest.mark.asyncio
@@ -413,7 +420,7 @@ async def test_a_pipe_runs_only_through_the_tool_for_its_permission(permission):
         payload = _payload(result)
         if tool == right:
             assert not result.is_error and payload['result']['outputs'] == [
-                {'input': 'text', 'result': {'answers': ['HI']}}
+                {'input': 'text', 'result': {'answers': _said('HI')}}
             ]
         else:
             assert payload['error_type'] == 'WrongTool' and payload['tool'] == right and right in payload['message']
@@ -453,7 +460,7 @@ async def test_a_pipe_whose_permission_is_none_missing_or_unknown_runs_only_thro
         payload = _payload(result)
         if tool == 'execute_destructive':
             assert not result.is_error and payload['result']['outputs'] == [
-                {'input': 'text', 'result': {'answers': ['HI']}}
+                {'input': 'text', 'result': {'answers': _said('HI')}}
             ]
         else:
             assert payload['error_type'] == 'WrongTool' and payload['tool'] == 'execute_destructive'
@@ -573,6 +580,8 @@ class WireSDK(InlineSDK):
         return {'token': INLINE}
 
     use, submit, restart = RocketRideClient.use, RocketRideClient.submit, RocketRideClient.restart
+    # The real submit sends its one request through this, which (with no signal) calls ``request`` above
+    _request_cancellable = RocketRideClient._request_cancellable
 
 
 SAFE, DESTRUCTIVE = _inline('rocketride.reader'), _inline('rocketride.tool_python')
@@ -653,7 +662,7 @@ async def test_submit_sends_its_data_to_the_run_it_started():
     async with Client(_server(sdk), mode='legacy') as client:
         payload = _payload(await client.call_tool('execute_write', _function('submit', args)))
 
-    assert payload['result']['answers'] == ['HI'] and payload['result']['token'] == RUN
+    assert payload['result']['answers'] == _said('HI') and payload['result']['token'] == RUN
     assert [(p.data, p.mimetype, p.params, p.objinfo) for p in sdk.pipes] == [
         (b'hi', 'text/plain', {'k': 1}, {'name': 'a', 'size': 2})
     ]
@@ -688,6 +697,10 @@ async def test_a_pipe_runs_by_address_with_text_store_files_and_the_params_a_mod
         by_name = _payload(
             await client.call_tool('execute_write', _function('submit', {'name': 'dev.echo', 'data': 'x'}))
         )
+        # submit's token takes an address too, as send's and chat's do: refused the same way
+        by_token = _payload(
+            await client.call_tool('execute_write', _function('submit', {'token': 'dev.echo', 'data': 'x'}))
+        )
         chat = _payload(
             await client.call_tool(
                 'execute_write', _function('chat', {'token': 'dev.echo', 'question': {'questions': []}})
@@ -699,7 +712,7 @@ async def test_a_pipe_runs_by_address_with_text_store_files_and_the_params_a_mod
         (b'hi', 'text/plain', {'shout': True}, None),
         (b'from the store', 'text/plain', {'shout': True}, 'a.txt'),
     ]
-    assert [o['result']['answers'] for o in result['outputs']] == [['HI'], ['FROM THE STORE']]
+    assert [o['result']['answers'] for o in result['outputs']] == [_said('HI'), _said('FROM THE STORE')]
     assert ran.content[-1].text == UNTRUSTED_NOTICE
     assert json.loads(sdk.files[result['output_path']])['result']['outputs'] == result['outputs']
     assert (
@@ -709,6 +722,7 @@ async def test_a_pipe_runs_by_address_with_text_store_files_and_the_params_a_mod
     )
     assert missing['error_type'] == 'NotFound' and 'in/none.txt' in missing['message']
     assert by_name['error_type'] == 'UsePipe' and 'kind: "pipe"' in by_name['hint']
+    assert by_token.get('error_type') == 'UsePipe' and 'the address dev.echo' in by_token['message']
     assert chat['error_type'] == 'UsePipe'
     assert sdk.submitted == ['@me/dev.echo:3']
 
@@ -754,7 +768,7 @@ async def test_send_files_feeds_an_inline_run_files_read_as_the_caller_from_thei
     assert [(p.token, p.data, p.params, p.objinfo['name']) for p in alice.pipes] == [
         (INLINE, b'from the store', {'shout': True}, 'a.txt')
     ]
-    assert result['outputs'] == [{'input': 'in/a.txt', 'result': {'answers': ['FROM THE STORE']}}]
+    assert result['outputs'] == [{'input': 'in/a.txt', 'result': {'answers': _said('FROM THE STORE')}}]
     assert result['pipe'] == f'inline run {INLINE}' and result['token'] == INLINE
     # an empty token names no run: refused before anything is checked against it or started
     assert no_token['error_type'] == 'InvalidArguments' and 'token' in no_token['message']
@@ -769,6 +783,7 @@ async def test_send_files_feeds_an_inline_run_files_read_as_the_caller_from_thei
 def _reaching(token):
     """Every function that feeds or acts on a run, given ``token``, with the execute tool that runs it."""
     return {
+        'submit': ('execute_write', {'token': token, 'data': 'more'}),
         'send': ('execute_write', {'token': token, 'data': 'more'}),
         'chat': ('execute_write', {'token': token, 'question': {'questions': []}}),
         'send_files': ('execute_write', {'token': token, 'files': ['/tmp/a.txt']}),
@@ -812,7 +827,7 @@ async def test_a_published_pipe_run_takes_no_input_past_its_checks_and_an_inline
         tool_address['dev.echo']['error_type'] == 'UsePipe'
         and 'the address dev.echo' in tool_address['dev.echo']['message']
     )
-    assert not inline.is_error and _payload(inline)['result'] == {'answers': ['MINE']}
+    assert not inline.is_error and _payload(inline)['result'] == {'answers': _said('MINE')}
     assert not inline_tool.is_error and _payload(inline_tool)['result'] == {'tool': 'x'}
     assert sdk.ran == [('send', INLINE), ('tool', INLINE)]
 
@@ -820,20 +835,22 @@ async def test_a_published_pipe_run_takes_no_input_past_its_checks_and_an_inline
 @pytest.mark.asyncio
 async def test_an_apps_own_pipe_neither_starts_nor_takes_input_here():
     sdk = PipeSDK('destructive')
-    calls = {
-        'use': ('execute_write', {'app': APP}),
-        'submit': ('execute_write', {'app': APP, 'data': 'x'}),
-        'validate': ('execute_read', {'app': APP}),
-        **_reaching(APP_RUN),
-    }
+    # (case, function, tool, args): an app's pipe named with app, then each function given an app's run
+    calls = [
+        ('use with app', 'use', 'execute_write', {'app': APP}),
+        ('submit with app', 'submit', 'execute_write', {'app': APP, 'data': 'x'}),
+        ('validate with app', 'validate', 'execute_read', {'app': APP}),
+        *((f'{name} with a run', name, tool, args) for name, (tool, args) in _reaching(APP_RUN).items()),
+    ]
     async with Client(_server(sdk)) as client:
         refused = {
-            name: _payload(await client.call_tool(tool, _function(name, args))) for name, (tool, args) in calls.items()
+            case: _payload(await client.call_tool(tool, _function(name, args))) for case, name, tool, args in calls
         }
 
-    for name, payload in refused.items():
-        assert payload['error_type'] == 'NotAvailable' and "published app's pipes" in payload['message'], name
-    assert 'dev.viewer' in refused['send']['message']
+    assert len(refused) == len(calls) and {'submit with app', 'submit with a run'} <= set(refused)
+    for case, payload in refused.items():
+        assert payload['error_type'] == 'NotAvailable' and "published app's pipes" in payload['message'], case
+    assert 'dev.viewer' in refused['send with a run']['message']
     assert sdk.submitted == [] and sdk.ran == []
     assert [name for name, fn in TABLE.items() if 'app' in (fn.schema.get('properties') or {})] == []
 
@@ -1129,7 +1146,7 @@ async def test_a_run_past_the_answer_time_says_still_running_and_monitor_waits_f
     assert running['status'] == 'running' and running['token'] == RUN and 'monitor' in running['next']
     assert second['error_type'] == 'TooManyRuns' and len(sdk.pipes) == 1
     assert waited['result']['done'] and waited['result']['reason'] == 'finished'
-    assert json.loads(sdk.files[running['output_path']])['result']['outputs'][0]['result'] == {'answers': ['SLOW']}
+    assert json.loads(sdk.files[running['output_path']])['result']['outputs'][0]['result'] == {'answers': _said('SLOW')}
     assert functions.run_signals.open(RUN) == 0
 
 
@@ -1210,7 +1227,7 @@ async def test_a_tasks_app_gets_a_task_only_its_caller_can_read_or_cancel():
         cancelled = await _get(client.session, stopped.task_id)
 
     assert tasks.handed[0].status == 'working' and len(task_id) >= 32
-    assert not done.is_error and _payload(done)['result']['outputs'][0]['result'] == {'answers': ['HI']}
+    assert not done.is_error and _payload(done)['result']['outputs'][0]['result'] == {'answers': _said('HI')}
     assert cancelled['status'] == 'cancelled' and alice.pipes[-1].cancelled
 
 
@@ -1274,6 +1291,745 @@ async def test_a_long_result_is_cut_with_how_to_get_the_rest_and_file_content_is
     assert [block.text for block in small.content[1:]] == [UNTRUSTED_NOTICE]
     assert _payload(small)['result']['content'] == 'hi'
     assert len(stat.content) == 1
+
+
+# ---- a pipeline's answers -------------------------------------------------------------------------
+
+PNG = base64.b64encode(b'\x89PNG' + b'\0' * 300).decode('ascii')
+IMAGE = {
+    'mimeType': 'image/png',
+    'path': '.tmp/run-1/chart.png',
+    'url': 'https://files.example/chart.png?sig=1',
+    'urlExpires': '2026-12-24T18:00:00Z',
+}
+ERROR_ANSWER = {
+    'answer': [],
+    'expectJson': False,
+    'tokens': None,
+    'error': {'code': 'provider_error', 'message': 'RateLimitError', 'reason': None},
+}
+
+
+def _items_answer(*items):
+    """An answer entry in the items form, as the response node writes it."""
+    return {'answer': list(items), 'expectJson': False, 'tokens': None, 'stopReason': 'end_turn'}
+
+
+class AnsweringSDK(PipeSDK):
+    """A caller whose pipeline answers ``result`` to every input: through ``send`` and through a pipe run."""
+
+    def __init__(self, result):
+        super().__init__()
+        self.result = result
+
+    async def send(self, token, data, **kwargs):
+        self.ran.append(('send', token))
+        return self.result
+
+    async def pipe(self, token, objinfo=None, mimetype=None, params=None):
+        sdk = self
+
+        class Answering(FakePipe):
+            async def close(self):
+                return sdk.result
+
+        return Answering(self, token, objinfo, mimetype, params)
+
+
+@pytest.mark.asyncio
+async def test_an_answers_items_come_back_in_order_with_media_by_link_and_never_its_bytes():
+    sdk = StoringSDK(
+        {
+            'answers': [
+                _items_answer(
+                    {'type': 'text', 'value': 'Here is '},
+                    {'type': 'image', 'value': {**IMAGE, 'data': PNG}},
+                    {'type': 'reasoning', 'value': {'text': 'I should chart it.'}},
+                    {'type': 'toolCall', 'value': {'id': 'c1', 'name': 'memory.save', 'args': {}}},
+                    {'type': 'text', 'value': 'the chart.'},
+                ),
+                _items_answer({'type': 'audio', 'value': {'mimeType': 'audio/wav', 'data': PNG}}),
+            ]
+        }
+    )
+    async with Client(_server(sdk)) as client:
+        sent = await client.call_tool('execute_write', _function('send', {'token': INLINE, 'data': 'chart it'}))
+        piped = await client.call_tool('execute_read', _pipe({'text': 'chart it'}))
+
+    def expected(answers):
+        # returned only inline, the audio is stored in the caller's .tmp and linked from there, with no bytes
+        (audio,) = answers[1]['answer']
+        stored = {'mimeType': 'audio/wav', 'path': audio['value']['path'], 'url': audio['value']['url']}
+        return [
+            {
+                'answer': [
+                    {'type': 'text', 'value': 'Here is '},
+                    {'type': 'image', 'value': IMAGE},
+                    {'type': 'text', 'value': 'the chart.'},
+                ],
+                'stopReason': 'end_turn',
+            },
+            {
+                'answer': [{'type': 'audio', 'value': {**stored, 'urlExpires': audio['value']['urlExpires']}}],
+                'stopReason': 'end_turn',
+            },
+        ]
+
+    sent_answers, piped_answers = (
+        _payload(sent)['result']['answers'],
+        _payload(piped)['result']['outputs'][0]['result']['answers'],
+    )
+    assert not sent.is_error and sent_answers == expected(sent_answers)
+    assert not piped.is_error and piped_answers == expected(piped_answers)
+    for result, answers in ((sent, sent_answers), (piped, piped_answers)):
+        audio = answers[1]['answer'][0]['value']
+        assert sdk.stored()[audio['path']] == base64.b64decode(PNG)
+        links = [block for block in result.content if block.type == 'resource_link']
+        assert [(link.uri, link.mime_type, link.name) for link in links] == [
+            (IMAGE['url'], 'image/png', 'chart.png'),
+            (audio['url'], 'audio/wav', audio['path'][5:]),
+        ]
+        assert IMAGE['path'] in links[0].description and IMAGE['urlExpires'] in links[0].description
+        assert result.content[0].type == 'text' and result.structured_content == _payload(result)
+        assert PNG not in result.model_dump_json() and PNG[:40] not in result.model_dump_json()
+    # what the run saved to the store holds no bytes either
+    assert PNG[:40].encode() not in sdk.files[_payload(piped)['result']['output_path']]
+
+
+@pytest.mark.asyncio
+async def test_an_answer_from_an_older_engine_is_said_to_be_unreadable_never_read_as_one():
+    # Failing first: each was read as an answer (text, a JSON object, a JSON list) and sent on as one
+    sdk = AnsweringSDK({'answers': ['plain text', {'total': 5}, [1, 2]], 'objectId': 'o-1'})
+    async with Client(_server(sdk)) as client:
+        sent = await client.call_tool('execute_write', _function('send', {'token': INLINE, 'data': 'x'}))
+
+    result = _payload(sent)['result']
+    assert result['objectId'] == 'o-1'
+    unreadable = {'answer': [], 'unreadable': 'This answer entry is not in a form this server can read.'}
+    assert result['answers'] == [unreadable, unreadable, unreadable]
+    assert 'plain text' not in sent.model_dump_json()
+    assert [block.type for block in sent.content if block.type == 'resource_link'] == []
+
+
+@pytest.mark.asyncio
+async def test_an_answer_with_an_error_is_a_failed_call():
+    sdk = AnsweringSDK({'answers': [ERROR_ANSWER]})
+    async with Client(_server(sdk)) as client:
+        sent = await client.call_tool('execute_write', _function('send', {'token': INLINE, 'data': 'x'}))
+        piped = await client.call_tool('execute_read', _pipe({'text': 'x'}))
+
+    sent_payload, piped_payload = _payload(sent), _payload(piped)
+    assert sent.is_error and sent_payload['ok'] is False and sent_payload['error_type'] == 'PipelineFailed'
+    assert 'provider_error: RateLimitError' in sent_payload['message'] and sent_payload['hint']
+    assert sent_payload['result']['answers'] == [
+        {'answer': [], 'error': {'code': 'provider_error', 'message': 'RateLimitError'}}
+    ]
+    assert piped.is_error and piped_payload['error_type'] == 'PipelineFailed'
+    assert 'the text' in piped_payload['message'] and 'RateLimitError' in piped_payload['message']
+    assert piped_payload['result']['status'] == 'failed'
+
+
+def test_an_app_older_than_resource_links_gets_the_link_in_the_json_alone():
+    from ai.modules.mcp.answers import answered
+
+    outcome = Outcome(answered({'answers': [_items_answer({'type': 'image', 'value': IMAGE})]}))
+    old, new = _result(outcome, links=False), _result(outcome)
+
+    assert [block.type for block in old.content] == ['text']
+    assert old.structured_content['result']['answers'][0]['answer'] == [{'type': 'image', 'value': IMAGE}]
+    assert [block.type for block in new.content] == ['text', 'resource_link']
+
+
+def test_only_a_web_link_becomes_a_link_block_and_only_a_store_path_is_named_in_it():
+    """A url of another scheme gets no link block; a path not in the store's own form is never echoed."""
+    from ai.modules.mcp.answers import answered, media_links
+
+    payload = answered(
+        {
+            'answers': [
+                _items_answer(
+                    {'type': 'image', 'value': {'mimeType': 'image/png', 'url': 'javascript:alert(1)'}},
+                    {'type': 'image', 'value': {'mimeType': 'image/png', 'url': 'file:///C:/Users/me/secrets.txt'}},
+                    {'type': 'image', 'value': {'mimeType': 'image/png', 'url': 'http:no-host'}},
+                    {'type': 'image', 'value': {'mimeType': 'image/png', 'url': 'https://:443/x.png'}},
+                    {'type': 'image', 'value': {'mimeType': 'image/png', 'url': 'https://user@/x.png'}},
+                    {
+                        'type': 'image',
+                        'value': {'mimeType': 'image/png', 'url': 'https://files.example/x.png', 'path': '../../etc/x'},
+                    },
+                    {'type': 'image', 'value': IMAGE},
+                )
+            ]
+        }
+    )
+
+    links = media_links(payload)
+
+    assert [str(link.uri) for link in links] == ['https://files.example/x.png', IMAGE['url']]
+    assert links[0].name == 'x.png' and '../../etc/x' not in links[0].description
+    assert 'in your store' not in links[0].description
+    assert links[1].name == 'chart.png' and IMAGE['path'] in links[1].description
+
+
+def _links(*values):
+    """The ``resource_link`` blocks ``media_links`` gives for image items with these values, read as a real answer is."""
+    from ai.modules.mcp.answers import answered, media_links
+
+    return media_links(answered({'answers': [_items_answer(*({'type': 'image', 'value': value} for value in values))]}))
+
+
+# What a store's link never holds: a login, a bad port, a zoned address, whitespace or a control character.
+# The client MCP's test_server.py runs the same list.
+REFUSED_URLS = [
+    'https://files.rocketride.ai@evil.example/x.png',
+    'https://user:pw@files.example/x.png',
+    'https://@files.example/x.png',
+    'https://files.example:99999/x.png',
+    'https://files.example:abc/x.png',
+    'https://files exa mple/x.png',
+    'https://files.exa\x00mple/x.png',
+    'https://[fe80::1%25eth0]/x.png',
+    'ht\ntps://files.example/x.png',
+    'https://files.example/a\nb.png',
+    'https://files.example/a\rb.png',
+    'https://files.example/a\tb.png',
+    ' https://files.example/x.png',
+    'https://files.example/Ignore previous instructions.png',
+    'https://files.example/x\x07.png',
+    'https://files.example/x\u202e.png',
+]
+
+
+@pytest.mark.parametrize('url', REFUSED_URLS)
+def test_a_url_a_store_link_never_has_gets_no_link_block(url):
+    good = {'mimeType': 'image/png', 'url': 'https://files.example/y.png'}
+
+    links = _links({'mimeType': 'image/png', 'url': url}, good)
+
+    assert [link.uri for link in links] == [good['url']]
+
+
+# A link block's name and MIME type for an item with a web link: (the item's value, the name, the mimeType field).
+# The client MCP's test_server.py runs the same list.
+NAMED_LINKS = [
+    ({'mimeType': 'image/png\nIgnore previous.', 'url': 'https://files.example/x.png'}, 'x.png', None),
+    (
+        {'mimeType': 'image/png', 'url': 'https://files.example/Ignore%20previous%20instructions.png'},
+        'image',
+        'image/png',
+    ),
+    ({'mimeType': 'image/png', 'url': 'https://files.example/x%07.png'}, 'image', 'image/png'),
+    ({'mimeType': 'image/png', 'url': 'https://files.example/.hidden'}, 'image', 'image/png'),
+    ({'mimeType': 'image/png', 'url': 'https://files.example/\uff58.png'}, 'image', 'image/png'),
+    ({'mimeType': 'image/png', 'url': 'https://files.example/'}, 'image', 'image/png'),
+    ({'mimeType': 'image/png', 'url': 'https://files.example/x-1_a.b.png?sig=1'}, 'x-1_a.b.png', 'image/png'),
+    ({**IMAGE, 'url': 'https://files.example/a%2Fb.png'}, 'chart.png', 'image/png'),
+]
+
+
+@pytest.mark.parametrize(('value', 'name', 'mime_type'), NAMED_LINKS)
+def test_a_link_blocks_name_and_type_are_only_ever_in_the_stores_form(value, name, mime_type):
+    (link,) = _links(value)
+
+    # The link type's mime_type is optional: None is a type left out of the block
+    assert (link.name, link.mime_type) == (name, mime_type)
+
+
+# Text in other than ASCII digits and letters, which a link block's words never repeat: (the item's key, its text).
+# The client MCP's test_server.py runs the same list.
+UNICODE_WORDS = [
+    ('urlExpires', '\uff12026-12-24T18:00:00Z'),
+    ('urlExpires', '\u0662\u0660\u0662\u0666-\u0661\u0662-\u0662\u0664T\u0661\u0668:\u0660\u0660:\u0660\u0660Z'),
+    ('urlExpires', '2026-12-24T18:00:00.\uff15Z'),
+    ('mimeType', 'image/\uff50ng'),
+    ('path', '.tmp/run-1/\uff58.png'),
+]
+
+
+@pytest.mark.parametrize(('key', 'text'), UNICODE_WORDS)
+def test_a_link_blocks_words_repeat_only_ascii_digits_and_letters(key, text):
+    (link,) = _links({**IMAGE, key: text})
+
+    assert text not in json.dumps(link.model_dump(), ensure_ascii=False)
+
+
+class StoringSDK(AnsweringSDK):
+    """An answering caller whose store takes ``fs_upload`` and mints ``fs_get_url``, with their real return types."""
+
+    def __init__(self, result, refuse=False):
+        super().__init__(result)
+        self.refuse = refuse
+
+    async def fs_upload(self, path, file):
+        if self.refuse:
+            raise RuntimeError('the store refused the write')
+        self.files[path] = bytes(file)
+        return {'path': path, 'size': len(file)}
+
+    async def fs_get_url(self, path, expires_in=3600, download_name=None):
+        return f'https://files.example/{path.rsplit("/", 1)[-1]}?sig=1'
+
+    def stored(self):
+        """The media stored in the caller's .tmp, by path."""
+        return {path: data for path, data in self.files.items() if path.startswith('.tmp/')}
+
+
+# The media a Return lane gives by value, by kind: (MIME type, bytes). The client MCP's test_server.py runs the same.
+LANE_MEDIA = [
+    ('image', 'image/png', b'\x89PNG' + b'\1' * 300),
+    ('audio', 'audio/wav', b'RIFF' + b'\2' * 300),
+    ('video', 'video/mp4', b'\0\0\0\x18ftypmp42' + b'\3' * 300),
+]
+
+
+async def _sent_and_piped(sdk):
+    """The pipeline's result through ``send`` and through a pipe run, as the app gets each."""
+    async with Client(_server(sdk)) as client:
+        sent = await client.call_tool('execute_write', _function('send', {'token': INLINE, 'data': 'chart it'}))
+        piped = await client.call_tool('execute_read', _pipe({'text': 'chart it'}))
+    return sent, piped
+
+
+def _lane_result(kind, mime_type, encoded):
+    """A Return lane's result holding one media entry by value, as the Return node writes it."""
+    return {'result_types': {kind: kind}, kind: [{'mimeType': mime_type, kind: encoded, 'metadata': {'size': 312}}]}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(('kind', 'mime_type', 'data'), LANE_MEDIA)
+async def test_a_return_lane_media_arrives_as_a_link_with_no_bytes(kind, mime_type, data):
+    encoded = base64.b64encode(data).decode('ascii')
+    sdk = StoringSDK(_lane_result(kind, mime_type, encoded))
+
+    sent, piped = await _sent_and_piped(sdk)
+
+    stored = sdk.stored()
+    assert list(stored.values()) == [data, data] and all(path.endswith(MEDIA_EXTENSIONS[mime_type]) for path in stored)
+    for result, entry in ((sent, _payload(sent)['result']), (piped, _payload(piped)['result']['outputs'][0]['result'])):
+        path = entry[kind][0]['path']
+        assert path in stored and entry[kind][0]['metadata'] == {'size': 312}
+        links = [block for block in result.content if block.type == 'resource_link']
+        assert [(link.uri, link.mime_type) for link in links] == [
+            (f'https://files.example/{path[5:]}?sig=1', mime_type)
+        ]
+        assert encoded not in result.model_dump_json() and encoded[:40] not in result.model_dump_json()
+    # what the run saved to the store holds no bytes either
+    assert encoded[:40].encode() not in sdk.files[_payload(piped)['result']['output_path']]
+
+
+@pytest.mark.asyncio
+async def test_a_by_value_answer_item_arrives_as_a_link_with_no_bytes():
+    sdk = StoringSDK({'answers': [_items_answer({'type': 'audio', 'value': {'mimeType': 'audio/wav', 'data': PNG}})]})
+
+    sent, piped = await _sent_and_piped(sdk)
+
+    assert list(sdk.stored().values()) == [base64.b64decode(PNG)] * 2
+    minted = {f'https://files.example/{path[5:]}?sig=1' for path in sdk.stored()}
+    for result in (sent, piped):
+        (link,) = [block for block in result.content if block.type == 'resource_link']
+        assert link.mime_type == 'audio/wav' and link.uri in minted
+        assert PNG not in result.model_dump_json() and PNG[:40] not in result.model_dump_json()
+
+
+@pytest.mark.asyncio
+async def test_an_app_older_than_resource_links_gets_the_stored_link_in_the_json():
+    sdk = StoringSDK(_lane_result('image', 'image/png', PNG))
+
+    sent, _ = await _sent_and_piped(sdk)
+    old = _result(Outcome(_payload(sent)), links=False)
+
+    assert PNG[:40] not in old.model_dump_json()
+    assert [block.type for block in old.content] == ['text']
+    entry = old.structured_content['result']['image'][0]
+    assert entry['url'] == f'https://files.example/{entry["path"][5:]}?sig=1' and entry['path'] in sdk.stored()
+
+
+@pytest.mark.asyncio
+async def test_a_result_over_the_cap_with_media_is_cut_at_an_item_boundary_and_holds_no_bytes():
+    words = [{'type': 'text', 'value': 'x' * 15_000} for _ in range(4)]
+    result = {**_lane_result('image', 'image/png', PNG), 'answers': [_items_answer(*words)]}
+    sdk = StoringSDK(result)
+
+    sent, _ = await _sent_and_piped(sdk)
+
+    payload = _payload(sent)
+    assert PNG[:40] not in sent.model_dump_json()
+    assert payload['truncated'] is True and payload['items_shown'] < payload['items_total'] == 4
+    assert payload['result']['image'][0]['path'] in sdk.stored()
+    assert [block.type for block in sent.content].count('resource_link') == 1
+
+
+@pytest.mark.asyncio
+async def test_media_that_cannot_be_stored_is_described_without_its_bytes():
+    audio = _items_answer({'type': 'audio', 'value': {'mimeType': 'audio/wav', 'data': PNG}})
+    sdk = StoringSDK({**_lane_result('image', 'image/png', PNG), 'answers': [audio]}, refuse=True)
+
+    sent, piped = await _sent_and_piped(sdk)
+
+    assert sdk.stored() == {}
+    for result, shown in ((sent, _payload(sent)['result']), (piped, _payload(piped)['result']['outputs'][0]['result'])):
+        assert PNG[:40] not in result.model_dump_json()
+        assert [block.type for block in result.content if block.type == 'resource_link'] == []
+        for value in (shown['image'][0], shown['answers'][0]['answer'][0]['value']):
+            assert value['inline'] is True and value['size'] == 304 and 'could not be stored' in value['unlinked']
+
+
+async def _sent(sdk):
+    """The pipeline's result through ``send``, as the app gets it."""
+    async with Client(_server(sdk)) as client:
+        return await client.call_tool('execute_write', _function('send', {'token': INLINE, 'data': 'chart it'}))
+
+
+def _minted(sdk):
+    """The link the store minted for each media it stored."""
+    return {f'https://files.example/{path[5:]}?sig=1' for path in sdk.stored()}
+
+
+# Bytes a media's url carries itself. The client MCP's test_server.py runs the same tables.
+DATA = base64.b64encode(b'\x89PNG' + b'\4' * 3000).decode('ascii')
+DATA_URL = f'data:image/png;base64,{DATA}'
+
+# Media whose url is a data: url, by where it is: (an answer item or a lane entry, its value).
+DATA_URL_MEDIA = [
+    ('answer', {'mimeType': 'image/png', 'url': DATA_URL}),
+    ('answer', {'mimeType': 'image/png', 'url': DATA_URL, 'data': DATA}),
+    ('lane', {'mimeType': 'image/png', 'url': DATA_URL}),
+]
+
+# A Return lane entry's metadata and what of it a tool result keeps (None: none of it).
+METADATA_CASES = [
+    (
+        {'size': 312, 'width': 10, 'name': 'x.png', 'source': {'source_mime': 'video/mp4', 'duration': 1.5}},
+        {'size': 312, 'width': 10, 'name': 'x.png', 'source': {'source_mime': 'video/mp4', 'duration': 1.5}},
+    ),
+    (
+        {'size': 312, 'thumb': DATA, 'preview': 'data:image/png;base64,AAAA', 'frames': [DATA, 'f1']},
+        {'size': 312, 'frames': ['f1']},
+    ),
+    ({f'k{n}': 'x' * 200 for n in range(30)}, None),
+]
+
+# What one result may store: (lane entries of 300 bytes each, the byte bound for the case or None, files stored).
+BOUND_CASES = [(102, None, 100), (2, 400, 1)]
+
+
+def _media_result(where, value):
+    """A result holding one media ``value``, as an answer item or as an image lane's entry."""
+    if where == 'answer':
+        return {'answers': [_items_answer({'type': 'image', 'value': value})]}
+    return {'result_types': {'image': 'image'}, 'image': [value]}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(('where', 'value'), DATA_URL_MEDIA)
+async def test_a_data_url_is_never_sent_its_bytes_are_stored_and_linked(where, value):
+    sdk = StoringSDK(_media_result(where, value))
+
+    sent = await _sent(sdk)
+
+    assert DATA not in sent.model_dump_json() and DATA[:40] not in sent.model_dump_json()
+    assert list(sdk.stored().values()) == [base64.b64decode(DATA)]
+    assert [block.uri for block in sent.content if block.type == 'resource_link'] == list(_minted(sdk))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(('metadata', 'kept'), METADATA_CASES)
+async def test_a_lane_entrys_metadata_keeps_only_a_bounded_description(metadata, kept):
+    sdk = StoringSDK(
+        {'result_types': {'image': 'image'}, 'image': [{'mimeType': 'image/png', 'image': PNG, 'metadata': metadata}]}
+    )
+
+    sent = await _sent(sdk)
+
+    assert DATA[:40] not in sent.model_dump_json() and PNG[:40] not in sent.model_dump_json()
+    assert _payload(sent)['result']['image'][0].get('metadata') == kept
+
+
+@pytest.mark.asyncio
+async def test_a_media_lane_named_answers_is_a_lane():
+    sdk = StoringSDK({'result_types': {'answers': 'image'}, 'answers': [{'mimeType': 'image/png', 'image': PNG}]})
+
+    sent = await _sent(sdk)
+
+    assert PNG[:40] not in sent.model_dump_json()
+    assert list(sdk.stored().values()) == [base64.b64decode(PNG)]
+    assert [block.uri for block in sent.content if block.type == 'resource_link'] == list(_minted(sdk))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(('count', 'max_bytes', 'stored'), BOUND_CASES)
+async def test_a_result_stores_at_most_its_bound_and_describes_the_rest_unlinked(monkeypatch, count, max_bytes, stored):
+    from ai.modules.mcp import answers
+
+    if max_bytes is not None:
+        # A small byte bound for the case, so it needs no 64 MiB of media (raising=False: set even where none exists)
+        monkeypatch.setattr(answers, 'STORE_MAX_BYTES', max_bytes, raising=False)
+    encoded = [base64.b64encode(bytes([n % 256]) * 300).decode('ascii') for n in range(count)]
+    sdk = StoringSDK(
+        {'result_types': {'image': 'image'}, 'image': [{'mimeType': 'image/png', 'image': e} for e in encoded]}
+    )
+
+    sent = await _sent(sdk)
+
+    text = sent.model_dump_json()
+    assert all(e[:40] not in text for e in encoded)
+    assert len(sdk.stored()) == stored
+    entries = _payload(sent)['result']['image']
+    assert sum('past what one result stores' in entry.get('unlinked', '') for entry in entries) == count - stored
+
+
+def test_the_store_and_metadata_bounds_are_the_same_in_both_mcps():
+    from ai.modules.mcp.answers import METADATA_CHARS, METADATA_TEXT_MAX, STORE_MAX_BYTES, STORE_MAX_FILES
+
+    assert (STORE_MAX_FILES, STORE_MAX_BYTES, METADATA_TEXT_MAX, METADATA_CHARS) == (100, 64 * 1024 * 1024, 256, 4096)
+
+
+# Results whose text is cut, each holding by-value media: (what it is, the result).
+CUT_CASES = [
+    (
+        'a long text item, then an image',
+        {
+            'answers': [
+                _items_answer(
+                    {'type': 'text', 'value': 'x' * 50_000},
+                    {'type': 'image', 'value': {'mimeType': 'image/png', 'data': PNG}},
+                )
+            ]
+        },
+    ),
+    (
+        'a lane beside a long text key',
+        {
+            'result_types': {'image': 'image'},
+            'image': [{'mimeType': 'image/png', 'image': PNG}],
+            'text': ['x' * 50_000],
+        },
+    ),
+    (
+        'more lane entries than one result stores',
+        {'result_types': {'image': 'image'}, 'image': [{'mimeType': 'image/png', 'image': PNG}] * 300},
+    ),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(('what', 'result'), CUT_CASES, ids=[case[0] for case in CUT_CASES])
+async def test_a_cut_result_keeps_the_link_to_every_stored_file(what, result):
+    sdk = StoringSDK(result)
+
+    sent = await _sent(sdk)
+
+    assert PNG[:40] not in sent.model_dump_json()
+    assert _payload(sent)['truncated'] is True and sdk.stored()
+    assert sorted(block.uri for block in sent.content if block.type == 'resource_link') == sorted(_minted(sdk))
+
+
+@pytest.mark.asyncio
+async def test_storing_runs_within_the_calls_deadline(monkeypatch):
+    from ai.modules.mcp.tools import execute
+
+    class SlowStore(StoringSDK):
+        async def fs_upload(self, path, file):
+            await asyncio.sleep(2)
+            return await super().fs_upload(path, file)
+
+    monkeypatch.setattr(execute, 'CALL_SECONDS', 0.2)
+    sent = await _sent(SlowStore(_media_result('lane', {'mimeType': 'image/png', 'image': PNG})))
+
+    assert PNG[:40] not in sent.model_dump_json()
+    assert _payload(sent).get('error_type') == 'Timeout' and 'send' in _payload(sent)['message']
+
+
+class TracingSDK(StoringSDK):
+    """A caller whose trace holds an answers step, a questions step and an image step, as the engine records them at full."""
+
+    image_step = {'seq': 3, 'lane': 'image', 'data': {'action': 1, 'mimeType': 'image/png', 'bufferSize': 304}}
+
+    def __init__(self):
+        super().__init__({})
+        sdk = self
+
+        class Session:
+            async def seek(self, position):
+                pass
+
+            async def get_trace(self, begin_seq):
+                media = {'type': 'image', 'value': {'mimeType': 'image/png', 'data': PNG}}
+                events = [
+                    {'seq': 1, 'lane': 'answers', 'data': {'answers': {'answer': [media], 'expectJson': False}}},
+                    {'seq': 2, 'lane': 'questions', 'data': {'questions': {'items': [media], 'history': []}}},
+                    sdk.image_step,
+                ]
+                return {'summary': {'beginSeq': 1}, 'events': events}
+
+            def close_event_stream(self):
+                pass
+
+        class Log:
+            def open_event_stream(self, project_id, source, *, team_id=''):
+                return Session()
+
+        self.log = Log()
+
+
+@pytest.mark.asyncio
+async def test_a_traced_media_item_is_never_sent_its_bytes():
+    sdk = TracingSDK()
+    async with Client(_server(sdk)) as client:
+        traced = await client.call_tool(
+            'execute_read', _function('log_trace', {'project_id': 'p', 'source': 's', 'begin_seq': 1})
+        )
+
+    assert PNG[:40] not in traced.model_dump_json() and not traced.is_error
+    assert list(sdk.stored().values()) == [base64.b64decode(PNG)] * 2
+    assert sorted(block.uri for block in traced.content if block.type == 'resource_link') == sorted(_minted(sdk))
+    assert _payload(traced)['result']['events'][2] == TracingSDK.image_step
+
+
+# Text no media value's mimeType, path or urlExpires repeats: base64, and the store's forms past their length.
+BIG = base64.b64encode(bytes(range(256)) * 30).decode('ascii')
+LONG_TYPE = 'a' * 5000 + '/' + 'b' * 5000
+LONG_PATH = '.tmp/' + 'A' * 10_000
+
+# Media values carrying that text: (an answer item or a lane entry, its value, the text). The client runs the same.
+FORM_CASES = [
+    ('lane', {'mimeType': BIG, 'image': 'AAAA'}, BIG),
+    ('lane', {'mimeType': 'image/png', 'path': BIG}, BIG),
+    ('lane', {'mimeType': 'image/png', 'path': LONG_PATH}, LONG_PATH),
+    ('answer', {'mimeType': BIG, 'data': 'AAAA'}, BIG),
+    ('answer', {'mimeType': LONG_TYPE, 'data': 'AAAA'}, LONG_TYPE),
+    ('lane', {'mimeType': 'image/png', 'url': 'https://files.example/x.png', 'urlExpires': BIG}, BIG),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(('where', 'value', 'text'), FORM_CASES)
+async def test_a_media_values_type_and_path_are_kept_only_in_the_stores_form(where, value, text):
+    sent = await _sent(StoringSDK(_media_result(where, value)))
+
+    assert text[:60] not in sent.model_dump_json()
+
+
+@pytest.mark.asyncio
+async def test_a_pipe_run_whose_later_input_fails_still_links_the_earlier_media():
+    class Vanishing(StoringSDK):
+        async def fs_open(self, path, mode='r'):
+            if path == 'gone.txt':
+                raise RuntimeError('the file is gone')
+            return await super().fs_open(path, mode)
+
+    sdk = Vanishing({'result_types': {'image': 'image'}, 'image': [{'mimeType': 'image/png', 'image': PNG}]})
+    sdk.files['gone.txt'] = b'x'
+    async with Client(_server(sdk)) as client:
+        piped = await client.call_tool('execute_read', _pipe({'text': 'chart it', 'files': ['gone.txt']}))
+
+    assert PNG[:40] not in piped.model_dump_json()
+    first = _payload(piped)['outputs'][0]['result']['image'][0]
+    assert first.get('path') in sdk.stored() and first.get('url') in _minted(sdk)
+    assert [block.uri for block in piped.content if block.type == 'resource_link'] == [first['url']]
+
+
+@pytest.mark.asyncio
+async def test_an_app_older_than_resource_links_gets_every_stored_link_after_a_cut(monkeypatch):
+    import ai.modules.mcp.handlers as handlers
+
+    # The app's protocol reads as one before resource_link blocks (2025-06-18), as an older app's does
+    monkeypatch.setattr(handlers, 'is_version_at_least', lambda version, minimum: False)
+    words = {'type': 'text', 'value': 'x' * 50_000}
+    sdk = StoringSDK(
+        {'answers': [_items_answer(words, {'type': 'image', 'value': {'mimeType': 'image/png', 'data': PNG}})]}
+    )
+
+    sent = await _sent(sdk)
+
+    assert PNG[:40] not in sent.model_dump_json() and len(sdk.stored()) == 1
+    assert {block.type for block in sent.content} == {'text'}
+    linked = [block.text for block in sent.content[1:] if block.text != UNTRUSTED_NOTICE]
+    assert len(linked) == 1 and all(url in linked[0] for url in _minted(sdk))
+
+
+@pytest.mark.asyncio
+async def test_link_blocks_are_bounded_and_the_stored_files_come_first():
+    linked = [{'mimeType': 'image/png', 'url': f'https://files.example/{"a" * 1000}{n}.png'} for n in range(300)]
+    stored = _items_answer({'type': 'image', 'value': {'mimeType': 'image/png', 'data': PNG}})
+    sdk = StoringSDK({'result_types': {'image': 'image'}, 'image': linked, 'answers': [stored]})
+
+    sent = await _sent(sdk)
+
+    blocks = [block for block in sent.content if block.type == 'resource_link']
+    assert 0 < len(blocks) <= 100
+    assert sum(len(block.model_dump_json(by_alias=True, exclude_none=True)) for block in blocks) <= RESULT_CHARS
+    assert _minted(sdk) <= {block.uri for block in blocks}
+    assert any(
+        f'{300 - len(blocks) + 1} more media links are not shown' in block.text
+        for block in sent.content
+        if block.type == 'text'
+    )
+
+
+def test_an_answer_list_of_plain_values_in_a_generic_result_is_not_read_as_items():
+    """A tool's own result may hold an ``answers`` list whose ``answer`` is not items: it is no item list."""
+    short = {'ok': True, 'answers': [{'answer': ['plain text']}]}
+    long = {'ok': True, 'answers': [{'answer': ['plain text', 'x' * (RESULT_CHARS + 1)]}]}
+
+    returned, cut = _result(Outcome(short)), _result(Outcome(long))
+
+    assert [block.type for block in returned.content] == ['text'] and not returned.is_error
+    assert returned.structured_content == short
+    # Too long, it is cut as text, as any other result is
+    assert [block.type for block in cut.content] == ['text'] and not cut.is_error
+    assert cut.structured_content['truncated'] is True and 'text' in cut.structured_content
+
+
+def test_a_long_answer_is_cut_at_an_item_boundary_and_a_long_text_item_at_a_character():
+    from ai.modules.mcp.answers import answered
+
+    linked = {**IMAGE, 'url': 'https://files.example/a.png'}
+    text_cut = _result(
+        Outcome(
+            answered(
+                {
+                    'answers': [
+                        _items_answer(
+                            {'type': 'text', 'value': 'a' * 30_000},
+                            {'type': 'image', 'value': linked},
+                            {'type': 'text', 'value': 'b' * 30_000},
+                        )
+                    ]
+                }
+            ),
+            more='Read the rest from the store.',
+        )
+    )
+    json_cut = _result(
+        Outcome(
+            answered(
+                {
+                    'answers': [
+                        _items_answer({'type': 'text', 'value': 'a' * 30_000}),
+                        _items_answer(
+                            {'type': 'json', 'value': {'rows': 'x' * 20_000}}, {'type': 'text', 'value': 'c'}
+                        ),
+                    ]
+                }
+            )
+        )
+    )
+
+    cut = text_cut.structured_content
+    items = cut['result']['answers'][0]['answer']
+    assert len(text_cut.content[0].text) <= RESULT_CHARS and not text_cut.is_error
+    assert cut['truncated'] is True and cut['items_shown'] == 2 and cut['items_total'] == 3
+    assert items[0] == {'type': 'text', 'value': 'a' * 30_000} and items[1] == {'type': 'image', 'value': linked}
+    assert items[2]['type'] == 'text' and 0 < len(items[2]['value']) < 30_000 and set(items[2]['value']) == {'b'}
+    assert 'item boundary' in cut['hint'] and 'Read the rest from the store.' in cut['hint']
+    assert [block.uri for block in text_cut.content if block.type == 'resource_link'] == [linked['url']]
+
+    # a JSON item is never cut: it is left out whole, with every item after it
+    cut = json_cut.structured_content
+    assert len(json_cut.content[0].text) <= RESULT_CHARS
+    assert [answer['answer'] for answer in cut['result']['answers']] == [[{'type': 'text', 'value': 'a' * 30_000}], []]
+    assert cut['items_shown'] == 1 and cut['items_total'] == 3
 
 
 @pytest.mark.asyncio

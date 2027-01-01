@@ -39,18 +39,19 @@
 
 import { getClient, TurnController } from 'shell';
 import type { ChatCard, ChatCardAction, ChatMessage, ChatTurn, TextResult } from 'shell';
-import type { ConsentQuestion } from 'rocketride';
+import type { ConsentQuestion, MediaItem } from 'rocketride';
 import { provenAbsent } from '../vfs/staging';
 import { findAgentHost, getAgentHost } from './host';
-import { modelAmong, parseModelChoice, type ModelChoice, type Provider, type ProviderId, type ProviderOffer } from './model';
+import { modelAmong, parseModelChoice, type MediaKind, type ModelChoice, type Provider, type ProviderId, type ProviderOffer } from './model';
 import { openChatModel, turnModel } from './modelEngine';
 import { BUILDER_PROMPTS } from './prompts';
-import { runAgent } from './run';
-import { configureSessions, deleteAgentGroup, deleteAgentGroupIfEmpty, deleteSession as deleteStoredSession, getAgentGroups, getAgentSessions, getContext, saveAgentGroup, saveSession, saveSessionMeta } from './sessions';
+import { runAgent, type CarriedWork } from './run';
+import { configureSessions, deleteAgentGroup, deleteAgentGroupIfEmpty, deleteSession as deleteStoredSession, getAgentGroups, getAgentSessions, getContext, saveAgentGroup, saveSession, saveSessionMeta, updateSession } from './sessions';
 import type { AgentSessionFile, AgentSessionGroup, AgentSessionMeta } from './sessions';
 import { messageOf, pastedKey, redactDeep, redactText, type PastedKey } from './toolkits/common';
+import { MEDIA_ROW } from './toolkits/media';
 import type { UndoOutcome, UndoRecord } from './toolkits/undo';
-import { askedTurn, briefAnswer, choiceAction, CONTINUE, CONTINUE_TEXT, failedTurn, KEY_ADDED, KEY_NEEDED, MODEL_KEY_BODY, OPEN_CONNECTIONS, SAVE_KEY, thinkMs, TurnError, turnCard, turnEvent, turnReport, UNDO, undoParts, usageMeta, type NeedsInputRequest, type RunRecord, type TurnRecord, type TurnReport, type TurnResult } from './turn';
+import { askedTurn, briefAnswer, choiceAction, CONTINUE, CONTINUE_TEXT, LEAVE_MEDIA_OFF, MEDIA_CHOSEN, mediaChosenText, mediaLeftOffText, OPEN_MODELS, failedTurn, KEY_ADDED, KEY_NEEDED, MODEL_KEY_BODY, NO_SAMPLE, NO_SAMPLE_TEXT, OPEN_CONNECTIONS, OPEN_UPLOAD, SAMPLE_READY_TEXT, SAVE_KEY, thinkMs, TurnError, turnCard, turnEvent, turnReport, UNDO, undoParts, usageMeta, type NeedsInputRequest, type RunRecord, type TurnRecord, type TurnReport, type TurnResult } from './turn';
 import { STEP_CHUNK } from './wave/stepLabel';
 
 export type { AgentSessionFile, AgentSessionGroup, AgentSessionMeta } from './sessions';
@@ -86,6 +87,11 @@ export const PICK_MODEL_MESSAGE = 'Pick a model for this chat in the model menu 
 // =============================================================================
 // AGENT SESSION
 // =============================================================================
+
+/** A row as it is stored: its text, card and body redacted. */
+function redactedRow(row: ChatMessage): ChatMessage {
+	return { ...row, text: redactText(row.text), ...(row.card ? { card: redactDeep(row.card) } : {}), ...(row.body ? { body: redactDeep(row.body) } : {}) };
+}
 
 /** A row after the last of `rows`, numbered and timed as the chat numbers and times its own. */
 function rowAfter(rows: ChatMessage[], text: string, sender: ChatMessage['sender']): ChatMessage {
@@ -167,12 +173,24 @@ export interface CardActionHandlers {
 	 * finds for the person, or a new one; on the choices of `service` (a provider's chat node) when one is given.
 	 */
 	openConnection(type: string, name: string, service?: string): void;
+	/** Opens a running upload page by its address. */
+	openUpload?(address: string, node: string): void;
 	/** Sends a message as the user, as the composer does. */
 	send(text: string): void;
 	/** Adds a note row to the chat (what an Undo did). */
 	note?(text: string): void;
 	/** Saves a pasted key as the person's own connection of the type; rejects with why it was not saved. */
 	saveKey?(type: string, key: string): Promise<void>;
+	/** Opens the model panel on a media kind, with the request's question as its line (a media request's Choose a model). */
+	openModels?(kind: MediaKind, question: string): void;
+}
+
+/** The open media request the chat asks with its model panel: the row whose card holds it, the request, its kind. */
+export interface MediaAsk {
+	readonly messageId: number;
+	readonly id: string;
+	readonly kind: MediaKind;
+	readonly question: string;
 }
 
 /**
@@ -198,6 +216,8 @@ export class AgentSession {
 	readonly turns: TurnRecord[];
 	/** The pipeline runs this conversation started, which Auto may stop or restart. */
 	readonly runsStarted: RunRecord[];
+	/** What the conversation's turns leave for its next one. In memory only, like the Undo record. */
+	private readonly carried: CarriedWork = { files: new Map(), left: new Map() };
 	/** The id of the error row the conversation was loaded ending on, if it was: seen before, so it does not make the agent 'stuck'. */
 	readonly restoredError: number | undefined;
 	/** Whether the conversation has a session file (loaded from one, or saved since). */
@@ -224,6 +244,8 @@ export class AgentSession {
 	private unwatch: (() => void) | null = null;
 	/** The request a card button answered, while its reply is on the way. */
 	private claimed: string | null = null;
+	/** The media requests a card press or the model panel answered as left off, by id, with their kind: the turn their reply starts refuses that kind. In memory only: the reply goes out at once. */
+	private readonly leftOff = new Map<string, MediaKind>();
 	/**
 	 * The conversation's model, which setModel changes. Unset while nothing was picked, until its first
 	 * turn takes the model the providers give it (modelAmong), which it then keeps.
@@ -318,12 +340,13 @@ export class AgentSession {
 	}
 
 	/**
-	 * Deletes one group with every session in it (files and rows).
+	 * Deletes the named sessions of one group (files and rows), and the group once none is left under it.
 	 *
 	 * @param groupId - The group's id.
+	 * @param sessionIds - The sessions to delete with it.
 	 */
-	static deleteGroup(groupId: string): Promise<void> {
-		return deleteAgentGroup(groupId);
+	static deleteGroup(groupId: string, sessionIds: readonly string[]): Promise<void> {
+		return deleteAgentGroup(groupId, sessionIds);
 	}
 
 	/**
@@ -381,6 +404,20 @@ export class AgentSession {
 	 */
 	static loaded(sessionId: string): AgentSession | null {
 		return open.get(sessionId)?.session ?? null;
+	}
+
+	/**
+	 * Reads a conversation from its file as it is stored now, into a session of the caller's own:
+	 * for a host that draws its own chat and saves with {@link saveRows}.
+	 *
+	 * @param sessionId - The session GUID.
+	 * @returns The hydrated session.
+	 * @throws When the conversation has no file: it was deleted.
+	 */
+	static async readSession(sessionId: string): Promise<AgentSession> {
+		const session = await AgentSession.load(sessionId);
+		if (!session.stored) throw new Error('It was deleted.');
+		return session;
 	}
 
 	/** Reads a conversation from its file, once its running Undo has added its note and a closed instance's last saves have landed. */
@@ -528,6 +565,18 @@ export class AgentSession {
 	/** Whether a turn's needs-you request is still open: no reply has answered it, and no card press is sending one. */
 	get hasOpenRequest(): boolean {
 		return [...this.turns, ...this.pending.map((p) => p.turn)].some((t) => t.request !== undefined && t.request.answeredBy === undefined && t.request.id !== this.claimed);
+	}
+
+	/**
+	 * The open request a generate tool made for a media kind the person has not set up, the latest: the chat opens
+	 * its model panel on the kind for it. Undefined while none is open (answered, or a card press is answering it).
+	 */
+	get mediaAsk(): MediaAsk | undefined {
+		for (let i = this.turns.length - 1; i >= 0; i--) {
+			const { messageId, request } = this.turns[i];
+			if (request?.kind === 'media' && request.media && request.answeredBy === undefined && request.id !== this.claimed) return { messageId, id: request.id, kind: request.media, question: request.question };
+		}
+		return undefined;
 	}
 
 	/**
@@ -693,13 +742,21 @@ export class AgentSession {
 		if (!choice) throw new Error(offers ? PICK_MODEL_MESSAGE : NO_MODEL_MESSAGE);
 		// step: this message is the user's reply to an open needs-you request, so it answers it, and the model reads which
 		const answering = this.takeRequest(turnId, text);
+		// step: a media request this message answers as left off: the turn refuses that kind, and never asks for it again
+		const leftOff = answering ? this.leftOff.get(answering) : undefined;
+		if (answering) this.leftOff.delete(answering);
 		starting();
 		const { callback, results } = routeChunks(onStatus);
 		const message = answering ? `${text}\n\n${answeringNote(answering)}` : text;
+		// step: each generated item is a row of its own, put in the thread as it is made, so a Stop after it keeps it (its file
+		// is already stored); it is drawn from its stored path by the chat's media control, never returned again with the answer,
+		// and a keyed row stays out of the history
+		const showMedia = (item: MediaItem, rowText: string): void => turn.showResult({ text: rowText, key: MEDIA_ROW, items: [item] });
+		// step: the person's media settings are read as the turn starts, and the turn keeps them as it keeps its model
 		const ended = await runAgent(
 			message,
 			callback,
-			{ history: [...turn.history], prompts: BUILDER_PROMPTS, chatModel: openChatModel(choice, getClient), signal: turn.signal, takeQueued: () => turn.takeQueued(), ask: (card) => turn.ask(card), allow: (question) => this.askConsent(question, turn.signal), turnId, conversationId: this.sessionId, runs: this.runsStarted, undo, report },
+			{ history: [...turn.history], prompts: BUILDER_PROMPTS, chatModel: openChatModel(choice, getClient), signal: turn.signal, takeQueued: () => turn.takeQueued(), ask: (card) => turn.ask(card), allow: (question) => this.askConsent(question, turn.signal), turnId, conversationId: this.sessionId, runs: this.runsStarted, carried: this.carried, undo, report, media: findAgentHost()?.media?.read() ?? {}, mediaLeftOff: leftOff ? [leftOff] : [], showMedia },
 			{ host, client: getClient }
 		);
 		return { results, turn: ended };
@@ -717,7 +774,10 @@ export class AgentSession {
 	 * @throws The refusal, when the key is not one the chat can save.
 	 */
 	private keyTurn(turnId: string, pasted: PastedKey, offers: readonly ProviderOffer[] | null): { results: TextResult[]; turn: TurnResult } {
-		const offer = pasted.type ? offers?.find((candidate) => candidate.credentialType === pasted.type) : undefined;
+		// step: a key of one credential mode (Google's `apiKey`) is offered only to a provider whose node takes that mode alone,
+		// the one the key-alone add makes a connection for
+		const takes = (candidate: ProviderOffer): boolean => !pasted.credentialMode || (candidate.credentialModes?.length === 1 && candidate.credentialModes[0] === pasted.credentialMode);
+		const offer = pasted.type ? offers?.find((candidate) => candidate.credentialType === pasted.type && takes(candidate)) : undefined;
 		// step: a connection of that name the person has already is changed on the connection screen, never added again here
 		if (!offer || offer.connection) throw new Error(pastedKeyMessage(pasted.kind));
 		this.takeRequest(turnId);
@@ -1006,13 +1066,40 @@ export class AgentSession {
 			handlers.openConnection(request.type, request.name, request.service);
 			return true;
 		}
+		if (action.id === OPEN_UPLOAD) {
+			if (!request?.address || !request.node || !handlers.openUpload) return false;
+			handlers.openUpload(request.address, request.node);
+			return true;
+		}
+		if (action.id === OPEN_MODELS) {
+			if (request?.kind !== 'media' || !request.media || !handlers.openModels) return false;
+			handlers.openModels(request.media, request.question);
+			return true;
+		}
 		if (action.id === SAVE_KEY) return this.saveKey(request, handlers);
 		if (!request || request.answeredBy !== undefined || this.claimed === request.id) return false;
+		if (request.kind === 'media') return this.answerMedia(request, action.id, handlers);
 		const carryOn = request.kind === 'model_key' ? request.message : request.kind === 'connection' ? CONTINUE_TEXT : undefined;
-		const reply = request.kind === 'question' ? request.choices?.find((_, i) => choiceAction(i) === action.id) : action.id === CONTINUE ? CONTINUE_TEXT : action.id === KEY_ADDED ? carryOn : undefined;
+		const reply = request.kind === 'question' ? request.choices?.find((_, i) => choiceAction(i) === action.id) : action.id === NO_SAMPLE ? NO_SAMPLE_TEXT : action.id === CONTINUE ? (request.kind === 'sample' ? SAMPLE_READY_TEXT : CONTINUE_TEXT) : action.id === KEY_ADDED ? carryOn : undefined;
 		if (reply === undefined) return false;
 		this.claimed = request.id;
 		handlers.send(reply);
+		return true;
+	}
+
+	/**
+	 * Answers an open media request, once: a model chosen for its kind (the model panel's MEDIA_CHOSEN) carries the
+	 * turn on, and the agent calls generate_media again; the kind left off (the card's button, or the panel closed
+	 * with the kind still off) is said, and the turn the reply starts refuses that kind without asking again.
+	 *
+	 * @returns Whether the press answered it.
+	 */
+	private answerMedia(request: NeedsInputRequest, actionId: string, handlers: CardActionHandlers): boolean {
+		const kind = request.media;
+		if (!kind || (actionId !== MEDIA_CHOSEN && actionId !== LEAVE_MEDIA_OFF)) return false;
+		if (actionId === LEAVE_MEDIA_OFF) this.leftOff.set(request.id, kind);
+		this.claimed = request.id;
+		handlers.send(actionId === MEDIA_CHOSEN ? mediaChosenText(kind) : mediaLeftOffText(kind));
 		return true;
 	}
 
@@ -1051,16 +1138,56 @@ export class AgentSession {
 	 * Persists the conversation: the session file (version 2: rows with cards, turns, runs, the model)
 	 * and its catalog row. The session saves its chat itself after each completed exchange, and writes
 	 * land in the order asked.
-	 * Every row, card, record and the title pass through redactText, so a pasted key is stored
+	 * Every row, card, body, record and the title pass through redactText, so a pasted key is stored
 	 * only as `[redacted]` (the history a turn sends is redacted in run.ts).
 	 *
 	 * @param messages - The full conversation as rendered by the chat hook.
 	 * @param options - `catalog: false` writes the file only (see saveSession).
 	 */
 	async save(messages: ChatMessage[], options?: { catalog?: boolean }): Promise<void> {
-		const rows = this.withCards(messages, false).map((m) => ({ ...m, text: redactText(m.text), ...(m.card ? { card: redactDeep(m.card) } : {}) }));
+		const rows = this.withCards(messages, false).map(redactedRow);
 		this.messages = rows;
-		const file: AgentSessionFile = {
+		const file = this.file(rows);
+		const write = this.saving.then(() => saveSession(file, options));
+		this.saving = write.catch(() => undefined);
+		await write;
+		this.stored = true;
+	}
+
+	/**
+	 * Writes rows into the stored conversation by id: a row stored already is replaced in its place, a
+	 * new one goes at the end, and every other stored row stays, so two panes or tabs of one
+	 * conversation keep each other's turns. For a host whose row ids are unique across panes; the
+	 * chat's own ids (TurnController) count up from the last row, so save() replaces the whole list.
+	 * The catalog row is the caller's to commit. Rows are redacted as in {@link save}.
+	 *
+	 * @param rows - The rows the caller wrote or changed.
+	 * @returns The conversation as stored, or null when it was deleted meanwhile (nothing is written).
+	 */
+	async saveRows(rows: readonly ChatMessage[]): Promise<ChatMessage[] | null> {
+		const own = new Map(rows.map((row) => [row.id, redactedRow(row)]));
+		const write = this.saving.then(async () => {
+			const written = await updateSession(this.sessionId, (stored) => {
+				// step: a conversation that had a file and has none now was deleted; writing would bring it back
+				if (!stored) return this.stored ? undefined : this.file([...own.values()]);
+				const known = new Set(stored.messages.map((row) => row.id));
+				return { ...stored, messages: [...stored.messages.map((row) => own.get(row.id) ?? row), ...[...own.values()].filter((row) => !known.has(row.id))] };
+			});
+			if (!written) return null;
+			this.stored = true;
+			this.messages = written.messages;
+			return written.messages;
+		});
+		this.saving = write.then(
+			() => undefined,
+			() => undefined
+		);
+		return write;
+	}
+
+	/** The session file as this session holds it, with these rows. */
+	private file(rows: ChatMessage[]): AgentSessionFile {
+		return {
 			version: 2,
 			sessionId: this.sessionId,
 			title: redactText(this.title),
@@ -1073,9 +1200,5 @@ export class AgentSession {
 			...(this.chosen ? { model: this.chosen } : {}),
 			...(this.group !== undefined ? { group: this.group } : {}),
 		};
-		const write = this.saving.then(() => saveSession(file, options));
-		this.saving = write.catch(() => undefined);
-		await write;
-		this.stored = true;
 	}
 }

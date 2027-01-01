@@ -15,7 +15,8 @@ imported earlier, so file order does not matter.
 ``ai.common.utils.decode_data_url`` and the tool-argument validators the node uses
 (``normalize_tool_input``, ``require_str``, ``require_int``, ``optional_str``,
 ``optional_int``, ``optional_bool``, ``int_arg``) are the real helpers loaded from source: the node's PEM handling and input validation must match
-what the engine does, not a copy of it.
+what the engine does, not a copy of it. So are ``no_cookie_session`` and ``ConnectionOrigin`` (with its error),
+the rule the connection's API URL is checked by.
 """
 
 from __future__ import annotations
@@ -47,8 +48,12 @@ _TOOL_ARG_HELPERS = (
 
 STUB_MODULE_NAMES = ('rocketlib', 'ai', 'ai.common', 'ai.common.utils')
 
-#: The GitHub connection's fields: a flat test config naming any of them names the connection's credential.
-CONNECTION_FIELDS = ('pat', 'appId', 'privateKey', 'installationId')
+#: The GitHub connection's fields as the node is handed them: its API URL, its credential mode and the
+#: mode's own fields. A flat test config naming any of them names the connection.
+CONNECTION_FIELDS = ('apiUrl', 'credentialMode', 'pat', 'appId', 'privateKey', 'installationId')
+
+#: The API URL a GitHub connection's form starts with: GitHub.com's REST API.
+GITHUB_COM = 'https://api.github.com'
 
 #: The stored config the current ``install_stubs`` call bound; ``conn_config()`` reads it.
 _CURRENT_CONN_CONFIG: dict = {}
@@ -62,9 +67,21 @@ def to_conn_config(flat: dict | None) -> dict:
     return {key: value for key, value in (flat or {}).items() if key not in CONNECTION_FIELDS}
 
 
+def connection(**fields) -> dict:
+    """
+    A GitHub connection's fields as the server hands them to the node.
+
+    The form's defaults stand for what ``fields`` leave out: GitHub.com's API URL and the
+    ``pat`` credential mode, as a connection saved without changing them holds. A test of
+    a GitHub App names ``credentialMode='app'`` (``_fake_github.app_config`` does).
+    """
+    return {'apiUrl': GITHUB_COM, 'credentialMode': 'pat', **fields}
+
+
 def to_connection(flat: dict | None) -> dict:
-    """The GitHub connection's fields a flat test config names; empty when it names none."""
-    return {key: value for key, value in (flat or {}).items() if key in CONNECTION_FIELDS}
+    """The GitHub connection a flat test config names (``connection``); empty when it names no field of one."""
+    named = {key: value for key, value in (flat or {}).items() if key in CONNECTION_FIELDS}
+    return connection(**named) if named else {}
 
 
 def conn_config() -> dict:
@@ -257,6 +274,11 @@ def install_stubs(node_config: dict | None = None) -> None:
     # returning a plain session would read the environment and carry a cookie through a redirect,
     # which is what the node moved off, so the tests of that would pass on the old behaviour
     mod_ai_common_utils.no_cookie_session = _load_real_no_env_http().no_cookie_session
+    # The REAL connection-URL rule: the API URL check builds its result with it, so a stand-in would
+    # decide which addresses the token may go to
+    connection_origin = real_utils('connection_origin')
+    mod_ai_common_utils.ConnectionOrigin = connection_origin.ConnectionOrigin
+    mod_ai_common_utils.ConnectionOriginError = connection_origin.ConnectionOriginError
     sys.modules['ai.common.utils'] = mod_ai_common_utils
 
 

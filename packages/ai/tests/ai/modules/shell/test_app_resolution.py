@@ -48,6 +48,7 @@ from unittest.mock import AsyncMock
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from starlette.middleware.gzip import GZipMiddleware
 
 import ai.account.pipe_deploy as pipe_deploy_mod
 import ai.modules.shell.shell as shell_mod
@@ -77,7 +78,15 @@ PIN = SimpleNamespace(version=4, deployment=SimpleNamespace(org_id='org-1', team
 
 
 def _client(
-    monkeypatch, apps=(HOME,), servable=(7,), pin=PIN, pipe_servable=(4,), files=None, capture=None, store=None
+    monkeypatch,
+    apps=(HOME,),
+    servable=(7,),
+    pin=PIN,
+    pipe_servable=(4,),
+    files=None,
+    capture=None,
+    store=None,
+    previews=None,
 ):
     """A TestClient over the shell module's artifact routes with the resolvers faked.
 
@@ -85,12 +94,13 @@ def _client(
         monkeypatch:   pytest fixture.
         apps:          Manifest entries _apps_for_token should resolve.
         servable:      App registry versions the caller may fetch (what
-                       _version_dirs_for reports for kind 'app').
+                       _verdict_for reports for kind 'app').
         pin:           The pin resolve_pipe_version answers (None = nothing serves).
         pipe_servable: Pipe registry versions the caller may fetch.
         files:         {store path: bytes} the fake store serves.
         capture:       Optional list collecting the tokens resolution saw.
         store:         A store backend to serve from in place of ``files``.
+        previews:      {app version: files shown to people the app is withheld from}.
     """
 
     async def fake_apps_for_token(token: str) -> list:
@@ -98,11 +108,11 @@ def _client(
             capture.append(token)
         return list(apps)
 
-    async def fake_version_dirs_for(
+    async def fake_verdict_for(
         token: str, kind: str, artifact_id: str, want: int | None = None, path: str | None = None
-    ) -> dict:
+    ) -> tuple:
         versions = servable if kind == 'app' else pipe_servable
-        return {version: f'{kind}/{artifact_id}/v{version}/dir' for version in versions}
+        return {version: f'{kind}/{artifact_id}/v{version}/dir' for version in versions}, previews or {}
 
     async def fake_resolve_pipe_version(info, pipe_id):
         return pin
@@ -134,7 +144,7 @@ def _client(
     )
 
     monkeypatch.setattr(shell_mod, '_apps_for_token', fake_apps_for_token)
-    monkeypatch.setattr(shell_mod, '_version_dirs_for', fake_version_dirs_for)
+    monkeypatch.setattr(shell_mod, '_verdict_for', fake_verdict_for)
     monkeypatch.setattr(pipe_deploy_mod, 'resolve_pipe_version', fake_resolve_pipe_version)
     monkeypatch.setattr(account_singleton, 'deployments_versions', fake_versions, raising=False)
     monkeypatch.setattr(Store, 'instance', staticmethod(lambda: SimpleNamespace(_store=backend)))
@@ -142,7 +152,7 @@ def _client(
     app = FastAPI()
     app.add_api_route('/artifacts/session', shell_mod.artifacts_session, methods=['POST'])
     for prefix in ('apps', 'pipelines'):
-        app.add_api_route(f'/{prefix}/{{file_path:path}}', shell_mod.artifact_static, methods=['GET'])
+        app.add_api_route(f'/{prefix}/{{file_path:path}}', shell_mod.artifact_static, methods=['GET', 'HEAD'])
     return TestClient(app)
 
 
@@ -262,21 +272,9 @@ def test_versioned_pipe_active_and_non_raster_files_are_sandboxed_attachments(mo
     assert resp.headers['content-disposition'] == 'attachment'
 
 
-@pytest.mark.parametrize(
-    ('name', 'media_type'),
-    [
-        ('icon.png', None),
-        ('photo.jpg', None),
-        ('anim.gif', None),
-        ('shot.webp', 'image/webp'),
-        ('hero.avif', 'image/avif'),
-    ],
-)
-def test_versioned_pipe_raster_images_stay_inline_and_sandboxed(monkeypatch, name, media_type):
+@pytest.mark.parametrize('name', ['icon.png', 'photo.jpg', 'anim.gif', 'shot.webp', 'hero.avif'])
+def test_versioned_pipe_raster_images_stay_inline_and_sandboxed(monkeypatch, name):
     """Passive raster images stay viewable inline while still carrying sandbox CSP and nosniff."""
-    # Patch types that may be absent from minimal OS mime.types or older stdlib tables.
-    if media_type is not None:
-        monkeypatch.setattr(shell_mod.mimetypes, 'guess_type', lambda _path: (media_type, None))
     client = _client(monkeypatch, files={f'pipe/acme.doc/v4/dir/{name}': b'\x89PNG'})
     resp = client.get(f'/pipelines/acme.doc/v4/{name}')
 
@@ -338,6 +336,151 @@ def test_an_apps_dist_file_is_still_read_through_read_bytes_on_a_text_backend(mo
 
     assert resp.status_code == 200
     assert resp.content == payload
+
+
+# =============================================================================
+# BYTE RANGES: what a video player asks for
+# =============================================================================
+
+
+@pytest.mark.parametrize(
+    'headers, status, body, content_range',
+    [
+        ({'Range': 'bytes=0-1'}, 206, slice(0, 2), 'bytes 0-1/5000'),
+        ({'Range': 'bytes=100-'}, 206, slice(100, None), 'bytes 100-4999/5000'),
+        ({'Range': 'bytes=-10'}, 206, slice(-10, None), 'bytes 4990-4999/5000'),
+        ({'Range': 'bytes=4990-9999'}, 206, slice(4990, None), 'bytes 4990-4999/5000'),
+        ({'Range': 'bytes=5000-'}, 416, None, 'bytes */5000'),
+        ({'Range': 'bytes=-0'}, 416, None, 'bytes */5000'),
+        ({'Range': 'bytes=0-1,5-6'}, 200, slice(None), None),
+        ({'Range': 'bytes=9-1'}, 200, slice(None), None),
+        ({'Range': 'bytes=0-1', 'If-Range': '"x"'}, 200, slice(None), None),
+        ({}, 200, slice(None), None),
+    ],
+)
+def test_a_versioned_file_answers_one_byte_range(monkeypatch, headers, status, body, content_range):
+    """One range is a 206 of exactly those bytes, never gzipped; what cannot be honoured is a 416 or the whole file."""
+    # .js, so the gzip layer would compress it if a 206 reached the compressor
+    data = bytes(i % 251 for i in range(5000))
+    client = _client(monkeypatch, files={'app/rocketride.home/v7/dir/a.js': data})
+    client.app.add_middleware(GZipMiddleware, minimum_size=1024)
+
+    resp = client.get('/apps/rocketride.home/v7/a.js', headers=headers)
+
+    assert resp.status_code == status
+    assert resp.content == (data[body] if body else b'')
+    assert resp.headers.get('content-range') == content_range
+    if status == 206:
+        assert 'content-encoding' not in resp.headers
+        assert resp.headers['content-length'] == str(len(resp.content))
+    if status != 416:
+        assert resp.headers['accept-ranges'] == 'bytes'
+
+
+@pytest.mark.parametrize(
+    'method, headers, status, content_range',
+    [('GET', {'Range': 'bytes=0-3'}, 206, 'bytes 0-3/15'), ('HEAD', {}, 200, None)],
+    ids=['range', 'head'],
+)
+@pytest.mark.parametrize(
+    'url, key',
+    [
+        ('/apps/rocketride.home/v7/page.html', 'app/rocketride.home/v7/dir/page.html'),
+        ('/pipelines/acme.doc/v4/page.html', 'pipe/acme.doc/v4/dir/page.html'),
+    ],
+    ids=['app', 'pipe'],
+)
+def test_a_range_or_head_of_an_html_file_is_still_a_sandboxed_download(
+    monkeypatch, url, key, method, headers, status, content_range
+):
+    """The 206 and the HEAD answer carry the same protective headers as the whole file."""
+    client = _client(monkeypatch, files={key: b'<h1>hello</h1>\n'}, previews={7: {'page.html'}})
+
+    resp = client.request(method, url, headers=headers)
+
+    assert resp.status_code == status
+    assert resp.headers.get('content-range') == content_range
+    assert resp.headers['content-disposition'] == 'attachment'
+    assert 'sandbox' in resp.headers['content-security-policy']
+
+
+def test_a_video_carries_a_validator_and_resumes_under_it(monkeypatch):
+    """Without one a browser keeps no partial answer, and downloads the video again on every visit."""
+    client = _client(monkeypatch, files={'app/rocketride.home/v7/dir/a.mp4': b'0123456789'})
+    url = '/apps/rocketride.home/v7/a.mp4'
+
+    etag = client.get(url).headers['etag']
+
+    resumed = client.get(url, headers={'Range': 'bytes=8-', 'If-Range': etag})
+    assert (resumed.status_code, resumed.content, resumed.headers['etag']) == (206, b'89', etag)
+    assert client.get(url, headers={'Range': 'bytes=8-', 'If-Range': '"app-v6"'}).status_code == 200
+
+
+def test_an_open_range_is_read_as_it_is_sent_and_head_reads_nothing(monkeypatch):
+    """A public route must not hold a whole video in memory, nor keep its handle when the player goes away."""
+    size = 3 * 4_194_304
+    reads: list = []
+    closed: list = []
+
+    async def open_read(path: str) -> dict:
+        return {'context': {}, 'size': size}
+
+    async def read_chunk(path: str, context: dict, offset: int, length: int = 4_194_304) -> bytes:
+        reads.append((offset, length))
+        return bytes(length)
+
+    async def close_read(path: str, context: dict) -> None:
+        closed.append(path)
+
+    store = SimpleNamespace(open_read=open_read, read_chunk=read_chunk, close_read=close_read)
+    client = _client(monkeypatch, store=store)
+    url = '/apps/rocketride.home/v7/a.mp4'
+
+    head = client.head(url)
+    assert (head.status_code, head.headers['content-length'], reads, len(closed)) == (200, str(size), [], 1)
+
+    whole = client.get(url, headers={'Range': 'bytes=0-'})
+    assert (whole.status_code, len(whole.content), len(reads), len(closed)) == (206, size, 3, 2)
+
+    # The client leaves while the first chunk is being sent
+    reads.clear()
+    gone = asyncio.Event()
+    asked = iter([{'type': 'http.request', 'body': b'', 'more_body': False}])
+
+    async def receive() -> dict:
+        message = next(asked, None)
+        if message is None:
+            await gone.wait()
+            return {'type': 'http.disconnect'}
+        return message
+
+    async def send(message: dict) -> None:
+        if message['type'] == 'http.response.body':
+            gone.set()
+            await asyncio.sleep(60)
+
+    scope = {
+        'type': 'http',
+        'method': 'GET',
+        'path': url,
+        'raw_path': url.encode(),
+        'root_path': '',
+        'scheme': 'http',
+        'query_string': b'',
+        'headers': [(b'range', b'bytes=0-')],
+    }
+    asyncio.run(asyncio.wait_for(client.app(scope, receive, send), 10))
+    assert (len(reads), len(closed)) == (1, 3)
+
+
+def test_a_range_on_a_version_the_caller_may_not_load_is_the_same_404(monkeypatch):
+    """The access check runs first: neither the bytes nor the file's size leak through a range."""
+    client = _client(monkeypatch, files={'app/rocketride.home/v9/dir/a.js': b'secret'})
+
+    for value in ('bytes=0-1', 'bytes=99-'):
+        resp = client.get('/apps/rocketride.home/v9/a.js', headers={'Range': value})
+        assert resp.status_code == 404
+        assert 'content-range' not in resp.headers
 
 
 # =============================================================================
@@ -403,6 +546,52 @@ def test_artifacts_session_refuses_an_invalid_token(monkeypatch):
     assert client.post('/artifacts/session').json() == {'ok': False}
 
 
+# A page inside a code editor's webview, as VS Code names it
+_WEBVIEW_ORIGIN = 'vscode-webview://1icn81kir51gm7t9mab2sps0q2uli4i4nnhheoi9il060evc706u'
+
+
+@pytest.mark.parametrize(
+    'origin',
+    [
+        None,  # a same-origin request the browser sent without the header
+        'http://testserver',  # the server's own origin
+        'https://app.example.com',  # another website
+        'vscode-webview://',  # the scheme with no webview id
+        'https://vscode-webview.example.com',  # a website that only looks like one
+        'vscode-webview://abc/path',  # an origin never carries a path
+    ],
+)
+def test_artifacts_session_keeps_the_cookie_lax_for_every_origin_but_an_editor_webview(monkeypatch, origin):
+    client = _client(monkeypatch)
+    monkeypatch.setattr(shell_mod, '_authenticated', AsyncMock(return_value=SimpleNamespace(userId='u1')))
+    headers = {'Authorization': 'Bearer tok-1', **({'Origin': origin} if origin is not None else {})}
+
+    cookie = client.post('/artifacts/session', headers=headers).headers['set-cookie']
+
+    # Exactly the cookie a browser session had before the webview case existed
+    assert cookie == f'{shell_mod._APP_COOKIE}=tok-1; HttpOnly; Path=/; SameSite=lax'
+
+
+def test_artifacts_session_mints_a_cross_site_cookie_for_an_editor_webview(monkeypatch):
+    client = _client(monkeypatch)
+    monkeypatch.setattr(shell_mod, '_authenticated', AsyncMock(return_value=SimpleNamespace(userId='u1')))
+
+    resp = client.post('/artifacts/session', headers={'Authorization': 'Bearer tok-1', 'Origin': _WEBVIEW_ORIGIN})
+
+    # SameSite=None so the webview's cross-site bundle fetches carry it, and Secure, without which a browser drops it
+    assert resp.status_code == 200 and resp.json() == {'ok': True}
+    assert resp.headers['set-cookie'] == f'{shell_mod._APP_COOKIE}=tok-1; HttpOnly; Path=/; SameSite=none; Secure'
+
+
+def test_artifacts_session_still_refuses_an_invalid_token_from_an_editor_webview(monkeypatch):
+    client = _client(monkeypatch)
+    monkeypatch.setattr(shell_mod, '_authenticated', AsyncMock(return_value=None))
+
+    resp = client.post('/artifacts/session', headers={'Authorization': 'Bearer bad', 'Origin': _WEBVIEW_ORIGIN})
+
+    assert resp.status_code == 401 and 'set-cookie' not in resp.headers
+
+
 def test_apps_session_is_gone(monkeypatch):
     """The old mint point no longer exists: a POST finds no handler (the GET
     catch-all owns the path, so the router answers 405) and a GET resolves
@@ -454,9 +643,10 @@ def _source_folder_client(tmp_path, monkeypatch):
     )
 
     async def registered_only(token, kind, artifact_id, want=None, path=None):
-        return {7: f'app/{artifact_id}/v7/dir'} if (kind, artifact_id) == ('app', 'rocketride.home') else {}
+        served = {7: f'app/{artifact_id}/v7/dir'} if (kind, artifact_id) == ('app', 'rocketride.home') else {}
+        return served, {}
 
-    monkeypatch.setattr(shell_mod, '_version_dirs_for', registered_only)
+    monkeypatch.setattr(shell_mod, '_verdict_for', registered_only)
     client.app.add_api_route('/shell/{file_path:path}', shell_mod.shell_static, methods=['GET'])
     return client
 

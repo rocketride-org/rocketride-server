@@ -43,7 +43,7 @@
  * - check_app's preview when the user has none open: the turn's page of the app (leaseForCheck)
  */
 
-import { PageGoneError, type ActionOutcome, type AgentHost, type AppPage, type ElementRef, type OutlineLine, type PageAction, type PageActionKind, type PageProblem, type PageUse, type PreviewApp, type PreviewLease } from '../host';
+import { PageGoneError, type ActionOutcome, type AgentHost, type AppPage, type BootApproval, type BootConfirm, type ElementRef, type OutlineLine, type PageAction, type PageActionKind, type PageProblem, type PageUse, type PreviewApp, type PreviewLease } from '../host';
 import { AgentTool, AgentToolkit, type ToolAct, type ToolStep } from '../tools';
 import { SUMMARY_BUDGET, SUMMARY_HARD_CAP } from '../wave/summary';
 import { brief, isJsonObject, numberArg, textArg } from './common';
@@ -177,7 +177,7 @@ export interface AppUseOptions {
 	 * @param appId - The app's manifest id.
 	 * @param folder - The app folder's workspace path (apps/<folder>).
 	 */
-	readonly confirmBuild?: (appId: string, folder: string) => Promise<void>;
+	readonly confirmBuild?: (appId: string, folder: string) => Promise<BootApproval>;
 }
 
 /**
@@ -219,7 +219,7 @@ export class AppUseToolkit extends AgentToolkit {
 	 * agent goes on using. `confirm` (the check's boot approval) reaches a preview the host boots, whose
 	 * first build asks it at its read.
 	 */
-	readonly leaseForCheck = async (app: PreviewApp, signal?: AbortSignal, confirm?: () => Promise<void>): Promise<PreviewLease> => {
+	readonly leaseForCheck = async (app: PreviewApp, signal?: AbortSignal, confirm?: BootConfirm): Promise<PreviewLease> => {
 		// step: devSession lists only the user's own previews, never an agent's page. It finds them by manifest
 		// id, which two folders may share, so only the user's preview of this very folder is lent
 		const users = this.host.devSession(app.id);
@@ -293,7 +293,7 @@ export class AppUseToolkit extends AgentToolkit {
 	private async usePage(app: PreviewApp, actions: readonly PageAction[], open: NonNullable<AgentHost['openAppPage']>, signal: AbortSignal): Promise<PageUse> {
 		// step: the boot approval again right before a build of the files: a page boots by building them, and a use catches up first
 		const given = this.opts.confirmBuild;
-		const confirm = given ? (): Promise<void> => given(app.id, `apps/${app.folder}`) : undefined;
+		const confirm: BootConfirm | undefined = given ? () => given(app.id, `apps/${app.folder}`) : undefined;
 		await confirm?.();
 		const opening = this.pageOf(app, open, confirm);
 		try {
@@ -314,7 +314,7 @@ export class AppUseToolkit extends AgentToolkit {
 	 *   reads the files, and reads again when they changed meanwhile, so it runs only the approved revision.
 	 * @throws When the turn has ended, or the host could not open the page.
 	 */
-	private pageOf(app: PreviewApp, open: NonNullable<AgentHost['openAppPage']>, confirm?: () => Promise<void>): Promise<AppPage> {
+	private pageOf(app: PreviewApp, open: NonNullable<AgentHost['openAppPage']>, confirm?: BootConfirm): Promise<AppPage> {
 		if (this.opts.ended.aborted) return Promise.reject(new Error(WORDS.turnEnded));
 		const known = this.pages.get(app.folder);
 		if (known) return known;

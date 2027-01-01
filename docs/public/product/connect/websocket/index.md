@@ -113,9 +113,15 @@ request on the pipe (`write`, `close`, ...) carries that control id as its
 control the address resolves to by then. It also carries the `traceId` the
 open answered with, beside the `pipeId`: a slot is reused once its pipe ends
 (an idle reap included) but a request tree never is, so a frame of a pipe that
-has ended is refused (`permission_denied`, the pipe's slot now serving another
-request) instead of reaching the request that took the slot. A frame that names
-no `traceId` is checked by its slot alone.
+has ended is refused instead of reaching the request that took the slot. A late
+frame of a pipe the server took back after it sat idle fails with the code
+`PIPE_RECLAIMED`, for as long as the server remembers the pipe: the frame did
+not run, and what the pipe held (a database transaction, for one) was rolled
+back. A frame whose `traceId` names no pipe you opened on the control is refused
+with `permission_denied`, and so is a `write_stream` frame once the slot serves
+another request. On protocol 1 (1.x SDKs), a frame that names no `traceId` is
+checked by its slot alone; protocol-2 connections require `traceId` whenever
+the open returned one.
 
 The open may also carry `pipelineTraceLevel` (`none`, `metadata`, `summary` or
 `full`): the level the engine binds this pipe at for its whole transaction, open
@@ -218,9 +224,10 @@ in the SDK pages' [Error Handling](/clients/python/errors#connection-refusals).
 | `TASK_AMBIGUOUS` | An unscoped lookup matched several running tasks; retry with a scope. |
 | `TASK_COMPLETED` | The task finished before the request could be served. A start (`execute`, a run-now, a scheduled fire) of a source that runs by itself (a scan or a listener) whose run finished cleanly before it was seen running is not refused: it counts as started. A request source that finished before it could take data still gets this code. |
 | `TASK_STOPPED` | The task was stopped or cancelled before the request. With `mayHaveRun: true`, its engine ended (a crash, a kill, a stop) while it had the request, or before a later frame of a pipe open on it: the request may have run in part, and the server never sends it again by itself. |
-| `TASK_ENGINE_UNAVAILABLE` | No engine took the request, so nothing of it ran; the message says which case and what to do: its engine stopped before it took the request (send it again), an operator stopped its engine (the control is dropped, so a frame on the same pipe is refused: call again by address, which opens a new pipe), or the organization is at its limit of active runs (stop one or wait for an idle one to time out, then start again). With `mayHaveRun: true`, the run was withdrawn (unpublished or disabled, a consent revoked, its publisher gone, its team or organization deleted) while the caller's pipe was open on it: the message says which, and the request may have run in part, so whether to send it again is the caller's call. |
+| `TASK_ENGINE_UNAVAILABLE` | No engine took the request, so nothing of it ran; the message says which case and what to do: its engine stopped before it took the request (send it again), an operator stopped its engine (the control is dropped, so a frame on the same pipe is refused: call again by address, which opens a new pipe), the organization is at its limit of active runs (stop one or wait for an idle one to time out, then start again), or the server is stopping and starts no more runs (call again once it is back). With `mayHaveRun: true`, the run was withdrawn (unpublished or disabled, a consent revoked, its publisher gone, its team or organization deleted) while the caller's pipe was open on it, or the server's stop ended the run of a scan or listener source as it started: the message says which, and it may have run in part, so whether to send it again is the caller's call. |
 | `OUT_OF_CREDITS` | The org is out of credit, so the task refuses a new pipe; clears when it tops up. |
 | `TASK_AUTH_REQUIRED` | One or more nodes cannot run on the connection they name; `missing` lists each, with its reason and sentence. |
+| `TASK_PARAM_REJECTED` | The call's `params` name a parameter the pipeline does not expose, or give one a value its setting does not take; nothing ran. `errors` lists each, `{ name, reason }`: the public name the call gave it, and a sentence naming it by that name with the choices, bounds or type it takes (`"linkValidity" must be one of [300, 900, 3600]`), never the setting inside the pipeline or the value sent. |
 
 These codes ride command replies. A task key rejected while the connection is
 still being established — on the HTTP request or the WebSocket upgrade — is
@@ -447,7 +454,12 @@ The prefix `lane/<name>` bypasses detection and targets a lane directly.
 On the `json` lane the body is one JSON object or one JSON array; a body whose
 top level is a bare number, string, boolean or `null` fails the request, as a
 body that does not parse does. A body nested deeper than 256 levels (objects
-and arrays inside one another) fails the request.
+and arrays inside one another) fails the request. A number written without a
+fraction or exponent from -9223372036854775808 to 18446744073709551615 (the
+64-bit ranges) is kept exactly; one outside them is kept only when a 64-bit
+double holds it exactly (it then comes back in floating-point form), and any
+other fails the request. A number with a fraction or exponent is a double. Send
+identifiers as strings.
 
 On the `text` lane the body is decoded as UTF-8 and delivered as **one** text when
 the pipe closes, however many `write` calls carried it. A node such as `question`

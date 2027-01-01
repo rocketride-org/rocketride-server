@@ -1485,4 +1485,20 @@ describe('a refused monitor restore (R403)', () => {
 		await advance(120_000);
 		expect(lifecycleRequests('rrext_monitor')).toHaveLength(2);
 	});
+
+	it('R14-C11-05-b1: addMonitor, removeMonitor, and setEvents reject string or non-string-array types without mutating registry', async () => {
+		const client = makeClient();
+		const internals = client as unknown as { _monitorKeys: Map<string, Map<string, number>> };
+		await expect(client.addMonitor({ token: 'tk-1' }, 'task' as unknown as string[])).rejects.toThrow(TypeError);
+		await expect(client.addMonitor({ token: 'tk-1' }, [123 as unknown as string])).rejects.toThrow(TypeError);
+		await expect(client.addMonitor({ token: 'tk-1' }, new Array(1) as unknown as string[])).rejects.toThrow(TypeError);
+		expect(internals._monitorKeys.size).toBe(0);
+
+		await client.addMonitor({ token: 'tk-1' }, ['task']);
+		await expect(client.removeMonitor({ token: 'tk-1' }, 'task' as unknown as string[])).rejects.toThrow(TypeError);
+		expect(Array.from(internals._monitorKeys.get('t:tk-1')?.keys() ?? [])).toEqual(['task']);
+
+		await expect(client.setEvents('tk-1', 'task' as unknown as string[])).rejects.toThrow(TypeError);
+		await expect(client.setEvents('tk-1', [123 as unknown as string])).rejects.toThrow(TypeError);
+	});
 });

@@ -1,4 +1,4 @@
-"""The response node writes a turn-mode answer as one object; text and JSON answers stay as they were.
+"""The response node writes a turn-mode answer as one object, as before; text and JSON answers in the items form.
 
 The end-to-end case runs the server side of ``client.chat()`` offline: the client's JSON is
 parsed as data_conn parses it, the real llm_anthropic driver answers over a mocked HTTP
@@ -50,7 +50,12 @@ def _response_node() -> IInstance:
     return node
 
 
-def test_text_and_json_answers_are_written_as_before():
+def _texts(response: dict) -> list:
+    """Each answers entry read back as a client reads it, as its text."""
+    return [Answer.fromEntry(entry).getText() for entry in response['answers']]
+
+
+def test_text_and_json_answers_are_written_in_the_items_form():
     node = _response_node()
     text, data = Answer(), Answer(expectJson=True)
     text.setAnswer('hello')
@@ -59,11 +64,19 @@ def test_text_and_json_answers_are_written_as_before():
     node.writeAnswers(text)
     node.writeAnswers(data)
 
-    assert node.instance.currentObject.response['answers'] == ['hello', {'message': 'a JSON answer, not a turn'}]
+    assert node.instance.currentObject.response['answers'] == [
+        {'answer': [{'type': 'text', 'value': 'hello'}], 'expectJson': False, 'tokens': None, 'stopReason': 'end_turn'},
+        {
+            'answer': [{'type': 'json', 'value': {'message': 'a JSON answer, not a turn'}}],
+            'expectJson': True,
+            'tokens': None,
+            'stopReason': 'end_turn',
+        },
+    ]
 
 
 def test_text_answers_keep_their_tokens_beside_them():
-    """The entries stay plain strings, their counts are summed under `tokens`, and that key is not a lane."""
+    """Each entry carries its own counts, they are summed under `tokens`, and that key is not a lane."""
     node = _response_node()
     first, second, bare = Answer(), Answer(), Answer()
     first.setAnswer('one')
@@ -84,7 +97,8 @@ def test_text_answers_keep_their_tokens_beside_them():
         node.writeAnswers(answer)
 
     response = node.instance.currentObject.response
-    assert response['answers'] == ['one', 'two', 'three']
+    assert _texts(response) == ['one', 'two', 'three']
+    assert [entry['tokens'] for entry in response['answers']] == [first.tokens, second.tokens, None]
     assert response['tokens'] == {'input': 107, 'output': 13, 'cache_read': 50, 'cache_creation': 20}
     assert 'tokens' not in response['result_types']
 
@@ -102,7 +116,7 @@ def test_a_count_that_is_not_a_number_does_not_fail_the_answer():
         node.writeAnswers(answer)
 
     response = node.instance.currentObject.response
-    assert response['answers'] == ['one', 'two']
+    assert _texts(response) == ['one', 'two']
     assert response['tokens'] == {'input': 5, 'output': 5, 'cache_read': 0, 'cache_creation': 0}
 
 
@@ -116,8 +130,64 @@ def test_a_count_too_large_to_be_one_does_not_fail_the_answer():
     node.writeAnswers(answer)
 
     response = node.instance.currentObject.response
-    assert response['answers'] == ['one']
+    assert _texts(response) == ['one']
     assert response['tokens'] == {'input': 0, 'output': 1, 'cache_read': 0, 'cache_creation': 0}
+    # The entry's own counts: the one the result cannot hold is None, the rest as the answer carries them
+    assert response['answers'][0]['tokens'] == {
+        'input': None,
+        'output': 1,
+        'cache_read': 1e300,
+        'cache_creation': 2**31,
+    }
+    # And the engine's result object takes the entry
+    result = rocketlib.IJson()
+    result['answers'] = response['answers']
+
+
+def test_a_whole_number_too_large_in_a_json_item_does_not_fail_the_answer():
+    """A JSON item may hold any whole number; one the result object cannot hold is left out, and the rest is kept."""
+    node = _response_node()
+    answer = Answer()
+    answer.addItem({'type': 'json', 'value': {'big': 10**400, 'kept': 7, 'rows': [1, 10**400]}})
+
+    node.writeAnswers(answer)
+
+    [entry] = node.instance.currentObject.response['answers']
+    [item] = entry['answer']
+    assert item['value'] == {'big': None, 'kept': 7, 'rows': [1, None]}
+    # And the engine's result object takes the entry
+    result = rocketlib.IJson()
+    result['answers'] = [entry]
+
+
+def test_a_whole_number_a_double_would_change_is_none_and_one_it_holds_is_kept():
+    """Past 64 bits the result object keeps only a double that is the number itself; the answer is still written."""
+    node = _response_node()
+    answer = Answer()
+    value = {
+        'id': 12345678901234567890123,
+        'below': -(2**63) - 1,
+        'low': -(2**63) + 1,
+        'top': 2**64 - 1,
+        'exact': 2**64,
+    }
+    answer.addItem({'type': 'json', 'value': value})
+
+    node.writeAnswers(answer)
+
+    [entry] = node.instance.currentObject.response['answers']
+    [item] = entry['answer']
+    assert item['value'] == {'id': None, 'below': None, 'low': -(2**63) + 1, 'top': 2**64 - 1, 'exact': 2**64}
+    # And the engine's result object takes the entry, the exact double as that double
+    result = rocketlib.IJson()
+    result['answers'] = [entry]
+    assert result['answers'][0]['answer'][0]['value'].toDict() == {
+        'id': None,
+        'below': None,
+        'low': -(2**63) + 1,
+        'top': 2**64 - 1,
+        'exact': 2.0**64,
+    }
 
 
 def test_the_sum_of_many_large_counts_stays_within_what_the_result_holds():
@@ -130,7 +200,7 @@ def test_the_sum_of_many_large_counts_stays_within_what_the_result_holds():
         node.writeAnswers(answer)
 
     response = node.instance.currentObject.response
-    assert response['answers'] == ['one', 'two', 'three']
+    assert _texts(response) == ['one', 'two', 'three']
     assert response['tokens'] == {'input': 2**31 - 1, 'output': 3, 'cache_read': 0, 'cache_creation': 0}
 
 

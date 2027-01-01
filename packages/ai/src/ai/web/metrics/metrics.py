@@ -932,7 +932,9 @@ class MetricsManager:
         Keep a request tree open past its close until ``_release_trace_hold``.
 
         The engine's alone: ``rocketlib.process`` holds a tree for each
-        child process linked to it.
+        child process linked to it, and ``ai.common.models``'s image facade
+        for each image it sends to the model server from a worker, so the
+        GPU time of a reply that comes after a cancel is the request's.
 
         Args:
             trace_id: The engine's bare traceId.
@@ -947,7 +949,8 @@ class MetricsManager:
         Drop one hold; a tree whose close was asked for closes with its last hold.
 
         The engine's alone: ``rocketlib.process`` releases a hold when
-        the child it was taken for is reaped or unlinked. Released by anyone
+        the child it was taken for is reaped or unlinked, the image facade
+        when the image's reply is booked or its bound is reached. Released by anyone
         else, a held tree would close while its child still runs, and the
         child's CPU after would reach the engine totals only.
 

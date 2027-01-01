@@ -185,6 +185,53 @@ async def test_after_the_move_new_output_goes_to_the_personal_stream_and_an_earl
     )
 
 
+@pytest.mark.asyncio
+async def test_a_late_line_whose_grace_ends_while_its_run_log_resolves_stays_on_the_stream_its_tree_opened_on(
+    catalog, engines, deployments, monkeypatch
+):
+    """Tree 7 was opened as the team's run and closed into its grace; the control then became the caller's sent
+    run. A late line of tree 7 is accepted while the grace lasts, and the grace ends while its run log resolves
+    (an await): the line still records on the team stream, never on the caller's personal one.
+    """
+    ts = _server()
+    published = await _published(ts, deployments)
+    engine = published.task
+    streams, _opening, _release = _logged_streams(monkeypatch)
+    ts.broadcast_task_event = AsyncMock()
+    team_stream = _stream(published)
+    wire = engine.trace_ref(7)
+
+    ts.trace_owners.claim(wire, published.key, 11, team=published.audience, version=published.version)
+    await engine._forward_task_event(EVENT_TYPE.SSE, _sse(7))
+    await _send(ts, _pipeline(instructions=BRIEF))
+    personal_stream = _stream(published)
+    assert personal_stream != team_stream and published.task is engine
+    # The personal stream's writer is open before the late line comes
+    await engine._forward_task_event(
+        EVENT_TYPE.SUMMARY, {'event': 'apaevt_status_update', 'body': {'completedCount': 1}}
+    )
+    ts.trace_owners.release(wire)
+    assert ts.trace_owners.owner(wire).late
+
+    # The grace ends during the await that resolves the control's run log
+    resolve = engine._run_log_for
+
+    async def grace_ends_meanwhile(key):
+        writer = await resolve(key)
+        ts.trace_owners._released.pop(wire, None)
+        assert ts.trace_owners.owner(wire) is None
+        return writer
+
+    monkeypatch.setattr(engine, '_run_log_for', grace_ends_meanwhile)
+    await engine._forward_task_event(EVENT_TYPE.SSE, _sse(7))
+
+    team, personal = streams[team_stream], streams[personal_stream]
+    assert _traces(team) == [wire, wire]
+    assert _traces(personal) == []
+    late = [e for e in team.appended if e.get('event') == 'apaevt_sse'][-1]
+    assert late['body'].get('late') is True
+
+
 async def _after_the_move(ts, engine, control) -> None:
     """Tree 8 opened after the move and its line, tree 7's next line, then the engine's status."""
     ts.trace_owners.claim(engine.trace_ref(8), control.key, 11, team=control.audience, version=control.version)

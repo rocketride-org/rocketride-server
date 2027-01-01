@@ -132,6 +132,35 @@ def load_map():
     return links, mp
 
 
+def normalize_ref(arg):
+    """Reduce a URL, path or bare name to a lowercase key with no host, query, fragment,
+    surrounding slashes or .md/.mdx/.html suffix (`https://docs.rocketride.ai/nodes/x/` -> `nodes/x`).
+    """
+    ref = re.sub(r'^https?://[^/]+', '', arg.strip(), flags=re.I)
+    ref = re.split(r'[?#]', ref, maxsplit=1)[0].strip('/')
+    ref = re.sub(r'\.(md|mdx|html)$', '', ref, flags=re.I)
+    return ref.lower()
+
+
+def resolve_exact(arg, links):
+    """Return (title, path) when `arg` exactly names one mapped page, else None."""
+    ref = normalize_ref(arg)
+    if not ref:
+        return None
+    for t, p in links:  # exact path, e.g. /concepts/pipelines/, nodes/llm_openai, quickstart.md
+        if p[1:-3].lower() == ref:
+            return (t, p)
+    if '/' not in ref:  # exact node name, e.g. llm_openai, agent_rocketride, webhook
+        for t, p in links:
+            if p[:-3].lower() == '/nodes/' + ref:
+                return (t, p)
+    wanted = re.sub(r'[\s_-]+', ' ', arg.strip().lower())
+    titled = [(t, p) for t, p in links if re.sub(r'[\s_-]+', ' ', t.lower()) == wanted]
+    if len({p for _, p in titled}) == 1:  # exact page title, only when it names one page
+        return titled[0]
+    return None
+
+
 def resolve(arg, links):
     """Return (title, path) best match, or a list of candidates if ambiguous, or None."""
     arg = arg.strip()
@@ -140,6 +169,12 @@ def resolve(arg, links):
             if p == arg:
                 return (t, p)
         return ('(explicit)', arg)  # allow, but it may 404
+    # Exact matches first, so a precise request never turns into an ambiguity list:
+    # a full URL or path (with or without host, trailing slash or .md/.mdx/.html), then
+    # an exact node name, then an exact page title.
+    exact = resolve_exact(arg, links)
+    if exact:
+        return exact
     # keyword match against title + path basename
     terms = [w for w in re.split(r'[^a-z0-9]+', arg.lower()) if w]
     scored = []

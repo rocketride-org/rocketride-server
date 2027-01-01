@@ -83,6 +83,18 @@ export function endpointKeyName(address: string): string {
 }
 
 /**
+ * Whether the server refuses every key request: an open-source server has one
+ * key of its own and keeps no account keys. An account not known yet refuses
+ * nothing; the server then answers for itself.
+ *
+ * @param account - The signed-in account, or undefined while none is known.
+ * @returns True on an open-source server.
+ */
+export function serverHasNoAccountKeys(account: Pick<ConnectResult, 'capabilities'> | undefined): boolean {
+	return (account?.capabilities ?? []).includes('oss');
+}
+
+/**
  * The team a minted endpoint key is frozen to: the owner's HOME team (the
  * first of the team order; plan §2.4 says the mint UI offers it), or none
  * when the account carries no team.

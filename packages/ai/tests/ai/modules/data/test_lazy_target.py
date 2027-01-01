@@ -335,10 +335,9 @@ async def test_dataconn_wait_for_target_fails_fast_when_task_is_cancelled(monkey
             cancelled['value'] = True
 
         canceller = asyncio.create_task(_cancel_soon())
-        started = time.monotonic()
+        # Ended by the cancel ("task stopped"), not by the 30 s wait, which says the target did not become ready
         with pytest.raises(RuntimeError, match='task stopped'):
             await conn._wait_for_target()
-        assert time.monotonic() - started < 5
         await canceller
     finally:
         await conn.disconnect()
@@ -358,10 +357,9 @@ async def test_dataconn_wait_for_target_fails_fast_when_connection_closes(monkey
     conn = DataConn(server=server_mock, transport=MagicMock())
     try:
         asyncio.get_running_loop().call_later(0.1, conn._shutdown_event.set)
-        started = time.monotonic()
+        # Ended by the close ("task stopped"), not by the 30 s wait, which says the target did not become ready
         with pytest.raises(RuntimeError, match='task stopped'):
             await conn._wait_for_target()
-        assert time.monotonic() - started < 5
     finally:
         await conn.disconnect()
 

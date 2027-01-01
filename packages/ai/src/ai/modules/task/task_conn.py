@@ -117,6 +117,10 @@ node.publish        Allow publishing a node
 """
 
 
+#: The longest one expiry timer waits: a key that lasts months is looked at again this often
+CONST_EXPIRY_RECHECK_SECONDS = 3600.0
+
+
 # ---------------------------------------------------------------------------
 # Command gate for endpoints-scoped API keys
 # ---------------------------------------------------------------------------
@@ -146,9 +150,6 @@ node.publish        Allow publishing a node
 # subscription on a scoped socket delivers only task events inside the scope:
 # ``MonitorCommands.send_server_event`` drops every server event (dashboard,
 # deploy, billing) for it, for the same reason the dashboard commands are out.
-#: The longest one expiry timer waits: a key that lasts months is looked at again this often
-CONST_EXPIRY_RECHECK_SECONDS = 3600.0
-
 SCOPED_KEY_COMMANDS = frozenset(
     {
         'auth',
@@ -807,6 +808,8 @@ class TaskConn(
                             'code': error_code,
                         },
                     },
+                    # Whose sign-in failed is nobody's account: an operator's event
+                    operator=True,
                 )
 
                 # Send an error message

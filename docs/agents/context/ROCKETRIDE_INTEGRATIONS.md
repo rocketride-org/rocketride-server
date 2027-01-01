@@ -1,3 +1,7 @@
+---
+description: "Agent guide to integrations: how MCP clients, webhooks, n8n and other systems reach a running RocketRide pipeline, and how pipelines call out."
+---
+
 # RocketRide Integrations Guide
 
 How the outside world reaches RocketRide pipelines — and how pipelines reach out.
@@ -204,7 +208,11 @@ in the DEVELOPMENT panel) shows:
 - **Address** — the same `developerId.pipelineId.source`; what a key is scoped to.
 - **Key for this endpoint** — a **Create API key** button that mints an account key
   scoped to `task.data` on exactly this address, frozen to your home team, shown once.
-  It is listed in Settings › Account › API Keys, where you revoke it.
+  It is listed in Settings › Account › API Keys, where you revoke it. An open-source
+  server has one key (`RR_APIKEY`) and makes no others, so the panel offers no button there:
+  callers send that key, which gives full access to the server, so share it only with systems you
+  trust. A local server started without `RR_APIKEY` has no key: callers still send the header, with
+  any value but an empty one, and the server listens on loopback only.
 
 The notes carry no credential: the endpoint is reached with an account API key, never a
 per-run key.
@@ -358,8 +366,10 @@ As a pipeline step (adapted from the shipped round-trip template). Pipeline file
 
 The node always takes an n8n connection (type `n8n`, standard name `n8n`), which holds the n8n
 URL, the optional public API key (`X-N8N-API-KEY`, needed only for listing, inspecting, polling
-and `async` mode) and the credential the workflow's Webhook node checks. The node's settings
-hold none of them.
+and `async` mode), whether its TLS certificate is checked (disable only for a self-signed local
+n8n over HTTPS), and the auth the workflow's Webhook node checks: its credential mode, `none` /
+`header` (header name and value) / `basic` (user and password) / `bearer` / `jwt` (token). The
+node's settings hold none of them.
 
 Key config fields (see the `tool_n8n` schema for the full set):
 
@@ -370,8 +380,6 @@ Key config fields (see the `tool_n8n` schema for the full set):
 | `payloadMode` | `simple` | `simple` sends `{"data": "<text>"}`; `structured` sends `{text, documents:[{content, metadata}]}` preserving document boundaries |
 | `mode` | `sync` | `sync` waits for the webhook response; `async` triggers then polls executions via the public API |
 | `syncTimeout` / `asyncTimeout` | `30` / `120` | Max seconds to wait (sync 1-3600, async 5-3600) |
-| `webhookAuth` | `none` | The kind of auth the workflow's Webhook node checks: `none` / `header` / `basic` / `bearer` / `jwt`; the credential itself is the connection's |
-| `verifyTls` | on | Disable only for a self-signed local n8n over HTTPS |
 | `readOnly` | on | Blocks activate/deactivate operations |
 
 Three rules the target workflow must follow:

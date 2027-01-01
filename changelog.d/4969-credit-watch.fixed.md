@@ -1,0 +1,1 @@
+- **billing (credit check)**: an organization running many pipelines at once is no longer refused with "No credit check answered: timeout". The server now keeps one record of each paying organization's credit and reads the account again only when that organization is due, instead of every running pipeline asking every five seconds.

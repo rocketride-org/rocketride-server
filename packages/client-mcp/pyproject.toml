@@ -17,7 +17,7 @@ authors = [
 license = "MIT"
 dependencies = [
   "mcp>=2.0.0,<3",
-  "rocketride>=1.0.4",
+  "rocketride>=2.0.0",
 ]
 
 [project.urls]

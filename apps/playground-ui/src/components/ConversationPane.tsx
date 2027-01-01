@@ -21,8 +21,8 @@
  * mount it.
  */
 
-import React, { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { Button, ConnectionPane, ConsentDialog, EmptyState, MessageList, useAuthUser, useConnections, useShellConnection, useShellEvent } from 'shell';
+import React, { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { Banner, Button, ConnectionPane, ConsentDialog, EmptyState, MessageList, useAuthUser, useConnections, useShellConnection, useShellEvent } from 'shell';
 import type { ConnectionPaneRequest } from 'shell';
 import type { ConsentQuestion } from 'rocketride';
 import { AgentHeader } from './AgentHeader';
@@ -35,6 +35,7 @@ import { planHeld } from '../core/friendly';
 import type { FailureViewer } from '../core/friendly';
 import type { AgentSessionMeta } from '../core/history';
 import type { AgentInfo, AgentSource } from '../core/model';
+import { retryDelay } from '../core/notRunning';
 import { openingNeed } from '../core/refusal';
 import { askOnOpen, failureOf, openingFor } from '../core/send';
 import type { Opening, SendFailure } from '../core/send';
@@ -61,6 +62,9 @@ const styles = {
 		justifyContent: 'center',
 		padding: 24,
 	} as CSSProperties,
+	notSaved: {
+		padding: '0 16px 8px',
+	} as CSSProperties,
 	empty: {
 		display: 'flex',
 		flexDirection: 'column',
@@ -81,9 +85,6 @@ const styles = {
 		maxWidth: 420,
 	} as CSSProperties,
 };
-
-/** How long the pane waits before it reads again an agent that is not running. */
-const NOT_RUNNING_RETRY_MS = 4_000;
 
 /** The agents whose run was started as they were opened on this page, by pipe (one start each, unless its question was cancelled). */
 const openingsOnPage = new Map<string, Opening>();
@@ -136,24 +137,36 @@ export const ConversationPane: React.FC<IConversationPaneProps> = ({ agentId, se
 	const [aboutOpen, setAboutOpen] = useState(false);
 	// Whether this pane has read its agent: only its first read is the open.
 	const readBefore = useRef(false);
-	// Counts the reads made again while the agent is not running; the effect tells one from an open by it
+	// Counts the reads made again while the agent is not running; the effect tells one from an open by it, and
+	// counts the attempts from the last open (retryDelay slows them down, then stops them)
 	const [retry, setRetry] = useState(0);
 	const lastRetry = useRef(0);
+	const openedAtRetry = useRef(0);
 	// The pane's conversation, where the question box is
 	const rootRef = useRef<HTMLDivElement>(null);
 
-	// step: read the agent once per opened agent, when connected; one that is not running is read again
-	// until it is (Open in Playground on a stopped run starts it under the address this pane already shows)
+	// step: read the agent once per opened agent, when connected; one that is not running is read again,
+	// ever less often and for a while only (Open in Playground on a stopped run starts it under the address this
+	// pane already shows; the same answer also means an agent that was removed or is not shared with you)
 	useEffect(() => {
 		if (!client || !isConnected) return undefined;
 		let cancelled = false;
 		let timer: ReturnType<typeof setTimeout> | undefined;
-		// A read made again leaves the card up until it is answered
+		const again = () => setRetry((n) => n + 1);
+		// A tab in the background reads again only once it is shown
+		const whenShown = () => {
+			if (document.hidden) return;
+			document.removeEventListener('visibilitychange', whenShown);
+			again();
+		};
+		// A read made again leaves the card up until it is answered; an open starts the attempts over
 		if (lastRetry.current === retry) {
 			setAgent(null);
 			setAgentError(null);
+			openedAtRetry.current = retry;
 		}
 		lastRetry.current = retry;
+		const attempt = retry - openedAtRetry.current;
 		loadAgent(client, agentId)
 			.then((info) => {
 				if (cancelled) return;
@@ -176,11 +189,17 @@ export const ConversationPane: React.FC<IConversationPaneProps> = ({ agentId, se
 				if (cancelled) return;
 				const failure = failureOf(err);
 				setAgentError(failure.message);
-				if (failure.code === 'TASK_NOT_REGISTERED') timer = setTimeout(() => setRetry((n) => n + 1), NOT_RUNNING_RETRY_MS);
+				const delay = retryDelay(failure.code, attempt);
+				if (delay === null) return;
+				timer = setTimeout(() => {
+					if (document.hidden) document.addEventListener('visibilitychange', whenShown);
+					else again();
+				}, delay);
 			});
 		return () => {
 			cancelled = true;
 			clearTimeout(timer);
+			document.removeEventListener('visibilitychange', whenShown);
 		};
 		// eslint-disable-next-line react-hooks/exhaustive-deps -- read once per opened agent; the callback is the host's
 	}, [client, isConnected, agentId, retry]);
@@ -188,7 +207,25 @@ export const ConversationPane: React.FC<IConversationPaneProps> = ({ agentId, se
 	// The consent dialog, with the refused answer's row it was opened from (null: asked as the agent was opened); null while closed.
 	// A request refused for consent opens it by itself; one already open stays.
 	const [consent, setConsent] = useState<{ question: ConsentQuestion; answerId: number | null } | null>(null);
-	const conversation = useConversation({ client, agent, agentId, sessionId, onSaved, onConsentAsked: (question, answerId) => setConsent((open) => open ?? { question, answerId }) });
+	// What answers for the address can change between questions: a stopped Play run gives way to the published
+	// version, which a call by name starts, and a Play run started since takes it back. So the header's facts
+	// (rung, version, team) are read again once a conversation is saved, which is after each answer. Only
+	// those are replaced, and only for the same pipe; a read that fails leaves the line as it was
+	const rereadFacts = useCallback(() => {
+		if (!client) return;
+		void loadAgent(client, agentId).then(
+			(info) => setAgent((shown) => (shown && shown.pipe === info.pipe && (shown.rung !== info.rung || shown.version !== info.version || shown.team !== info.team) ? { ...shown, rung: info.rung, version: info.version, team: info.team } : shown)),
+			() => undefined
+		);
+	}, [client, agentId]);
+	const savedAndReread = useCallback(
+		(meta: Parameters<typeof onSaved>[0], current: boolean) => {
+			onSaved(meta, current);
+			rereadFacts();
+		},
+		[onSaved, rereadFacts]
+	);
+	const conversation = useConversation({ client, agent, agentId, sessionId, onSaved: savedAndReread, onConsentAsked: (question, answerId) => setConsent((open) => open ?? { question, answerId }) });
 	// The connection screen, with the refused answer's row whose button opened it (null: opened by the opening); null while closed.
 	// Saving closes it and sends that answer's request again by itself; one the opening opened asks the opening's next question.
 	const [pane, setPane] = useState<{ request: ConnectionPaneRequest; answerId: number | null } | null>(null);
@@ -206,7 +243,7 @@ export const ConversationPane: React.FC<IConversationPaneProps> = ({ agentId, se
 		const plan = authUser?.platformPlan;
 		return { admin: authUser?.organization?.permissions?.includes('org.admin') ?? false, held: planHeld(plan) };
 	}, [authUser]);
-	const renderBody = useMemo(() => playgroundBodies(simple, agent?.listing.name ?? 'The agent', editable, (request, answerId) => setPane({ request, answerId }), (question, answerId) => setConsent({ question, answerId }), who), [simple, agent, editable, who]);
+	const renderBody = useMemo(() => playgroundBodies(simple, agent?.listing.name ?? 'The agent', editable, (request, answerId) => setPane({ request, answerId }), (question, answerId) => setConsent({ question, answerId }), who, conversation.sendAgain), [simple, agent, editable, who, conversation.sendAgain]);
 
 	/**
 	 * Starts the agent's run, and asks what its start refused for, in the server's order: the connection
@@ -340,6 +377,11 @@ export const ConversationPane: React.FC<IConversationPaneProps> = ({ agentId, se
 				</div>
 			) : (
 				<MessageList messages={conversation.messages} isTyping={false} emptySlot={conversation.loading ? <EmptyState title="Opening the conversation…" /> : empty} renderBody={renderBody} />
+			)}
+			{conversation.saveError && (
+				<div style={styles.notSaved}>
+					<Banner variant="error">{`This conversation could not be saved: ${conversation.saveError}`}</Banner>
+				</div>
 			)}
 			{/* The bar shows once the conversation is open: nothing typed or dropped while it loads, or after it failed to load, has a conversation to land in. */}
 			{!conversation.loading && !conversation.loadError && <BottomBar source={source!} agentName={agent.listing.name} connected={isConnected} onText={conversation.sendText} onFiles={conversation.sendFiles} />}

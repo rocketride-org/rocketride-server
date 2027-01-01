@@ -240,7 +240,10 @@ def test_a_clients_own_verify_keeps_its_choice_with_the_operators_roots_beside_i
     cert, _key, pem = ca
     # Unset: whatever the client chose, unchanged
     assert with_operator_roots(False) is False and with_operator_roots(True) is True
-    assert with_operator_roots(cert) == cert
+    # A path is the list the client trusts: a context of that file alone, which the client would otherwise build
+    # from the process's class, trusting the machine's store beside the file once the process switched to it
+    from_path = with_operator_roots(cert)
+    assert isinstance(from_path, ssl.SSLContext) and from_path.get_ca_certs(binary_form=True) == [_der(pem)]
     set_current(Outbound(ca_pem=pem))
     # Off stays off; True, a path or a context gains the operator's roots
     assert with_operator_roots(False) is False

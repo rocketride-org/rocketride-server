@@ -8,9 +8,9 @@ import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import rehypeRaw from 'rehype-raw';
 import rehypeSanitize, { defaultSchema } from 'rehype-sanitize';
-import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
-import { oneDark } from 'react-syntax-highlighter/dist/esm/styles/prism';
 import { ChartRenderer } from './ChartRenderer';
+import type { CodeHighlighterProps } from './CodeHighlighter';
+import { lazyWithPlain } from './lazyWithPlain';
 import { isArtifactUrl, pageOrigin, readmeImageAllowed } from '../../../util/artifactUrl';
 
 // The README image rule lives with the artifact-path check; re-exported here for its callers
@@ -52,6 +52,20 @@ const S = {
 		fontSize: 12,
 		fontFamily: 'var(--rr-font-mono, monospace)',
 		color: 'var(--rr-text-primary)',
+	} as CSSProperties,
+
+	// The highlighter theme's own box, so nothing moves when the colors arrive
+	plainCode: {
+		margin: 0,
+		padding: '1em',
+		borderRadius: 6,
+		overflow: 'auto',
+		background: 'hsl(220, 13%, 18%)',
+		color: 'hsl(220, 14%, 71%)',
+		fontFamily: '"Fira Code", "Fira Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace',
+		lineHeight: 1.5,
+		tabSize: 2,
+		whiteSpace: 'pre',
 	} as CSSProperties,
 
 	blockquote: {
@@ -101,6 +115,15 @@ const S = {
 		fontFamily: 'var(--rr-font-mono, monospace)',
 	} as CSSProperties,
 };
+
+/** A code block without colors: shown while the highlighter loads, and kept if it cannot. */
+const PlainCode = ({ code, fontSize }: CodeHighlighterProps) => (
+	<div style={{ ...S.plainCode, fontSize }}>
+		<code style={{ fontFamily: 'inherit' }}>{code}</code>
+	</div>
+);
+
+const CodeHighlighter = lazyWithPlain(() => import('./CodeHighlighter'), PlainCode);
 
 const HTML_WRAPPER = (body: string) => `<!DOCTYPE html><html><head><meta charset="UTF-8"><style>body{margin:0;padding:16px;font-family:system-ui,sans-serif;}</style></head><body>${body}</body></html>`;
 
@@ -305,7 +328,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content, bas
 				code: ({ node: _node, className, children, ...rest }: any) => {
 					const match = /language-(\w+)/.exec(className ?? '');
 					const lang = match?.[1];
-					const text = String(children);
+					const text = String(children ?? '');
 					// react-markdown 10 passes no `inline` flag. A code span has no language
 					// class and no newline (CommonMark turns its line endings into spaces); a
 					// block's text, fenced or indented, always ends in one
@@ -322,11 +345,8 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content, bas
 					if (!inline && lang === 'chartjs') return <ChartRenderer config={code} />;
 
 					if (!inline && lang) {
-						return (
-							<SyntaxHighlighter style={oneDark} language={lang} PreTag="div" customStyle={{ margin: 0, borderRadius: 6, fontSize: inheritText ? 'inherit' : 12 }}>
-								{code}
-							</SyntaxHighlighter>
-						);
+						const block = { code, lang, fontSize: inheritText ? 'inherit' : 12 };
+						return <CodeHighlighter {...block} />;
 					}
 
 					return (

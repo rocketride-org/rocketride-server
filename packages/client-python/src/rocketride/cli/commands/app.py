@@ -69,16 +69,21 @@ async def run_app(args) -> int:
                 on_progress=on_progress,
             )
             artifact = result.get('artifact') or {}
-            name = f' ({artifact["name"]})' if artifact.get('name') else ''
-            out.line(f'Deployed app version v{artifact.get("version", "?")}{name}')
-            if artifact.get('projectId'):
-                out.line(f'Project: {artifact["projectId"]}')
+            version = artifact.get('registryVersion')
+            if version is None:
+                version = artifact.get('version')
+            app_version = artifact.get('appVersion') or None
+            build_status = artifact.get('buildStatus') or None
+            ver_suffix = f' (app {app_version})' if app_version else ''
+            build_suffix = f'; server build {build_status}' if build_status else ''
+            out.line(f'Deployed app version v{version if version is not None else "?"}{ver_suffix}{build_suffix}')
             out.line('Deploying activates nothing - publish a rung to serve it.')
             out.result(
                 {
-                    'projectId': artifact.get('projectId'),
-                    'version': artifact.get('version'),
-                    'name': artifact.get('name'),
+                    'registryVersion': version,
+                    'version': version,
+                    'appVersion': app_version,
+                    'buildStatus': build_status,
                 }
             )
             return 0

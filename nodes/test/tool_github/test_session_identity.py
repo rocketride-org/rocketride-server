@@ -171,14 +171,15 @@ def test_a_failed_start_does_not_leave_the_session_open():
     assert closed == [True], 'the session was left open by a start that raised'
 
 
-def test_a_redirect_to_another_host_carries_neither_cookie_nor_credential(monkeypatch, tmp_path):
-    """Across hosts, with a proxy and a netrc entry set that both have to be ignored.
+def test_a_redirect_to_another_host_is_refused_and_carries_neither_cookie_nor_credential(monkeypatch, tmp_path):
+    """Across hosts on an http connection, with a proxy and a netrc entry set that both have to be ignored.
 
     127.0.0.1 and localhost are the same machine and different hosts, which is what a redirect
-    has to be read across: a cookie set by the first is not the second's, and ``Authorization``
-    is not either. The environment is set to the things a session reads when it is left alone --
-    a proxy that would take the request somewhere else, and a netrc entry that would replace the
-    bearer -- so that the test fails if ``trust_env`` is ever lost.
+    has to be read across. An http connection's request is redirected only to the server that
+    answered, so the hop to the other host is refused and that host is sent nothing: no request,
+    so no cookie and no ``Authorization``. The environment is set to the things a session reads
+    when it is left alone -- a proxy that would take the request somewhere else, and a netrc entry
+    that would replace the bearer -- so that the test fails if ``trust_env`` is ever lost.
     """
     netrc = tmp_path / 'netrc'
     netrc.write_text('machine localhost login someone password netrc-secret\n', encoding='utf-8')
@@ -197,16 +198,13 @@ def test_a_redirect_to_another_host_carries_neither_cookie_nor_credential(monkey
         from tool_github import github_client
 
         with redirect_server(target_host='localhost', with_auth=True) as (base, seen):
-            monkeypatch.setattr(github_client, 'BASE_URL', base)
+            api = github_client.Api.of(base)
             session = github_client.no_cookie_session()
             try:
-                github_client._send('ghs_token_for_this_test', 'GET', '/login', session, timeout=5)
+                with pytest.raises(github_client.RedirectRefused):
+                    github_client._send('ghs_token_for_this_test', 'GET', '/login', session, api=api, timeout=5)
             finally:
                 session.close()
 
-    assert [path for path, _cookie, _auth in seen] == ['/login', '/home'], 'the redirect was not followed'
-    assert [cookie for _path, cookie, _auth in seen] == [None, None], 'a cookie crossed to the other host'
-    # The bearer is the node's on the first request, and requests drops Authorization off-origin
-    first, second = seen
-    assert first[2] == 'Bearer ghs_token_for_this_test'
-    assert second[2] is None, 'the credential crossed to the other host'
+    # Only the connection's own server was asked, with the node's bearer; the other host got no request
+    assert seen == [('/login', None, 'Bearer ghs_token_for_this_test')]

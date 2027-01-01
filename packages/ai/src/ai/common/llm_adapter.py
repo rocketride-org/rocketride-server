@@ -133,12 +133,14 @@ def drive_adapter(
 
 
 def _make_think_tag_splitter():
-    """Split ``<think>...</think>`` CoT out of the content stream (Ollama, Perplexity).
+    """Split ``<think>...</think>`` CoT out of the content stream (Ollama, Perplexity, MiniMax).
 
     Returns a ``feed(text) -> (visible, reasoning)`` closure; tags may span deltas.
+    A block opens only before the answer starts, so a literal ``<think>`` inside the
+    answer stays in it; the whitespace between a block and the answer is dropped.
     """
     OPEN, CLOSE = '<think>', '</think>'
-    state = {'mode': 'visible', 'buf': ''}
+    state = {'mode': 'visible', 'buf': '', 'answered': False, 'thought': False}
 
     def feed(text: str):
         if not text:
@@ -148,18 +150,28 @@ def _make_think_tag_splitter():
         reasoning_parts: list = []
         while buf:
             if state['mode'] == 'visible':
-                idx = buf.find(OPEN)
-                if idx < 0:
-                    # Hold back trailing chars that could be a partial '<think>'.
-                    safe = len(buf) - (len(OPEN) - 1)
-                    if safe > 0:
-                        visible_parts.append(buf[:safe])
-                        buf = buf[safe:]
-                    break
-                if idx:
-                    visible_parts.append(buf[:idx])
-                buf = buf[idx + len(OPEN) :]
-                state['mode'] = 'thinking'
+                if not state['answered']:
+                    idx = buf.find(OPEN)
+                    rest = buf.lstrip()
+                    lead = '' if state['thought'] else buf[: len(buf) - len(rest)]
+                    if idx >= 0 and not buf[:idx].strip():
+                        if lead:
+                            visible_parts.append(lead)
+                        buf = buf[idx + len(OPEN) :]
+                        state['mode'] = 'thinking'
+                        continue
+                    if idx < 0 and OPEN.startswith(rest):
+                        # Only whitespace so far, or what may be the start of '<think>': hold it back
+                        if lead:
+                            visible_parts.append(lead)
+                        buf = rest
+                        break
+                    # The answer has started: a '<think>' from here on is part of it
+                    state['answered'] = True
+                    buf = lead + rest
+                visible_parts.append(buf)
+                buf = ''
+                break
             else:
                 idx = buf.find(CLOSE)
                 if idx < 0:
@@ -172,6 +184,7 @@ def _make_think_tag_splitter():
                     reasoning_parts.append(buf[:idx])
                 buf = buf[idx + len(CLOSE) :]
                 state['mode'] = 'visible'
+                state['thought'] = True
         state['buf'] = buf
         return ''.join(visible_parts), ''.join(reasoning_parts)
 
@@ -329,24 +342,33 @@ def debug_usage_failure(exc: BaseException) -> None:
 _GENERIC_LANGCHAIN_PACKAGES = frozenset({'core', 'community', 'experimental', 'classic'})
 
 
-def usage_provider_name(node_provider: Any) -> str:
-    """Return the provider a usage counter names for a call an LLM node made: the node itself.
+#: The kind a node's name opens with: what it takes or makes, never whose model it calls
+_NODE_KINDS = ('llm_', 'image_', 'audio_', 'video_')
 
-    The node's provider name (its protocol, as ``ChatBase`` is built with it)
-    without its namespace, its ``llm_`` or ``image_`` kind and its ``vision_``
-    part: ``rocketride.llm_deepseek`` is ``deepseek``,
-    ``rocketride.image_vision_openai`` is ``openai``, ``rocketride.llm_nebius``
-    is ``nebius``. A node on another provider's client (the
-    OpenAI-compatible ones on ``ChatOpenAI``) is named for itself, never for
-    that client. Empty for no name.
+#: The part after the kind that says what the node does with the model: neither names the provider
+_NODE_ROLES = ('vision_', 'generate_')
+
+
+def usage_provider_name(node_provider: Any) -> str:
+    """Return the provider a usage counter names for a call a node made: the node itself.
+
+    The node's provider name (its protocol, as ``ChatBase`` is built with it,
+    or a media node's ``settings.node.provider``) without its namespace, its
+    kind (``llm_``, ``image_``, ``audio_`` or ``video_``) and its role
+    (``vision_`` or ``generate_``): ``rocketride.llm_deepseek`` is
+    ``deepseek``, ``rocketride.image_vision_openai`` is ``openai``,
+    ``rocketride.llm_nebius`` is ``nebius``, ``rocketride.image_generate_openai``
+    is ``openai`` and ``rocketride.audio_generate_gemini`` is ``gemini``. A
+    node on another provider's client (the OpenAI-compatible ones on
+    ``ChatOpenAI``) is named for itself, never for that client. Empty for no
+    name.
     """
     name = str(node_provider or '').strip().rpartition('.')[2]
-    for kind in ('llm_', 'image_'):
-        if name.startswith(kind):
-            name = name[len(kind) :]
-            break
-    if name.startswith('vision_'):
-        name = name[len('vision_') :]
+    for prefixes in (_NODE_KINDS, _NODE_ROLES):
+        for prefix in prefixes:
+            if name.startswith(prefix):
+                name = name[len(prefix) :]
+                break
     return name
 
 
@@ -635,7 +657,9 @@ class LangChainAdapter:
                 if text:
                     parts.append(text)
                     yield Event('text', text)
-                reason = (getattr(piece, 'response_metadata', None) or {}).get('finish_reason')
+                meta = getattr(piece, 'response_metadata', None) or {}
+                # ChatBedrock (InvokeModel) reports the reason only as stop_reason
+                reason = meta.get('finish_reason') or meta.get('stop_reason')
                 if reason:
                     self.finish_reason = reason
                 try:
@@ -690,6 +714,8 @@ class LangChainAdapter:
             else:
                 raise
         report_usage_metadata(getattr(result, 'usage_metadata', None), self.llm, provider=self.provider)
+        meta = getattr(result, 'response_metadata', None) or {}
+        self.finish_reason = meta.get('finish_reason') or meta.get('stop_reason')
         self.message = result
         text, self.reasoning = flatten_content_parts(getattr(result, 'content', ''))
         assistant = {'role': 'assistant', 'content': text}

@@ -1,3 +1,7 @@
+---
+description: "Set up a local development environment for the RocketRide engine: prerequisites, the embedded Python, building and running."
+---
+
 # Development Environment Setup
 
 This guide walks you through setting up a local development environment for the RocketRide Engine.

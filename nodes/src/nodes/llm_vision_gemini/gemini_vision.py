@@ -24,8 +24,9 @@
 """
 Gemini Vision binding for the ChatLLM.
 
-The node's IGlobal fetches its ``gemini`` connection when the pipeline starts
-and hands the key to this chat, which talks to the Gemini API with google-genai.
+The node's IGlobal fetches its ``google`` connection (API key mode) when the
+pipeline starts and hands the Gemini API key to this chat, which talks to the
+Gemini API with google-genai.
 """
 
 import os
@@ -35,7 +36,11 @@ from depends import depends  # type: ignore
 from typing import Any, Dict
 from ai.common.schema import Answer, Question
 from ai.common.chat import ChatBase
+from ai.common.egress_chat import sanitize_provider_message
+from ai.common.llm_tools import gemini_stop_reason
+from ai.common.util import ExplainedError
 from ai.common.utils import close_async_client
+from nodes.core.gemini_http import http_options
 from rocketlib import warning
 
 # Load requirements
@@ -46,39 +51,13 @@ depends(requirements)
 from google import genai
 from google.genai.types import Part, Content
 
+
 #: How long a call waits for its worker thread, in seconds.
 _HARD_TIMEOUT = 30
 
-#: Each request's own limit, in milliseconds (HttpOptions.timeout): a little past
-#: _HARD_TIMEOUT, so a request its call gave up on still ends and frees its connection.
+#: Each request's own limit, in milliseconds (HttpOptions.timeout): a call that gave
+#: up on its worker after _HARD_TIMEOUT waits this long more for the request to end.
 _REQUEST_TIMEOUT_MS = 35_000
-
-#: The Gemini API, named so the engine's environment (GOOGLE_GEMINI_BASE_URL) cannot send the key elsewhere.
-#: The client arguments here are added to the ones :func:`_http_options` builds from the outbound setting
-#: (a test adds its transport here); a node never reads a proxy, CA bundle or .netrc from the environment
-HTTP_OPTIONS = {
-    'base_url': 'https://generativelanguage.googleapis.com/',
-    'client_args': {},
-    'async_client_args': {},
-}
-
-
-def _http_options() -> dict:
-    """
-    The SDK's options for one client: the API by name, and both its clients' trust and proxy from the outbound setting.
-
-    The sync client is an httpx one: ``trust_env`` off and ``verify`` True, as before, with the operator's
-    CA as a context beside certifi's roots and the proxy when the install names them. The async path is the
-    SDK's aiohttp session when aiohttp is installed, else an httpx one: ``ssl`` is the CA context aiohttp
-    verifies with (certifi's roots, as before, with the operator's CA beside them; without one the SDK builds
-    it from SSL_CERT_FILE / SSL_CERT_DIR), and ``proxy`` the operator's proxy URL, a string both take.
-    """
-    # deferred: an engine-path import (a test may stand in for ai while the node loads)
-    from ai.common.utils.outbound import aiohttp_kwargs, httpx_kwargs
-
-    sync = {**httpx_kwargs(verify=True), **HTTP_OPTIONS['client_args']}
-    asynchronous = {**httpx_kwargs(verify=True), **aiohttp_kwargs(), **HTTP_OPTIONS['async_client_args']}
-    return {**HTTP_OPTIONS, 'client_args': sync, 'async_client_args': asynchronous}
 
 
 class Chat(ChatBase):
@@ -101,7 +80,7 @@ class Chat(ChatBase):
             connConfig: The control's resolved configuration.
             bag: The endpoint bag.
             process: The IGlobal's ``self.process``.
-            apikey: The key of the node's Gemini connection, fetched by the IGlobal.
+            apikey: The Gemini API key of the node's Google connection (API key mode), fetched by the IGlobal.
         """
         super().__init__(provider, connConfig, bag)
 
@@ -120,15 +99,15 @@ class Chat(ChatBase):
 
         Each request is bounded at _REQUEST_TIMEOUT_MS. google-genai sends
         HttpOptions.timeout with every request (none by default, which httpx
-        takes as no limit). A call gives up on its worker thread after
-        _HARD_TIMEOUT, but the thread's request goes on: a request bound a
-        little past that ends on its own and frees its connection.
+        takes as no limit). A call that gives up on its worker thread after
+        _HARD_TIMEOUT waits for the request to end on this limit, and uses
+        an answer that arrives meanwhile.
 
         Returns:
             The client.
         """
         return genai.Client(
-            api_key=self._api_key, vertexai=False, http_options={**_http_options(), 'timeout': _REQUEST_TIMEOUT_MS}
+            api_key=self._api_key, vertexai=False, http_options={**http_options(), 'timeout': _REQUEST_TIMEOUT_MS}
         )
 
     def close(self) -> None:
@@ -143,10 +122,16 @@ class Chat(ChatBase):
         return len(value) // 4
 
     def _format_user_error(self, error_msg: str) -> str:
-        """Convert API error messages to user-friendly format."""
+        """
+        Word a failed call as one of this node's own sentences, chosen by the words of the provider's error.
+
+        The provider's text only chooses the sentence and is never part of it: it can hold request
+        ids, project names or an echo of the key, and it is in the run log (``chat`` writes it
+        there, sanitized). A sentence names at most the call's model.
+        """
         error_lower = error_msg.lower()
         if any(p in error_lower for p in ['unauthorized', 'invalid api key', 'authentication', 'api_key']):
-            return "Authentication failed. Please check the Google AI API key of the node's Gemini connection."
+            return "Authentication failed. Please check the Gemini API key of the node's Google connection."
         if any(p in error_lower for p in ['rate limit', 'too many requests', '429', 'quota']):
             return 'Rate limit exceeded. Please wait a moment before trying again.'
         if any(p in error_lower for p in ['billing', 'insufficient', 'credits']):
@@ -161,7 +146,7 @@ class Chat(ChatBase):
             return 'Image was blocked by safety filters. Please try a different image.'
         if any(p in error_lower for p in ['internal server error', '500', '502', '503', '504']):
             return 'Google AI vision service is temporarily unavailable. Please try again later.'
-        return f'Google AI error: {error_msg}'
+        return 'Google AI error: the run log holds its message.'
 
     def _shouldRetry(self, error: Exception) -> bool:
         """Determine if an error is retryable."""
@@ -244,13 +229,15 @@ class Chat(ChatBase):
             try:
                 result = [None]
                 exc = [None]
+                still_out = False
 
-                def _invoke():
+                def _invoke(client, result, exc):
+                    # The attempt's client and slots come in as arguments: a closure would read
+                    # the loop's names, which the retry rebinds before a request given up on ends
                     try:
-                        # Fresh SDK client per call, so concurrent calls from multiple
-                        # threads share no SDK state; both its HTTP clients, the sync one
-                        # (by the with) and the async one, are closed here when the request ends
-                        with self._genai_client() as client:
+                        # Both its HTTP clients, the sync one (by the with) and the async one,
+                        # are closed here when the request ends
+                        with client:
                             try:
                                 result[0] = client.models.generate_content(
                                     model=model,
@@ -262,23 +249,39 @@ class Chat(ChatBase):
                     except Exception as e:
                         exc[0] = e
 
-                t = self._process.thread(_invoke, daemon=True)
+                # Fresh SDK client per attempt, so concurrent calls from multiple threads share no SDK state
+                client = self._genai_client()
+                try:
+                    t = self._process.thread(_invoke, client, result, exc, daemon=True)
+                except BaseException:
+                    # No thread owns the client, so nothing else would close it
+                    client.close()
+                    close_async_client(client.aio)
+                    raise
                 t.join(timeout=hard_timeout)
                 if t.is_alive():
-                    warning(
-                        f'Gemini Vision: inference timed out after {hard_timeout}s (attempt {attempt + 1}/{max_retries + 1}) — daemon thread still running'
-                    )
-                    raise TimeoutError(f'Vision inference timed out after {hard_timeout}s (attempt {attempt + 1})')
+                    # Wait for the request to end on its own limit, so a retry never overlaps it; the
+                    # worker closes its client, and an answer that arrives meanwhile is used below
+                    t.join(timeout=_REQUEST_TIMEOUT_MS / 1000)
+                    still_out = t.is_alive()
+                    if still_out:
+                        warning(
+                            f'Gemini Vision: inference timed out after {hard_timeout}s (attempt {attempt + 1}/{max_retries + 1}); '
+                            'its request is still out, not retrying'
+                        )
+                        raise TimeoutError(f'Vision inference timed out after {hard_timeout}s (attempt {attempt + 1})')
                 if exc[0]:
                     raise exc[0]
 
+                # One item, stopped for the reason the reply's first candidate gives
                 answer = Answer(expectJson=question.expectJson)
+                answer.stopReason = gemini_stop_reason(result[0])
                 answer.setAnswer(result[0].text)
                 return answer
             except Exception as e:
                 last_error = e
                 # Don't spin on repeated timeouts — a second 30s wait is enough.
-                if isinstance(e, TimeoutError) and attempt >= 1:
+                if isinstance(e, TimeoutError) and (attempt >= 1 or still_out):
                     break
                 if attempt < max_retries and self._shouldRetry(e):
                     delay = base_delay * (2**attempt)
@@ -286,5 +289,10 @@ class Chat(ChatBase):
                     continue
                 break
 
-        user_friendly_error = self._format_user_error(str(last_error))
-        raise Exception(user_friendly_error) from last_error
+        # The provider's words go to the run log alone, sanitized: the caller is answered the node's sentence
+        warning(
+            f'Gemini Vision: the call failed ({type(last_error).__name__}): '
+            f'{sanitize_provider_message(str(last_error))}'
+        )
+        # Not chained: the sentence is the whole error, and no traceback shows the SDK's raw one
+        raise ExplainedError(self._format_user_error(str(last_error))) from None

@@ -1,0 +1,2 @@
+# OpenAI Images API (images.generate): the openai SDK the OpenAI LLM node uses
+openai

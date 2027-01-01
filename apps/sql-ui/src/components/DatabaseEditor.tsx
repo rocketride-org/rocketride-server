@@ -35,9 +35,11 @@
 // with the shell's ConnectionField for the node's connection type: every
 // connection the person can see, their own, their team's and the
 // workspace's. Adding, viewing and editing a connection opens the shell's
-// ConnectionPane over this editor. Then the database on that connection.
-// The record keeps the connection's type and name, whose it was when saved,
-// and the database; never a host, a login or a keyring row id. Save checks
+// ConnectionPane over this editor. Then the database on that connection,
+// unless the connection names it (ClickHouse's): that node has no setting for
+// the database, and none is asked for. The record keeps the connection's type
+// and name, whose it was when saved, and the database it was given; never a
+// host, a login or a keyring row id. Save checks
 // the node with the server first: a connection that cannot serve it (the
 // name not found, disabled, or not allowing the database or writing) says
 // so in the node's sentence with the one button that fixes it, as the node
@@ -57,7 +59,7 @@ import { nodeSaveVerdictOf } from 'shared/tools/pipelines/connectionCheck';
 import type { IConnectionAction } from 'shared/tools/pipelines/connectionCheck';
 import { validatedOrRefusal } from 'shared/tools/pipelines/validationRefusal';
 import {
-	DATABASE_CLASS_TYPE, commitThenFinish, credentialTypeOfService, databaseSettingOf, directNodeConfig, directNodeId, endpointFromChoice, newDatabaseId, runOneSave, sessionRecordId, upsertSavedDatabase,
+	DATABASE_CLASS_TYPE, commitThenFinish, credentialTypeOfService, databaseOnConnection, databaseSettingOf, directNodeConfig, directNodeId, endpointFromChoice, newDatabaseId, runOneSave, sessionRecordId, upsertSavedDatabase,
 } from '../connect';
 import { useSqlEnv } from '../sqlEnv';
 import type { DirectDatabase, OutdatedDatabase, SqlEndpoint, SavedDatabase } from '../connect';
@@ -220,7 +222,7 @@ export interface DatabaseEditorProps {
  */
 const DatabaseEditor: React.FC<DatabaseEditorProps> = ({ editing, outdated = null, onClose, onSaved, commit = upsertSavedDatabase, page = false }) => {
 	const env = useSqlEnv();
-	const { connections, types } = useConnections();
+	const { connections, types, status: connectionsStatus } = useConnections();
 	const direct = editing?.mode === 'direct' ? editing : null;
 
 	// ── Shared state ─────────────────────────────────────────────────────────
@@ -247,11 +249,9 @@ const DatabaseEditor: React.FC<DatabaseEditorProps> = ({ editing, outdated = nul
 
 	// ── Direct path: the database type, its connection type, the connection and database ──
 	const [provider, setProvider] = useState<string | null>(direct?.provider ?? null);
-	// The connection type the provider's node takes: undefined while it is read, null when it declares none
-	const [credentialType, setCredentialType] = useState<string | null | undefined>(undefined);
-	const [typeError, setTypeError] = useState('');
-	// The setting the picked node holds its database in, read from its schema; null while unknown or when it has none
-	const [databaseSetting, setDatabaseSetting] = useState<string | null>(null);
+	// The picked node's full service definition, the connection type it takes and the setting it holds its database in; undefined while it is read
+	const [declared, setDeclared] = useState<{ service: unknown; type: string | undefined; setting: string | null } | undefined>(undefined);
+	const [readError, setReadError] = useState('');
 	const [connectionName, setConnectionName] = useState<string | undefined>(direct?.connection.name);
 	const [database, setDatabase] = useState(direct?.database ?? '');
 	// The connection screen open over this editor, or null
@@ -268,30 +268,37 @@ const DatabaseEditor: React.FC<DatabaseEditorProps> = ({ editing, outdated = nul
 	}, []);
 
 	// The connection type the picked node takes and the setting it holds its
-	// database in, read from its full service definition. A node with no such
-	// setting is not offered: its connection is not asked for and Save stays off.
+	// database in, read from its full service definition.
 	useEffect(() => {
-		if (!provider || !env.ready) { setCredentialType(undefined); setDatabaseSetting(null); return; }
+		if (!provider || !env.ready) { setDeclared(undefined); return; }
 		let alive = true;
-		setCredentialType(undefined);
-		setDatabaseSetting(null);
-		setTypeError('');
+		setDeclared(undefined);
+		setReadError('');
 		void (async () => {
 			try {
 				const service = await env.getService(provider);
-				const type = credentialTypeOfService(service);
-				const setting = databaseSettingOf(service);
-				if (!alive) return;
-				setDatabaseSetting(setting);
-				setCredentialType(type && setting ? type : null);
-				if (!type) setTypeError(`${providerTitle(provider)} declares no connection type, so it cannot log in.`);
-				else if (!setting) setTypeError(`${providerTitle(provider)} names no setting for the database it opens, so it cannot be opened directly.`);
+				if (alive) setDeclared({ service, type: credentialTypeOfService(service), setting: databaseSettingOf(service) });
 			} catch (err) {
-				if (alive) setTypeError(err instanceof Error ? err.message : String(err));
+				if (alive) setReadError(err instanceof Error ? err.message : String(err));
 			}
 		})();
 		return () => { alive = false; };
-	}, [provider, env, providerTitle]);
+	}, [provider, env]);
+
+	// A node with no setting of its own for the database that opens the one
+	// its connection names (ClickHouse, databaseOnConnection) is asked for no
+	// database. A node with neither is not offered: its connection is not
+	// asked for and Save stays off. Undefined while the schema, or the
+	// connection types it needs, are read.
+	const databaseSetting = declared?.setting ?? null;
+	const connectionType = declared?.type ? types.find((t: IConnectionType) => t.type === declared.type) : undefined;
+	const onConnection = !!declared?.type && databaseOnConnection(declared.service, connectionType?.fields);
+	const credentialType: string | null | undefined = declared === undefined || (declared.type && !databaseSetting && connectionsStatus === 'loading')
+		? undefined
+		: declared.type && (databaseSetting || onConnection) ? declared.type : null;
+	const typeError = readError || (!provider || credentialType !== null ? ''
+		: !declared?.type ? `${providerTitle(provider)} declares no connection type, so it cannot log in.`
+			: `${providerTitle(provider)} names no setting for the database it opens, so it cannot be opened directly.`);
 
 	// A new record starts on the connection a newly dropped node would get:
 	// the type's standard name when one of it is available, else the only one
@@ -340,18 +347,19 @@ const DatabaseEditor: React.FC<DatabaseEditorProps> = ({ editing, outdated = nul
 		try {
 			// Step 1: what the record names
 			if (!provider) throw new Error('Choose the database type.');
-			if (!credentialType || !databaseSetting) throw new Error(typeError || `${providerTitle(provider)} declares no connection type, so it cannot log in.`);
+			if (!credentialType) throw new Error(typeError || `${providerTitle(provider)} declares no connection type, so it cannot log in.`);
 			const found = connectionName ? findConnection(connections, credentialType, connectionName) : undefined;
 			if (!found) throw new Error('Name the connection this database logs in with.');
-			const db = database.trim();
-			if (!db) throw new Error('Name the database on this connection.');
+			// The database is the record's only when the node has a setting for it; else the connection names it
+			const db = databaseSetting ? database.trim() : '';
+			if (databaseSetting && !db) throw new Error('Name the database on this connection.');
 			const record: DirectDatabase = {
 				id: sessionRecordId(newRecordId, savedId, newDatabaseId),
 				mode: 'direct',
-				name: name.trim() || db,
+				name: name.trim() || db || found.name,
 				provider,
 				connection: { type: credentialType, name: found.name, level: found.level.kind },
-				database: db,
+				...(db ? { database: db } : {}),
 			};
 
 			// Step 2: the node as the temp pipeline runs it, checked with the
@@ -426,7 +434,7 @@ const DatabaseEditor: React.FC<DatabaseEditorProps> = ({ editing, outdated = nul
 	// list whatever this document's own read state is.
 	const saveReady = path === 'pipeline'
 		? chosen !== null || savedBinding !== null
-		: provider !== null && !!credentialType && !!databaseSetting && !!connectionName && database.trim() !== '';
+		: provider !== null && !!credentialType && !!connectionName && (!databaseSetting || database.trim() !== '');
 
 	// Database providers, stable order. Read now and again whenever the
 	// catalog is (re)delivered: the editor can mount before the first
@@ -518,11 +526,16 @@ const DatabaseEditor: React.FC<DatabaseEditorProps> = ({ editing, outdated = nul
 								onChange={setConnectionName}
 								onOpenPane={(request) => setPane(provider ? { ...request, service: provider } : request)}
 								disabled={saving}
-								description="The server, user and password live in this connection, which keeps them encrypted. SQL Explorer keeps only its name, never the password."
+								description={databaseSetting
+									? 'The server, user and password live in this connection, which keeps them encrypted. SQL Explorer keeps only its name, never the password.'
+									: 'The server, user, password and the database to open live in this connection, which keeps them encrypted. SQL Explorer keeps only its name, never the password.'}
 							/>
-							<PropertyField id="sql-db-database" title="Database" required description="The database on this connection. The connection must allow it.">
-								<InputField id="sql-db-database" value={database} onChange={(e) => setDatabase(e.target.value)} disabled={saving} />
-							</PropertyField>
+							{/* A node whose connection names the database is asked for none. */}
+							{databaseSetting && (
+								<PropertyField id="sql-db-database" title="Database" required description="The database on this connection. The connection must allow it.">
+									<InputField id="sql-db-database" value={database} onChange={(e) => setDatabase(e.target.value)} disabled={saving} />
+								</PropertyField>
+							)}
 						</>
 					)}
 				</>
@@ -533,7 +546,7 @@ const DatabaseEditor: React.FC<DatabaseEditorProps> = ({ editing, outdated = nul
 				<InputField
 					id="sql-db-label"
 					value={name}
-					placeholder={path === 'pipeline' ? 'Defaults to the node name' : 'Defaults to the database name'}
+					placeholder={path === 'pipeline' ? 'Defaults to the node name' : credentialType && !databaseSetting ? 'Defaults to the connection name' : 'Defaults to the database name'}
 					onChange={(e) => setName(e.target.value)}
 					disabled={saving}
 				/>

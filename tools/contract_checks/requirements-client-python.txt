@@ -12,7 +12,7 @@
 # test/test_own_folder.py checks that these lines are pyproject's.
 websockets>=11.0.0
 aiofiles>=23.0.0
-pydantic>=2.0.0
+pydantic>=2.5
 pathspec>=0.12.0
 typing_extensions>=4.0.0
 opentelemetry-sdk>=1.27.0

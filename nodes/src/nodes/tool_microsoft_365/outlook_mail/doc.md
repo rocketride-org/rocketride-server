@@ -18,7 +18,7 @@ tier's write/read-only label.
 | Tool | Graph call | Purpose |
 | --- | --- | --- |
 | `outlook_mail_list_messages` | `GET /mailFolders/{folder}/messages` | List a folder's messages (inbox by default), search or OData filter. |
-| `outlook_mail_get_message` | `GET /messages/{id}` | Get one message with its full body (HTML converted to readable text). |
+| `outlook_mail_get_message` | `GET /messages/{id}` | Get one message with its full body (HTML converted to readable text), capped at 50,000 characters. |
 | `outlook_mail_send_message` | `POST /sendMail` | Send an email immediately (send/modify tier). |
 | `outlook_mail_create_draft` | `POST /messages` | Create a draft message (modify tier). |
 | `outlook_mail_reply` | `POST /messages/{id}/reply` | Reply to the sender only (send/modify tier). |
@@ -32,7 +32,7 @@ tier's write/read-only label.
 | `outlook_mail_list_folders` | `GET /mailFolders` | List the mailbox's mail folders. |
 | `outlook_mail_create_folder` | `POST /mailFolders[/{parent}/childFolders]` | Create a mail folder (modify tier). |
 | `outlook_mail_list_attachments` | `GET /messages/{id}/attachments` | List attachment metadata on a message. |
-| `outlook_mail_get_attachment` | `GET /messages/{id}/attachments/{id}` | Download an attachment's content (base64). |
+| `outlook_mail_get_attachment` | `GET /messages/{id}/attachments/{id}` | Download an attachment's content (base64), capped at 10 MiB. |
 | `outlook_mail_add_attachment` | `POST /messages/{id}/attachments` | Attach a file to a draft message (modify tier). |
 | `outlook_mail_check_connection` | `GET /mailFolders/inbox` + scope report | Diagnostics — connection and scope coverage. |
 
@@ -50,8 +50,10 @@ alongside the agent's required `memory` node:
 }
 ```
 
-Outlook Mail (app) is the provider `rocketride.tool_outlook_mail_app`, with
-`"config": { "connection": "Contoso app", "userPrincipalName": "alex@contoso.com", "outlookMailAccess": "modify" }`.
+The config is the same when the connection is in its app mode. The connection
+is named whatever its owner named it, for example
+`"config": { "connection": "Contoso app", "outlookMailAccess": "modify" }`. The
+config names no user: the user is the connection's.
 
 The agent discovers the `outlook_mail_*` tools and calls them per its instructions.
 
@@ -59,24 +61,28 @@ The agent discovers the `outlook_mail_*` tools and calls them per its instructio
 
 | Field | Required | Notes |
 | --- | --- | --- |
-| `connection` | yes | Outlook Mail: a Microsoft 365 connection. Outlook Mail (app): a Microsoft 365 users (app) connection. |
-| `userPrincipalName` | Outlook Mail (app) | The Acting User's UPN; app-only calls target `/users/{upn}`. The connection must allow it. |
-| `outlookMailAccess` | no | `readonly`, `send`, or `modify` (default). Resolved by the shared `OUTLOOK_MAIL` access spec; scopes are never hand-entered. For Outlook Mail, the connection must allow the level. |
+| `connection` | yes | A Microsoft 365 connection, in either mode (`user` or `app`). |
+| `outlookMailAccess` | no | `readonly`, `send`, or `modify` (default). Resolved by the shared `OUTLOOK_MAIL` access spec; scopes are never hand-entered. The connection must allow the level, in either mode. |
 | `allowHardDelete` | no | Off by default; gates `outlook_mail_permanently_delete`. |
 
 ## Where to get your credentials
 
-**Outlook Mail:** add a Microsoft 365 connection on the connection screen
-(Settings > Agent Connections), allow the `outlookMailAccess` levels the
-pipeline needs, and sign in with Microsoft. The sign-in asks for the delegated
-`Mail.Read`, `Mail.Send`, and/or `Mail.ReadWrite` scopes of those levels.
+Add a Microsoft 365 connection on the connection screen (Settings > Agent
+Connections) and allow the `outlookMailAccess` levels the pipeline needs. Its
+**Sign in** setting picks one of two modes:
 
-**Outlook Mail (app):** register an app in the **Entra admin center**
+**Sign in as a user:** sign in with Microsoft on the connection screen. The
+sign-in asks for the delegated `Mail.Read`, `Mail.Send`, and/or
+`Mail.ReadWrite` scopes of those levels. The node acts as the person who
+signed in.
+
+**App registration:** register an app in the **Entra admin center**
 (`entra.microsoft.com` > App registrations), grant it the Graph `Mail.Read`,
 `Mail.Send`, and/or `Mail.ReadWrite` application permission matching the
-configured level, with admin consent, and add a Microsoft 365 users (app)
-connection with its tenant ID, client ID, client secret, and the users it
-allows.
+configured level, with admin consent, and give the connection its Tenant ID,
+Client ID, Client secret (the secret's Value, not its Secret ID), and Act as
+user (UPN): the one user whose mailbox the node works on. A connection with no
+Act as user is refused at the start.
 
 Never commit credentials: they live in the connection, never in the node's
 config.

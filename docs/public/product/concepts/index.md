@@ -22,7 +22,9 @@ a coordinator. You build, run and deploy agents from a coding agent over
 [MCP](/connect/mcp/http), from the [CLI](/quickstart/cli), from the
 [TypeScript](/clients/typescript) and [Python](/clients/python) SDKs, or in the
 VS Code [extension](/clients/vscode). See [Agents & tools](/concepts/agents-tools-skills)
-and [Advanced agents](/guides/advanced-agents).
+and [Advanced agents](/guides/advanced-agents). For loops that draft, critique and
+revise, and for a person's approval between runs, see
+[Human approval and review loops](/guides/human-in-the-loop).
 
 ## The runtime engine
 

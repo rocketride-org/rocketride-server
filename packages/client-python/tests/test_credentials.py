@@ -101,6 +101,16 @@ async def test_a_list_of_secret_field_names_refuses_one_bare_text():
 
 
 @pytest.mark.asyncio
+async def test_every_list_of_names_refuses_a_mapping():
+    # A dict iterated as a list drops its values: {'readPassword': False} would clear readPassword
+    fake = FakeClient(RECORD)
+    api = CredentialsApi(fake)
+    with pytest.raises(TypeError, match='clear_secret_fields'):
+        await api.update('row-1', clear_secret_fields={'readPassword': False})
+    assert fake.calls == []
+
+
+@pytest.mark.asyncio
 async def test_create_sends_fields_and_secret_fields_apart_and_returns_the_summary():
     fake = FakeClient(SUMMARY)
     created = await CredentialsApi(fake).create(

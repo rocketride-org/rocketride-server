@@ -95,9 +95,8 @@
 		"graph_neo4j.database": {
 			"type": "string",
 			"title": "Database name",
-			"default": "neo4j",
 			"minLength": 1,
-			"description": "Name of the Neo4J database to connect to. Use 'neo4j' for the default database."
+			"description": "Name of the Neo4J database to connect to. The node's connection must allow it. Leave it empty to use the one database the connection allows."
 		},
 		"graph_neo4j_connection.uri": {
 			"type": "string",
@@ -160,6 +159,13 @@
 			"param": true,
 			"tool": false,
 			"description": "Upper cap on rows returned by raw Cypher execution (the execute tool and QuestionType.EXECUTE). A result over the cap fails and its statement is rolled back, so nothing of it is saved; Neo4J commits a batched statement (CALL { ... } IN TRANSACTIONS) batch by batch, so the cap cannot undo it. Generated read queries are cut at this cap too."
+		},
+		"graph_neo4j.extra_read_procedures": {
+			"type": "array",
+			"title": "Extra read procedures",
+			"description": "Exact procedure names, such as gds.pageRank.stream, that generated read queries may CALL besides the built-in read list (db.labels, db.schema.*, fulltext and vector index queries). No wildcards. Only list procedures that do not write.",
+			"default": [],
+			"item": { "name": "procedure", "type": "string" }
 		}
 	},
 	//
@@ -171,7 +177,8 @@
 		"graph_neo4j.database",
 		"graph_neo4j.max_attempts",
 		"graph_neo4j.allow_execute",
-		"graph_neo4j.max_execute_rows"
+		"graph_neo4j.max_execute_rows",
+		"graph_neo4j.extra_read_procedures"
 	],
 	//
 	// Optional:
@@ -181,12 +188,15 @@
 	//		node fetches it when it starts, with self.server.credentials('neo4j'),
 	//		refuses a connection holding both or neither (without the switch),
 	//		and sends the login only to the connection's URI; the Database name
-	//		stays the node's.
+	//		stays the node's. The connection says which databases it may reach
+	//		(scopes): the node's database must be one of them, and a node that
+	//		names none takes the one database the connection allows.
 	//
 	"credentials": {
 		"type": "neo4j",
 		"label": "Neo4j",
 		"description": "A Neo4j server (self-hosted or Neo4j Aura) at its Bolt URI, with a user's password, a bearer token, or No authentication for a server with authentication off. The node sends the login only to that URI.",
-		"properties": ["graph_neo4j_connection.uri", "graph_neo4j_connection.user", "graph_neo4j_connection.password", "graph_neo4j_connection.token", "graph_neo4j_connection.noLogin"]
+		"properties": ["graph_neo4j_connection.uri", "graph_neo4j_connection.user", "graph_neo4j_connection.password", "graph_neo4j_connection.token", "graph_neo4j_connection.noLogin"],
+		"scopes": [{ "field": "database" }]
 	}
 }

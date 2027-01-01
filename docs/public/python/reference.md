@@ -1,5 +1,7 @@
 ---
-title: API Reference
+title: "API Reference (Python SDK)"
+sidebar_label: API Reference
+description: "API reference for the RocketRide Python SDK: the client's public methods, sub-clients and result types, in one page."
 sidebar_position: 10
 ---
 
@@ -108,7 +110,12 @@ belongs to one pipe: `transaction()` opens a pipe, sends `begin` on it, runs its
 statements there and ends with `commit` or `rollback` and the pipe's close. The
 server reaps a pipe that receives no call for 60 seconds and rolls its
 transaction back; the SDK sends no keepalive, so keep a transaction's statements
-together. The node's insert lanes on that pipe join the open transaction and
+together. After that the next statement or commit fails with `code`
+`PIPE_RECLAIMED`, the transaction has ended, and `rollback()` answers `ok: True`.
+An `async with` block that caught that error and went on raises it again when it
+ends, unless it called `rollback()` or `close()`.
+The server remembers the last 1,024 pipes it reaped: a call on one reaped before those fails as on an unknown pipe, without the code. Of the pipes one task token opened, it keeps only the last 256 whose slot went to a later request, so on a busy token a late call can lose the code sooner. After a commit that failed so, `rollback()` answers `ok: False`; after a statement that did, `rollback()` raises an error too, not always the same one (keep the statement's own error if you need it), and the transaction has then ended.
+The node's insert lanes on that pipe join the open transaction and
 see its uncommitted writes, each batch in a savepoint that a failed batch is
 rolled back to (what that undoes is what a rollback undoes, below). Its
 generated-query tools and its questions lane are refused while
@@ -119,8 +126,8 @@ commit or roll back first.
 | --- | --- | --- |
 | `database.query` | `async def query(*, token, sql, node_id='', session_id='', params=None) -> dict` | Execute raw SQL or Cypher through the pipeline's `execute` tool function, as one committed statement; `params` is a positional list for SQL nodes, or a dict keyed by placeholder name for the graph nodes (`rocketride_graph`, `graph_neo4j`, `graph_falkordb`); returns `{rows, affected_rows}`, plus `truncated: True` from `graph_falkordb` when it saved a write but cut its rows, at `max_execute_rows` or at the server's `RESULTSET_SIZE`. A non-empty `session_id` raises `ValueError` naming `transaction()`. |
 | `database.transaction` | `async def transaction(*, token, node_id='') -> DatabaseTransaction` | Begin a transaction on a pipe of its own. `async with await client.database.transaction(...) as tx:` commits when the block ends and rolls back when it raises; the pipe is closed either way. With `node_id=''` only `begin` is broadcast: the transaction's later calls go to the node that answered it (`begin`'s answer names it as `nodeId`). A server whose `begin` names no node leaves them broadcast, so pass `node_id` when the pipeline has more than one node with an `execute` tool. |
-| `DatabaseTransaction.query` | `async def query(*, sql, params=None) -> dict` | Run a statement inside the transaction. A failed statement leaves it open for a rollback (or a rollback to a savepoint). |
-| `DatabaseTransaction.commit` | `async def commit() -> dict` | Commit and close the pipe, whatever the commit answers. A refused commit raises `PipeException` with `code` `TRANSACTION_NOT_COMMITTED` only when nothing was written in the transaction (a savepoint statement aside), and then nothing was committed. Every other failure, an answer that never came included, leaves the outcome unknown: once any statement or insert-lane batch was sent in the transaction, whatever its SQL, some of it may be in the database, so neither a transaction of plain inserts lost with its connection nor, on PostgreSQL, a commit refused after a failed statement carries the code. |
+| `DatabaseTransaction.query` | `async def query(*, sql, params=None) -> dict` | Run a statement inside the transaction. A failed statement leaves it open for a rollback (or a rollback to a savepoint), except one that fails with `code` `PIPE_RECLAIMED` (the pipe was reaped idle), which ends it. |
+| `DatabaseTransaction.commit` | `async def commit() -> dict` | Commit and close the pipe, whatever the commit answers. A refused commit raises `PipeException` with `code` `TRANSACTION_NOT_COMMITTED` only when nothing was written in the transaction (a savepoint statement aside), and then nothing was committed; with `code` `PIPE_RECLAIMED` the pipe was reaped idle and the commit never ran, but on MySQL a DDL statement in the transaction had already committed the work before it. Every other failure, an answer that never came included, leaves the outcome unknown: once any statement or insert-lane batch was sent in the transaction, whatever its SQL, some of it may be in the database, so neither a transaction of plain inserts lost with its connection nor, on PostgreSQL, a commit refused after a failed statement carries the code. |
 | `DatabaseTransaction.rollback` | `async def rollback() -> dict` | Roll back and close the pipe; once the transaction has ended it never raises. `ok: True` only when it certainly ended without a commit; `ok: False` when it committed or a commit's outcome is unknown, so its work must not be repeated then. A rollback undoes only what the database itself can roll back, though it answers `ok: True`: not work a statement commits by itself (MySQL DDL, which commits the transaction's earlier work too), and not writes to a table engine without transactions (MySQL's MyISAM) or to a database without them (ClickHouse). |
 | `DatabaseTransaction.close` | `async def close() -> None` | Close the pipe; an uncommitted transaction is rolled back by the server. Never raises. |
 | `DatabaseTransaction.is_open` | `is_open: bool` | Whether the transaction still takes statements. |
@@ -156,7 +163,7 @@ See [Deployments](/clients/python/deploy) for the model.
 | `deploy.pause_schedule` | `async def pause_schedule(self, project_id, source_id, team_id) -> Deployment` | `Deployment` |
 | `deploy.resume_schedule` | `async def resume_schedule(self, project_id, source_id, team_id) -> Deployment` | `Deployment` |
 | `deploy.set_source_config` | `async def set_source_config(self, project_id, source_id, team_id, ...) -> Deployment` | `Deployment` |
-| `deploy.run` | `async def run(self, project_id, source_id, team_id) -> dict` | `{token, version}` |
+| `deploy.run` | `async def run(self, project_id, source_id, team_id) -> dict` | `{token, address, version}` |
 | `deploy.artifact` | `async def artifact(self, project_id, version) -> PipelineConfig` | `PipelineConfig` |
 | `deploy.preview` | `async def preview(self, schedule, count=None) -> SchedulePreview` | `SchedulePreview` |
 
@@ -287,10 +294,11 @@ calls `close()`.
 | `cancel` | `async def cancel(self) -> None` | - | Cancels the request in flight: the pending `write()` fails with code `TASK_CANCELLED` at the next node boundary. A node mid-step finishes it first, and a cancel during the last node lets that write complete. The pipe stays open: call `close()` afterwards to release it. After an accepted cancel, `close()` finishes nothing (what the pipe still held is dropped, and no node's close-time work completes the object) and raises a `PipeException` whose code is `TASK_CANCELLED`. A cancel is accepted until the engine's close pass begins: while `close()` frames the end of the object and while the nodes' flush pass runs (where a text body is worked on and the nodes finish their output), it still lands. A cancel sent once the close pass has begun is refused with a `PipeException` saying it is too late, because a node may already have committed the object, and `close()` then returns the object's result as usual. Work a node finished before the cancel landed is not undone. |
 | `tool` | `async def tool(self, *, tool: str, node_id: str = '', input: dict = None) -> Any` | `Any` | Invokes a pipeline tool function through the pipe. |
 
-`open()` retries once automatically if it hits a transient "Connect call
-failed" while the pipeline's data listener is still starting up (worst case
-adds ~1.75s); a `PipeException` from `open()` means it kept failing past that
-retry budget.
+`open()` sends one open request. A `PipeException` from it carries the
+server's message, `hint` (the common causes) and `code`; a "Connect call
+failed" answer, which the engine gives while the pipeline's data listener is
+still starting, is raised like any other refusal, as the TypeScript client
+does.
 
 ## Question
 
@@ -341,8 +349,8 @@ From `rocketride.schema`. Parses chat response content — see
 | `tokens` | field | Turn-total LLM token usage reported by the server. |
 | `fromResult` | `Answer.fromResult(result: dict, key: str = 'answers') -> Answer` | Classmethod. Reads the answer a turn-mode `client.chat()` returned. A text entry gives a text `Answer`. Raises `ValueError` if `result` has no entry under `key`. |
 | `message` | field | The model's turn (`AssistantMessage`). Set only in turn mode. |
-| `stopReason` | field | `end_turn`, `tool_use`, `max_tokens`, `stop_sequence` or `refusal`. Set only in turn mode. |
-| `error` | field | `AnswerError(code, message)` when a turn failed; `code` is `tools_unsupported`, `invalid_request` or `provider_error`. |
+| `stopReason` | field | `end_turn`, `tool_use`, `max_tokens`, `stop_sequence` or `refusal` today; a `str`, so a reason a newer server adds is kept as it came ([how an answer may change](/clients/python/chat#the-answer-entry-and-how-it-may-change)). Set on every answer with content (`end_turn` when the node set none) and on a turn. |
+| `error` | field | `AnswerError(code, message, reason?)` when the call failed, on any question (the answer then has no content); `code` is `tools_unsupported`, `invalid_request` or `provider_error` today, and a code or `reason` a newer server adds is kept as it came. |
 | `toolCalls` | `toolCalls(self) -> List[ToolCallBlock]` | The calls in `message`, in order. Empty for a text answer. |
 
 ## Types
@@ -351,7 +359,7 @@ From `rocketride.schema`. Parses chat response content — see
 - **UPLOAD_RESULT**: Per-file result with `action`, `filepath`, `error?`, `result?`, `upload_time?`, etc.
 - **TASK_STATUS**: Task status with `completedCount`, `totalCount`, `completed`, `state`, `exitCode`, and many more fields. `awaitingRequestAfterRestart: Optional[bool]` is `True` only on a control a restart moved off its engine; it defaults to `None` and `model_dump()` leaves it out while it is `None`.
 - **TASK_EVENT**: the `apaevt_task` body union (`TASK_EVENT_RUNNING`, `TASK_EVENT_BEGIN`, `TASK_EVENT_END`, `TASK_EVENT_RESTART`). `TASK_EVENT_END` has an optional `reason`: `'restart'` when a restart moved the control off its engine or let an engine go, otherwise the stop's reason (`'user'`, `'ttl'`, ...).
-- **Exceptions**: every `DAPException` exposes `code` and `hint` beside `dap_result`, and for a `TASK_AUTH_REQUIRED` refusal `missing` (a tuple of `MissingCredential`), `reason` (`'publisher_left'` when no node is to blame, else `None`) and `authUrl` (the Agent Connections page, or `None`); see [Error Handling](/clients/python/errors#connection-refusals).
+- **Exceptions**: every `DAPException` exposes `code` and `hint` beside `dap_result`, and for a `TASK_AUTH_REQUIRED` refusal `missing` (a tuple of `MissingCredential`), `reason` (`'publisher_left'` when no node is to blame, else `None`) and `authUrl` (the Agent Connections page, or `None`); see [Error Handling](/clients/python/errors#connection-refusals). For a `TASK_PARAM_REJECTED` refusal, `errors` (a tuple of `ParamRejection`, `{name, reason}`, one per refused parameter by its public name); see [Parameter refusals](/clients/python/errors#parameter-refusals).
 - **ConnectResult**: Identity payload returned by `connect()`/`login()` — `userToken`, `userId`, `displayName`, organizations, apps, teams (all optional). `endpoints` (`list[str] | None`) is the API key's task-address scope (`developerId.pipelineId.source` or `developerId.pipelineId.*` patterns the key may reach); `None` means an unscoped key.
 - **SERVICES_RESPONSE**: `{ 'services': dict, 'icons'?, 'version'? }` — the result of `get_services()`; each entry is a **SERVICE_SUMMARY**.
 - **SERVICE_SUMMARY**: A service's display fields (`title`, `protocol`, `classType`, `capabilities`, `description`, `lanes`, `input`, `invoke`, `tile`, `icon`, `documentation`, ...), plus `credentials` (a **SERVICE_CREDENTIALS**: present only on a node with a `credentials` block) or `secrets` (a list of **SERVICE_SECRET_FIELD**: present only on a node with no `credentials` block whose own settings hold a secret), and `sha256`: the digest of the node version the server serves this caller (a published node's publish digest; for a node the server runs from its own node sources, a digest of its full definition, which changes when the definition does). A client that keeps definitions asks `get_service` again only for a node whose digest changed; a summary with no `sha256` (from a server that predates it) says nothing about change, so that node must be fetched again every time.

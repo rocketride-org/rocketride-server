@@ -91,7 +91,7 @@ Don't use it when there is nothing to watch (a deploy, a publish, a schedule, a 
 	failed: (path: string, why: string): string => `Couldn't show ${path}: ${why}. Carry on, and say in your answer what you changed.`,
 
 	shown: {
-		app: (name: string, path: string): string => `The App Builder for ${name} (${path}) is open beside the chat on Design. If you opened it, its preview takes in your saves to the app when check_app rebuilds it; if the user had it open already, it updates as you save.`,
+		app: (name: string, path: string): string => `The App Builder for ${name} (${path}) is open beside the chat on Design. If you opened it, its preview takes in your saves to the app when check_app rebuilds it; if the user had it open already, it shows your changes after they press Reload preview.`,
 		pipeline: (path: string): string => `The canvas for ${path} is open beside the chat. It reloads as you save the file.`,
 	},
 } as const;

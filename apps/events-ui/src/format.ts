@@ -71,3 +71,49 @@ export function summarize(body: Record<string, unknown>): string {
 	const preview = keys.slice(0, SUMMARY_PREVIEW_KEYS).join(', ');
 	return keys.length > SUMMARY_PREVIEW_KEYS ? `{${preview}, ...}` : `{${preview}}`;
 }
+
+/**
+ * Resolve the task/control token associated with a DAP event.
+ *
+ * Servers deliver a run's control handle (`=control/...`) in `body.controlId`
+ * rather than a top-level `token` field; events without a control id fall back
+ * to `body.token`, `body.address`, `body.taskId`, or top-level `id`. Global
+ * events (e.g. `running` snapshots or connection activity) carry none and
+ * return `''`.
+ *
+ * @param event - The raw DAP event message.
+ * @returns The task token string, or `''` when the event carries none.
+ */
+export function extractEventToken(event: {
+	token?: unknown;
+	id?: unknown;
+	body?: Record<string, unknown> | null;
+}): string {
+	if (typeof event.token === 'string' && event.token) return event.token;
+	const body = event.body && typeof event.body === 'object' ? event.body : null;
+	if (body) {
+		if (typeof body.controlId === 'string' && body.controlId) return body.controlId;
+		if (typeof body.token === 'string' && body.token) return body.token;
+		if (typeof body.address === 'string' && body.address) return body.address;
+		if (typeof body.taskId === 'string' && body.taskId) return body.taskId;
+		if (typeof body.__id === 'string' && body.__id) return body.__id;
+	}
+	if (typeof event.id === 'string' && event.id) return event.id;
+	return '';
+}
+
+/**
+ * Extract a human-readable message from a failed `addMonitor` rejection.
+ *
+ * @param err - The caught rejection value (Error, DAP error object, or string).
+ * @returns The server's refusal sentence or a fallback string.
+ */
+export function formatMonitorError(err: unknown): string {
+	if (err instanceof Error && err.message) return err.message;
+	if (typeof err === 'string' && err.trim()) return err;
+	if (err && typeof err === 'object' && 'message' in err) {
+		const msg = (err as { message?: unknown }).message;
+		if (typeof msg === 'string' && msg.trim()) return msg;
+	}
+	return 'Failed to start monitoring';
+}

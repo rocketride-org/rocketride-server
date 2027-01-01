@@ -41,7 +41,7 @@ Frames are sampled at `interval` seconds, starting at `start_time`. `duration` o
 
 ### Frame and file limits
 
-`max_frames` defaults to 50 and zero removes that cap. `maxVideoSizeMB` defaults to 500; an oversized video is rejected with a warning and produces no output. Raise either limit only after sizing the worker memory and the downstream index for the added frames.
+`max_frames` defaults to 50 and zero removes that cap. With the default 5-second interval that covers the first 250 seconds; when the cap stops extraction before the end of the video, the node logs a warning with the time it stopped at. `maxVideoSizeMB` defaults to 500; an oversized video is rejected with a warning and produces no output. Raise either limit only after sizing the worker memory and the downstream index for the added frames.
 
 ## Requirements
 
@@ -51,7 +51,7 @@ The node declares GPU capability and uses a vision model plus OpenCV. The source
 
 ### Frame documents
 
-Each output contains a base64 PNG Image, `embedding`, `embedding_model`, a frame number, and a timestamp. If the input provides stream details, source metadata and a `<video-stem>.frame<N>` name are retained. A missing reported frame rate falls back to 30 fps for timestamp calculation.
+Each output contains a base64 PNG Image, `embedding`, `embedding_model`, a frame number, and a timestamp. If the input provides stream details, source metadata and a `<video-stem>.frame<N>` name are retained. A missing reported frame rate falls back to 30 fps for timestamp calculation. A video whose container reports no frame count, such as a WebM recorded in a browser, cannot be seeked: it is read from start to end, every frame is decoded, and the frame due at each interval is embedded with the stream's own time, so it takes longer than a video that reports its count. A video that yields no frames logs a warning.
 
 ### Supported containers
 
@@ -69,18 +69,13 @@ MP4 (`video/mp4`), AVI (`video/x-msvideo`), QuickTime (`video/quicktime`), and W
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `embedding.duration` | `number` | **Duration (in seconds) for frame extraction (0=end of video)** | `0` |
-| `embedding.interval` | `number` | **Interval (in seconds) between frames**<br/>Time in seconds between extracted frames | `5` |
-| `embedding.maxVideoSizeMB` | `number` | **Maximum video file size (MB)**<br/>Maximum allowed video file size in megabytes. Videos exceeding this limit will be rejected. | `500` |
-| `embedding.max_frames` | `number` | **Maximum number of frames to extract (0=unlimited)**<br/>Limit the total number of frames extracted from the video. Set to 0 for unlimited. | `50` |
-| `embedding.model` | `string` | **Model name**<br/>Hugging Face model to use for frame embedding |  |
-| `embedding.profile` | `string` | **Model**<br/>Embedding model for video frames | `"openai-patch16"` |
-| `embedding.start_time` | `number` | **Start time (in seconds) for frame extraction (0=beginning)** | `0` |
-
-## Dependencies
-
-- `transformers`
-- `accelerate`
+| `profile` | `string (selector)` | **Model**<br/>Embedding model for video frames<br/>One of: `custom`, `openai-patch16`, `openai-patch32`, `google16x224` | `"openai-patch16"` |
+| `custom.model` | `string` | **Model name**<br/>Hugging Face model to use for frame embedding |  |
+| `extraction.interval` | `number` | **Interval (in seconds) between frames**<br/>Time in seconds between extracted frames | `5` |
+| `extraction.max_frames` | `integer` | **Maximum number of frames to extract (0=unlimited)**<br/>Limit the total number of frames extracted from the video. Set to 0 for unlimited. | `50` |
+| `extraction.start_time` | `number` | **Start time (in seconds) for frame extraction (0=beginning)** | `0` |
+| `extraction.duration` | `number` | **Duration (in seconds) for frame extraction (0=end of video)** | `0` |
+| `extraction.maxVideoSizeMB` | `number` | **Maximum video file size (MB)**<br/>Maximum allowed video file size in megabytes. Videos exceeding this limit will be rejected. | `500` |
 
 ## Source
 

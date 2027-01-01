@@ -2089,7 +2089,9 @@ def _endpoint(pipe, *, capture_events, node_id='', table='discord_events', sourc
     if capture_events:
         endpoint._start_capture()
     entry = mock.Mock()
-    entry.response.toDict.return_value = {'answers': ['the answer']}
+    entry.response.toDict.return_value = {
+        'answers': [{'answer': [{'type': 'text', 'value': 'the answer'}], 'expectJson': False, 'tokens': None}]
+    }
     endpoint._new_entry = mock.Mock(return_value=entry)
     return endpoint
 
@@ -2634,7 +2636,8 @@ class TestProcessedMessagesAreCaptured:
 
         def new_entry(*args, **kwargs):
             entry = mock.Mock()
-            entry.response.toDict.return_value = {'answers': [next(answers)]}
+            reply = {'answer': [{'type': 'text', 'value': next(answers)}], 'expectJson': False, 'tokens': None}
+            entry.response.toDict.return_value = {'answers': [reply]}
             return entry
 
         endpoint._new_entry = mock.Mock(side_effect=new_entry)
@@ -2721,7 +2724,8 @@ class TestProcessedMessagesAreCaptured:
 
         def new_entry(*args, **kwargs):
             entry = mock.Mock()
-            entry.response.toDict.return_value = {'answers': [next(answers)]}
+            reply = {'answer': [{'type': 'text', 'value': next(answers)}], 'expectJson': False, 'tokens': None}
+            entry.response.toDict.return_value = {'answers': [reply]}
             return entry
 
         endpoint._new_entry = mock.Mock(side_effect=new_entry)

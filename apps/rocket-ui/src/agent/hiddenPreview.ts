@@ -32,7 +32,7 @@
  */
 
 import { ConnectionManager, type RocketRideClient } from 'shell';
-import type { PreviewApp } from 'shared/modules/agent/host';
+import type { BootConfirm, PreviewApp } from 'shared/modules/agent/host';
 import type { WatchStatus } from 'shared/tools/appdev';
 import { createDevPreviewPage } from '../surfaces/preview/session/devPreviewPage';
 import { WebDevSession } from '../surfaces/preview/session/devSession';
@@ -80,7 +80,7 @@ export interface HiddenPreview {
  *   build asks right before it reads the files (WebDevSession.confirmNextBuild).
  * @returns The attached session, its frame, and dispose(), which removes the iframe and ends the session.
  */
-export function bootHiddenPreview(client: RocketRideClient, app: PreviewApp, opts: { signal?: AbortSignal; onDevReady?: (win: Window) => void; onDialog?: (note: string) => void; confirm?: () => Promise<void> } = {}): Promise<HiddenPreview> {
+export function bootHiddenPreview(client: RocketRideClient, app: PreviewApp, opts: { signal?: AbortSignal; onDevReady?: (win: Window) => void; onDialog?: (note: string) => void; confirm?: BootConfirm } = {}): Promise<HiddenPreview> {
 	const { signal, onDevReady, onDialog, confirm } = opts;
 	// step: hidden, so findDevSession never hands an agent's preview to the user's lookups or to another conversation's check
 	// step: adoptExternalChanges false, so a later agent write never runs under the user's token before the

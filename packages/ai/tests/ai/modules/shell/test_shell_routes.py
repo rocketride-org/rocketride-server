@@ -1375,6 +1375,11 @@ def test_shell_static_asset_is_cached_immutable_but_index_is_not(shell_root):
     index = _shell_client().get('/shell/some/client/route')
     assert index.status_code == 200
     assert 'immutable' not in index.headers.get('cache-control', '')
+    theme = shell_root / 'themes' / 'rocketride-light.json'
+    theme.parent.mkdir()
+    theme.write_text('{}')
+    r = _shell_client().get('/shell/themes/rocketride-light.json')
+    assert (r.text, r.headers['cache-control']) == ('{}', 'no-cache')
 
 
 def _capture(shell_root, route: str, marker: str) -> None:

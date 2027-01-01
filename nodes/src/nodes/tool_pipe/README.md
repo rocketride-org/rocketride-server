@@ -158,8 +158,8 @@ After the sub-pipeline completes, the node reads the response value named by
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `tool_pipe.return_type` | `string` | **Return Type**<br/>Which response lane value to return to the agent | `"text"` |
-| `tool_pipe.tool_description` | `string` | **Tool Description**<br/>Natural-language description the agent uses to decide when to call this tool | `""` |
+| `tool_description` | `string` | **Tool Description**<br/>Natural-language description the agent uses to decide when to call this tool | `""` |
+| `return_type` | `string` | **Return Type**<br/>Which response lane value to return to the agent | `"text"` |
 
 ## Source
 

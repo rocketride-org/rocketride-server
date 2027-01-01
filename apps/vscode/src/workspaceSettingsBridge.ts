@@ -27,7 +27,7 @@ import { PIPELINES_TOOL_SETTINGS, TOOL_SETTINGS_OWNER } from 'shared/tools/toolS
 import { INTEGRATIONS_SETTINGS, INTEGRATION_SETTING_KEYS, INTEGRATIONS_APP_ID } from './shared/integrationsSettings';
 import type { ConfigManager, WorkspaceSettingsValues } from './config';
 
-/** The effective value of one pipeBuilder key: workspace delta or schema default. */
+/** The effective value of one pipeline setting (a PIPELINES_TOOL_SETTINGS key): workspace delta or schema default. */
 function effective(settings: Record<string, unknown>, key: string): unknown {
 	const full = `rocketride.pipeBuilder.${key}`;
 	return settings[full] !== undefined ? settings[full] : PIPELINES_TOOL_SETTINGS.properties[full]?.default;

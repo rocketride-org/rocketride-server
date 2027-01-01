@@ -30,15 +30,24 @@ import { test } from 'node:test';
 import { readModelOffers } from '../../modules/agent/modelEngine';
 import { keyProviders, startingProvider } from './modelKey';
 
-/** A provider's chat node: its title, the connection type it takes, and one model. */
-function node(title: string, credentials: string): Record<string, unknown> {
-	return { title, classType: ['llm'], lanes: { questions: ['answers'] }, properties: [{ name: 'model', path: 'model', type: 'string', default: 'm1', enum: { m1: { title: 'M1', properties: [] } } }], credentials: { type: credentials, scopes: [] } };
+/** A provider's chat node: its title, the connection type it takes (and the credential modes of it, when only some), and one model. */
+function node(title: string, credentials: string, credentialModes?: string[]): Record<string, unknown> {
+	return { title, classType: ['llm'], lanes: { questions: ['answers'] }, properties: [{ name: 'model', path: 'model', type: 'string', default: 'm1', enum: { m1: { title: 'M1', properties: [] } } }], credentials: { type: credentials, scopes: [], ...(credentialModes ? { credentialModes } : {}) } };
 }
+
+/** A Gemini node: it runs on a Google connection in its API key mode alone. */
+const gemini = (title: string): Record<string, unknown> => node(title, 'google', ['apiKey']);
+
+/** Google's credential modes: a person's sign-in, and a Gemini API key. */
+const GOOGLE_MODES = {
+	user: { title: 'Sign in as a user', properties: [{ name: 'grant', path: 'user.grant', type: 'oauth2' }] },
+	apiKey: { title: 'API key', properties: [{ name: 'apikey', path: 'apiKey.apikey', type: 'string', secret: true }] },
+};
 
 /** The connection types, with their display names. */
 const TYPES = [
 	{ type: 'anthropic', label: 'Anthropic', standardName: 'Anthropic', fields: [] },
-	{ type: 'gemini', label: 'Google Gemini', standardName: 'Google Gemini', fields: [] },
+	{ type: 'google', label: 'Google', standardName: 'Google', fields: [{ name: 'credentialMode', path: 'credentialMode', type: 'string', default: 'user', enum: GOOGLE_MODES }] },
 	{ type: 'mistral', label: 'Mistral AI', standardName: 'Mistral AI', fields: [] },
 	{ type: 'openai', label: 'OpenAI', standardName: 'OpenAI', fields: [] },
 ];
@@ -61,14 +70,14 @@ test("the key card offers one button per model connection type the engine's node
 	const offers = await offersOf({
 		'rocketride.llm_openai': node('OpenAI', 'openai'),
 		'rocketride.llm_mistral': node('Mistral AI', 'mistral'),
-		'rocketride.llm_gemini': node('Gemini', 'gemini'),
-		// a second node of the Gemini type is the same key
-		'rocketride.llm_gemini_flash': node('Gemini Flash', 'gemini'),
+		'rocketride.llm_gemini': gemini('Gemini'),
+		// a second node of the Google type, in the same mode, is the same key
+		'rocketride.llm_gemini_flash': gemini('Gemini Flash'),
 		'rocketride.llm_anthropic': node('Anthropic', 'anthropic'),
 	});
 	assert.deepEqual(
 		keyProviders(offers).map((offer) => offer.typeLabel),
-		['Anthropic', 'Google Gemini', 'Mistral AI', 'OpenAI']
+		['Anthropic', 'Google', 'Mistral AI', 'OpenAI']
 	);
 	// another engine, other buttons: nothing is listed by hand
 	assert.deepEqual(
@@ -88,10 +97,13 @@ test('the key card starts on the provider the conversation asked, else on Anthro
 test('the provider the conversation asked stands for its connection type, so the card starts on it', async () => {
 	const offers = await offersOf({
 		'rocketride.llm_anthropic': node('Anthropic', 'anthropic'),
-		'rocketride.llm_gemini': node('Gemini', 'gemini'),
-		'rocketride.llm_gemini_flash': node('Gemini Flash', 'gemini'),
+		'rocketride.llm_gemini': gemini('Gemini'),
+		'rocketride.llm_gemini_flash': gemini('Gemini Flash'),
 	});
 	const providers = keyProviders(offers, 'rocketride.llm_gemini_flash');
-	assert.deepEqual(providers.map((offer) => offer.typeLabel), ['Anthropic', 'Google Gemini']);
+	assert.deepEqual(
+		providers.map((offer) => offer.typeLabel),
+		['Anthropic', 'Google']
+	);
 	assert.equal(startingProvider(providers, 'rocketride.llm_gemini_flash')?.service, 'rocketride.llm_gemini_flash');
 });

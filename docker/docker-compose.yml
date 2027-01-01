@@ -31,6 +31,8 @@ services:
         ENGINE_BASE: engine-base
       additional_contexts:
         engine-base: service:engine-base
+    # A stopping engine ends its starts and open calls and stores the run logs first; Docker's default is 10 s
+    stop_grace_period: 30s
     # Published on loopback only by default. Set ENGINE_BIND=0.0.0.0 to reach it
     # from other machines, and only behind TLS.
     ports:
@@ -71,6 +73,7 @@ services:
           cpus: '1'
           memory: 1G
     restart: unless-stopped
+    stop_grace_period: 30s
     networks:
       - rocketride-net
 

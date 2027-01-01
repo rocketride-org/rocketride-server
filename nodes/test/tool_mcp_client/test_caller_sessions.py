@@ -273,25 +273,32 @@ class _ResolvedConfig(dict):
             raise AttributeError(name) from e
 
 
-def _begin(cfg):
-    """An IGlobal after beginGlobal with ``cfg`` as the control's resolved config."""
-    g = type('IGlobalUnderTest', (IGlobal,), {'config': None, 'process': _PROCESS})()
+#: An MCP server connection over Streamable HTTP that asks for no secret, its fields as the node reads them
+_STREAMABLE = {'credentialMode': 'streamableHttp', 'url': 'https://mcp.example.com/mcp'}
+
+
+def _begin(connection, **cfg):
+    """An IGlobal after beginGlobal on an MCP server connection holding ``connection``, ``cfg`` its resolved config."""
+    server = types.SimpleNamespace(
+        credentials=lambda kind, scopes=(): types.SimpleNamespace(type=kind, fields=dict(connection))
+    )
+    g = type('IGlobalUnderTest', (IGlobal,), {'config': None, 'process': _PROCESS, 'server': server})()
     g.config = _ResolvedConfig(cfg)
     g.beginGlobal()
     return g
 
 
 def _remote(monkeypatch, server, **cfg):
-    """An IGlobal over a remote (streamable-http) server, its clients talking to the fake ``server``."""
+    """An IGlobal over a remote (Streamable HTTP) server, its clients talking to the fake ``server``."""
     monkeypatch.setattr(iglobal_module, 'McpStreamableHttpClient', lambda **kw: _FakeHttpClient(server, **kw))
-    return _begin({'transport': 'streamable-http', 'endpoint': 'https://mcp.example.com/mcp', 'headers': {}, **cfg})
+    return _begin(_STREAMABLE, **cfg)
 
 
 def _stdio(monkeypatch):
     """An IGlobal over the stub stdio server, its catalog clock stopped so the startup catalog stays fresh."""
     monkeypatch.delenv('STUB_MCP_TOOLS_FILE', raising=False)
     monkeypatch.setattr(iglobal_module, '_monotonic', lambda: 1000.0)
-    return _begin({'transport': 'stdio', 'commandLine': f'"{sys.executable}" "{STUB_SERVER}"', 'env': {}})
+    return _begin({'credentialMode': 'stdio', 'commandLine': f'"{sys.executable}" "{STUB_SERVER}"'})
 
 
 def _count_stdio_starts(monkeypatch):
@@ -559,7 +566,7 @@ def test_a_legacy_sse_session_is_one_requests(monkeypatch):
     monkeypatch.setattr(iglobal_module, 'McpSseClient', sse_client)
 
     # Step 2: the startup catalog read's stream is closed at once, and the transport keeps no session
-    g = _begin({'transport': 'sse', 'sse_endpoint': 'https://mcp.example.com/sse', 'headers': {}})
+    g = _begin({'credentialMode': 'sse', 'url': 'https://mcp.example.com/sse'})
     assert g.keeps_sessions is False and events == [(1, 'start'), (1, 'stop')]
 
     # Step 3: a request's call opens a stream of its own; the request ends whatever happens, so no assertion
@@ -592,7 +599,15 @@ def test_nothing_of_a_caller_is_left_on_the_global(monkeypatch):
         name: value for name, value in vars(g).items() if name not in ('_catalog_fetched_at', '_tools_by_original')
     }
     assert after == before
-    assert set(before) == {'config', 'transport', '_client_args', '_http', 'session_keep_minutes', 'session_area'}
+    assert set(before) == {
+        'config',
+        'transport',
+        '_client_args',
+        'connection',
+        '_http',
+        'session_keep_minutes',
+        'session_area',
+    }
     assert not any(isinstance(value, _FakeHttpClient) for value in vars(g).values())
 
 
@@ -927,7 +942,7 @@ def test_streamable_http_sends_negotiated_mcp_protocol_version_after_initialize(
     monkeypatch.setattr(
         iglobal_module, '_open_http', lambda *_a, **_kw: httpx.Client(transport=httpx.MockTransport(handler))
     )
-    g = _begin({'transport': 'streamable-http', 'endpoint': 'https://mcp.example.com/mcp', 'headers': {}})
+    g = _begin(_STREAMABLE)
     try:
         state = _FakeState()
         r1 = _request(g, state=state)
@@ -984,7 +999,7 @@ def test_streamable_http_sends_negotiated_mcp_protocol_version_after_initialize(
     monkeypatch.setattr(
         iglobal_module, '_open_http', lambda *_a, **_kw: httpx.Client(transport=httpx.MockTransport(rollout_handler))
     )
-    g2 = _begin({'transport': 'streamable-http', 'endpoint': 'https://mcp.example.com/mcp', 'headers': {}})
+    g2 = _begin(_STREAMABLE)
     try:
         seen.clear()
         r3 = _request(g2, state=state)
@@ -1051,7 +1066,7 @@ def test_keep_failure_preserves_resolved_protocol_version_and_incomplete_claim_i
         '_open_http',
         lambda *_a, **_kw: httpx.Client(transport=httpx.MockTransport(strict_2025_06_handler)),
     )
-    g = _begin({'transport': 'streamable-http', 'endpoint': 'https://mcp.example.com/mcp', 'headers': {}})
+    g = _begin(_STREAMABLE)
     try:
         # 1. TTL refresh failure during _keep(seen) preserves the stored 2025-06-18 version for _rejoin
         class _PutFailsOnRefresh(_FakeState):

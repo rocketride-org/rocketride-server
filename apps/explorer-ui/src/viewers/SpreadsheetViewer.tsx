@@ -27,7 +27,7 @@
 import React, { useEffect, useState } from 'react';
 import type { CSSProperties } from 'react';
 import * as XLSX from 'xlsx';
-import { sanitizeSheetHtml } from './sheetHtml';
+import { sanitizeSheetHtml, sheetTableHtml } from './sheetHtml';
 import { viewerStyles } from './styles';
 
 const styles = {
@@ -66,12 +66,8 @@ export const SpreadsheetViewer: React.FC<Props> = ({ content, loadError }) => {
 				const workbook = XLSX.read(data, { type: 'array' });
 				const sheet = workbook.Sheets[workbook.SheetNames[0]];
 				if (!sheet) { setError('No sheets found.'); return; }
-				// `sanitizeLinks` strips unsafe `javascript:` URLs from workbook data (CVE-2026-44549);
-				// it is a valid runtime option but absent from the bundled xlsx type defs, hence the cast.
-				const htmlOpts = { id: 'rr-sheet', sanitizeLinks: true } as XLSX.Sheet2HTMLOpts;
-				const rawHtml = XLSX.utils.sheet_to_html(sheet, htmlOpts);
-				// Table markup only: nothing in a stored workbook may fetch (sheetHtml.ts)
-				setHtml(sanitizeSheetHtml(rawHtml));
+				// Cell text as text, then table markup only: nothing in a stored workbook may fetch (sheetHtml.ts)
+				setHtml(sanitizeSheetHtml(sheetTableHtml(sheet)));
 			} catch {
 				if (!cancelled) setError('Failed to render spreadsheet.');
 			}

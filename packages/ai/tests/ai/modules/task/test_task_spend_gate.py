@@ -22,6 +22,7 @@ refusal starts nothing and leaves a live control as it was.
 
 from __future__ import annotations
 
+import asyncio
 import copy
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -34,7 +35,13 @@ from ai.constants import CONST_BILLING_UNAVAILABLE
 from ai.modules.task import task_channel
 from ai.modules.task.task_channel import ChannelRefused
 from ai.modules.task.task_control import DeploymentRef, Listing, TaskControl, unattended_attribution
+from ai.constants import CONST_SPEND_ALLOW_MAX_SECONDS, CONST_SPEND_ALLOW_SECONDS
 from ai.modules.task.task_engine import CONST_NO_PAYING_UNIT, TaskEngine, _check_spend
+
+#: An allow as the account of these tests gives it: it has no balance to run out of, so the longest window
+ALLOWED = {'refusal': None, 'validFor': CONST_SPEND_ALLOW_MAX_SECONDS}
+#: An allow on a paid listing: the shortest window, since the same answer carries the subscription
+ALLOWED_ON_A_PAID_LISTING = {'refusal': None, 'validFor': CONST_SPEND_ALLOW_SECONDS}
 from ai.modules.task.task_server_facade import start_server_task_as_team
 from ai.modules.task.types import TaskError
 
@@ -137,7 +144,7 @@ async def test_a_bindings_paying_unit_is_asked_not_the_engine_starter(monkeypatc
     )
 
     check.assert_awaited_once_with('org-caller')
-    assert reply.body == {'refusal': None}
+    assert reply.body == ALLOWED
 
 
 # ---------------------------------------------------------------------------
@@ -189,6 +196,49 @@ async def test_a_binding_on_a_paid_listing_without_a_subscription_is_refused_wit
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('asked', [42.0, 1.0, 10_000.0], ids=['between', 'below-the-shortest', 'above-the-longest'])
+async def test_an_allow_stands_for_the_longest_whatever_time_the_account_names(monkeypatch, asked):
+    """The server watches the org itself and tells the task when it runs out, so the task's allow is the longest.
+
+    The time the account names is when the server looks at the org again (the credit watch), not how long the
+    task trusts its allow.
+    """
+    monkeypatch.setattr(ai.account.account, 'check_spend', AsyncMock(return_value=None))
+    allow_seconds = AsyncMock(return_value=asked)
+    monkeypatch.setattr(ai.account.account, 'spend_allow_seconds', allow_seconds)
+
+    reply = await _check_spend(_task('org-1'), {}, None)
+
+    assert reply.body == ALLOWED
+    allow_seconds.assert_awaited_once_with('org-1')
+
+
+@pytest.mark.asyncio
+async def test_tasks_of_one_org_ask_the_account_once(monkeypatch):
+    """One record per paying org: the second task's question is answered from it."""
+    check = AsyncMock(return_value=None)
+    monkeypatch.setattr(ai.account.account, 'check_spend', check)
+
+    for _ in range(3):
+        reply = await _check_spend(_task('org-1'), {}, None)
+        assert reply.body == ALLOWED
+
+    check.assert_awaited_once_with('org-1')
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_names_no_time_and_the_account_is_not_asked_for_one(monkeypatch):
+    monkeypatch.setattr(ai.account.account, 'check_spend', AsyncMock(return_value=REFUSAL))
+    allow_seconds = AsyncMock(return_value=60.0)
+    monkeypatch.setattr(ai.account.account, 'spend_allow_seconds', allow_seconds)
+
+    reply = await _check_spend(_task('org-1'), {}, None)
+
+    assert reply.body == {'refusal': REFUSAL}
+    allow_seconds.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_a_subscriber_passes_on_to_the_credit_check_and_the_verdict_is_cached(ledger):
     """An allow stands on the control for the window: the next binding asks no subscription question."""
     task, control = _bound()
@@ -196,10 +246,11 @@ async def test_a_subscriber_passes_on_to_the_credit_check_and_the_verdict_is_cac
 
     for _ in range(3):
         reply = await _check_spend(task, _caller(), None)
-        assert reply.body == {'refusal': None}
+        assert reply.body == ALLOWED_ON_A_PAID_LISTING
 
     assert ledger.has_subscription.await_count == 1
-    assert ledger.check_spend.await_count == 3
+    # The org's credit is the watch's: read once, however many bindings ask
+    assert ledger.check_spend.await_count == 1
     assert control.subscription_allowed_at > 0.0
 
 
@@ -231,7 +282,7 @@ async def test_a_binding_that_needs_no_subscription_is_never_asked(ledger, mode,
 
     reply = await _check_spend(task, _caller(caller_org), None)
 
-    assert reply.body == {'refusal': None}
+    assert reply.body == ALLOWED
     ledger.has_subscription.assert_not_awaited()
 
 
@@ -347,7 +398,7 @@ async def test_a_caller_that_names_no_org_is_checked_on_the_bindings_paying_unit
 
     reply = await _check_spend(task, {'caller': {'userId': 'u-a', 'correlationId': CORRELATION}}, None)
 
-    assert reply.body == {'refusal': None}
+    assert reply.body == ALLOWED
     assert _asked(ledger) == ['org-a']
 
 
@@ -370,7 +421,7 @@ async def test_work_with_no_binding_id_on_a_private_engine_is_checked_on_the_own
 
     reply = await _check_spend(task, {'caller': {'orgId': 'org-b', 'userId': 'u-z'}}, None)
 
-    assert reply.body == {'refusal': None}
+    assert reply.body == ALLOWED
     assert _asked(ledger) == ['org-1']
 
 
@@ -396,7 +447,7 @@ async def test_an_admins_dev_run_on_another_orgs_team_is_checked_on_the_teams_or
         task, {'caller': {'orgId': 'org-admin', 'userId': 'u-a', 'correlationId': CORRELATION}}, None
     )
 
-    assert reply.body == {'refusal': None}
+    assert reply.body == ALLOWED
     assert _asked(ledger) == ['org-team']
 
 
@@ -412,7 +463,7 @@ async def test_a_caller_who_switched_active_org_is_checked_on_the_org_their_cont
         task, {'caller': {'orgId': 'org-new', 'userId': 'u-a', 'correlationId': CORRELATION}}, None
     )
 
-    assert reply.body == {'refusal': None}
+    assert reply.body == ALLOWED
     assert _asked(ledger) == ['org-old']
 
 
@@ -486,7 +537,7 @@ async def test_a_fire_with_no_caller_is_refused_on_its_paying_org_and_starts_not
 
 
 @pytest.mark.asyncio
-async def test_a_repoint_is_refused_and_the_control_stays_on_its_version(catalog, engines, deployments):
+async def test_a_repoint_is_refused_and_the_control_stays_on_its_version(catalog, engines, deployments, clock):
     """A promotion moves the caller's run to version 2 on its next call: refused, version 1 keeps running."""
     deployments.deploy('=team/team-1', version=1, pipeline=sharing._pipeline(instructions=['v1']))
     ts = sharing._server()
@@ -494,6 +545,9 @@ async def test_a_repoint_is_refused_and_the_control_stays_on_its_version(catalog
     first = await sharing._resolve(ts, sharing.ADDRESS, caller, 'task.data')
     engine, spec = first.task, copy.deepcopy(first.pipeline)
     check = _refusing(deployments)
+    # The org ran out since the first call, and the sweep has looked at it again
+    clock.advance(CONST_SPEND_ALLOW_MAX_SECONDS)
+    await asyncio.gather(*ts.sweep_credit())
     deployments.deploy('=team/team-1', version=2, pipeline=sharing._pipeline(instructions=['v2']))
 
     with pytest.raises(OutOfCreditsError):

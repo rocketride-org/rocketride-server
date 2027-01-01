@@ -21,7 +21,9 @@ from nodes the node image holds, so it also runs with every task in a container
 answers from a task there. The pipeline uses the ``tools`` endpoint: a
 data-less source that hosts the node on the control-plane tool channel, called
 with ``client.tool`` (no agent, no LLM: only the raw ``execute`` tool, ``dialect``
-and ``begin`` are called).
+and ``begin`` are called). One test holds transactions on pipes of their own
+(``client.database.transaction``) until the server takes the idle pipes back; it
+is marked ``full`` for its wait.
 
 Opt-in (a run writes into the caller's and the org's databases on the target
 server); the nodes:test bracket sets both for the server it starts:
@@ -37,6 +39,7 @@ after it in every scope a test wrote, so a run leaves nothing behind.
 
 from __future__ import annotations
 
+import asyncio
 import os
 import uuid
 from typing import Any, Dict, List
@@ -53,6 +56,10 @@ TABLE = 'rr_sql_tools_e2e'
 
 #: The node's id in the pipeline.
 NODE_ID = 'rrsql_1'
+
+#: Long enough for the server to take an idle pipe back: 60 s idle, found by a sweep that runs every 30 s
+#: (``CONST_DATA_PIPE_TIMEOUT``, ``CONST_DATA_SHUTDOWN_TIMEOUT``), and room for a slow machine.
+REAPED_AFTER = 100
 
 # One xdist worker runs this module: its tests share one table per scope.
 pytestmark = [
@@ -249,3 +256,54 @@ async def test_the_callers_own_database_is_not_the_orgs(rig):
     # One table name, two databases: each scope reads only what was written in it
     assert await _names(org) == ['org row']
     assert await _names(mine) == ['my row']
+
+
+@pytest.mark.full
+@pytest.mark.asyncio
+async def test_a_late_call_on_a_transaction_the_server_took_back_says_so(rig):
+    """A real engine reaps the idle pipes: a late call is answered PIPE_RECLAIMED, also once the slot is reused."""
+    from rocketride import RocketRideClient
+    from rocketride.core.exceptions import PipeException
+
+    # Step 1: a table with one committed row, on a pipeline whose token the transactions use
+    start, fresh = rig
+    call = await fresh('@me')
+    await call('execute', sql=f'CREATE TABLE {TABLE} (id INTEGER PRIMARY KEY, name TEXT)')
+    await call('execute', sql=f'INSERT INTO {TABLE} (id, name) VALUES ($1, $2)', params=[1, 'kept'])
+
+    client = RocketRideClient(uri=os.environ['ROCKETRIDE_URI'], auth=os.getenv('ROCKETRIDE_APIKEY', 'MYAPIKEY'))
+    await client.connect()
+    token = ''
+    try:
+        token = (await client.use(pipeline=_pipeline(scope='@me')))['token']
+
+        # Step 2: a block writes, goes quiet until the server takes its pipe back, swallows the error of its late
+        # statement and ends normally: the block raises it, since the row it wrote was rolled back
+        went_on = False
+        with pytest.raises(PipeException) as at_exit:
+            async with await client.database.transaction(token=token, node_id=NODE_ID) as writer:
+                await writer.query(sql=f'INSERT INTO {TABLE} (id, name) VALUES ($1, $2)', params=[2, 'lost'])
+                quiet = await client.database.transaction(token=token, node_id=NODE_ID)
+                await asyncio.sleep(REAPED_AFTER)
+                with pytest.raises(PipeException) as late:
+                    await writer.query(sql=f'SELECT name FROM {TABLE}')
+                assert late.value.code == 'PIPE_RECLAIMED', late.value
+                went_on = True
+        assert went_on
+        assert at_exit.value.code == 'PIPE_RECLAIMED'
+        assert await _names(call) == ['kept']
+
+        # Step 3: new transactions take the freed slots; the other late handle hears the same, not their answers
+        later = [await client.database.transaction(token=token, node_id=NODE_ID) for _ in range(2)]
+        assert quiet._pipe.pipe_id in [tx._pipe.pipe_id for tx in later], 'no new transaction took the slot'
+        with pytest.raises(PipeException) as reused:
+            await quiet.commit()
+        assert reused.value.code == 'PIPE_RECLAIMED', reused.value
+        assert await quiet.rollback() == {'ok': True}
+        for tx in later:
+            assert (await tx.query(sql=f'SELECT name FROM {TABLE}'))['rows'] == [{'name': 'kept'}]
+            await tx.rollback()
+    finally:
+        if token:
+            await client.terminate(token)
+        await client.disconnect()

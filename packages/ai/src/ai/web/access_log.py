@@ -33,7 +33,7 @@ target as the second arg. The target holds the full path and raw query string.
 Engine routes take credentials in both places: an OAuth callback's ``code`` and
 ``state``, the ``?auth=`` header fallback, a signed ``/task/fetch?token=``, the
 broker's ``?tokens=``, the signed ``/task/fetch/{token}/{subpath}`` of
-directory-capability URLs, and the one-time ``/mcp/upload/{nonce}`` route.
+the directory links earlier versions made, and the one-time ``/mcp/upload/{nonce}`` route.
 
 ``RequestTargetRedactor`` is a ``logging.Filter`` installed on those two loggers.
 For a request-line record, recognised by template and argument count, it redacts
@@ -121,7 +121,7 @@ SENSITIVE_PARAM_SUFFIXES: Tuple[str, ...] = (
     'signature',
 )
 
-# The token segment of a directory-capability URL (fetch.handle_fetch_dir). Not
+# The token segment of a directory link, which earlier versions made and served. Not
 # anchored: an absolute-form target has the scheme and host in front of the path.
 _FETCH_PATH_TOKEN = re.compile(r'(/task/fetch/)[^/?]+')
 _UPLOAD_PATH_NONCE = re.compile(r'(/mcp/upload/)[^/?]+')

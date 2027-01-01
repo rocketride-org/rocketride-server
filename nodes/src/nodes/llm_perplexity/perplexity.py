@@ -32,7 +32,6 @@ starts and hands the key to this chat, which talks to the Perplexity API.
 """
 
 import os
-import time
 from depends import depends  # type: ignore
 
 # Load the requirements
@@ -40,12 +39,10 @@ requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
 depends(requirements)
 
 from typing import Any, Dict
-from ai.common.schema import Answer, Question
 from ai.common.chat import ChatBase, UNBOUND_MODEL
 from rocketlib import warning
+from ai.common.util import ExplainedError
 from ai.common.utils import close_async_client, openai_ignores_the_environment
-from ai.common.llm_adapter import report_usage_metadata
-from ai.common.validation import validate_prompt
 from langchain_openai import ChatOpenAI
 from openai import DefaultHttpxClient
 from openai import DefaultAsyncHttpxClient
@@ -172,7 +169,10 @@ class Chat(ChatBase):
 
     def _format_user_error(self, error_msg: str) -> str:
         """
-        Convert API error messages to user-friendly format.
+        Word a failed call as one of this node's own sentences, chosen by the words of the provider's error.
+
+        The provider's text only chooses the sentence and is never part of it: it can hold request
+        ids or organization names, and it is in the run log. A sentence names at most the call's model.
         """
         error_lower = error_msg.lower()
 
@@ -212,8 +212,11 @@ class Chat(ChatBase):
         if any(phrase in error_lower for phrase in ['connection', 'network', 'unreachable']):
             return 'Network connection issue. Please check your internet connection and try again.'
 
-        # Generic fallback
-        return f'Perplexity API error: {error_msg}. Please try again or contact support if the issue persists.'
+        # Any other answer
+        return (
+            'Perplexity API error: the run log holds its message. '
+            'Please try again or contact support if the issue persists.'
+        )
 
     def _shouldRetry(self, error: Exception) -> bool:
         """Determine if an error is retryable."""
@@ -236,50 +239,10 @@ class Chat(ChatBase):
 
         return any(phrase in error_msg for phrase in retryable_errors)
 
-    def _getRetryConfig(self, model: str) -> tuple[int, float]:
-        """Get retry configuration for specific models."""
-        if model == 'sonar-deep-research':
-            return (3, 2.0)  # 3 retries, 2 second base delay for problematic model
-        elif 'reasoning' in model:
-            return (2, 1.5)  # 2 retries for reasoning models
-        else:
-            return (2, 1.0)  # Standard retry config
+    def is_retryable_error(self, error: Exception) -> bool:
+        """Retry what this node retries (``_shouldRetry``); the shared retry loop asks here."""
+        return self._shouldRetry(error)
 
-    def chat(self, question: Question) -> Answer:
-        """Process a question and return an answer with retry logic."""
-        prompt = validate_prompt(question.getPrompt(), self.call.total_tokens, self.getTokens)
-        max_retries, base_delay = self._getRetryConfig(self.call.model)
-        last_error = None
-        # The call's values, bound once for every attempt
-        llm = self.bound_llm()
-
-        for attempt in range(max_retries + 1):  # +1 for initial attempt
-            try:
-                # Ask the model
-                results = llm.invoke(prompt)
-
-                # This override bypasses LangChainAdapter.collect(), the capture point that
-                # meters every other provider, so report from here or the call is not counted.
-                report_usage_metadata(getattr(results, 'usage_metadata', None), llm, provider=self.usage_provider)
-
-                # Create and return the answer
-                answer = Answer(expectJson=question.expectJson)
-                answer.setAnswer(results.content)
-                return answer
-
-            except Exception as e:
-                last_error = e
-
-                # Check if we should retry
-                if attempt < max_retries and self._shouldRetry(e):
-                    # Calculate delay with exponential backoff
-                    delay = base_delay * (2**attempt)
-                    time.sleep(delay)
-                    continue
-                else:
-                    # No more retries or non-retryable error
-                    break
-
-        # All retries failed, format and raise the error
-        user_friendly_error = self._format_user_error(str(last_error))
-        raise Exception(user_friendly_error)
+    def map_exception(self, error: Exception) -> Exception:
+        """Word a failed call as this node does (``_format_user_error``), for the shared retry loop to raise."""
+        return ExplainedError(self._format_user_error(str(error)))

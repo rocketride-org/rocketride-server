@@ -45,7 +45,7 @@ import { StaleVersionError, StaleWriteError } from '../../vfs/stagedFileSystem';
 import type { IWorkspaceFileSystem } from '../../vfs/vfsTypes';
 import { SaveDroppedError, type EditorControl } from '../host';
 import { AgentTool, AgentToolkit, RefusedError, type ToolStep } from '../tools';
-import { SUMMARY_BUDGET } from '../wave/summary';
+import { SUMMARY_HARD_CAP } from '../wave/summary';
 import { hasRefusedPathChar, listPaths, numberArg, type ChoiceFn } from './common';
 import { HIDDEN_NOTE_LINE, SecretMarkers } from './secretMarkers';
 import { UndoRecord } from './undo';
@@ -268,7 +268,7 @@ const SECRET_CHECK_MAX_CHARS = WRITE_MAX_BYTES;
  * Whether content is text Undo can put back and lines can be counted in. The store decodes every file as UTF-8, so a
  * binary file still reads as a string, with NUL or U+FFFD characters in it.
  */
-function isText(content: unknown): content is string {
+export function isText(content: unknown): content is string {
 	return typeof content === 'string' && !content.includes('\0') && !content.includes('\uFFFD');
 }
 
@@ -285,12 +285,28 @@ function isTextLike(path: string): boolean {
 
 /** The default group instructions — generic file-tool doctrine only. */
 const FILESYSTEM_INSTRUCTIONS = `File tools operate on the workspace virtual filesystem. Paths are workspace-relative and always use forward slashes.
-- Read a file before editing or overwriting it. edit_file and write_file refuse a file you have not read. write_file refuses a file that changed since you read it; edit_file then applies your anchor to the current content only when it still matches once. Either way, read the file again before your next change to it.
+- Read a file before editing or overwriting it, unless you wrote it in this turn: after your own write_file or edit_file you hold its current content, so change it again without reading it. edit_file and write_file refuse a file you have not read. Read a file again only when a refusal says it changed since you read it.
 - Prefer edit_file (exact-anchor find/replace) for changes; write_file replaces a whole file.
 - Reads see the user's unsaved editor buffers. Changing a file with unsaved changes asks the user first; if they keep their changes, the call is refused: ask them how to proceed instead of retrying.
-- A read shows at most about ${SUMMARY_BUDGET} characters of whole lines; a longer one ends with the offset to read on from, and a whole read of a long Markdown file returns its section outline with line ranges.`;
+- A read shows at most about ${SUMMARY_HARD_CAP} characters of whole lines; a longer one ends with the offset to read on from, and a whole read of a long Markdown file returns its section outline with line ranges.`;
 
 const UNSAVED_TITLE = 'Unsaved changes';
+
+/** file_url's name, as the approval list rates its act. */
+export const FILE_URL_TOOL = 'file_url';
+
+/**
+ * The folder of the caller's own files the media tools store generated files in, the one folder file_url links
+ * into. The TypeScript SDK names the same folder `ATTACHMENT_FOLDER` (tmpFiles.ts) but does not export it from
+ * its barrel.
+ */
+const GENERATED_FOLDER = '.tmp/';
+
+/** How long a file_url link works, in seconds: what the linker is asked for and what the model is told. */
+export const FILE_URL_SECONDS = 3600;
+
+/** Gives the link to one stored file that works for `seconds` (the client's fsGetUrl). */
+export type StoredLinker = (path: string, seconds: number) => Promise<string>;
 
 // =============================================================================
 // PATH HYGIENE — generic validation, no layout knowledge
@@ -525,7 +541,7 @@ export class FileTracker {
 
 /**
  * Each `#` to `###` heading outside a code fence, with the lines its section spans: up to the next
- * heading of the same or a higher level. `###` headings go when the outline would not fit SUMMARY_BUDGET.
+ * heading of the same or a higher level. `###` headings go when the outline would not fit SUMMARY_HARD_CAP.
  *
  * @param note - The read's hidden-secret note, kept in the outline.
  * @returns The outline, or null when the file has no headings or even its `#` and `##` ones do not fit.
@@ -547,7 +563,7 @@ function markdownOutline(path: string, lines: string[], note: string): string | 
 		if (kept.length === 0) return null;
 		const rows = kept.map((section) => `${section.from}-${section.to} ${section.text}`);
 		const outline = `[${path} has ${lines.length} lines, more than one read shows. Its sections, with line ranges:]\n${rows.join('\n')}${note}\n[Read a section with offset=<from> and limit=<to-from+1>; you can read several in one step.]`;
-		if (outline.length <= SUMMARY_BUDGET) return outline;
+		if (outline.length <= SUMMARY_HARD_CAP) return outline;
 	}
 	return null;
 }
@@ -560,7 +576,7 @@ function markdownOutline(path: string, lines: string[], note: string): string | 
 const WINDOW_HEADER = /^\[Lines (\d+)-\d+ of (\d+) in ([^\n]*)\]\n/;
 
 /**
- * read_file's view of a stored read: the whole lines that fit SUMMARY_BUDGET under a
+ * read_file's view of a stored read: the whole lines that fit SUMMARY_HARD_CAP under a
  * `[Lines a-b of N in path]` header, ending with the offset to read on from when cut, and a whole
  * read of a long Markdown file as its outline. Every page has the header, which also keeps a JSON
  * file (a .pipe, package.json) from being shown as a structural summary that cuts its strings.
@@ -581,7 +597,7 @@ function readPage(result: string, args: Record<string, unknown>): string {
 	const total = window ? Number(window[2]) : slice.length;
 	const header = (end: number) => `[Lines ${start}-${end} of ${total} in ${path}]\n`;
 	const all = header(start - 1 + slice.length) + slice.join('\n') + note;
-	if (all.length <= SUMMARY_BUDGET) return all;
+	if (all.length <= SUMMARY_HARD_CAP) return all;
 	const outline = whole && /\.md$/i.test(path) ? markdownOutline(path, slice, note) : null;
 	if (outline) return outline;
 
@@ -591,7 +607,7 @@ function readPage(result: string, args: Record<string, unknown>): string {
 	let end = start - 1;
 	for (const line of slice) {
 		const grown = end < start ? line : `${body}\n${line}`;
-		if (header(end + 1).length + grown.length + note.length + readOn(end + 2).length > SUMMARY_BUDGET) break;
+		if (header(end + 1).length + grown.length + note.length + readOn(end + 2).length > SUMMARY_HARD_CAP) break;
 		body = grown;
 		end += 1;
 	}
@@ -599,7 +615,7 @@ function readPage(result: string, args: Record<string, unknown>): string {
 
 	const first = slice[0];
 	const cut = (kept: number) => `\n[Line ${start} cut to its first ${kept} of ${first.length} characters.${start < total ? ` Read on with offset=${start + 1}.` : ''}]`;
-	const kept = Math.max(0, SUMMARY_BUDGET - header(start).length - note.length - cut(first.length).length);
+	const kept = Math.max(0, SUMMARY_HARD_CAP - header(start).length - note.length - cut(first.length).length);
 	return header(start) + first.slice(0, kept) + note + cut(kept);
 }
 
@@ -624,29 +640,35 @@ export class FilesystemTools extends AgentToolkit {
 	/** The secret values this run's reads hid, each with its marker; writes put them back. */
 	readonly secrets = new SecretMarkers();
 
-	private readonly afterSave?: (path: string) => Promise<string>;
+	private readonly afterSave?: (path: string, content: string) => Promise<string>;
 
 	private readonly unsaved?: UnsavedOptions;
 
 	/** The store's own listing, which skips no folder; absent, the folder checks see only what the view lists (folderFiles). */
 	private readonly listStored?: StoredLister;
 
+	/** The link to a stored file; absent, the toolkit offers no file_url. */
+	private readonly urlOf?: StoredLinker;
+
 	/**
 	 * @param vfs - The host's workspace view: the SAME instance its editors register
 	 *   overlays on, so agent reads see unsaved buffers and the dirty guard protects them.
-	 * @param afterSave - Called with the canonical path after each save that worked;
+	 * @param afterSave - Called with the canonical path and the saved text after each save that worked;
 	 *   its text is appended to the tool result.
 	 * @param unsaved - How to ask about unsaved changes; without it a dirty path is refused.
 	 * @param listStored - The host's listing of the store that skips no folder (AgentHost.listStored), for the
 	 *   `.env` check of a folder move or delete inside the build trees the view does not list.
+	 * @param urlOf - Gives the link to a stored file (the client's fsGetUrl), for file_url; without it the
+	 *   toolkit offers no file_url.
 	 */
-	constructor(vfs: IWorkspaceFileSystem, afterSave?: (path: string) => Promise<string>, unsaved?: UnsavedOptions, listStored?: StoredLister) {
+	constructor(vfs: IWorkspaceFileSystem, afterSave?: (path: string, content: string) => Promise<string>, unsaved?: UnsavedOptions, listStored?: StoredLister, urlOf?: StoredLinker) {
 		super();
 		this.vfs = vfs;
 		this.undo = new UndoRecord(vfs);
 		this.afterSave = afterSave;
 		this.unsaved = unsaved;
 		this.listStored = listStored;
+		this.urlOf = urlOf;
 	}
 
 	// ── Internals ────────────────────────────────────────────────────────
@@ -982,10 +1004,10 @@ export class FilesystemTools extends AgentToolkit {
 	}
 
 	/** The host's note for a save that worked; a throwing hook adds nothing, since the save already happened. */
-	private async noteAfterSave(path: string): Promise<string> {
+	private async noteAfterSave(path: string, content: string): Promise<string> {
 		if (!this.afterSave) return '';
 		try {
-			return await this.afterSave(path);
+			return await this.afterSave(path, content);
 		} catch {
 			return '';
 		}
@@ -1021,6 +1043,11 @@ export class FilesystemTools extends AgentToolkit {
 		}
 	}
 
+	/** A file as read_file shows it, counted as read, for a tool that hands the model a file it made. */
+	async page(path: string): Promise<string> {
+		return readPage(await this.readFile(path), { path });
+	}
+
 	// ── Executors ────────────────────────────────────────────────────────
 
 	/**
@@ -1033,8 +1060,7 @@ export class FilesystemTools extends AgentToolkit {
 	 * @returns The file, or a window under its `[Lines a-b of N in path]` header; either ends with the hidden-secret note, if any.
 	 */
 	private async readFile(rawPath: unknown, offset?: number, limit?: number): Promise<string> {
-		const path = normalizePath(rawPath);
-		this.refuseEnv('read_file', path);
+		const path = this.readablePath('read_file', rawPath);
 		// step: under unsaved typing, also the stored copy a delete is based on. Both reads start together, so no save lands between them
 		const dirty = this.vfs.isDirty(path);
 		const [read, stored] = await Promise.all([this.vfs.readVersioned(path), dirty ? this.vfs.readVersioned(path, { stored: true }).catch(() => null) : null]);
@@ -1090,7 +1116,7 @@ export class FilesystemTools extends AgentToolkit {
 		// step: the model writes markers; the file gets the values they stand for
 		content = this.secrets.reveal(content, path, text, (why) => refusal(`write_file refused: ${why}`, saved));
 		await this.writeAt(path, content, expect, before, 'write_file', existed, saved);
-		return `Wrote ${written} bytes to ${path}.${await this.noteAfterSave(path)}`;
+		return `Wrote ${written} bytes to ${path}.${await this.noteAfterSave(path, content)}`;
 	}
 
 	/**
@@ -1146,7 +1172,7 @@ export class FilesystemTools extends AgentToolkit {
 		const writer = this.vfs.lastWriter(path);
 		await this.writeAt(path, updated, version, this.undoText(content), 'edit_file', true, saved);
 		const note = stale ? ` ${this.appliedNote(choice, writer, path)}` : '';
-		return `Replaced ${occurrences} occurrence(s) in ${path}.${note}${await this.noteAfterSave(path)}`;
+		return `Replaced ${occurrences} occurrence(s) in ${path}.${note}${await this.noteAfterSave(path, updated)}`;
 	}
 
 	/** What an edit result adds when the file had changed since the read and the anchor still matched once. */
@@ -1176,6 +1202,46 @@ export class FilesystemTools extends AgentToolkit {
 		const path = normalizePath(rawPath);
 		const type = await this.vfs.stat(path);
 		return JSON.stringify(type === null ? { exists: false } : { exists: true, type });
+	}
+
+	/**
+	 * The path a read names, checked as every read checks it: a path the store takes, and no `.env` file.
+	 * read_file and file_url both read a file as stored, so one check serves both.
+	 *
+	 * @param op - The tool, for the refusal's words.
+	 * @param rawPath - The path as the model passed it.
+	 * @returns The canonical path.
+	 * @throws normalizePath's error for a path the store refuses; a RefusedError for a `.env` file.
+	 */
+	private readablePath(op: string, rawPath: unknown): string {
+		const path = normalizePath(rawPath);
+		this.refuseEnv(op, path);
+		return path;
+	}
+
+	/**
+	 * file_url: the link to one generated file, as the server signs it. Only a file under the caller's own
+	 * `.tmp` folder, where the media tools store what they make, gets one: a link serves the file as stored,
+	 * so it would not hide what a read hides, and the host signs the path as an account-store path,
+	 * untranslated, so any other path could name a store file no read tool reads (`.projects/.appdev/<app>/...`).
+	 * The path is checked as a read's is first (`.env`, refused characters, traversal), then refused unless it
+	 * starts `.tmp/` exactly as the model wrote it, before anything is asked of the host. Rated free (approval.ts).
+	 *
+	 * @param linker - Gives the link (the toolkit offers the tool only with one).
+	 * @param rawPath - The file's path, as a tool returned it.
+	 * @returns The step: its act, and the run that answers JSON {url, validForSeconds}.
+	 * @throws normalizePath's error or a RefusedError for a path a read refuses; a RefusedError for any path outside the caller's own .tmp.
+	 */
+	private async prepareUrl(linker: StoredLinker, rawPath: unknown): Promise<ToolStep> {
+		const path = this.readablePath('file_url', rawPath);
+		// step: the caller's own top-level .tmp, as written: not `.tmp` itself, not a team's or a subfolder's .tmp, nothing normalizePath had to change
+		if (rawPath !== path || !path.startsWith(GENERATED_FOLDER) || path.length === GENERATED_FOLDER.length) {
+			throw new RefusedError(`file_url refused: ${path} is not a file the media tools generated. file_url links only a generated file under ${GENERATED_FOLDER} (the path generate_media returned); name any other file to the user by its path instead.`);
+		}
+		return {
+			act: { name: FILE_URL_TOOL, params: [path] },
+			run: async () => JSON.stringify({ url: await linker(path, FILE_URL_SECONDS), validForSeconds: FILE_URL_SECONDS }),
+		};
 	}
 
 	/**
@@ -1392,11 +1458,30 @@ export class FilesystemTools extends AgentToolkit {
 
 	// ── Toolkit surface ──────────────────────────────────────────────────
 
+	/** file_url, where the host can give a stored file's link. */
+	private urlTools(): AgentTool[] {
+		const linker = this.urlOf;
+		if (!linker) return [];
+		return [
+			new AgentTool({
+				name: FILE_URL_TOOL,
+				description: `The URL of one generated file: an image, audio clip or video generate_media stored under ${GENERATED_FOLDER}, given the path it returned exactly. It works for no other file: workspace files are refused, so name those to the user by their path. The URL opens or plays the file in a browser and stops working after ${FILE_URL_SECONDS / 60} minutes, so give it to the user or use it now; never write it into a file.`,
+				parameters: {
+					type: 'object',
+					properties: { path: { type: 'string', description: `The generated file's path as generate_media returned it (${GENERATED_FOLDER}<name>)` } },
+					required: ['path'],
+					additionalProperties: false,
+				},
+				prepare: (a) => this.prepareUrl(linker, a.path),
+			}),
+		];
+	}
+
 	tools(): AgentTool[] {
 		return [
 			new AgentTool({
 				name: 'read_file',
-				description: `Read one file as UTF-8 text, or a line window of it via offset/limit (1-based). Reads see unsaved editor buffers. One read shows at most about ${SUMMARY_BUDGET} characters of whole lines; a longer file or window comes back as its first part, ending with the offset to read on from, and a whole read of a long Markdown file returns its section outline with line ranges.`,
+				description: `Read one file as UTF-8 text, or a line window of it via offset/limit (1-based). Reads see unsaved editor buffers. One read shows at most about ${SUMMARY_HARD_CAP} characters of whole lines; a longer file or window comes back as its first part, ending with the offset to read on from, and a whole read of a long Markdown file returns its section outline with line ranges.`,
 				parameters: {
 					type: 'object',
 					properties: {
@@ -1431,9 +1516,10 @@ export class FilesystemTools extends AgentToolkit {
 				},
 				execute: (a) => this.statFile(a.path),
 			}),
+			...this.urlTools(),
 			new AgentTool({
 				name: 'search_files',
-				description: `Search file contents across the workspace (or one subtree or file). Literal case-insensitive by default; set isRegex for a JavaScript regex. Returns path:line:text matches, capped at ${SEARCH_MAX_RESULTS}. Build trees are skipped.`,
+				description: `Search file contents across the workspace (or one subtree or file). Literal case-insensitive by default; set isRegex for a JavaScript regex. Returns path:line:text matches, capped at ${SEARCH_MAX_RESULTS}. Build trees are skipped, and so are the .rocketride/ guides unless path names them.`,
 				parameters: {
 					type: 'object',
 					properties: {

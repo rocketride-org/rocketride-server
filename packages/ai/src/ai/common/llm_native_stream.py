@@ -24,6 +24,7 @@ from ai.common.egress_chat import sanitize_provider_message
 
 from ai.common.llm_adapter import (
     Event,
+    _make_think_tag_splitter,
     drive_adapter,
     is_stop_rejection,
     is_usage_flag_rejection,
@@ -399,19 +400,34 @@ def try_anthropic_native_chat_stream(
     on_finish: Optional[Callable[[Optional[str]], None]],
     on_reasoning_chunk: Optional[Callable[[str], None]],
 ) -> Optional[str]:
-    """Return full assistant text if native Anthropic streaming handled the call."""
+    """Return full assistant text if native Anthropic streaming handled the call.
+
+    A failure before any text reached ``on_chunk`` returns None, and the caller falls back to
+    the LangChain path. One after text is raised: the fallback would send that text again
+    (``chat_string`` maps the error).
+    """
     if not anthropic_extended_thinking_active(chat):
         return None
 
+    sent = False
+
+    def on_text(text: str) -> None:
+        nonlocal sent
+        sent = True
+        on_chunk(text)
+
     try:
         adapter = NativeAnthropicAdapter(chat)
-        text, _items = drive_adapter(adapter, prompt, on_chunk, on_reasoning_chunk)
+        text, _items = drive_adapter(adapter, prompt, on_text, on_reasoning_chunk)
         if not text:
             raise RuntimeError('Anthropic SDK stream produced no text')
         if on_finish is not None:
             on_finish(adapter.finish_reason)
         return text
     except Exception as e:
+        # After text reached the caller, a second request would repeat it: the failure is the call's
+        if sent:
+            raise
         warning(
             f'llm_native_stream anthropic: native stream failed ({type(e).__name__}): {sanitize_provider_message(str(e))} '
             '(falling back to LangChain; thinking text may be missing).'
@@ -469,9 +485,23 @@ def try_openai_compat_reasoning_stream(
     finish_reason: Optional[str] = None
     usage: Any = None
     emitted = 0
+    split = _make_think_tag_splitter()
+
+    def _visible(text: str, thinking: str) -> None:
+        nonlocal emitted
+        if thinking and on_reasoning_chunk is not None:
+            on_reasoning_chunk(thinking)
+            emitted += 1
+        if text:
+            on_chunk(text)
+            parts.append(text)
+            emitted += 1
 
     def _drain(kw: Dict[str, Any]) -> None:
-        nonlocal finish_reason, usage, emitted
+        nonlocal finish_reason, usage, emitted, split
+        # A model that writes its reasoning into content as <think>...</think> (MiniMax M2) gets it
+        # split off here; a fresh splitter per attempt, so a retry keeps nothing the failed one held back
+        split = _make_think_tag_splitter()
         for chunk in client.chat.completions.create(**kw):
             # The final chunk carries usage with an empty choices list, so read it
             # before the choices guard skips that chunk.
@@ -486,9 +516,7 @@ def try_openai_compat_reasoning_stream(
                 on_reasoning_chunk(rc)
                 emitted += 1
             if delta.content:
-                on_chunk(delta.content)
-                parts.append(delta.content)
-                emitted += 1
+                _visible(*split(delta.content))
             if ch.finish_reason:
                 finish_reason = ch.finish_reason
 
@@ -517,7 +545,8 @@ def try_openai_compat_reasoning_stream(
             # just forgo the usage chunk (that endpoint goes unmetered) and keep reasoning
             # streaming alive. A 401/429 or a mid-stream failure is not retried here — it falls
             # straight through to the non-streaming path (which meters itself), so a rate limit
-            # stays at two round trips.
+            # stays at two round trips. A failure after text reached on_chunk is raised instead:
+            # the non-streaming path would send that text again (chat_string maps the error).
             if emitted == 0 and 'stream_options' in kwargs and is_usage_flag_rejection(pending):
                 warning(
                     f'llm_native_stream openai_compat_reasoning: endpoint rejected stream_options '
@@ -527,6 +556,9 @@ def try_openai_compat_reasoning_stream(
                 try:
                     _drain(kwargs)
                 except Exception as e2:
+                    # After text reached the caller, a second request would repeat it: the failure is the call's
+                    if parts:
+                        raise
                     warning(
                         f'llm_native_stream openai_compat_reasoning: stream failed ({type(e2).__name__}): '
                         f'{sanitize_provider_message(str(e2))} '
@@ -534,6 +566,8 @@ def try_openai_compat_reasoning_stream(
                     )
                     return None
             else:
+                if parts:
+                    raise pending
                 warning(
                     f'llm_native_stream openai_compat_reasoning: stream failed ({type(pending).__name__}): '
                     f'{sanitize_provider_message(str(pending))} '
@@ -541,9 +575,12 @@ def try_openai_compat_reasoning_stream(
                 )
                 return None
 
+    # What the splitter still holds: the end of the answer, or reasoning the output limit cut off
+    _visible(*split.flush())
     # The stream drained to completion (no exception escaped above). Report the usage it
-    # carried, once, on this success path — a mid-stream failure returned None in the except
-    # and falls back to the non-streaming path, which meters itself.
+    # carried, once, on this success path — a failure before any text returned None in the
+    # except and falls back to the non-streaming path, which meters itself; one after text
+    # was raised, and its usage chunk, the stream's last, never came.
     if usage is not None:
         cached = int(getattr(getattr(usage, 'prompt_tokens_details', None), 'cached_tokens', 0) or 0)
         report_llm_tokens(

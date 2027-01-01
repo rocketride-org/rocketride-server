@@ -59,11 +59,10 @@ selected; that is controlled by `numberOfSummaries`.
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `summarization.numberOfEntities` | `number` | **Number of entities to extract from the document. Set to 0 to disable entity extraction.** |  |
-| `summarization.numberOfKeyPointWords` | `number` | **Number of words in each key point. Set to 0 to disable key points.** |  |
-| `summarization.numberOfSummaries` | `number` | **Number of chunks to summarize after the document is split** |  |
-| `summarization.numberOfSummaryWords` | `number` | **Number of words in each summary. Set to 0 to disable summaries.** |  |
-| `summarization.profile` | `string` |  | `"default"` |
+| `numberOfSummaries` | `integer` | **Number of chunks to summarize**<br/>How many chunks are summarized after the document is split | `2` |
+| `numberOfSummaryWords` | `integer` | **Number of words in each summary**<br/>Set to 0 to disable summaries. | `1500` |
+| `numberOfKeyPointWords` | `integer` | **Number of words in each key point**<br/>Set to 0 to disable key points. | `250` |
+| `numberOfEntities` | `integer` | **Number of entities to extract**<br/>Entities extracted from the document. Set to 0 to disable entity extraction. | `25` |
 
 ## Dependencies
 

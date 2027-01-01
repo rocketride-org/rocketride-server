@@ -12,7 +12,8 @@
 
 import React from 'react';
 import type { CSSProperties } from 'react';
-import { CodeXml, Sparkles } from 'lucide-react';
+import { CodeXml } from 'lucide-react';
+import { AgentMascot } from 'shared/tools/agent/AgentMascot';
 import { useRocketMode } from './rocketMode';
 import type { RocketMode } from './rocketMode';
 
@@ -23,6 +24,9 @@ import type { RocketMode } from './rocketMode';
 /** Segment height; plus 2px padding and a 1px border each side = 26px. */
 const SEGMENT_HEIGHT = 20;
 const ICON = 13;
+/** The mascot needs 16px, cropped in, before its planet, ring and eyes read. */
+const MASCOT = 16;
+const MASCOT_ZOOM = 1.2;
 
 /** Below this viewport width (the shell status bar's own) the switch shows icons only; the labels are clipped, not removed, so each radio keeps its name. */
 const LABELS_MIN_VIEWPORT = 520;
@@ -61,7 +65,7 @@ const styles = {
 		color: on ? 'var(--rr-bg-paper)' : 'var(--rr-text-primary)',
 	}),
 	// the icon's margin goes with its label on a narrow window
-	icon: { marginRight: `min(5px, ${LABEL_ROOM})`, flexShrink: 0 } as CSSProperties,
+	icon: { display: 'inline-flex', marginRight: `min(5px, ${LABEL_ROOM})`, flexShrink: 0 } as CSSProperties,
 	label: { overflow: 'hidden', maxWidth: LABEL_ROOM } as CSSProperties,
 };
 
@@ -70,8 +74,8 @@ const styles = {
 // =============================================================================
 
 const OPTIONS = [
-	{ mode: 'coder', label: 'Coder', title: 'Coder: every tool (files, pipelines, source control, nodes)', Icon: CodeXml },
-	{ mode: 'builder', label: 'Builder', title: 'Builder: the agent and your apps', Icon: Sparkles },
+	{ mode: 'coder', label: 'Coder', title: 'Coder: every tool (files, pipelines, source control, nodes)', icon: <CodeXml size={ICON} aria-hidden /> },
+	{ mode: 'builder', label: 'Builder', title: 'Builder: the agent and your apps', icon: <AgentMascot size={MASCOT} zoom={MASCOT_ZOOM} still /> },
 ] as const;
 
 // =============================================================================
@@ -99,11 +103,11 @@ export const ModeSlider: React.FC = () => {
 	};
 	return (
 		<div role="radiogroup" aria-label="Mode" data-rr-tour="mode-switch" style={styles.group} onKeyDown={onKeyDown}>
-			{OPTIONS.map(({ mode: value, label, title, Icon }, i) => {
+			{OPTIONS.map(({ mode: value, label, title, icon }, i) => {
 				const on = mode === value;
 				return (
 					<button key={value} type="button" role="radio" aria-checked={on} data-mode={value} tabIndex={on ? 0 : -1} title={title} style={styles.segment(on, i === 0)} onClick={() => setMode(value)}>
-						<Icon size={ICON} aria-hidden style={styles.icon} />
+						<span style={styles.icon}>{icon}</span>
 						<span style={styles.label}>{label}</span>
 					</button>
 				);

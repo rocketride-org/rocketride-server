@@ -1,9 +1,10 @@
 """Tests for the MCP client's environment variables and allowed-tools list.
 
-- ``env`` (stdio transport) reaches the server process, so a server that reads
-  its API key from the environment can be configured in the node. Nothing else
-  of the engine's environment does: the server gets the OS basics it needs to
-  start (``ai.common.child_environment``) and the node's ``env``, which wins.
+- The MCP server connection's ``env`` (its stdio mode) reaches the server
+  process, so a server that reads its API key from the environment gets it from
+  the connection. Nothing else of the engine's environment does: the server
+  gets the OS basics it needs to start (``ai.common.child_environment``) and the
+  connection's ``env``, which wins.
 - ``allowedTools`` limits the tools the agent sees; a call to any other tool
   is refused as unknown and never sent to the server. It is a per-call
   parameter: the instance reads it from the call's settings and the control's
@@ -316,22 +317,25 @@ class _ResolvedConfig(dict):
             raise AttributeError(name) from e
 
 
-def _begin(monkeypatch, cfg):
-    """Run beginGlobal with ``cfg`` as the control's resolved config; return (IGlobal, warnings)."""
+def _begin(monkeypatch, fields):
+    """Run beginGlobal on an MCP server connection holding ``fields``; return (IGlobal, warnings)."""
     warnings = []
     monkeypatch.setattr(iglobal_module, 'warning', warnings.append)
-    g = type('IGlobalUnderTest', (IGlobal,), {'config': None, 'process': _PROCESS})()
-    g.config = _ResolvedConfig(cfg)
+    server = types.SimpleNamespace(
+        credentials=lambda kind, scopes=(): types.SimpleNamespace(type=kind, fields=dict(fields))
+    )
+    g = type('IGlobalUnderTest', (IGlobal,), {'config': None, 'process': _PROCESS, 'server': server})()
+    # serverName and allowedTools are per call; everything about the server is the connection's
+    g.config = _ResolvedConfig({})
     g.beginGlobal()
     return g, warnings
 
 
 def _stdio_cfg(**stdio):
-    # The stdio branch flattened in; serverName and allowedTools are per call, never config
+    """The connection's fields in its stdio mode, as the node reads them: the mode, the command line, the env."""
     return {
-        'transport': 'stdio',
+        'credentialMode': 'stdio',
         'commandLine': f'"{sys.executable}" "{STUB_SERVER}"',
-        'env': {},
         **stdio,
     }
 
@@ -344,7 +348,7 @@ def test_env_reaches_the_stdio_server(monkeypatch, tmp_path):
     tools_file = tmp_path / 'tools.json'
     tools_file.write_text(json.dumps([{'name': 'from_env', 'description': 'd', 'inputSchema': {'type': 'object'}}]))
 
-    g, _ = _begin(monkeypatch, _stdio_cfg(env={'STUB_MCP_TOOLS_FILE': str(tools_file)}))
+    g, _ = _begin(monkeypatch, _stdio_cfg(env=f'STUB_MCP_TOOLS_FILE={tools_file}'))
     try:
         assert sorted(g._tools_by_original) == ['from_env']
     finally:
@@ -355,8 +359,8 @@ class _Launched(Exception):
     pass
 
 
-def test_the_stdio_server_gets_only_the_os_basics_and_the_nodes_env(monkeypatch):
-    # The engine's settings and keys never reach the server; the node's env does, and wins
+def test_the_stdio_server_gets_only_the_os_basics_and_the_connections_env(monkeypatch):
+    # The engine's settings and keys never reach the server; the connection's env does, and wins
     monkeypatch.setattr(sys, 'argv', [a for a in sys.argv if a != '--shared-host'])
     for name, value in {
         'OPENAI_API_KEY': 'sk-provider',
@@ -384,7 +388,7 @@ def test_the_stdio_server_gets_only_the_os_basics_and_the_nodes_env(monkeypatch)
     assert env == child_environment(node_env)
     assert env['AWS_PROFILE'] == 'mcp' and env['TOKEN'] == 'abc' and env['PYTHONUNBUFFERED'] == '1'
     assert env['PYTHONIOENCODING'] == 'utf-8' and 'PATH' in {name.upper() for name in env}
-    # Nor does the clients' namespace: a ROCKETRIDE_* value the server needs goes in the node's env setting
+    # Nor does the clients' namespace: a ROCKETRIDE_* value the server needs goes in the connection's env
     for name in ('OPENAI_API_KEY', 'RR_OAUTH_BROKER_URL', 'AWS_SECRET_ACCESS_KEY', 'ROCKETRIDE_APIKEY'):
         assert name not in env
 
@@ -404,6 +408,18 @@ def test_allowed_tools_filter_the_server_catalog_and_name_missing_tools(monkeypa
         g.endGlobal()
 
 
-def test_env_must_be_a_mapping(monkeypatch):
-    with pytest.raises(Exception, match='env must be a dictionary'):
-        _begin(monkeypatch, _stdio_cfg(env='TOKEN=abc'))
+def test_the_connections_env_is_one_name_and_value_per_line(monkeypatch, tmp_path):
+    """Red on the node's own env setting, a mapping saved in the pipeline: the variables are the connection's text."""
+    monkeypatch.delenv('STUB_MCP_TOOLS_FILE', raising=False)
+    tools_file = tmp_path / 'tools.json'
+    tools_file.write_text(json.dumps([{'name': 'from_env', 'description': 'd', 'inputSchema': {'type': 'object'}}]))
+
+    g, _ = _begin(monkeypatch, _stdio_cfg(env=f'\nLOG_LEVEL = debug\nSTUB_MCP_TOOLS_FILE={tools_file}\n\n'))
+    try:
+        assert g._client_args['env'] == {'LOG_LEVEL': 'debug', 'STUB_MCP_TOOLS_FILE': str(tools_file)}
+        assert sorted(g._tools_by_original) == ['from_env']
+    finally:
+        g.endGlobal()
+
+    with pytest.raises(Exception, match='line 1'):
+        _begin(monkeypatch, _stdio_cfg(env='TOKEN abc'))

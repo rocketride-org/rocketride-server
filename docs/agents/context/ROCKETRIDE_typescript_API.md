@@ -1,3 +1,7 @@
+---
+description: "Agent reference for the RocketRide TypeScript SDK: connect, run pipelines, send data, monitor events, deploy and schedule, and the database sub-client."
+---
+
 # RocketRide Client SDK (TypeScript/JavaScript)
 
 A TypeScript/JavaScript SDK for executing RocketRide pipelines using the Debug Adapter Protocol (DAP). This client provides a simplified interface for connecting to RocketRide DAP servers, executing pipelines, managing data transfer operations, and interacting with AI services.
@@ -183,7 +187,7 @@ new RocketRideClient(config?: RocketRideClientConfig)
 
 ### High-Level: connect() / disconnect()
 
-##### `connect(credential?, options?): Promise<ConnectResult>`
+#### `connect(credential?, options?): Promise<ConnectResult>`
 
 Connect and authenticate in a single call — a wrapper around `attach()` + `login()`. `credential` is an API key string, an `rr_` user token, a Zitadel access token, **or** an OAuth PKCE object `{ code, verifier, redirectUri }`; `options` is `{ uri?, timeout? }` per-call overrides. Returns a `ConnectResult` with the full identity payload (user, organization, teams, apps, capabilities); throws `AuthenticationException` when the server rejects the credential. Credential resolution checks the argument, then a key `setEnv()` gave, then stored client state (seeded by `config.auth`, updated after each successful auth), then the configured environment (`ROCKETRIDE_APIKEY`); an empty value counts as not given.
 
@@ -263,7 +267,7 @@ With `persist: true`, a dropped connection reconnects automatically and replays 
 
 ### Static Methods
 
-##### `RocketRideClient.getServerInfo(uri: string, timeout?: number): Promise<ServerInfoResult>`
+#### `RocketRideClient.getServerInfo(uri: string, timeout?: number): Promise<ServerInfoResult>`
 
 Probe a server for its capabilities **without authenticating**. Opens a temporary public connection and returns `{ version, capabilities, platform?, apps?, stripePublishableKey?, posthogPublishableKey?, posthogHost?, endpoints }`. The PostHog pair is the environment's product-telemetry config (absent = telemetry off); the `endpoints` block is always resolved to absolute URLs (`api` = where clients open the WebSocket, `ui` = the environment's public web address) — never branch on presence.
 
@@ -272,15 +276,15 @@ const info = await RocketRideClient.getServerInfo('localhost:5565');
 if (info.capabilities.includes('saas')) { /* cloud server — show cloud sign-in options */ }
 ```
 
-##### `RocketRideClient.normalizeUri(uri: string): string`
+#### `RocketRideClient.normalizeUri(uri: string): string`
 
 Normalize free-form user input into a fully-formed HTTP/HTTPS URL. Bare hostnames get `http://` prepended; non-cloud URIs without an explicit port default to `5565`.
 
-##### `RocketRideClient.resolveEndpoints(endpoints, probedUri): { api: string; ui: string }`
+#### `RocketRideClient.resolveEndpoints(endpoints, probedUri): { api: string; ui: string }`
 
 Resolve a raw probe `endpoints` block against the probed URI: the `'origin'` sentinel (and any absent key) resolves to the probed address. `getServerInfo` already applies this — call it directly only when handling raw probe bodies yourself.
 
-##### `RocketRideClient.withConnection(config, callback): Promise<T>`
+#### `RocketRideClient.withConnection(config, callback): Promise<T>`
 
 Static factory for automatic connection management (equivalent to Python's `async with`):
 
@@ -293,7 +297,7 @@ const result = await RocketRideClient.withConnection({}, async (client) => {
 // Client automatically disconnects after the callback completes
 ```
 
-##### `await using` (Symbol.asyncDispose)
+#### `await using` (Symbol.asyncDispose)
 
 ```typescript
 // Requires TypeScript 5.2+ and Node.js 20+
@@ -327,7 +331,7 @@ The last two answer `converged: 'none'`, `reused: true`. Only your own run is ev
 - `filepath?: string` — path to a `.pipe` or JSON file (Node.js only); `{ "pipeline": { ... } }` wrappers are unwrapped automatically; a missing file rejects with Node's `ENOENT` error (`code: 'ENOENT'`, `path`) carrying the Python client's message, `Pipeline file not found: '<path>'. ...`
 - `token?: string` — overrides the pipeline-id segment of the task address (the `project_id` of the spec): the run is addressed `developerId.<token>.source`. One segment of letters, digits, `_` and `-`. Pass a distinct value per instance to run the same pipeline more than once at a time, and terminate what you start. Not a credential, and not what the result's `token` carries: the developer id and the owner still come from your account
 - `source?: string` — override the pipeline's source component
-- `threads?: number` — number of execution threads, applied on the builder's Play engine of its own; on a shared engine it is not applied and is listed in `ignored`. **No client default**
+- `threads?: number` — number of execution threads, applied on the builder's Play engine of its own (an isolated run), where a value outside `1`..`64` is refused with `TASK_INVALID_ARGUMENT`; on a shared engine it is not applied and is listed in `ignored`. **No client default**
 - `useExisting?: boolean` — validate and resolve the submitted pipeline, then attach to your run already live for this `(project_id, source)` as it runs, whatever its configuration (the result's `reused` flag says it happened; `ignored` lists `pipeline` when it runs another one)
 - `args?: string[]` — extra command-line flags for the run's engine process (see the note below), applied on the builder's Play engine of its own; on a shared engine they are not applied and are listed in `ignored`. Not a data channel
 - `ttl?: number` — idle time-to-live in seconds (server default when omitted; `0` = no timeout)
@@ -675,6 +679,8 @@ Ask a question to RocketRide's AI and get an intelligent response.
 chat(options: { token: string; question: Question; onSSE?: (type: string, data: Record<string, unknown>) => Promise<void> })
 ```
 
+One options object, never positional arguments: `token` is the control id a `use()`/`submit()` result returns as `token`, or the pipeline's address; `question` is a `Question`, never a plain string. The answers are under `answers` by default (a response node's `laneName` can rename the key; `result_types` maps each key to its lane type): a list with one entry per answer (a string, or parsed JSON for an `expectJson` question). A node failure found when the object closes adds an `error` key; a node that raises while the question is written, or a request the server refuses, rejects the call with `PipeException`. Check `error` on the result and catch `PipeException` around the call.
+
 **Important:** use this with pipelines that have `chat` as the source component — for ALL conversational interfaces (web, console, API, mobile). For document processing/uploads, use `send()`/`sendFiles()` with a `webhook` source instead.
 
 ```typescript
@@ -857,7 +863,7 @@ if (org) {
 
 - `client.log.streams({ projectId, source }): Promise<LogStreamsResult>` — the continua of that source in each scope you may read (own `dev` for pipelines you sent, own `@me` deploy, each team deploy you can monitor, the org's for an org admin), each tagged with `teamId`, `teamName`, `runKind`, `ownerKind` and `owner` and carrying the chapters body. In each scope the published version's continuum comes first, then each pinned version's, ascending, with its `version` (pass it back on the stream reference to open that one).
 - `client.log.chapters(stream): Promise<LogChaptersResult>` — the whole timeline in one small read: per-run chapters (`beginTime`, `beginSeq`, `endTime`, `outcome`), segment activity spans, the retained window, the retention horizon (`horizonSeq`), and `completed` (false while a run is writing)
-- `client.log.read(stream, params?): Promise<LogReadResult>` — read a seq/time range of events, paged. Range forms: `fromSeq`/`toSeq`, `fromTime`/`toTime` (omit the upper bound for "to now"), or `fromTime` → `toSegment`. Optional `types` filters server-side (e.g. `['output']`); `maxEvents`/`maxBytes` bound the page. When the response carries `nextSeq`, pass it back as `cursor` to continue; `truncatedAtSeq` means the request reached below the retention horizon
+- `client.log.read(stream, params?): Promise<LogReadResult>` — read a seq/time range of events, paged. Range forms: `fromSeq`/`toSeq`, `fromTime`/`toTime` (omit the upper bound for "to now"), or `fromTime` → `toSegment`. Optional `types` filters server-side (e.g. `['output']`); `maxEvents`/`maxBytes` bound the page. When the response carries `nextSeq`, pass it back as `cursor` to continue; `truncatedAtSeq` means the request reached below the retention horizon, and `corruptLines` counts lines of the segment that could not be decoded and were skipped
 - `client.log.segment(stream, segment, params?): Promise<LogSegmentResult>` — one segment's raw JSONL bytes, chunked by byte offset (the bulk replay path). Every chunk ends on a line boundary, so each parses standalone; repeat with the returned `nextOffset` until `final`. The segment table (ids + time extents) comes from `chapters()`
 - `client.log.delete(stream, options): Promise<LogDeleteResult>` — destructive: `{ beforeTime }` drops segments wholly older than the cutoff; `{ all: true }` removes the entire stream
 - `client.log.openEventStream(stream): LogEventStream` — open a DVR session (below); dispose with `closeEventStream()`
@@ -940,9 +946,9 @@ type MonitorKey =
 
 **Event-type vocabulary:** the `types` array takes `EVENT_TYPE` names, matched **case-insensitively** — `'task'`, `'summary'`, `'flow'`, `'output'`, `'sse'`, `'detail'`, `'debugger'`, `'dashboard'`, `'billing'`, `'deploy'`, `'all'` (and `'none'` to clear). These are event *categories*, not raw event names — `'summary'` delivers `apaevt_status_*` summaries, `'flow'` delivers `apaevt_flow`, etc.
 
-##### `addMonitor(key: MonitorKey, types: string[]): Promise<void>`
+#### `addMonitor(key: MonitorKey, types: string[]): Promise<void>`
 
-Add a subscription. If the key already exists, the new types are merged via reference counting and the merged set is sent to the server. On server failure the local counts roll back and the error propagates.
+Add a subscription. If the key already exists, the new types are merged via reference counting and the merged set is sent to the server. On server failure the local counts roll back and the error propagates. Passing a bare string instead of an array throws `TypeError`, and unknown event names are refused by the server with `TASK_INVALID_ARGUMENT`.
 
 ```typescript
 await client.addMonitor({ token }, ['summary', 'flow']);
@@ -950,19 +956,19 @@ await client.addMonitor({ projectId: 'proj-123', source: 'webhook_1' }, ['summar
 await client.addMonitor({ teamId: 'team-prod', projectId: 'proj-123', source: 'webhook_1' }, ['all']); // team deploy run
 ```
 
-##### `removeMonitor(key: MonitorKey, types: string[]): Promise<void>`
+#### `removeMonitor(key: MonitorKey, types: string[]): Promise<void>`
 
 Decrement the reference counts for the given types; a type is only unsubscribed on the server once its count reaches zero. The `key` must match the one passed to `addMonitor()`.
 
-##### `clearAllMonitors(): Promise<void>`
+#### `clearAllMonitors(): Promise<void>`
 
 Remove every monitor subscription this client holds (best-effort per key) and clear the local ref-count map. Useful when a UI module unmounts.
 
-##### `identify(clientName: string): Promise<void>`
+#### `identify(clientName: string): Promise<void>`
 
 Update this connection's display name on the server so dashboards show a descriptive name instead of the generic one sent at auth time.
 
-##### `setEvents(token, eventTypes, pipeId?)` — deprecated
+#### `setEvents(token, eventTypes, pipeId?)` — deprecated
 
 > **Deprecated.** `setEvents` sets an absolute (non-refcounted) subscription for one task and is superseded by `addMonitor`/`removeMonitor`, which merge correctly across multiple consumers and replay on reconnect. Do not use it in new code.
 
@@ -989,7 +995,7 @@ For simple completion waits, polling `getTaskStatus(token)` until `status.comple
 
 Teams-as-environments deployments. **Deploy** copies an immutable, sha256-locked version onto the org registry (the one rail door, every kind); **pointing/publishing** binds a team or audience to a version — promotion and rollback are the same pointer move.
 
-##### `client.deploy.add(options): Promise<PublishResult>`
+### `client.deploy.add(options): Promise<PublishResult>`
 
 Deploy an object as the next immutable registry version. Returns `{ artifact, deployment? }` — `deployment` only when `deployTo` was given.
 
@@ -1000,7 +1006,7 @@ Deploy an object as the next immutable registry version. Returns `{ artifact, de
 - `options.comment?: string` — "what changed" note kept in the registry
 - `options.deployTo?: string` — the target to deploy the new version to immediately (`'@me'`, `'@<team>'`, `'=team/<tid>'` or `'@public'`; a bare team id is refused) (one-step add+deploy; pipes only)
 
-##### `client.deploy.addPipe(pipePath: string, { comment?, deployTo? }): Promise<PublishResult>`
+### `client.deploy.addPipe(pipePath: string, { comment?, deployTo? }): Promise<PublishResult>`
 
 Pack one pipeline and deploy it as the next registry version (Node.js only; the call behind the DEPLOY card and `rocketride deploy add <pipe>`). The pipe rides as the artifact; the zip beside it carries the pipe at its root plus what the pipe's root `store` block names — the declared `readme` and `icon` (paths relative to the pipe file) and every file the README references (markdown images and links, HTML `<img src>`), laid out as they sit relative to the pipe. Every pipeline carries the block when it is deployed (a version stored by an earlier release can lack it): a pipe without one is packed with the default block added (its `readme` kept only when `README.md` sits beside the pipe; the file on disk is not rewritten). `icon` is optional. A declared or referenced file that is missing, or that resolves outside the pipe's directory, throws naming it before any call; a folder is not accepted. `deploy.add({ kind: 'pipe', pipeline })` stays the raw door for a pipeline dict. Pipe bundles are capped at 2,000 files (`MAX_PIPE_BUNDLE_FILES`) and 100 MiB unpacked (`MAX_PIPE_BUNDLE_BYTES`), exported from `rocketride/app-pack` beside `packPipe` and `scaffoldPipe`. The block's keys and the pack rules: ROCKETRIDE_PIPELINES.md, "The `store` block"; the pure rules (`STORE_KEYS`, `validateStoreBlock`, `scanReadmeReferences`, `pipeStoreFiles`, `defaultStoreBlock`) are exported from `rocketride` for browser hosts, the packer (`packPipe`, `scaffoldPipe`, `MAX_PIPE_BUNDLE_FILES`, `MAX_PIPE_BUNDLE_BYTES`) from `rocketride/app-pack`.
 
@@ -1008,7 +1014,7 @@ Pack one pipeline and deploy it as the next registry version (Node.js only; the 
 await client.deploy.addPipe('./pipelines/docBrain/docBrain.pipe', { comment: 'v2: faster OCR' });
 ```
 
-##### `client.deploy.createPipe(pipeId: string, { workspaceRoot?, name?, dir? }): Promise<CreatedPipe>`
+### `client.deploy.createPipe(pipeId: string, { workspaceRoot?, name?, dir? }): Promise<CreatedPipe>`
 
 Scaffold a new pipeline — the programmatic twin of `rocketride pipe new` (Node.js only). Writes `<dir>/<pipeId>/<pipeId>.pipe` (`dir` defaults to `pipelines`) carrying `components: []`, `project_id`, `name`, `description: ''` and the default `store` block, plus a `README.md` stub and an empty `assets/` directory; the block names no icon and no icon file is written. `pipeId` is one dot-free segment of letters, digits, `_` or `-`; the deploying organization attaches its developer id. Scaffolding only — `addPipe` deploys it. Returns `{ folder, pipePath, files }` (workspace-relative POSIX paths); throws on an invalid id, a `dir` outside the workspace, or an existing output file (the pipe and the README are never replaced).
 
@@ -1017,7 +1023,7 @@ const created = await client.deploy.createPipe('ingest', { name: 'Document inges
 await client.deploy.addPipe(created.pipePath);
 ```
 
-##### `client.deploy.deploy(projectId: string, version: number, teamId: string): Promise<Deployment>`
+### `client.deploy.deploy(projectId: string, version: number, teamId: string): Promise<Deployment>`
 
 Point an audience at a published version. Promotion (Staging → Production) and rollback (v3 → v2) are both this call. The audience is always explicit: `'@<team>'` (a team by name) or `'=team/<tid>'` (a row's `teamId` passed back; either requires `task.control` on it; a bare team id is refused), `'@me'` (your own space), or `'@public'` (the store: your organization needs a developer id, and on a server that reviews only an approved `'ready'` version is accepted; a server without a reviewer takes any version that did not fail). No audience takes a seeded pipe or node version whose files were not all stored (its build `seeding` or `failed`): `Version N of X is not complete`. A pointer on `'@me'` or `'@public'` is stamped with your development team, which its schedules and run-now bill; every caller of a public pipe pays for their own calls. Rejects, with nothing changed, when the version's stored artifact is missing, changed or could not be read, or another request moved the audience's deployment to another version, or removed it, between the looks before and after the read. A change after the last look, just before the registry writes the pointer, is overwritten.
 
@@ -1312,19 +1318,19 @@ A `query` is a standalone tool call: one statement, committed when it succeeds. 
 
 - `query(options): Promise<{ rows: Record<string, unknown>[]; affected_rows: number; truncated?: boolean }>` (`rows: unknown[][]` when `rowMode: 'array'`) — execute a raw SQL or Cypher statement. Options: `token` and `sql` (required, non-empty); `nodeId?` (empty broadcasts to all tool-lane nodes — the first database node handles it); `sessionId?` (removed: a non-empty value throws, naming `transaction()`; kept because the frozen contract requires it); `params?: unknown[] | Record<string, unknown>` (an array of positional parameters for SQL nodes, e.g. `[1, 'foo']` for `$1`, `$2`; an object keyed by placeholder name for the graph nodes `rocketride_graph`, `graph_neo4j` and `graph_falkordb`, e.g. `{ rows: [...] }` for `UNWIND $rows` — bound values need no escaping and do not count toward `rocketride_graph`'s query-length limit); `rowMode?: 'object' | 'array'` (`'array'` returns positional `unknown[][]` rows, which is what ORM drivers need — duplicate column names in joins survive). When `graph_falkordb` saves a write but cuts its rows, at `max_execute_rows` or at the server's `RESULTSET_SIZE`, the result also carries `truncated: true`
 - `transaction(options: { token: string; nodeId?: string }): Promise<DatabaseTransaction>` — begin a transaction on a pipe of its own. A refused `begin` (e.g. `allow_execute` off) closes the pipe and rejects with `PipeException`. With `nodeId` empty, `begin` broadcasts to the pipe's tool-lane nodes and the first database node takes it; `begin`'s answer names that node (`nodeId`), and the transaction's later calls go to it instead of being broadcast, so no other node with an `execute` tool runs a statement outside the transaction. A server whose `begin` names no node leaves them broadcast: pin `nodeId` then when the pipeline has more than one node with an `execute` tool. The `DatabaseTransaction` handle:
-  - `query({ sql, params?, rowMode? })` — run a statement inside the transaction (same options and result as `client.database.query`, without `token`/`nodeId`). A failed statement leaves the transaction open, as the node does: roll back, or `ROLLBACK TO SAVEPOINT <name>` after a `SAVEPOINT <name>`, before sending more (PostgreSQL refuses the commit until then)
-  - `commit(): Promise<{ ok }>` — commit and close the pipe, whatever the commit answers; rejects once the transaction has ended. A refused commit rejects with a `PipeException` whose `code` is `TRANSACTION_NOT_COMMITTED` only when nothing was written in the transaction (a savepoint statement aside), and then nothing was committed. Every other failure, an answer that never came (the connection lost, a request timeout) included, leaves the outcome unknown: once any statement or insert-lane batch was sent in the transaction, whatever its SQL, some of it may be in the database, so neither a transaction of plain inserts lost with its connection nor, on PostgreSQL, a commit refused after a failed statement carries the code
+  - `query({ sql, params?, rowMode? })` — run a statement inside the transaction (same options and result as `client.database.query`, without `token`/`nodeId`). A failed statement leaves the transaction open, as the node does: roll back, or `ROLLBACK TO SAVEPOINT <name>` after a `SAVEPOINT <name>`, before sending more (PostgreSQL refuses the commit until then). A statement that fails with `code` `PIPE_RECLAIMED` is the exception: the transaction has ended, and a savepoint rollback after it rejects
+  - `commit(): Promise<{ ok }>` — commit and close the pipe, whatever the commit answers; rejects once the transaction has ended. A refused commit rejects with a `PipeException` whose `code` is `TRANSACTION_NOT_COMMITTED` only when nothing was written in the transaction (a savepoint statement aside), and then nothing was committed; with `code` `PIPE_RECLAIMED` the pipe was reaped idle and the commit never ran, but on MySQL a DDL statement in the transaction had already committed the work before it. Every other failure, an answer that never came (the connection lost, a request timeout) included, leaves the outcome unknown: once any statement or insert-lane batch was sent in the transaction, whatever its SQL, some of it may be in the database, so neither a transaction of plain inserts lost with its connection nor, on PostgreSQL, a commit refused after a failed statement carries the code
   - `rollback(): Promise<{ ok }>` — roll back and close the pipe. Once the transaction has ended it never rejects (so a rollback in a `catch` never replaces the error it handles): `ok: true` only when it certainly ended without a commit (rolled back, closed, or a commit refused with `TRANSACTION_NOT_COMMITTED`); `ok: false` when it committed or when a commit's outcome is unknown (any other commit failure, the database refusing the COMMIT itself included, or an answer that never came or has not come yet) — the server may have applied it, so do not repeat its work on `ok: false`. A rollback undoes only what the database itself can roll back, though it answers `ok: true`: not work a statement commits by itself (MySQL DDL, which commits the transaction's earlier work too), and not writes to a table engine without transactions (MySQL's MyISAM) or to a database without them (ClickHouse)
   - `close(): Promise<void>` — close the pipe; an uncommitted transaction is rolled back by the server. Never rejects; idempotent
   - `isOpen` — whether it still takes statements
 - `transaction(options, fn: (tx) => Promise<T>): Promise<T>` — the callback form: commits when `fn` resolves, rolls back when it rejects (a failing rollback never replaces `fn`'s error), closes the pipe either way, and returns `fn`'s result
-- **Idle reap:** the server reaps a pipe that receives no call for 60 seconds and rolls its transaction back; like `rollback()`, that undoes only what the database itself can roll back. The SDK sends no keepalive: keep a transaction's statements together and never hold one open across a wait for a person. After a reap the next call fails with the server's error
+- **Idle reap:** the server reaps a pipe that receives no call for 60 seconds and rolls its transaction back; like `rollback()`, that undoes only what the database itself can roll back. The SDK sends no keepalive: keep a transaction's statements together and never hold one open across a wait for a person. After a reap the next statement or commit fails with `code` `PIPE_RECLAIMED`, the commit never ran, and `rollback()` answers `ok: true`; the callback form rejects with that error even when `fn` caught it and resolved, unless `fn` called `rollback()` or `close()`. The server remembers the last 1,024 pipes it reaped: a call on one reaped before those fails as on an unknown pipe, without the code. Of the pipes one task token opened, it keeps only the last 256 whose slot went to a later request, so on a busy token a late call can lose the code sooner. After a commit that failed so, `rollback()` answers `ok: false`; after a statement that did, `rollback()` throws an error too, not always the same one (keep the statement's own error if you need it), and the transaction has then ended
 - **The insert lanes join it; a generated query is refused.** Nothing on the pipe waits for the transaction to end: the node's insert lanes run inside the open transaction and see its uncommitted writes, each batch in a savepoint released when the whole batch succeeds and rolled back to when it fails, which undoes what the database itself can roll back (as for `rollback()`). The node's generated-query tools (`get_data`, `get_sql`) and its questions lane are refused while the transaction is open, on every database, before the LLM is asked: send the transaction's SQL with `tx.query()`, or commit or roll back first. After a failed statement has aborted the transaction, nothing more runs in it until you roll back
 - `beginTransaction(...)`, `commit({ token, sessionId, ... })`, `rollback({ token, sessionId, ... })` — **removed**: kept because the frozen contract requires the members; each rejects naming `transaction()`, `tx.commit()` and `tx.rollback()`, and sends nothing
 - `dialect(options: { token: string; nodeId?: string }): Promise<DatabaseDialect>` — discover the underlying engine (`DatabaseDialect.POSTGRES | MYSQL | NEO4J`); branch on SQL syntax differences or detect a graph DB. A database the enum does not list (ArangoDB) is refused with a message that names `dialectName()`
 - `dialectName(options: { token: string; nodeId?: string }): Promise<string>` — the same `dialect` call, returning the node's identifier as a plain string (`'postgres'`, `'mysql'`, `'neo4j'`, `'arango'`, or any identifier a later database node reports); rejects when the node reports no identifier
 
-##### `drizzle(options): PgDatabase` (from `rocketride/drizzle`)
+### `drizzle(options): PgDatabase` (from `rocketride/drizzle`)
 
 **The ORM to use.** Build a [Drizzle ORM](https://orm.drizzle.team/) instance whose Postgres driver transports SQL over the RocketRide pipe instead of a TCP socket — every query rides the node's `execute` tool function, and each `db.transaction()` (with isolation config and nested savepoints, which the node maps onto nested transactions) runs on a pipe of its own through `client.database.transaction()`, subject to the 60-second idle reap above. It lives in its own package export so apps that never use it pay nothing, and `drizzle-orm` (`0.45.x`) is an optional peer dependency with no Node built-ins, so it is browser-bundle safe. Options: `client` (pass `client.database`), `token`, `nodeId?` (pin to one database node), plus Drizzle's own `schema?`, `logger?`, `casing?`, `cache?`.
 
@@ -1346,7 +1352,7 @@ await db.transaction(async (tx) => {
 
 Rules: the target node needs `allow_execute: true` (the same flag gates transactions); tables must already exist (drizzle-kit `push`/`studio` are not part of this integration — run migrations via `client.database.query()` from a trusted context); binary (`Buffer`/`bytea`) parameters are rejected because queries transport as JSON; failed statements throw `DrizzleQueryError` whose `cause` holds the pipeline's error; an engine too old to honor `rowMode: 'array'` makes the driver throw rather than return empty records. Full guide: https://docs.rocketride.ai/clients/typescript/database-drizzle
 
-##### `sequelize(options): Sequelize` — deprecated
+### `sequelize(options): Sequelize` — deprecated
 
 **Deprecated — prefer `rocketride/drizzle` above.** Kept because it is part of the frozen SDK contract; it will only be removed in a coordinated major release. Builds a Sequelize v6 instance that transports its SQL over the RocketRide pipe instead of a TCP socket. `sequelize` is an optional **peer dependency** that pulls in Node built-ins (`util` directly, `tty`/`util` via its `debug` dependency), so browser bundles need polyfills — import the class yourself and pass it in:
 
@@ -1395,16 +1401,16 @@ A transaction opened without `nodeId` is pinned to the node that answered its `b
 
 ## 14. `rocketride/app-sdk` — Shell App Development
 
-The subpath export for building apps that run inside the RocketRide shell (the document-model host API). At build time it provides full type declarations; at runtime Module Federation substitutes the shell host's real implementations — apps never bundle them. **For app development** — see ROCKETRIDE_APPS.md for the app model, descriptors, and publish flow.
+The type-only subpath export for building apps that run inside the RocketRide shell (the document-model host API). It provides TypeScript declarations only (`import type { ... } from 'rocketride/app-sdk'`); runtime hooks and classes are imported from `'shell'`, which the shell host supplies via Module Federation (`'shell'` and `'rocketride'` shared singletons with `import: false`). **For app development** — see ROCKETRIDE_APPS.md for the app model, descriptors, and publish flow.
 
 ```typescript
 import type { AppDescriptor, ShellAppProps } from 'rocketride/app-sdk';
-import { useShellConnection, useWorkspace, connectionManager } from 'rocketride/app-sdk';
+import { useShellConnection, useWorkspace, ConnectionManager, Documents } from 'shell';
 ```
 
-**Type exports:** `ShellAppProps`, `ConnectResult`, `AppDescriptor`, `AppManifestEntry`, `SettingValue`, `SettingSchema`, `AppConfiguration`, `ShellBrandingConfig`, `WorkspacePrefs`, `IWorkspaceContext`, `ShellApiConfig`, `ShellThemeConfig`, `ShellThemeOption`, `IVirtualFileSystem`, `Document`, `Editor`, `EditorGroup`, `SplitOrientation`, `DocumentsState`, `ShellEventMap`.
+**Type exports:** `ShellAppProps`, `ConnectResult`, `DevToolProps`, `ToolChannel`, `AppDescriptor`, `AppManifestEntry`, `SettingValue`, `SettingSchema`, `AppConfiguration`, `ShellBrandingConfig`, `WorkspacePrefs`, `IWorkspaceContext`, `ShellApiConfig`, `ShellThemeConfig`, `ShellThemeOption`, `IVirtualFileSystem`, `Document`, `Editor`, `EditorGroup`, `SplitOrientation`, `DocumentsState`, `ShellEventMap`.
 
-**Hooks:**
+**Hooks (from `'shell'`):**
 
 - `useShellConnection(): { client: RocketRideClient | null; isConnected: boolean; statusMessage: string | null }` — the active shell connection; the shell owns auth and the client, apps consume it
 - `useShellApiConfig(): ShellApiConfig` — shell-level config keys (server-forwarded environment plus user settings)
@@ -1413,7 +1419,7 @@ import { useShellConnection, useWorkspace, connectionManager } from 'rocketride/
 - `useSubscriptions(): { desktopApps, isOnDesktop(appId), getStatus(appId) }` — desktop apps and subscription state
 - `useAppComponent(appId, componentName): React.ComponentType | null` — load a React component from another app's catalog (lazy-loads the descriptor; `null` while loading)
 
-**Documents class** — VS Code-style document model, app-owned:
+**Documents class (from `'shell'`)** — VS Code-style document model, app-owned:
 
 ```typescript
 const docs = new Documents(vfs);
@@ -1424,9 +1430,9 @@ docs.destroy();
 
 Methods: `getState()`, `getDocument(uri)`, `useStore()`, `openDocument(uri, groupId?)`, `createDocument(groupId?, initialContent?)`, `closeEditor(editorId)`, `updateContent(uri, content)`, `saveDocument(uri)`, `revertDocument(uri)`, `splitGroup(groupId, orientation)`, `moveEditor(editorId, targetGroupId)`, `closeGroup(groupId)`, `setActiveEditor(groupId, editorIndex)`, `setActiveGroup(groupId)`, `updateEditorViewport(editorId, patch)`, `destroy()`.
 
-**Connection manager (non-React):** `connectionManager.emit(event, payload)` / `connectionManager.on(event, handler)` (typed `ShellEventMap` events; `on` returns an unsubscribe function) · `connectionManager.getClient()` / `connectionManager.isConnected()` · module-level `getClient(): RocketRideClient | null`
+**Connection manager (non-React, from `'shell'`):** `const cm = ConnectionManager.getInstance()` — `cm.emit(event, payload)` / `cm.on(event, handler)` (typed `ShellEventMap` events; `on` returns an unsubscribe function) · `cm.getClient()` / `cm.isConnected()` · module-level `getClient(): RocketRideClient | null`
 
-**Debug helpers:** `getDebugLog()` (last 500 events), `clearDebugLog()`, `onAny(handler)` (wildcard listener; returns unsubscribe).
+**Debug helpers (on `ConnectionManager.getInstance()`):** `cm.getDebugLog()` (last 500 events), `cm.clearDebugLog()`, `cm.onAny(handler)` (wildcard listener; returns unsubscribe).
 
 ---
 
@@ -1597,6 +1603,7 @@ Every `DAPException` also exposes the packet's structured fields, so a caller cl
 - `reason?: string` — set when no node is to blame: `publisher_left` (a personal publication's unattended run whose publisher has left the organization), with an empty `missing`.
 - `authUrl?: string` — the Agent Connections page; absent on a server with no public web address (`RR_APP_URL` unset), where a client opens its own connection settings instead.
 - `consent?: ConsentQuestion` — on a refusal that asks for consent (§`client.consent`).
+- `errors?: readonly ParamRejection[]` — the parameters a `TASK_PARAM_REJECTED` refusal names (read it as `err.errors ?? []`). Each: `{ name, reason }`. `name` is the public name the call's `params` gave it (empty when `params` as a whole is refused); `reason` names it by that name with the choices, bounds or type it takes (`"linkValidity" must be one of [300, 900, 3600]`), or says `not a parameter of this pipeline`; never the setting inside the pipeline or the value sent.
 
 | `reason` | `text` | Fix |
 |---|---|---|

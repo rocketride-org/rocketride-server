@@ -124,7 +124,8 @@ def component_problems(components: Any, structural: bool) -> List[Dict[str, Any]
 
     Returns:
         The entries: an id that is not one dot-free segment (the start's words), the structural problems when
-        asked, and a config its node's schema refuses (the resolver's words, after the provider).
+        asked, a node that cannot run in a pipeline (an internal engine node with no lanes, ``_runs_in_a_pipeline``),
+        and a config its node's schema refuses (the resolver's words, after the provider).
     """
     problems: List[Dict[str, Any]] = []
 
@@ -165,6 +166,14 @@ def component_problems(components: Any, structural: bool) -> List[Dict[str, Any]
                     ),
                 }
             ):
+                break
+            continue
+        # An internal engine node with no lanes serves no pipeline (zip, indexer): every start of it fails in the
+        # engine, so it is named here, in plain words, before one is tried or published
+        if not _runs_in_a_pipeline(provider):
+            # A component with no id is named by its node alone, never as "Component None"
+            subject = f'Component {component_id}' if component_id else 'A component'
+            if add({'id': component_id or provider, 'message': _CANNOT_RUN.format(subject=subject, provider=provider)}):
                 break
             continue
         # No config is an empty one, as a start reads it (the task file writes every component one)
@@ -1211,15 +1220,73 @@ def _definition(provider: Any) -> Optional[Mapping[str, Any]]:
     Returns:
         The definition, or None.
     """
-    from rocketlib import IJson, getServiceDefinition
-
     from . import node_store
+
+    definition = _engine_definition(provider)
+    if definition is None and isinstance(provider, str) and provider:
+        definition = node_store.served(provider)
+    return definition if isinstance(definition, Mapping) else None
+
+
+def _engine_definition(provider: Any) -> Optional[Dict[str, Any]]:
+    """The definition of one of the engine's own nodes (``getServiceDefinition``), or None for any other provider."""
+    from rocketlib import IJson, getServiceDefinition
 
     if not isinstance(provider, str) or not provider:
         return None
     definition = getServiceDefinition(provider)
-    definition = IJson.toDict(definition) if definition is not None else node_store.served(provider)
-    return definition if isinstance(definition, Mapping) else None
+    definition = IJson.toDict(definition) if definition is not None else None
+    return definition if isinstance(definition, dict) else None
+
+
+#: Why a component whose node is an internal engine node with no lanes is refused
+_CANNOT_RUN = (
+    '{subject} names provider {provider}, which cannot run in a pipeline: it is an internal engine node that '
+    'takes and produces no lanes'
+)
+
+
+def _runs_in_a_pipeline(provider: Any) -> bool:
+    """
+    Whether a provider's node can take part in a pipeline, as far as its definition tells.
+
+    Refused: one of the engine's own nodes that is ``internal`` (kept for the engine's own tasks and left out of the
+    catalog) and has no ``lanes``. Of the engine's nodes only the zip target and the word indexer are both, and every
+    start of either fails in the engine. Nothing else is judged here, because the engine's wiring takes any other
+    lane-less node: a control entry matches the called node's ``classType`` alone and an input into a node with no
+    lanes is taken on any lane. The engine never reads the ``invoke`` capability, so neither does this rule, and a
+    node the rail serves (an uploaded one) is left to the engine. A provider with no definition is left to the
+    structural check.
+
+    Args:
+        provider: The component's provider.
+
+    Returns:
+        False only for an internal engine node with no lanes.
+    """
+    definition = _engine_definition(provider)
+    if definition is None or definition.get('lanes'):
+        return True
+    capabilities = definition.get('capabilities')
+    if isinstance(capabilities, str):
+        capabilities = [capabilities]
+    return not (isinstance(capabilities, list) and any(_is_internal(capability) for capability in capabilities))
+
+
+def _is_internal(capability: Any) -> bool:
+    """
+    Whether a capability names ``internal`` as the engine reads it.
+
+    The engine reads capabilities as case-blind text that folds only A to Z (``NoCase``), so ``Internal`` and
+    ``INTERNAL`` count and a letter outside ASCII never does.
+
+    Args:
+        capability: One entry of a definition's ``capabilities``.
+
+    Returns:
+        True when it is text equal to ``internal`` with A to Z folded.
+    """
+    return isinstance(capability, str) and capability.isascii() and capability.lower() == 'internal'
 
 
 def _class_type_words(definition: Optional[Mapping[str, Any]]) -> List[Any]:

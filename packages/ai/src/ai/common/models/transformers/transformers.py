@@ -38,12 +38,24 @@ TASK_OUTPUT_FIELDS: Dict[str, List[str]] = {
     'image-segmentation': ['label', 'score', 'mask'],
     'zero-shot-classification': ['labels', 'scores'],
     'feature-extraction': ['features'],
+    'audio-classification': ['label', 'score'],
+    'zero-shot-audio-classification': ['label', 'score'],
+    'video-classification': ['label', 'score'],
+    'zero-shot-object-detection': ['label', 'score', 'box'],
+    'depth-estimation': ['predicted_depth'],
+    'image-to-text': ['generated_text'],
+    'visual-question-answering': ['answer', 'score'],
 }
 
 
 def _get_output_fields_for_task(task: str) -> List[str]:
     """Get output fields for a task, with fallback to generic."""
     return TASK_OUTPUT_FIELDS.get(task, ['output'])
+
+
+def _input_count(inputs: Any) -> int:
+    """Count the inputs in a call: a list holds many; bytes, an array, a dict or an image is one input."""
+    return len(inputs) if isinstance(inputs, (list, tuple)) else 1
 
 
 class TransformersLoader(BaseLoader):
@@ -201,9 +213,25 @@ class TransformersLoader(BaseLoader):
         # caller's own flag is not read
         kwargs['trust_remote_code'] = remote_code_allowed(model_name)
 
+        # A token-classification model is loaded first, so one whose head the checkpoint lacks is refused
+        model = model_name
+        if task in ('ner', 'token-classification') and model_name:
+            # The weights load here, so the caller's loading options go with them
+            options = {key: kwargs[key] for key in ('revision', 'token', 'torch_dtype') if key in kwargs}
+            options.update(kwargs.get('model_kwargs') or {})
+            # The pipeline loads by name with the checkpoint's own dtype; from_pretrained alone defaults to float32
+            options.setdefault('torch_dtype', 'auto')
+            with refusing_remote_code(model_name):
+                model = TransformersLoader._trained_token_classifier(model_name, kwargs['trust_remote_code'], options)
+            kwargs.setdefault('tokenizer', model_name)
+
         if allocate_gpu:
             # === SERVER MODE: Estimate, allocate, load ===
-            memory_gb = TransformersLoader._estimate_memory(model_name, task=task)
+            memory_gb = (
+                TransformersLoader._estimate_memory(model_name, task=task)
+                if model is model_name
+                else TransformersLoader._get_memory_footprint(model)
+            )
             logger.debug(f'Estimated memory: {memory_gb:.2f} GB')
 
             gpu_index, device = allocate_gpu(memory_gb, exclude_gpus)
@@ -211,7 +239,7 @@ class TransformersLoader(BaseLoader):
 
             # Load pipeline directly to GPU
             with refusing_remote_code(model_name):
-                pipe = hf_pipeline(task=task, model=model_name, device=gpu_index, **kwargs)
+                pipe = hf_pipeline(task=task, model=model, device=gpu_index, **kwargs)
         else:
             # === LOCAL MODE ===
             if device is None:
@@ -225,7 +253,7 @@ class TransformersLoader(BaseLoader):
                     device = 0
 
             with refusing_remote_code(model_name):
-                pipe = hf_pipeline(task=task, model=model_name, device=device, **kwargs)
+                pipe = hf_pipeline(task=task, model=model, device=device, **kwargs)
             gpu_index = device if device >= 0 else -1
             memory_gb = TransformersLoader._estimate_memory(model_name, task=task)
 
@@ -244,6 +272,26 @@ class TransformersLoader(BaseLoader):
         }
 
         return pipe, metadata, gpu_index
+
+    @staticmethod
+    def _trained_token_classifier(model_name: str, trust_remote_code: bool, options: Dict[str, Any]):
+        """Load a token-classification model, refusing one whose checkpoint has no trained head.
+
+        Weights the checkpoint lacks are created at random (a base model's classifier), so its entities and scores
+        would mean nothing; a trained model saved without label names has every weight and loads.
+        """
+        from transformers import AutoModelForTokenClassification
+
+        model, info = AutoModelForTokenClassification.from_pretrained(
+            model_name, **{**options, 'output_loading_info': True, 'trust_remote_code': trust_remote_code}
+        )
+        missing = info.get('missing_keys') or []
+        if missing:
+            raise ValueError(
+                f'The model {model_name} has no trained token-classification head (its checkpoint lacks '
+                f'{", ".join(sorted(missing))}); use a model fine-tuned for token classification'
+            )
+        return model
 
     @staticmethod
     def _load_tokenizer(model_name: str):
@@ -290,7 +338,7 @@ class TransformersLoader(BaseLoader):
         if is_pipeline:
             return {
                 'inputs': inputs,
-                'batch_size': len(inputs),
+                'batch_size': _input_count(inputs),
                 'is_pipeline': True,
             }
 
@@ -306,13 +354,13 @@ class TransformersLoader(BaseLoader):
             encoded = tokenizer(inputs, padding=True, truncation=True, return_tensors='pt')
             return {
                 'encoded': encoded,
-                'batch_size': len(inputs),
+                'batch_size': _input_count(inputs),
                 'is_pipeline': False,
             }
         else:
             return {
                 'inputs': inputs,
-                'batch_size': len(inputs),
+                'batch_size': _input_count(inputs),
                 'is_pipeline': True,
             }
 
@@ -648,7 +696,9 @@ class PipelineLocal:
             t_gpu = (time.perf_counter() - t0) * 1000
 
         t0 = time.perf_counter()
-        results = TransformersLoader.postprocess(self._pipeline, raw_output, len(inputs), self.output_fields)
+        results = TransformersLoader.postprocess(
+            self._pipeline, raw_output, preprocessed['batch_size'], self.output_fields
+        )
         t_post = (time.perf_counter() - t0) * 1000
 
         # Report all perf counters — same keys as model server response
@@ -794,7 +844,9 @@ class ModelLocal:
             t_gpu = (time.perf_counter() - t0) * 1000
 
         t0 = time.perf_counter()
-        results = TransformersLoader.postprocess(self._model, raw_output, len(inputs), self.output_fields)
+        results = TransformersLoader.postprocess(
+            self._model, raw_output, preprocessed['batch_size'], self.output_fields
+        )
         t_post = (time.perf_counter() - t0) * 1000
 
         # Report all perf counters — same keys as model server response

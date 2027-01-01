@@ -393,7 +393,8 @@ import { AgentConnections } from './modules/agent-connections/AgentConnections';
 import { ConnectionPane } from './modules/agent-connections/ConnectionPane';
 import { ConnectionField } from './modules/agent-connections/ConnectionField';
 import { useConnections } from './modules/agent-connections/useConnections';
-import { takesConnection, findConnection, connectionProblem, initialConnection, allowedValuesOf, availableOfType, connectionLabel, connectionWithType } from './modules/agent-connections/connections';
+import { takesConnection, findConnection, connectionProblem, initialConnection, allowedValuesOf, availableOfType, connectionLabel, connectionWithType, inCredentialModes } from './modules/agent-connections/connections';
+import { connectionNameFor } from './modules/agent-connections/connectionForm';
 import { keyFieldOf, addKeyConnection } from './modules/agent-connections/keyConnection';
 import { allows, only } from './components/node-config/scopes';
 import { ConsentDialog } from './modules/connection-consent/ConsentDialog';
@@ -702,6 +703,11 @@ import * as stockIcons from './components/BoxIcon';
 
 // Theme vocabulary: the token map type.
 export type { ThemeTokens } from './themes/tokens';
+
+// The one media control: an image, audio clip or video item, by its link, its
+// inline bytes or its stored file (a fresh link minted through the client).
+import { MediaView } from './components/media/MediaView';
+export type { IMediaViewProps } from './components/media/MediaView';
 
 
 // =============================================================================
@@ -1030,6 +1036,12 @@ export const shellApi = {
 	get themeArt() { return themeArt; },
 	get themeIcon() { return themeIcon; },
 	get HOME_APP_ID() { return HOME_APP_ID; },
+	// A node's connection of a type with credential modes: whether a connection is in a mode the node takes,
+	// and the name its connection is added and looked up under (the standard name, with the one mode's title)
+	get inCredentialModes() { return inCredentialModes; },
+	get connectionNameFor() { return connectionNameFor; },
+	// The one media control: an image, audio clip or video item
+	get MediaView() { return MediaView; },
 } as const;
 
 // =============================================================================
@@ -1108,6 +1120,11 @@ export {
 	useViewportSize, installKeyboardMode, SCROLL_ROOT, EASE, LIFT_LG,
 	trapFocus, FOCUSABLE_SELECTOR, forgetFirstUse,
 	ChoiceTile, themeArt, themeIcon, HOME_APP_ID,
+	// A node's connection of a type with credential modes: whether a connection is in a mode the node takes,
+	// and the name its connection is added and looked up under
+	inCredentialModes, connectionNameFor,
+	// The one media control: an image, audio clip or video item
+	MediaView,
 };
 
 /**

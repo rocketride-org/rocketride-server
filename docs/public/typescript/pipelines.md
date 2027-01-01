@@ -1,5 +1,7 @@
 ---
-title: Running Pipelines
+title: "Run Pipelines (TypeScript SDK)"
+sidebar_label: Running Pipelines
+description: "Start a pipeline from TypeScript with use(), watch its progress and stop it: the workflow behind the pipeline execution methods."
 sidebar_position: 3
 ---
 
@@ -34,7 +36,7 @@ the account on the request: every call carries your `rr_` API key (or your
 session), and the server checks on every call that this account owns the control
 it names (a control id you do not own is `permission_denied`).
 
-Beyond `filepath`/`pipeline`, the options accept `source`, `threads`,
+Beyond `filepath`/`pipeline`, the options accept `source`, `threads` (`1`..`64` on an isolated run, which refuses a value outside that range with `TASK_INVALID_ARGUMENT`),
 `useExisting`, `args`, `ttl`, `pipelineTraceLevel` (trace verbosity for the
 [run log](/clients/typescript/logs)), `name` (a display name for the task),
 `appId` (the app the pipeline is run for,
@@ -341,8 +343,12 @@ finds one you may use; see
 
 ## Stop with `terminate()`
 
-`terminate(token)` stops the pipeline and frees server resources. Long-lived tasks
-without a `ttl` run until terminated.
+`terminate(token)` stops the pipeline and frees server resources. A task started
+without `ttl` stops after 15 minutes idle (the server default, 900 s); pass
+`ttl: 0` for a task that runs until you terminate it. Reusing an existing control
+with `useExisting: true` keeps that control's original `ttl` — to change an
+existing control to `ttl: 0`, call `terminate()` first and start a new one with
+`ttl: 0`.
 
 ## Discover services
 

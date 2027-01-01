@@ -1,0 +1,206 @@
+{
+	//
+	// Required:
+	//		The displayable name of this node
+	//
+	"title": "RocketRide Images",
+	"version": "1.0.0",
+	//
+	// Required:
+	//		The protocol is the endpoint protocol
+	//
+	"protocol": "rocketride.image_generate_local://",
+	"permission": "read",
+	//
+	// Required:
+	//		Class type of the node - what it does: a media node, and an agent
+	//		tool (its generate_media tool, ai.common.media)
+	//
+	"classType": ["image", "tool"],
+	//
+	// Required:
+	//		Capabilities are flags that change the behavior of the underlying
+	//		engine. The model runs on a GPU: the machine's own, or the model
+	//		server's when the engine is started with one
+	//
+	"capabilities": ["gpu", "invoke", "experimental"],
+	//
+	// Optional:
+	//		Register is either filter, endpoint or ignored if not specified. If the
+	//		type is specified, a factory is registered of that given type
+	//
+	"register": "filter",
+	//
+	// Optional:
+	//		The node is the actual physical node to instantiate - if
+	//		not specified, the protocol will be used
+	//
+	"node": "python",
+	//
+	// Optional:
+	//		The path is the executable/script code - it is node dependent
+	//		and is optional for most nodes
+	//
+	"path": "nodes.image_generate_local",
+	//
+	// Required:
+	//		The prefix map when added/removed when converting URLs <=> paths
+	//
+	"prefix": "image_generate_local",
+	//
+	// Optional:
+	//		Description of this driver
+	//
+	"description": ["Generates an image from a text description with an open Stable Diffusion XL model (SDXL Base 1.0 or Segmind SSD-1B), ", "on the machine's own GPU, or on the model server when the engine runs with one. No API key and no connection: the model is local. ", "The image comes back in the answer as a stored file with a link (or inline when the caller asks), and down the image lane."],
+	//
+	// Optional:
+	//		The icon to display in the UI for this node
+	//
+	"icon": "image-generate.svg",
+	"documentation": "https://docs.rocketride.ai/nodes/image_generate_local",
+	//
+	// Optional:
+	//		Rendering hints to the UI which indicate which fields of
+	//		the configuration should be used to display information
+	//
+	"tile": ["Model: ${parameters.image_generate_local.model}", "Size: ${parameters.image_generate_local.width} x ${parameters.image_generate_local.height}"],
+	//
+	// Optional:
+	//		As a pipe component, define what this pipe component takes
+	//		and what it produces. A media node answers on "answers" and writes
+	//		its media down the lane of its kind, each only when a node listens
+	//
+	"lanes": {
+		"questions": ["answers", "image"]
+	},
+	"input": [
+		{
+			"lane": "questions",
+			"description": "A question whose text describes the image to make.",
+			"output": [
+				{
+					"lane": "answers",
+					"description": "An answer with one image item: the stored file's path and link, or the PNG inline when the question asks for it."
+				},
+				{
+					"lane": "image",
+					"description": "The PNG as an image stream."
+				}
+			]
+		}
+	],
+	//
+	// Optional:
+	//		Local property definitions. Every generation setting is a per-call
+	//		parameter and is stored flat; the bounds are the facade's
+	//		(ai.common.models.vision.image_generation). A side must also be a
+	//		multiple of 8, and width x height at most 1024 x 1024, which the node
+	//		checks per call.
+	//
+	"propertyDefinitions": {
+		"image_generate_local.width": {
+			"param": true,
+			"type": "integer",
+			"title": "Width",
+			"description": "Pixels across: 512 to 1536, a multiple of 8. Width times height is at most 1024 x 1024 (for example 1344 x 768 or 1536 x 640).",
+			"default": 1024,
+			"minimum": 512,
+			"maximum": 1536
+		},
+		"image_generate_local.height": {
+			"param": true,
+			"type": "integer",
+			"title": "Height",
+			"description": "Pixels down: 512 to 1536, a multiple of 8. Width times height is at most 1024 x 1024.",
+			"default": 1024,
+			"minimum": 512,
+			"maximum": 1536
+		},
+		"image_generate_local.steps": {
+			"param": true,
+			"type": "integer",
+			"title": "Steps",
+			"description": "Denoising steps. More steps take longer and add detail; 30 is a good balance.",
+			"default": 30,
+			"minimum": 1,
+			"maximum": 100
+		},
+		"image_generate_local.guidance_scale": {
+			"advanced": true,
+			"param": true,
+			"type": "number",
+			"title": "Guidance",
+			"description": "How closely the image follows the description. Higher follows it more literally; 5 is the model's default.",
+			"default": 5,
+			"minimum": 0,
+			"maximum": 20
+		},
+		"image_generate_local.negative_prompt": {
+			"param": true,
+			"type": "string",
+			"format": "textarea",
+			"title": "Negative prompt",
+			"description": "What the image should not show (for example: blurry, text, watermark). Leave it empty for none.",
+			"default": ""
+		},
+		"image_generate_local.seed": {
+			"advanced": true,
+			"param": true,
+			"type": "integer",
+			"title": "Seed",
+			"description": "The random seed: the same seed, description and settings make the same image. -1 draws a fresh seed for each image.",
+			"default": -1,
+			"minimum": -1,
+			"maximum": 4294967295
+		}
+	},
+	//
+	// Required:
+	//		Defines the properties shown in the pipeline builder side panel, in order.
+	//		The model is the selector, one branch per model the facade offers,
+	//		the branch key the model id; a call may name either (params: {model}).
+	//
+	"properties": [
+		{
+			"name": "model",
+			"param": true,
+			"tool": false,
+			"type": "string",
+			"title": "Model",
+			"description": "The image model",
+			"default": "stabilityai/stable-diffusion-xl-base-1.0",
+			"enum": {
+				"stabilityai/stable-diffusion-xl-base-1.0": { "title": "Stable Diffusion XL Base 1.0" },
+				"segmind/SSD-1B": { "title": "Segmind SSD-1B" }
+			}
+		},
+		"image_generate_local.width",
+		"image_generate_local.height",
+		"image_generate_local.steps",
+		"image_generate_local.negative_prompt",
+		"image_generate_local.guidance_scale",
+		"image_generate_local.seed"
+	],
+	//
+	// Optional:
+	//		Test configuration for automated node testing. "profiles" lists
+	//		values of the "model" selector. Only the image lane listens, so the
+	//		node stores nothing; a small, short run on the lighter model
+	//
+	"test": {
+		"profiles": ["segmind/SSD-1B"],
+		"requiresHardware": { "cuda": { "vramGb": 9 } },
+		"config": { "width": 512, "height": 512, "steps": 4 },
+		"outputs": ["image"],
+		"timeout": 1800,
+		"cases": [
+			{
+				"name": "Generates an image",
+				"text": "a red fox in the snow",
+				"expect": {
+					"image": { "notEmpty": true }
+				}
+			}
+		]
+	}
+}

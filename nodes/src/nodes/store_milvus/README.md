@@ -113,13 +113,9 @@ Rendering retrieves an object's chunks in `chunkId` order and sends joined text 
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `milvus.profile` | `string` | **Type of Milvus host**<br/>Connect to... | `"cloud"` |
-| `milvus.provider` | `string` |  | const: `"milvus"` |
-| `milvus.serverName` | `string` | **Tool Server Name**<br/>Label for this store in tool-response messages (for example, a refused write names milvus.delete). Pipeline agents address the available functions as node-id.function; apps use the function name and node ID. Changing this label does not change those addresses. See the node README for the available functions and their tool-exposure and write-permission settings. | `"milvus"` |
-| `vector.cloud.host` |  | Enter the server IP address e.g. <your-instance-name>.<region>.zillizcloud.com |  |
-| `vector.cloud.port` |  |  | `443` |
-| `vector.local.host` |  |  | `"localhost"` |
-| `vector.local.port` |  |  | `19530` |
+| `score` | `number` | **Retrieval Score**<br/>Minumum retrieval score | `0.7` |
+| `collection` | `string` | **Collection**<br/>Enter the name of the collection | `"ROCKETRIDE"` |
+| `serverName` | `string` | **Tool Server Name**<br/>Label for this store in tool-response messages (for example, a refused write names milvus.delete). Pipeline agents address the available functions as node-id.function; apps use the function name and node ID. Changing this label does not change those addresses. See the node README for the available functions and their tool-exposure and write-permission settings. | `"milvus"` |
 
 ## Dependencies
 
@@ -130,7 +126,7 @@ Rendering retrieves an object's chunks in `chunkId` order and sends joined text 
 - `pandas`
 - `protobuf`
 - `ujson`
-- `pymilvus`
+- `pymilvus` `==3.0.4`
 - `numpy`
 
 ## Source

@@ -27,9 +27,12 @@ from ai.common.chat import ChatBase
 
 
 class IGlobal(IGlobalBase):
+    """The Ollama chat of one caller, built on the server of the node's ``ollama`` connection."""
+
     chat: ChatBase | None = None
 
     def beginGlobal(self):
+        """Fetch the node's Ollama connection and build the chat on its server's address."""
         from depends import depends  # type: ignore
 
         # Load the requirements
@@ -44,8 +47,13 @@ class IGlobal(IGlobalBase):
         # Get this nodes config
         config = self.config
 
+        # The node's connection: the server's address comes from its fields
+        creds = self.server.credentials('ollama')
+
         # Get a chat to interface
-        self._chat = Chat(self.config.node.provider, config, bag)
+        self._chat = Chat(self.config.node.provider, config, bag, creds.fields.get('serverbase'))
+        # Every call's model is checked against the models the connection allows
+        self._chat.connection = creds
 
     def endGlobal(self):
         """Close the chat's clients and let it go."""

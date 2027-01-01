@@ -74,8 +74,6 @@
       "config": {
         "connection": "Butterbase",
         "type": "rocketride.tool_butterbase",
-        "transport": "streamable-http",
-        "endpoint": "https://api.butterbase.ai/mcp",
         "serverName": "butterbase"
       },
       "ui": {

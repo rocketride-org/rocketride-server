@@ -1,6 +1,6 @@
 # telegram
 
-A RocketRide source node that connects a Telegram bot to a pipeline; choose it when a bot’s messages and media should initiate pipeline work and receive a reply.
+A RocketRide source node that connects a Telegram bot to a pipeline, so the bot’s messages and media start pipeline work and get a reply.
 
 ## About Telegram
 

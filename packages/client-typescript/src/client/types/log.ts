@@ -159,7 +159,7 @@ export interface LogReadParams {
 	cursor?: number;
 	/** Page limit (server clamps to its maximum). */
 	maxEvents?: number;
-	/** Page byte limit (server clamps to its maximum). */
+	/** Page byte limit (server clamps to 1..maximum; a page always emits at least one matching event so paging advances). */
 	maxBytes?: number;
 	/** Server-side event-type filter (e.g. ['output'] for the Log page). */
 	types?: string[];
@@ -203,6 +203,8 @@ export interface LogReadResult {
 	nextSeq?: number;
 	/** Present when the request reached below the retention horizon. */
 	truncatedAtSeq?: number;
+	/** Lines of the segment that could not be decoded and were skipped. */
+	corruptLines?: number;
 }
 
 /** Response of `client.log.delete()`. */

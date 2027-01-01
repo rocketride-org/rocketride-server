@@ -40,6 +40,7 @@ const COLUMNS: FooterColumn[] = [
 			{ label: 'Changelog', href: 'https://github.com/rocketride-org/rocketride-server/releases' },
 			{ label: 'VS Code Extension', href: '/clients/vscode' },
 			{ label: 'Self-hosting', href: '/operate/self-hosting' },
+			{ label: 'About these docs', href: '/support/about-these-docs' },
 		],
 	},
 	{

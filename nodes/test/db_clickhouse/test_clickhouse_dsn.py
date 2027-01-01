@@ -25,8 +25,8 @@ db_clickhouse DSN tests: the connection and the resolved config -> connection pa
 
 The config reaches ``_connection_params`` the way ``beginGlobal`` hands it over:
 through the real resolver, against the engine's schema for the real
-services.json. The host and login are the connection's, as ``beginGlobal``
-holds them after the fetch. No ClickHouse server is needed.
+services.json. The host, login and database are the connection's, as
+``beginGlobal`` holds them after the fetch. No ClickHouse server is needed.
 """
 
 import contextlib
@@ -101,28 +101,36 @@ def _resolve(conn_config):
 
 def _params(g, stored=None, **login):
     """The connection params of a node on ``stored``, with a fetched login of ``login`` over a default one."""
-    g.login = {'host': 'h', 'user': 'default', 'password': '', 'tls': '', **login}
+    g.login = {'host': 'h', 'user': 'default', 'password': '', 'tls': '', 'database': 'default', **login}
     return g._connection_params(_resolve(stored or {}))
 
 
-def test_connection_params_are_the_connections_login_and_the_nodes_database(g):
-    """The host and login are the fetched connection's; the database and table the node's, stripped."""
-    p = _params(g, {'database': ' db ', 'table': ' t '}, host='ch.example.com', user='u', password='  pw  ', tls='true')
+def test_connection_params_are_the_connections_login_and_database_and_the_nodes_table(g):
+    """The host, login and database are the fetched connection's; the table the node's, stripped."""
+    p = _params(
+        g, {'table': ' t '}, host='ch.example.com', user='u', password='  pw  ', tls='true', database='analytics'
+    )
     assert p == {
         'host': 'ch.example.com',
         'user': 'u',
         'password': '  pw  ',
-        'database': 'db',
+        'database': 'analytics',
         'table': 't',
         'tls': 'true',
     }
 
 
 def test_connection_params_defaults_and_nulls(g):
-    """An unconfigured node, or one with stored nulls, takes the schema's database and table."""
-    for stored in ({}, {'database': None, 'table': None}):
-        p = _params(g, stored)
-        assert (p['database'], p['table']) == ('default', 'table')
+    """An unconfigured node, or one with a stored null, takes the schema's table."""
+    for stored in ({}, {'table': None}):
+        assert _params(g, stored)['table'] == 'table'
+
+
+def test_the_node_has_no_database_setting_of_its_own():
+    """Red on the node that took its own database: the database is the connection's, an unknown key here."""
+    assert 'database' not in _resolve({})
+    with pytest.raises(ConfigError):
+        _resolve({'database': 'analytics'})
 
 
 def test_connection_params_with_no_fetched_connection_is_refused(g):
@@ -132,7 +140,7 @@ def test_connection_params_with_no_fetched_connection_is_refused(g):
         g._connection_params(_resolve({}))
 
 
-@pytest.mark.parametrize('stored', [{'table': 42}, {'database': 7}, {'max_attempts': '7'}])
+@pytest.mark.parametrize('stored', [{'table': 42}, {'max_attempts': '7'}])
 def test_connection_params_refuses_wrongly_typed_values(stored):
     """Type coercion is gone: a number where the schema says string (or a string for a number) is a hard error."""
     with pytest.raises(ConfigError):
@@ -171,7 +179,7 @@ def test_build_url_url_encodes_password(g):
 
 def test_build_url_url_encodes_user_and_database(g):
     """User and database with reserved characters are URL-encoded, not just the password."""
-    url = g._build_connection_url(_params(g, {'database': 'db/1'}, user='a@b', password='p'))
+    url = g._build_connection_url(_params(g, user='a@b', password='p', database='db/1'))
     assert url == 'clickhouse+native://a%40b:p@h/db%2F1'
 
 

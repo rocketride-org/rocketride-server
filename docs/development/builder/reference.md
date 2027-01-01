@@ -1,3 +1,7 @@
+---
+description: "How to run builds with ./builder: commands, modules, output layout, command-line flags and the C++ compiler toolchain."
+---
+
 # Build System Reference
 
 How to **run** builds: commands, modules, output layout, CLI flags, and the C++
@@ -70,7 +74,7 @@ Not all modules support all commands. Run `./builder --help` for the full list.
 | `profiler-ui` | cProfile process profiler | build, clean |
 | `rocket-ui` | Data toolchain interface application | build, clean, dev, test, test-full |
 | `server` | Server distribution, built around the engine: rocketlib, pip, the ai modules, the nodes, the shell and the clients | build, compile, clean, test, build-all, clean-all, configure-cmake, dev, package, run, setup-test-deps |
-| `shared` | RocketRide shared source library | check-gallery-tokens, gen-gallery-tokens, test |
+| `shared` | RocketRide shared source library | check-agent-files, check-gallery-tokens, gen-agent-files, gen-gallery-tokens, test |
 | `shell` | Shell platform (host + frozen API surface) | build, check, clean, dev, freeze, regen, regen-derived, test |
 | `sql-ui` | SQL Explorer application | build, clean, dev |
 | `test-ui` | Test UI application | build, clean, dev |
@@ -160,9 +164,10 @@ made from and nothing else:
   `cmake`, their `test` trees included (a cached engine is taken as tested, so
   an edit to a test alone has to be another signature); `CMakeLists.txt` and
   `vcpkg.json`
-- the vcpkg version, `packages/java`, and the Java version the root
-  `package.json` names (`java.jdkVersion`), which the bundle's JRE is
-  downloaded by
+- the vcpkg version, `packages/java`, and the Java release the root
+  `package.json` pins (`java.jdkVersion`, one Eclipse Temurin release in full,
+  such as `17.0.21.1+2`), which the JDK and the bundle's JRE are downloaded by,
+  from that release on GitHub
 - the folder of every node under the node sources that has a
   `CMakeLists.txt` (found by that file, not listed anywhere), but for its
   `README.md`: `nodes:docs-generate` rewrites the READMEs during a build on

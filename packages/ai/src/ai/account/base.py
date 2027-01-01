@@ -39,6 +39,8 @@ from typing import Any, Callable, Dict, Iterable, List, NamedTuple, Optional, Se
 
 from rocketlib import debug
 
+from ai.constants import CONST_SPEND_ALLOW_SECONDS
+
 # The answer to every account subcommand that read, wrote or listed a stored
 # environment variable (get_env, set_env, update_env, env_keys). Nothing
 # reads stored variables; a node takes its secret from its connection.
@@ -604,6 +606,29 @@ class AccountBase(ABC):
     async def check_spend(self, org_id: str) -> 'str | None':
         """Why the org may not open a pipe, or None if it may. OSS has no balance, so it always may."""
         return None
+
+    async def spend_allow_seconds(self, org_id: str) -> float:
+        """
+        How long an allow ``check_spend`` just gave the org may stand before the server asks about the org again.
+
+        The server keeps one record per paying org (its credit watch) and
+        reads the account again when this time has passed. An edition with a
+        balance answers with less time the nearer the org is to running out,
+        so an org about to be refused is looked at often and one with plenty
+        is left alone. The server keeps the answer between
+        ``CONST_SPEND_ALLOW_SECONDS`` and ``CONST_SPEND_ALLOW_MAX_SECONDS``
+        whatever is returned here.
+
+        Args:
+            org_id: The paying org ``check_spend`` just allowed.
+
+        Returns:
+            Seconds. An edition that does not say how long an allow may stand
+            gets the shortest: the org is asked about again that soon, as it
+            was before the server kept a record. OSS has no balance, so there
+            the read it costs is ``check_spend`` answering None.
+        """
+        return CONST_SPEND_ALLOW_SECONDS
 
     async def concurrency_limit(self, org_id: str) -> Optional[int]:
         """
@@ -1207,7 +1232,8 @@ class AccountBase(ABC):
         existing user's first sign-in after the upgrade shows the same tiles
         as before (plan 9.1, B41). Later reads return the stored list as is,
         whether or not an id is still reachable; an existing list, an empty
-        one included, is never re-seeded.
+        one included, is never re-seeded, and an unreadable one raises
+        ``UnreadableDesktopError`` with nothing written.
 
         Args:
             user_id:   The user.
@@ -1311,14 +1337,21 @@ class AccountBase(ABC):
                        nothing is written.
 
         Returns:
-            ``apps``, decorated.
+            ``apps``, decorated. While the stored desktop cannot be read,
+            nothing is marked on it and nothing is written.
         """
-        if seed:
-            ids = await self.desktop_app_ids(
-                user_id, org_id, inventory if inventory is not None else [a.get('id') for a in apps]
-            )
-        else:
-            ids = await self.desktop_app_ids_stored(user_id, org_id)
+        from .desktop import UnreadableDesktopError
+
+        try:
+            if seed:
+                ids = await self.desktop_app_ids(
+                    user_id, org_id, inventory if inventory is not None else [a.get('id') for a in apps]
+                )
+            else:
+                ids = await self.desktop_app_ids_stored(user_id, org_id)
+        except UnreadableDesktopError:
+            # The apps still list, so the user can open them from the Catalog
+            ids = []
         desktop = set(ids)
         for entry in apps:
             entry['appStatus'] = 'free'
@@ -1505,9 +1538,19 @@ class AccountBase(ABC):
         """Transition one deployment's review state (submit/approve/reject)."""
         return await self._deployment_backend().set_artifact_state(org_id, project_id, version, new_state, actor)
 
-    async def deployments_set_build(self, org_id: str, project_id: str, version: int, build: dict) -> dict:
-        """Replace one registry version's metadata.build blob (build worker)."""
-        return await self._deployment_backend().set_build(org_id, project_id, version, build)
+    async def deployments_set_build(
+        self, org_id: str, project_id: str, version: int, build: dict, expect: Optional[dict] = None
+    ) -> dict:
+        """Replace one registry version's metadata.build blob (build worker).
+
+        ``expect`` is the build worker's ownership precondition (``deployment_backend.build_write_refusal``),
+        passed to a backend that checks it (``guards_build_writes``); a backend that does not takes the
+        write as before.
+        """
+        backend = self._deployment_backend()
+        if expect is not None and getattr(backend, 'guards_build_writes', False):
+            return await backend.set_build(org_id, project_id, version, build, expect=expect)
+        return await backend.set_build(org_id, project_id, version, build)
 
     async def deployments_scan_builds(self, statuses: tuple) -> list:
         """Every kind:'app' version whose build status matches (restart requeue)."""
@@ -1931,6 +1974,7 @@ class AccountBase(ABC):
             # handler's shape — ``push_account_update`` after the row change).
             # ``appId`` is an app id or a pipe's address (plan 9.1): both are
             # fully qualified names on the one list.
+            from .desktop import UnreadableDesktopError
             from .manifest_push import push_account
             from .pipe_deploy import desktop_kind, reachable_pipe_entry
 
@@ -1947,7 +1991,10 @@ class AccountBase(ABC):
             # lock, so two requests for one user cannot lose an update; the
             # identity push follows the write.
             with self._deployments_read_snapshot():
-                stored = await self._desktop_app_ids_if_stored(user_id, org_id)
+                try:
+                    stored = await self._desktop_app_ids_if_stored(user_id, org_id)
+                except UnreadableDesktopError as exc:
+                    return conn.build_error(request, str(exc))
                 reachable: Optional[list] = None
                 org = getattr(info, 'organization', None)
                 orgs = [org if isinstance(org, dict) else {'id': getattr(org, 'id', 'local')}] if org else []
@@ -1990,7 +2037,10 @@ class AccountBase(ABC):
                         return conn.build_error(request, 'The app catalog is unavailable; try again.')
 
                 async with self._desktop_lock(org_id, user_id):
-                    desktop = await self._desktop_ids_unlocked(user_id, org_id, reachable or [])
+                    try:
+                        desktop = await self._desktop_ids_unlocked(user_id, org_id, reachable or [])
+                    except UnreadableDesktopError as exc:
+                        return conn.build_error(request, str(exc))
                     changed = [*desktop, app_id] if sub == 'desktop_add' else [a for a in desktop if a != app_id]
                     changed = list(dict.fromkeys(changed))
                     if changed != desktop:
@@ -2102,6 +2152,8 @@ class AccountBase(ABC):
         offset = args.get('offset', 0)
         limit = min(args.get('limit', 20), 100)
         info = getattr(conn, '_account_info', None)
+        from .desktop import UnreadableDesktopError
+
         user_id = getattr(info, 'userId', None) if info else None
         with self._deployments_read_snapshot():
             apps = await self.get_public_apps()
@@ -2114,7 +2166,11 @@ class AccountBase(ABC):
                 # Only assemble the full user inventory when the desktop has not
                 # been seeded yet; once a stored desktop exists, reading it
                 # avoids an extra full-org app scan on every catalog call.
-                stored = await self._desktop_app_ids_if_stored(user_id, org_id)
+                try:
+                    stored = await self._desktop_app_ids_if_stored(user_id, org_id)
+                except UnreadableDesktopError:
+                    # As decorate_desktop: the apps still list, none marked on the desktop, nothing written
+                    stored = []
                 if stored is not None:
                     desktop = set(stored)
                     for entry in apps:

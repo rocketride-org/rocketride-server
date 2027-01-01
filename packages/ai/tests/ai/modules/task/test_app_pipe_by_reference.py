@@ -41,7 +41,7 @@ import asyncio
 import copy
 import hashlib
 import json
-from typing import Any, Dict
+from typing import Any, Callable, Dict, Optional
 from unittest.mock import MagicMock
 
 import pytest
@@ -57,7 +57,7 @@ from tests.ai.account.test_app_build import _TextBlobStore
 
 from . import test_connection_names as names_tests
 from . import test_task_engine_sharing as sharing
-from .test_task_engine_sharing import _caller, _pipeline, _server
+from .test_task_engine_sharing import _caller, _pipeline, _server, frame_written
 
 # The runtime-model fixtures, shared with the engine-sharing tests
 catalog = sharing.catalog
@@ -137,7 +137,8 @@ def data_path(monkeypatch):
     number the server's ``_caller`` named, in the wire form ``_send_data`` returns.
     """
 
-    async def send(self, request: Dict[str, Any]) -> Dict[str, Any]:
+    async def send(self, request: Dict[str, Any], *, on_send: Optional[Callable[[], None]] = None) -> Dict[str, Any]:
+        frame_written(on_send)
         arguments = request['arguments']
         if arguments['subcommand'] == 'process':
             tree = self.trace_ref(arguments['_caller']['traceId'])

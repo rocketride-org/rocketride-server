@@ -37,9 +37,6 @@ export type { AgentSessionGroup, AgentSessionMeta };
 /** The app id that namespaces the Playground's history. */
 export const HISTORY_APP_ID = 'rocketride.playground';
 
-/** The most conversations the tree reads at once. */
-const TREE_LIMIT = 2000;
-
 // =============================================================================
 // CONFIGURATION
 // =============================================================================
@@ -59,7 +56,8 @@ export function configureHistory(): void {
 // =============================================================================
 
 /**
- * Every recent agent with its conversations, newest activity first. A
+ * Every recent agent with all its conversations (removing an agent states
+ * how many are deleted with it), newest activity first. A
  * conversation whose group row is missing (written before its agent's
  * row) still shows, under an agent named by its address.
  *
@@ -67,7 +65,7 @@ export function configureHistory(): void {
  */
 export async function loadTree(): Promise<RecentAgent[]> {
 	configureHistory();
-	const [groups, sessions] = await Promise.all([AgentSession.getGroups(), AgentSession.getSessions(0, TREE_LIMIT)]);
+	const [groups, sessions] = await Promise.all([AgentSession.getGroups(), AgentSession.getSessions(0, Infinity)]);
 
 	// step: one node per group, then any group a conversation names but the catalog lacks
 	const nodes = new Map<string, RecentAgent>();
@@ -118,13 +116,15 @@ export async function removeEmptyRecentAgent(id: string): Promise<boolean> {
 }
 
 /**
- * Removes an agent with all its conversations.
+ * Removes an agent with the conversations named. One it has beside them
+ * (added since the tree was read) stays, and so does the agent.
  *
  * @param id - The agent's id (the agent's address).
+ * @param sessionIds - The conversations the user was told are deleted.
  */
-export async function removeRecentAgent(id: string): Promise<void> {
+export async function removeRecentAgent(id: string, sessionIds: readonly string[]): Promise<void> {
 	configureHistory();
-	await AgentSession.deleteGroup(id);
+	await AgentSession.deleteGroup(id, sessionIds);
 }
 
 /**
@@ -152,7 +152,7 @@ export async function commitConversation(meta: AgentSessionMeta): Promise<void> 
 // =============================================================================
 
 /**
- * Opens one conversation, or a new one for an agent.
+ * Opens one conversation as it is stored now, or a new one for an agent.
  *
  * @param agentId - The agent's id.
  * @param sessionId - The conversation's id, or null for a new one.
@@ -160,7 +160,7 @@ export async function commitConversation(meta: AgentSessionMeta): Promise<void> 
  */
 export async function openConversation(agentId: string, sessionId: string | null): Promise<AgentSession> {
 	configureHistory();
-	return sessionId ? AgentSession.getSession(sessionId) : AgentSession.newSession(agentId);
+	return sessionId ? AgentSession.readSession(sessionId) : AgentSession.newSession(agentId);
 }
 
 export { AgentSession };

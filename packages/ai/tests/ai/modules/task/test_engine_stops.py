@@ -47,7 +47,18 @@ from ai.modules.task.types import TaskError, TaskPermissionDenied
 
 from .test_task_channel import _client
 from .test_task_engine import _ending_task
-from .test_task_engine_sharing import _caller, _data_conn, _pipeline, _publish, _server, _start, catalog, clock, engines
+from .test_task_engine_sharing import (
+    _caller,
+    _data_conn,
+    _pipeline,
+    _publish,
+    _server,
+    _start,
+    catalog,
+    clock,
+    engines,
+    frame_written,
+)
 
 __all__ = ['catalog', 'clock', 'engines']  # fixtures the server's tests use
 
@@ -233,7 +244,8 @@ _NOT_YOURS = 'Access denied: not your control, or it no longer exists'
 def answering(monkeypatch):
     """Engines that are running and answer an open with pipe 1, anything else with an empty body."""
 
-    async def send(self, data, *, stream=False):
+    async def send(self, data, *, stream=False, on_send=None):
+        frame_written(on_send)
         opening = data['arguments']['subcommand'] == 'open'
         return {'body': {'pipeId': 1, 'traceId': 't-1'} if opening else {}}
 
@@ -287,7 +299,8 @@ async def test_every_later_frame_of_a_pipe_whose_run_was_withdrawn_is_told_why(
         assert told.code == TaskError.ENGINE_UNAVAILABLE
         assert (told.reason, told.address) == (reason, control.address)
         assert str(told).startswith(_revoked_cause(reason, control.address))
-        assert told.wire_fields() == {'mayHaveRun': True}
+        # The reason rides the packet too (TASK_ENGINE_UNAVAILABLE carries reason, R14-C05-08-b1)
+        assert told.wire_fields() == {'reason': reason, 'mayHaveRun': True}
 
 
 @pytest.mark.asyncio

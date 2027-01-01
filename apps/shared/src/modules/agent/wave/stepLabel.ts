@@ -42,6 +42,8 @@ const TARGET_MAX = 60;
 const VERBS: Readonly<Record<string, readonly [verb: string | null, alone: string]>> = {
 	read_file: ['Reading', 'Reading a file'],
 	stat_file: ['Looking at', 'Looking at a file'],
+	file_url: ['Getting the link to', 'Getting the link to a file'],
+	generate_media: [null, 'Generating media'],
 	write_file: ['Writing', 'Writing a file'],
 	edit_file: ['Editing', 'Editing a file'],
 	delete_file: ['Deleting', 'Deleting a file'],
@@ -60,11 +62,18 @@ const VERBS: Readonly<Record<string, readonly [verb: string | null, alone: strin
 	'memory.peek': [null, 'Looking back at a result'],
 };
 
+/** generate_media's step by the kind its call names; any other kind reads as its table entry. */
+const MEDIA_STEPS: Readonly<Record<string, string>> = { image: 'Generating an image', audio: 'Generating audio', video: 'Generating a video' };
+
 /**
  * One call as a step: its verb and what it worked on. A target the hide step changes (it held a value the
  * file tools hid, or a key) is left out, so a label never shows a secret.
  */
 function callLabel(call: ToolCall, hide: (text: string) => string): string {
+	if (call.tool === 'generate_media') {
+		const { kind } = call.args;
+		if (typeof kind === 'string' && Object.hasOwn(MEDIA_STEPS, kind)) return MEDIA_STEPS[kind];
+	}
 	if (call.tool === 'rocketride_client') {
 		const { method } = call.args;
 		if (typeof method !== 'string' || hide(method) !== method || !/^[A-Za-z0-9_.]+$/.test(method)) return 'Calling the engine';

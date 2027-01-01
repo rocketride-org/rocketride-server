@@ -50,6 +50,7 @@ from rocketride import TASK_STATE
 from ai.constants import CONST_LAUNCH_LINE_MAX_BYTES
 from ai.modules.task import credential_scrub, task_engine
 from ai.modules.task.launcher import LaunchSpec, create_launcher
+from ai.modules.task.launcher import base
 from ai.modules.task.launcher import docker as dk
 from ai.modules.task.launcher import subprocess as spawn
 from ai.modules.task.launcher.base import CONST_LAUNCH_LINE_FLAG, LaunchLine
@@ -72,7 +73,13 @@ from ai.modules.task.types import EngineState
 from tests.loop_sleep import instantly, patch_module_sleep
 
 from .test_launch_line import EGRESS, _secrets_in, _Stdin
-from .test_task_engine import _HeldCommand, _MadeLate, _stop_while_rolling_back, _stop_while_starting
+from .test_task_engine import (
+    _fields_of_a_start_the_server_cut,
+    _HeldCommand,
+    _MadeLate,
+    _stop_while_rolling_back,
+    _stop_while_starting,
+)
 
 LINUX_ENGINE = {'OSType': 'linux', 'OperatingSystem': 'Ubuntu 22.04.4 LTS'}
 DOCKER_DESKTOP = {'OSType': 'linux', 'OperatingSystem': 'Docker Desktop (containerized)'}
@@ -154,9 +161,11 @@ class FakeCli:
             return CliResult(0, state + '\n', '')
         return CliResult(0, self.networks, '')
 
-    async def run(self, args, *, stdin=None, env=None, check=True, timeout=dk.CONST_CLI_TIMEOUT):
+    async def run(self, args, *, stdin=None, env=None, check=True, timeout=dk.CONST_CLI_TIMEOUT, output_limit=None):
         """Record the command and answer from ``responses``, raising as the real CLI does under ``check``."""
-        self.calls.append(SimpleNamespace(args=list(args), stdin=stdin, env=env, timeout=timeout))
+        self.calls.append(
+            SimpleNamespace(args=list(args), stdin=stdin, env=env, timeout=timeout, output_limit=output_limit)
+        )
         self.order.append(args[0])
         response = self.responses.get(args[0], CliResult(0, '', ''))
         result = response(list(args)) if callable(response) else response
@@ -185,6 +194,13 @@ class FakeCli:
 def _hung(args):
     """A docker rm -f that timed out."""
     raise DockerError('docker rm timed out after 60 s')
+
+
+async def _cleanup_pass(launcher):
+    """One pass of TaskServer's cleanup loop, and what the pass started, to its end."""
+    launcher.cleanup_leftovers()
+    for _ in range(50):
+        await asyncio.sleep(0)
 
 
 def _server():
@@ -411,17 +427,56 @@ async def test_prepare_sweeps_this_instances_leftovers():
     assert launcher.published is False
 
 
-@pytest.mark.parametrize('rm', [_hung, CliResult(1, '', 'Error response from daemon: removal failed')])
-async def test_a_sweep_that_cannot_remove_the_leftovers_does_not_fail_prepare(rm, monkeypatch):
-    """The sweep's rm -f hangs or is refused: it is logged, and prepare() is done, so tasks start without it."""
-    logged = []
+@pytest.mark.parametrize(
+    'rm, kept, why',
+    [
+        (_hung, ['old1', 'old2'], 'timed out after 60 s'),
+        (CliResult(1, 'old1\n', 'Error response from daemon: removal failed'), ['old2'], 'removal failed'),
+    ],
+    ids=['hangs', 'refused'],
+)
+async def test_a_sweep_that_cannot_remove_the_leftovers_does_not_fail_prepare(rm, kept, why, monkeypatch):
+    """The sweep's rm -f hangs or is refused: it is logged, and prepare() is done, so tasks start without it. What it
+    did not remove may still run, and the server's cleanup passes try again (#4352).
+    """
+    logged, said = [], []
     monkeypatch.setattr(dk, 'debug', logged.append)
+    monkeypatch.setattr(base, 'warning', said.append)
     cli = FakeCli(ps=CliResult(0, 'old1\nold2\n', ''), rm=rm)
     launcher = _launcher(cli)
     await launcher.prepare()
     await launcher.prepare()
     assert cli.commands().count('info') == 1
     assert any('could not remove all of 2 container(s)' in line for line in logged)
+    assert len(said) == len(kept)
+    assert all(name in line and 'left by an earlier run' in line and why in line for name, line in zip(kept, said))
+
+    cli.calls.clear()
+    cli.responses['rm'] = CliResult(0, '', '')
+    await _cleanup_pass(launcher)
+    await _cleanup_pass(launcher)
+    assert [call.args for call in cli.calls if call.args[0] == 'rm'] == [['rm', '-f', name] for name in kept]
+
+
+async def test_the_sweep_holds_only_what_the_daemon_kept_and_says_why(monkeypatch):
+    """One rm -f names several containers. One gone meanwhile, or one --rm is removing after a kill of the engine, is
+    not held; one the daemon refused is, with its own reason; so is one the daemon said nothing of.
+    """
+    said = []
+    monkeypatch.setattr(base, 'warning', said.append)
+    answers = [
+        'Error response from daemon: No such container: aaa1',
+        'Error response from daemon: removal of container bbb2 is already in progress',
+        'Error response from daemon: cannot remove container "ccc3": device is busy',
+    ]
+    cli = FakeCli(ps=CliResult(0, 'aaa1\nbbb2\nccc3\nddd4\neee5\n', ''), rm=CliResult(1, 'eee5\n', '\n'.join(answers)))
+    launcher = _launcher(cli)
+    await launcher.prepare()
+    assert [line.split(' was not removed')[0] for line in said] == [
+        '[docker] container ccc3',
+        '[docker] container ddd4',
+    ]
+    assert 'device is busy' in said[0] and 'aaa1' not in said[0]
 
 
 async def test_prepare_runs_once_however_many_tasks_start():
@@ -1250,19 +1305,25 @@ async def test_wait_survives_a_timeout_around_it():
     assert await launch.wait() == 7
 
 
-async def test_terminate_and_kill_go_through_the_daemon():
-    """SIGTERM and SIGKILL reach the container as docker kill commands."""
-    cli = FakeCli(wait=CliResult(0, '', ''))
+def _held_running(cli):
+    """Hold the fake's docker wait at a gate, so the task runs until the test opens it; return the gate."""
     gate = asyncio.Event()
     original = cli.run
 
     async def run(args, *, stdin=None, env=None, check=True, timeout=dk.CONST_CLI_TIMEOUT):
-        """The fake CLI, with docker wait held at the gate so the task keeps running."""
+        """The fake CLI, with docker wait held at the gate."""
         if args[0] == 'wait':
             await gate.wait()
         return await original(args, stdin=stdin, env=env, check=check, timeout=timeout)
 
     cli.run = run
+    return gate
+
+
+async def test_terminate_and_kill_go_through_the_daemon():
+    """SIGTERM and SIGKILL reach the container as docker kill commands."""
+    cli = FakeCli(wait=CliResult(0, '', ''))
+    gate = _held_running(cli)
     launch = await _launcher(cli).start(_spec())
     launch.terminate()
     launch.kill()
@@ -1271,6 +1332,232 @@ async def test_terminate_and_kill_go_through_the_daemon():
     kills = [c.args for c in cli.calls if c.args[0] == 'kill']
     assert kills == [['kill', '-s', 'TERM', 'c0ffee'], ['kill', 'c0ffee']]
     gate.set()
+
+
+#: What the CLI says when it cannot reach the daemon (Windows, named pipe missing): not an answer of the daemon's
+DAEMON_DOWN = (
+    'Post "http://%2F%2F.%2Fpipe%2Fdocker_engine/v1.47/containers/c0ffee/kill?signal=TERM": open //./pipe/docker_engine: '
+    'The system cannot find the file specified. This error may indicate that the docker daemon is not running.'
+)
+
+
+@pytest.mark.parametrize(
+    'kill, line',
+    [
+        (
+            CliResult(1, '', 'Error response from daemon: permission denied\n'),
+            '[docker] docker kill -s TERM of c0ffee failed: Error response from daemon: permission denied',
+        ),
+        (CliResult(1, '', '\n'), '[docker] docker kill -s TERM of c0ffee failed: exit 1'),
+        (CliResult(0, '', ''), None),
+        (CliResult(1, '', 'Error response from daemon: No such container: c0ffee\n'), None),
+        (
+            CliResult(
+                1, '', 'Error response from daemon: cannot kill container: c0ffee: container c0ffee is not running\n'
+            ),
+            None,
+        ),
+        (
+            CliResult(1, '', f'error during connect: {DAEMON_DOWN}\n'),
+            f'[docker] docker kill -s TERM of c0ffee failed: error during connect: {DAEMON_DOWN}',
+        ),
+    ],
+    ids=['refused', 'refused-silently', 'delivered', 'gone', 'ended', 'daemon-down'],
+)
+async def test_a_signal_is_logged_only_when_the_daemon_refuses_it(monkeypatch, kill, line):
+    """A refused ``docker kill`` logs its reason, or exit code; one delivered, or too late to stop anything, nothing (#4537)."""
+    logged = []
+    monkeypatch.setattr(dk, 'warning', logged.append)
+    cli = FakeCli(wait=CliResult(0, '', ''), kill=kill)
+    gate = _held_running(cli)
+    try:
+        launch = await _launcher(cli).start(_spec())
+        launch.terminate()
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert ['kill', '-s', 'TERM', 'c0ffee'] in [call.args for call in cli.calls]
+        # The signal's answer was read: a line left out was left out by the report, not by a report still to come
+        assert not launch._signals
+        assert [said for said in logged if 'docker kill' in said] == ([line] if line else [])
+    finally:
+        gate.set()
+
+
+def _kill_timed_out(args):
+    """A docker kill with no answer in time: the CLI raises, as DockerCli.run does on its timeout."""
+    raise DockerError('docker kill timed out after 60 s')
+
+
+async def test_a_signal_whose_cli_raises_is_logged(monkeypatch):
+    """A docker kill that raises, its timeout for one, leaves the reason in the log (#4537)."""
+    logged = []
+    monkeypatch.setattr(dk, 'warning', logged.append)
+    cli = FakeCli(wait=CliResult(0, '', ''), kill=_kill_timed_out)
+    gate = _held_running(cli)
+    try:
+        launch = await _launcher(cli).start(_spec())
+        launch.kill()
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert '[docker] docker kill of c0ffee failed: docker kill timed out after 60 s' in logged
+    finally:
+        gate.set()
+
+
+async def test_an_inspect_that_fails_is_not_reported_as_a_missing_address(monkeypatch):
+    """The error names why ``docker inspect`` failed, not an IPv4 address (#4537)."""
+    patch_module_sleep(monkeypatch, dk, instantly())
+    cli = FakeCli()
+    answer = cli.responses['inspect']
+
+    def refused(args):
+        """The state reads; the address does not."""
+        if '{{.State.Status}}' in args:
+            return answer(args)
+        return CliResult(1, '', 'Error response from daemon: permission denied\n')
+
+    cli.responses['inspect'] = refused
+    with pytest.raises(DockerError, match='docker inspect failed: Error response from daemon: permission denied'):
+        await _launcher(cli).start(_spec())
+
+
+async def test_an_inspect_refused_once_then_answered_is_reported_by_the_answer(monkeypatch):
+    """A refused address inspect that a later one answers does not stand in for the answer (#4537)."""
+    patch_module_sleep(monkeypatch, dk, instantly())
+    cli = FakeCli()
+    cli.networks = json.dumps({'bridge': {'IPAddress': ''}})
+    answer = cli.responses['inspect']
+    refusals = [CliResult(1, '', 'Error response from daemon: busy\n')]
+
+    def refused_once(args):
+        """The state reads; the first address inspect is refused, the later ones answer."""
+        if '{{.State.Status}}' not in args and refusals:
+            return refusals.pop()
+        return answer(args)
+
+    cli.responses['inspect'] = refused_once
+    with pytest.raises(DockerError, match='no IPv4 address'):
+        await _launcher(cli).start(_spec())
+
+
+@pytest.mark.parametrize('stderr, named', [('refusal {n}\n', 'refusal 40'), ('', 'exit 1')], ids=['said', 'silent'])
+async def test_an_address_error_names_the_last_refusal(monkeypatch, stderr, named):
+    """Of 40 refused address inspects the error names the last; one that says nothing, by its exit code (#4537)."""
+    patch_module_sleep(monkeypatch, dk, instantly())
+    cli = FakeCli()
+    answer = cli.responses['inspect']
+    tries = iter(range(1, 1000))
+
+    def refused(args):
+        """The state reads; each address inspect is refused, in words of its own."""
+        if '{{.State.Status}}' in args:
+            return answer(args)
+        return CliResult(1, '', stderr.format(n=next(tries)))
+
+    cli.responses['inspect'] = refused
+    with pytest.raises(DockerError) as raised:
+        await _launcher(cli).start(_spec())
+    assert str(raised.value) == f'Container c0ffee address could not be read: docker inspect failed: {named}'
+
+
+@pytest.mark.parametrize(
+    'refused, why',
+    [(200, ': docker inspect failed: Error response from daemon: permission denied'), (1, '')],
+    ids=['every-look', 'first-look'],
+)
+async def test_a_state_inspect_that_fails_says_why_the_start_failed(monkeypatch, refused, why):
+    """A daemon that refuses every state inspect is named in the error; one refusal a later answer follows is not (#4537)."""
+    patch_module_sleep(monkeypatch, dk, instantly())
+    cli = FakeCli()
+    cli.states = ['created']
+    answer = cli.responses['inspect']
+    looks = iter(range(1, 1000))
+
+    def refused_first(args):
+        """The first ``refused`` state inspects are refused; the later ones find the container still created."""
+        if '{{.State.Status}}' in args and next(looks) <= refused:
+            return CliResult(1, '', 'Error response from daemon: permission denied\n')
+        return answer(args)
+
+    cli.responses['inspect'] = refused_first
+    with pytest.raises(DockerError) as raised:
+        await _launcher(cli).start(_spec())
+    assert str(raised.value) == f'Container c0ffee did not start{why}'
+
+
+@pytest.mark.parametrize('said, detail', [(START_REFUSAL, START_REFUSAL), ('', 'no message')], ids=['said', 'silent'])
+async def test_a_start_the_cli_gave_up_on_names_the_refused_state_inspect_too(monkeypatch, said, detail):
+    """A CLI that exits while the state inspect is refused: the error has what it said, or no message, and why (#4537)."""
+    patch_module_sleep(monkeypatch, dk, instantly())
+    cli = FakeCli()
+    cli.start_cli = {'returncode': 1, 'stderr': f'{said}\n'.encode() if said else b''}
+    answer = cli.responses['inspect']
+
+    def refused(args):
+        """Every state inspect is refused; the address one answers."""
+        if '{{.State.Status}}' in args:
+            return CliResult(1, '', 'Error response from daemon: permission denied\n')
+        return answer(args)
+
+    cli.responses['inspect'] = refused
+    with pytest.raises(DockerError) as raised:
+        await _launcher(cli).start(_spec())
+    why = 'docker inspect failed: Error response from daemon: permission denied'
+    assert str(raised.value) == f'Container c0ffee did not start: {detail}: {why}'
+
+
+@pytest.mark.parametrize('looked', ['state', 'address'])
+async def test_a_start_that_times_out_still_says_why_the_inspect_failed(monkeypatch, looked):
+    """A start that runs out of time still names why its last inspect failed, of the state or of the address (#4537)."""
+    cli = FakeCli()
+    answer = cli.responses['inspect']
+
+    def refused(args):
+        """The inspect the case names is refused; the other one answers."""
+        if ('{{.State.Status}}' in args) == (looked == 'state'):
+            return CliResult(1, '', 'Error response from daemon: permission denied\n')
+        return answer(args)
+
+    cli.responses['inspect'] = refused
+    original = cli.run
+    time_is_up = asyncio.Event()
+    looks = []
+    deadlines = []
+
+    async def run(args, *, stdin=None, env=None, check=True, timeout=dk.CONST_CLI_TIMEOUT):
+        """The fake CLI: the first inspect the case names is refused, and the start's time is up at the second one."""
+        if args[0] == 'inspect' and ('{{.State.Status}}' in args) == (looked == 'state'):
+            looks.append(args)
+            if len(looks) > 1:
+                time_is_up.set()
+                await asyncio.Event().wait()
+        return await original(args, stdin=stdin, env=env, check=check, timeout=timeout)
+
+    async def wait_for(awaitable, timeout):
+        """The start's deadline, reached when the test says so rather than by a clock."""
+        deadlines.append(timeout)
+        task = asyncio.ensure_future(awaitable)
+        up = asyncio.ensure_future(time_is_up.wait())
+        await asyncio.wait({task, up}, return_when=asyncio.FIRST_COMPLETED)
+        up.cancel()
+        if task.done():
+            return task.result()
+        task.cancel()
+        await asyncio.wait({task})
+        raise asyncio.TimeoutError
+
+    cli.run = run
+    # The module's own view of asyncio, then its wait_for: patched in this order, the real asyncio is never touched
+    patch_module_sleep(monkeypatch, dk, instantly())
+    monkeypatch.setattr(dk.asyncio, 'wait_for', wait_for)
+    with pytest.raises(
+        DockerError,
+        match=f'did not start within {dk.CONST_CLI_TIMEOUT:g} s: docker inspect failed: .*permission denied',
+    ):
+        await _launcher(cli).start(_spec())
+    # Each wait the start reached went through the fake, so no clock decided the outcome
+    assert deadlines == [dk.CONST_CLI_TIMEOUT] * (1 if looked == 'state' else 2)
+    assert cli.calls[-1].args == ['rm', '-f', 'c0ffee']
 
 
 # ---------------------------------------------------------------------------
@@ -1328,6 +1615,7 @@ def _running_engine(launch):
     engine._termination_lock = asyncio.Lock()
     engine._stop_count = 0
     engine._gave_up = False
+    engine._task_metrics = None
     engine.debug_message = MagicMock()
     return engine
 
@@ -1342,16 +1630,7 @@ async def test_a_stop_whose_kills_the_daemon_refuses_lets_go_and_a_later_stop_si
     said = []
     monkeypatch.setattr(task_engine, 'warning', said.append)
     cli = FakeCli(kill=CliResult(1, '', 'Error response from daemon: authorization denied by plugin authz'))
-    gate = asyncio.Event()
-    original = cli.run
-
-    async def run(args, *, stdin=None, env=None, check=True, timeout=dk.CONST_CLI_TIMEOUT):
-        """The fake CLI, with docker wait held at the gate so the container keeps running."""
-        if args[0] == 'wait':
-            await gate.wait()
-        return await original(args, stdin=stdin, env=env, check=check, timeout=timeout)
-
-    cli.run = run
+    gate = _held_running(cli)
     launch = await _launcher(cli).start(_spec())
     engine = _running_engine(launch)
 
@@ -1411,6 +1690,154 @@ async def test_a_container_the_daemon_is_already_removing_counts_as_removed():
     server.release_port.assert_called_once_with(20009)
     await launch.cleanup()
     assert cli.commands().count('rm') == 1
+
+
+def _cancelled(args):
+    """A docker rm -f whose caller was cancelled."""
+    raise asyncio.CancelledError
+
+
+def _no_docker(args):
+    """A docker CLI that could not be run."""
+    raise FileNotFoundError(2, 'No such file or directory', 'docker')
+
+
+@pytest.mark.parametrize(
+    'rm, raised, why',
+    [
+        (CliResult(1, '', 'Error response from daemon: could not kill'), DockerError, 'could not kill'),
+        (_hung, DockerError, 'timed out after 60 s'),
+        (_no_docker, OSError, 'No such file or directory'),
+        (_cancelled, asyncio.CancelledError, 'its removal was cut short'),
+    ],
+    ids=['refused', 'timed out', 'no CLI', 'cancelled'],
+)
+async def test_a_container_that_was_not_removed_is_removed_by_a_later_pass(rm, raised, why, monkeypatch):
+    """The run is over and its cleanup could not remove the container (#4352): the server's cleanup passes try again
+    until it is gone, and only then, and once, the port goes back.
+    """
+    said = []
+    monkeypatch.setattr(base, 'warning', said.append, raising=False)
+    server = _server()
+    cli = FakeCli(rm=rm)
+    launcher = _launcher(cli, server=server, publish='true')
+    launch = await launcher.start(_spec())
+    with pytest.raises(raised):
+        await launch.cleanup()
+    assert len(said) == 1 and 'c0ffee' in said[0] and why in said[0]
+
+    cli.responses['rm'] = CliResult(1, '', 'Error response from daemon: could not kill')
+    await _cleanup_pass(launcher)
+    assert cli.commands().count('rm') == 2
+    server.release_port.assert_not_called()
+
+    cli.responses['rm'] = CliResult(0, 'c0ffee\n', '')
+    await _cleanup_pass(launcher)
+    server.release_port.assert_called_once_with(20009)
+
+    # Gone: no pass looks for it again, a late cleanup() finds nothing to do, and the port, another task's by now, stays
+    await _cleanup_pass(launcher)
+    await launch.cleanup()
+    assert [call.args for call in cli.calls if call.args[0] == 'rm'] == [['rm', '-f', 'c0ffee']] * 3
+    server.release_port.assert_called_once_with(20009)
+    assert len(said) == 1
+
+
+@pytest.mark.parametrize('ending', ['cleanup', 'rollback'])
+@pytest.mark.parametrize('publish, held', [('true', True), ('false', False)], ids=['with a port', 'without'])
+async def test_past_the_cap_only_a_container_that_keeps_a_port_is_held(publish, held, ending, monkeypatch):
+    """The list has a cap. A container with a published port is taken past it, or the port never comes back."""
+    monkeypatch.setattr(dk.asyncio, 'sleep', lambda _s, real=asyncio.sleep: real(0))
+    monkeypatch.setattr(base, 'CONST_LEFTOVERS_HELD', 0)
+    said = []
+    monkeypatch.setattr(base, 'warning', said.append)
+    server = _server()
+    cli = FakeCli(rm=CliResult(1, '', 'Error response from daemon: could not kill'))
+    launcher = _launcher(cli, server=server, publish=publish)
+    if ending == 'cleanup':
+        launch = await launcher.start(_spec())
+        with pytest.raises(DockerError, match='could not kill'):
+            await launch.cleanup()
+    else:
+        cli.states = ['created']
+        with pytest.raises(DockerError, match='did not start'):
+            await launcher.start(_spec())
+    assert len(said) == 1 and ('keeps trying' in said[0]) is held
+
+    cli.responses['rm'] = CliResult(0, 'c0ffee\n', '')
+    await _cleanup_pass(launcher)
+    assert cli.commands().count('rm') == 1 + held
+    assert server.release_port.call_count == held
+
+
+async def test_a_removal_still_in_progress_keeps_the_port():
+    """After an rm -f that hung, "already in progress" is that same removal, still stuck: the container may hold its
+    port, which goes back only when the daemon knows the container no more.
+    """
+    server = _server()
+    cli = FakeCli(rm=_hung)
+    launcher = _launcher(cli, server=server, publish='true')
+    launch = await launcher.start(_spec())
+    with pytest.raises(DockerError):
+        await launch.cleanup()
+
+    cli.responses['rm'] = CliResult(
+        1, '', 'Error response from daemon: removal of container c0ffee is already in progress'
+    )
+    await _cleanup_pass(launcher)
+    with pytest.raises(DockerError, match='already in progress'):
+        await launch.cleanup()
+    server.release_port.assert_not_called()
+    cli.responses['rm'] = CliResult(1, '', 'Error response from daemon: No such container: c0ffee')
+    await _cleanup_pass(launcher)
+    server.release_port.assert_called_once_with(20009)
+
+
+async def test_a_cleanup_while_a_pass_removes_the_container_gives_the_port_back_once():
+    """A pass's rm -f is on its way when cleanup() is called again: both end with the container gone, one port back."""
+    server = _server()
+    cli = FakeCli(rm=_hung)
+    launcher = _launcher(cli, server=server, publish='true')
+    launch = await launcher.start(_spec())
+    with pytest.raises(DockerError):
+        await launch.cleanup()
+    cli.responses['rm'] = CliResult(0, 'c0ffee\n', '')
+    original, asked, answer = cli.run, asyncio.Event(), asyncio.Event()
+
+    async def run(args, **kwargs):
+        """The fake CLI, whose first rm -f answers only once the test lets it."""
+        result = await original(args, **kwargs)
+        if args[0] == 'rm' and not asked.is_set():
+            asked.set()
+            await answer.wait()
+        return result
+
+    cli.run = run
+    await _cleanup_pass(launcher)
+    assert asked.is_set()
+    await launch.cleanup()
+    server.release_port.assert_called_once_with(20009)
+    answer.set()
+    await _cleanup_pass(launcher)
+    server.release_port.assert_called_once_with(20009)
+
+
+async def test_a_second_cleanup_that_removes_the_container_ends_the_passes_too():
+    """cleanup() is called again and removes the container: the port goes back there, and the next pass gives none."""
+    server = _server()
+    cli = FakeCli(rm=_hung)
+    launcher = _launcher(cli, server=server, publish='true')
+    launch = await launcher.start(_spec())
+    with pytest.raises(DockerError):
+        await launch.cleanup()
+    cli.responses['rm'] = CliResult(0, 'c0ffee\n', '')
+    await launch.cleanup()
+    server.release_port.assert_called_once_with(20009)
+    cli.responses['rm'] = CliResult(0, '', '')
+    await _cleanup_pass(launcher)
+    await _cleanup_pass(launcher)
+    server.release_port.assert_called_once_with(20009)
+    assert cli.commands().count('rm') == 3
 
 
 async def test_metrics_come_from_docker_stats():
@@ -1481,11 +1908,12 @@ async def test_missing_image_says_how_to_get_it_and_never_pulls(monkeypatch, ima
 async def test_a_rollback_that_fails_gives_the_port_back_only_before_docker_start(rm, failing, monkeypatch):
     """The rollback's rm -f hangs or is refused: it is logged, and the start's own failure is raised.
 
-    Its port goes back only if docker start never ran: a container that started may hold it, as in cleanup().
+    Its port goes back only if docker start never ran: a container that started may hold it, as in cleanup(). The
+    server's cleanup passes remove the container later, and a port still held goes back with it, once (#4352).
     """
     monkeypatch.setattr(dk.asyncio, 'sleep', lambda _s, real=asyncio.sleep: real(0))
     logged = []
-    monkeypatch.setattr(dk, 'debug', logged.append)
+    monkeypatch.setattr(base, 'warning', logged.append, raising=False)
     server = _server()
     cli = FakeCli(rm=rm)
     if failing == 'cp':
@@ -1499,7 +1927,20 @@ async def test_a_rollback_that_fails_gives_the_port_back_only_before_docker_star
         server.release_port.assert_called_once_with(20009)
     else:
         server.release_port.assert_not_called()
-    assert any('could not remove c0ffee after a failed start' in line for line in logged)
+    assert len(logged) == 1 and 'c0ffee' in logged[0] and ('timed out' in logged[0] or 'removal failed' in logged[0])
+
+    # The rollback's own removal, still stuck: the container is not gone yet
+    given_back = server.release_port.call_count
+    cli.responses['rm'] = CliResult(
+        1, '', 'Error response from daemon: removal of container c0ffee is already in progress'
+    )
+    await _cleanup_pass(launcher)
+    assert server.release_port.call_count == given_back
+    cli.responses['rm'] = CliResult(0, 'c0ffee\n', '')
+    await _cleanup_pass(launcher)
+    await _cleanup_pass(launcher)
+    assert [call.args for call in cli.calls if call.args[0] == 'rm'] == [['rm', '-f', 'c0ffee']] * 3
+    server.release_port.assert_called_once_with(20009)
 
 
 @pytest.mark.parametrize('failing', ['cp', 'start'])
@@ -1634,6 +2075,31 @@ async def test_a_stop_while_the_container_starts_cancels_the_start_and_removes_i
 
 
 @pytest.mark.parametrize(
+    'at, fields',
+    [('cp', {}), ('start', {'mayHaveRun': True}), ('State', {'mayHaveRun': True}), ('Networks', {'mayHaveRun': True})],
+    ids=['the task file is copied', 'docker start runs', 'its state is read', 'its address is read'],
+)
+async def test_a_start_the_server_cut_says_whether_the_container_was_started(at, fields, monkeypatch):
+    """From docker start on the container works, while the start still waits for its state and address (#4532)."""
+    cli = FakeCli()
+    reached = asyncio.Event()
+
+    def held(command):
+        """The fake CLI's method, never coming back from the step under test."""
+
+        async def run(args, **kwargs):
+            if args[0] == at or (args[0] == 'inspect' and at in ' '.join(args)):
+                reached.set()
+                await asyncio.Event().wait()
+            return await command(args, **kwargs)
+
+        return run
+
+    cli.run, cli.attach = held(cli.run), held(cli.attach)
+    assert await _fields_of_a_start_the_server_cut(_launcher(cli), reached, monkeypatch) == fields
+
+
+@pytest.mark.parametrize(
     'none',
     [
         # Measured with docker 29.8: an rm -f of no container ends with 0 and says nothing, as from docker 20.10
@@ -1706,25 +2172,168 @@ async def test_a_create_the_daemon_refuses_leaves_nothing_to_remove():
     assert cli.commands()[-1] == 'create'
 
 
+PRUNE = ['container', 'prune', '--force', '--filter', 'label=rocketride.task', '--filter', 'until=600s']
+
+
+async def test_the_cleanup_passes_remove_abandoned_containers(monkeypatch):
+    """A container the daemon made once nobody looked for it any more (#4518) is removed by a later pass, whichever
+    instance it is labelled with: asked of the daemon by the task label and by its age, never by the instance.
+    """
+    said = []
+    monkeypatch.setattr(dk, 'debug', said.append)
+    ids = ['a' * 64, 'b' * 64]
+    cli = FakeCli(container=CliResult(0, f'Deleted Containers:\n{ids[0]}\n{ids[1]}\n\nTotal reclaimed space: 0B\n', ''))
+    launcher = _launcher(cli)
+    # Not before the daemon is known to be one tasks run on
+    await _cleanup_pass(launcher)
+    assert cli.calls == []
+    await launcher.prepare()
+    await _cleanup_pass(launcher)
+    assert cli.calls[-1].args == PRUNE
+    assert [line for line in said if 'removed 2 abandoned task container(s) that did not run' in line]
+    # Once in five minutes, not at every pass
+    await _cleanup_pass(launcher)
+    assert cli.commands().count('container') == 1
+
+
+@pytest.mark.parametrize(
+    'refusal, warned',
+    [('a prune operation is already running', 0), ('permission denied', 1)],
+    ids=['another engine sweeps', 'refused'],
+)
+async def test_a_prune_that_runs_already_is_no_failed_sweep(refusal, warned, monkeypatch):
+    """The daemon does one prune at a time, so two engines that sweep together meet: that is no failure to tell."""
+    said = []
+    monkeypatch.setattr(base, 'warning', said.append)
+    launcher = _launcher(FakeCli(container=CliResult(1, '', f'Error response from daemon: {refusal}\n')))
+    await launcher.prepare()
+    await _cleanup_pass(launcher)
+    assert len(said) == warned
+    assert all(refusal in line for line in said)
+
+
+async def test_a_remote_daemon_is_never_pruned():
+    """prepare() refuses a daemon on another host: the passes that follow remove nothing there."""
+    cli = FakeCli(context=CliResult(0, 'tcp://10.0.0.5:2376\n', ''))
+    launcher = _launcher(cli)
+    with pytest.raises(DockerError, match='another host'):
+        await launcher.prepare()
+    await _cleanup_pass(launcher)
+    assert 'container' not in cli.commands()
+
+
+async def test_an_abandoned_container_is_older_than_any_start(monkeypatch):
+    """A container that a start still works on must be younger than what the sweep takes: from its create on, a start
+    may take as long as all its commands and waits together, each to its own timeout. The sweep waits twice that.
+    """
+    waits = []
+
+    async def wait_for(work, timeout, real=asyncio.wait_for):
+        """Asyncio's own, and how long it was to wait."""
+        waits.append(timeout)
+        return await real(work, timeout)
+
+    cli = FakeCli()
+    launcher = _launcher(cli)
+    await launcher.prepare()
+    cli.calls.clear()
+    monkeypatch.setattr(dk.asyncio, 'wait_for', wait_for)
+    await launcher.start(_spec())
+    commands = [call.args[0] for call in cli.calls]
+    before = [call.timeout for call in cli.calls if call.args[0] != 'inspect']
+    # The looks (inspect) are made inside the two waits: for the container to run, and for its address
+    assert commands[:2] == ['create', 'cp'] and set(commands[2:]) == {'inspect'} and len(waits) == 2
+    assert dk.CONST_ABANDONED_AFTER >= 2 * sum(before + waits)
+
+
 async def test_the_late_look_logs_its_failed_tries_once(monkeypatch):
     """A look that fails every time (the daemon gone) is tried until the window ends, each try given what is left of
-    it, and logged once at the end, not once a try.
+    it, and logged once at the end, not once a try. Nobody knows then whether the container is there: the leftovers go
+    on trying, each time as long as any command.
     """
     monkeypatch.setattr(dk, 'CONST_LATE_CREATE_POLL', 0.01)
     monkeypatch.setattr(dk, 'CONST_LATE_CREATE_WINDOW', 0.1)
-    logged, given = [], []
+    logged, said, given = [], [], []
     monkeypatch.setattr(dk, 'debug', logged.append)
+    monkeypatch.setattr(base, 'warning', said.append)
+    leftovers = base.Leftovers()
 
-    async def failing(timeout):
-        given.append(timeout)
+    async def failing(timeout, again):
+        given.append((timeout, again))
         raise DockerError('docker rm failed (exit 1): daemon gone')
 
-    assert not await dk.remove_made_late('[docker] container rr-x', failing)
-    assert len(given) > 1 and all(timeout <= 0.1 for timeout in given)
+    assert not await dk.remove_made_late('[docker] container rr-x', failing, leftovers)
+    assert len(given) > 1 and all(timeout <= 0.1 for timeout, _ in given)
+    assert [again for _, again in given] == [False] + [True] * (len(given) - 1)
     assert logged == [
         f'[docker] container rr-x: {len(given)} looks for it after its create timed out failed, the last: '
         'docker rm failed (exit 1): daemon gone'
     ]
+    assert len(said) == 1 and 'container rr-x was not removed (docker rm failed (exit 1): daemon gone)' in said[0]
+    given.clear()
+    leftovers.look()
+    await leftovers._pass
+    assert given == [(dk.CONST_CLI_TIMEOUT, True)]
+
+
+async def test_a_late_look_that_ends_with_an_answer_holds_nothing(monkeypatch):
+    """The daemon failed at first and then said that there is no such container: nothing is left to try again."""
+    monkeypatch.setattr(dk, 'CONST_LATE_CREATE_POLL', 0.01)
+    monkeypatch.setattr(dk, 'CONST_LATE_CREATE_WINDOW', 0.1)
+    said, tries = [], []
+    monkeypatch.setattr(base, 'warning', said.append)
+    leftovers = base.Leftovers()
+
+    async def look(timeout, again):
+        tries.append(timeout)
+        if len(tries) == 1:
+            raise DockerError('docker rm failed (exit 1): daemon gone')
+        return False
+
+    assert not await dk.remove_made_late('[docker] container rr-x', look, leftovers)
+    assert len(tries) > 1 and said == [] and leftovers._held == {}
+
+
+@pytest.mark.parametrize(
+    'refused',
+    [
+        pytest.param('could not kill', id='the first look is refused'),
+        pytest.param(None, id='the first look finds the removal under way'),
+    ],
+)
+async def test_a_late_look_takes_a_removal_that_is_stuck_for_none(refused, monkeypatch):
+    """An rm -f that comes after a refused one and meets "already in progress" has removed nothing yet: the look goes
+    on to the end of its window, and the leftovers try until the daemon says that the container is gone. The first
+    rm -f that meets it leaves the container to the removal under way, as everywhere else.
+    """
+    monkeypatch.setattr(dk, 'CONST_LATE_CREATE_POLL', 0.01)
+    monkeypatch.setattr(dk, 'CONST_LATE_CREATE_WINDOW', 0.05)
+    monkeypatch.setattr(base, 'warning', lambda text: None)
+    stuck = CliResult(1, '', 'Error response from daemon: removal of container rr-x is already in progress')
+    answers = [CliResult(1, '', f'Error response from daemon: {refused}')] if refused else []
+
+    def timed_out(args):
+        raise DockerError('docker create timed out after 60 s')
+
+    cli = FakeCli(create=timed_out, rm=lambda args: answers.pop(0) if answers else stuck)
+    launcher = _launcher(cli)
+    with pytest.raises(DockerError, match='timed out'):
+        await launcher.start(_spec())
+    held = launcher._leftovers._held
+    if not refused:
+        assert cli.commands().count('rm') == 1 and held == {}
+        return
+    assert cli.commands().count('rm') > 2 and len(held) == 1
+
+    async def a_pass():
+        launcher._leftovers.look()
+        await launcher._leftovers._pass
+
+    await a_pass()
+    assert len(held) == 1, 'let go of while its removal is stuck'
+    answers.append(CliResult(1, '', 'Error response from daemon: No such container: rr-x'))
+    await a_pass()
+    assert held == {}
 
 
 # Clock readings at which (t + 0.1) - t rounds above 0.1
@@ -1738,7 +2347,7 @@ async def test_a_look_is_given_no_more_than_the_window_when_the_clock_has_not_mo
     clock = SimpleNamespace(time=lambda: now)
     given = []
 
-    async def look(timeout):
+    async def look(timeout, again):
         given.append(timeout)
         # The look took longer than the window
         clock.time = lambda: now + 1.0
@@ -1747,7 +2356,7 @@ async def test_a_look_is_given_no_more_than_the_window_when_the_clock_has_not_mo
     # The runtime module's own view of asyncio, then its loop: patched in this order, the real asyncio is never touched
     patch_module_sleep(monkeypatch, dk, instantly())
     monkeypatch.setattr(dk.asyncio, 'get_running_loop', lambda: clock)
-    assert not await dk.remove_made_late('[docker] container rr-x', look)
+    assert not await dk.remove_made_late('[docker] container rr-x', look, base.Leftovers())
     assert given == [0.1]
 
 
@@ -2287,6 +2896,82 @@ async def test_stats_sampler_returns_none_when_docker_does_not_answer():
 
     cli = FakeCli(stats=no_answer)
     assert await DockerStatsSampler(cli, 'c0ffee').sample() is None
+
+
+def _stats_answer(total, status='200 OK'):
+    """What the daemon answers a one-shot stats request with, as ``docker system dial-stdio`` prints it."""
+    body = {'cpu_stats': {'cpu_usage': {'total_usage': total}}}
+    if status != '200 OK':
+        body = {'message': 'No such container'}
+    return CliResult(0, f'HTTP/1.0 {status}\r\nContent-Type: application/json\r\n\r\n{json.dumps(body)}\n', '')
+
+
+async def test_the_container_cpu_total_is_the_daemons_own_count():
+    """The running total comes from the daemon's API, outside the container, with a bound on the wait and the answer."""
+    cli = FakeCli(system=_stats_answer(2_500_000_000))
+    assert await DockerStatsSampler(cli, 'c0ffee').cpu_seconds() == pytest.approx(2.5)
+    call = cli.calls[0]
+    assert call.args == ['system', 'dial-stdio']
+    assert call.stdin == b'GET /containers/c0ffee/stats?stream=false&one-shot=true HTTP/1.0\r\n\r\n'
+    assert call.timeout == 3.0 and call.output_limit == 256 * 1024
+
+
+@pytest.mark.parametrize(
+    'result',
+    [
+        _stats_answer(0),
+        _stats_answer(0, '404 Not Found'),
+        CliResult(0, '', ''),
+        CliResult(0, 'HTTP/1.0 200 OK\r\n\r\n{"cpu_stats": null}', ''),
+        CliResult(1, '', "docker: unknown command: 'docker system dial-stdio'"),
+    ],
+    ids=['ended', 'gone', 'nothing', 'no-cpu', 'no-such-command'],
+)
+async def test_a_total_the_daemon_does_not_give_is_no_reading_and_is_said_once(result, monkeypatch):
+    """A container that ended or is gone, or a CLI without the command: no total, and billing goes by the rate."""
+    said = []
+    monkeypatch.setattr(dk, 'debug', said.append)
+    sampler = DockerStatsSampler(FakeCli(system=result), 'c0ffee')
+    assert await sampler.cpu_seconds() is None
+    assert await sampler.cpu_seconds() is None
+    assert len(said) <= 1
+    if result.stderr:
+        assert 'unknown command' in said[0]
+
+
+@pytest.mark.parametrize('stream', ['stdout', 'stderr'])
+async def test_a_command_that_prints_without_end_is_killed_at_its_output_limit(stream):
+    """The task can write to the output of an exec in its container: what the server holds of it is bounded."""
+    script = f"import sys\nwhile True: sys.{stream}.write('x' * 65536)"
+    with pytest.raises(DockerError, match='docker -c was cut: more than 8192 bytes'):
+        await dk.DockerCli(sys.executable).run(['-c', script], check=False, timeout=60, output_limit=8192)
+
+
+async def test_a_command_within_its_output_limit_answers_as_any_other():
+    """The limit is on each stream, and one that is just full is not over it."""
+    script = "import sys; sys.stdout.write('o' * 8192); sys.stderr.write('e' * 8192); sys.exit(3)"
+    result = await dk.DockerCli(sys.executable).run(['-c', script], check=False, timeout=60, output_limit=8192)
+    assert result == CliResult(3, 'o' * 8192, 'e' * 8192)
+
+
+async def test_a_command_with_an_output_limit_is_killed_at_its_timeout_too():
+    """One that prints nothing and does not end is the timeout's, as without the limit."""
+    with pytest.raises(DockerError, match='timed out after 0.05 s'):
+        await dk.DockerCli(sys.executable).run(['-c', 'import time; time.sleep(60)'], timeout=0.05, output_limit=8192)
+
+
+async def test_a_command_with_an_output_limit_keeps_its_stdin_open_until_it_ends():
+    """What the command's request goes to may take the end of its input for a caller that left: it does not come first."""
+    script = (
+        'import sys, threading\n'
+        'ask = sys.stdin.readline()\n'
+        'ended = threading.Event()\n'
+        'threading.Thread(target=lambda: (sys.stdin.read(), ended.set()), daemon=True).start()\n'
+        "print(ask.strip(), 'closed' if ended.wait(0.5) else 'open', flush=True)\n"
+        'import os; os._exit(0)\n'
+    )
+    run = dk.DockerCli(sys.executable).run(['-c', script], stdin=b'request\n', timeout=60, output_limit=8192)
+    assert (await run).stdout.strip() == 'request open'
 
 
 @pytest.fixture

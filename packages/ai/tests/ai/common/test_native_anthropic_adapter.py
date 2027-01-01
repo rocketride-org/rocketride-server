@@ -151,6 +151,50 @@ def test_the_handler_declines_a_call_without_thinking():
     assert client.messages.seen is None
 
 
+def _breaking_chat(events, error):
+    """A thinking call whose Messages stream sends ``events`` and then fails, as a dropped connection does."""
+
+    def create(**_kwargs):
+        yield from events
+        raise error
+
+    chat = _chat_with([])
+    chat._llm._client.messages.create = create
+    return chat
+
+
+def test_the_handler_raises_a_failure_after_its_first_text():
+    """Text reached the caller: the failure is raised (chat_string maps it), not handed to the LangChain path."""
+    error = ConnectionError('connection reset by peer')
+    chat = _breaking_chat([_RawEvent('content_block_delta', _Delta('text_delta', text='The first words'))], error)
+    chunks, finishes = [], []
+
+    with pytest.raises(ConnectionError) as raised:
+        try_anthropic_native_chat_stream(
+            chat, 'q', on_chunk=chunks.append, on_finish=finishes.append, on_reasoning_chunk=lambda t: None
+        )
+
+    assert raised.value is error
+    assert ''.join(chunks).startswith('The first')
+    assert finishes == []
+
+
+def test_the_handler_falls_back_on_a_failure_after_reasoning_alone():
+    """No text reached the caller, only thinking: as before, None, and chat_string's LangChain path answers."""
+    chat = _breaking_chat(
+        [_RawEvent('content_block_delta', _Delta('thinking_delta', thinking='cot'))],
+        ConnectionError('connection reset by peer'),
+    )
+    thinks = []
+
+    result = try_anthropic_native_chat_stream(
+        chat, 'q', on_chunk=lambda t: None, on_finish=None, on_reasoning_chunk=thinks.append
+    )
+
+    assert result is None
+    assert ''.join(thinks) == 'cot'
+
+
 def test_haiku_45_gets_extended_thinking():
     kw = build_anthropic_thinking_kwargs('claude-haiku-4-5', 8192)
     assert kw.get('thinking', {}).get('type') == 'enabled'

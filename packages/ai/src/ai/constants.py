@@ -59,6 +59,9 @@ CONST_METRICS_SAMPLE_INTERVAL = 0.25  # seconds between metric samples (250ms)
 CONST_BILLING_REPORT_INTERVAL = 15.0  # seconds between billing reports (15 seconds)
 CONST_ENGINE_SNAPSHOT_INTERVAL = 5.0  # seconds between a node engine's snapshots while a request is open (split lag)
 CONST_METRICS_STOP_TIMEOUT = 5.0  # seconds to wait for metrics monitoring to stop gracefully
+CONST_METRICS_CLOSING_TIMEOUT = 5.0  # seconds a last CPU reading may take when a task ends (the end waits for it)
+CONST_METRICS_SIGNAL_WAIT = 1.0  # seconds a stop signal waits for the CPU reading before it (the reading goes on)
+CONST_METRICS_WINDOW_WAIT = 1.0  # seconds a task's last CPU total then waits for the figure measured outside it
 # Usage the ledger could not write is retried with a backoff, never dropped: the longest wait between two
 # retries during an outage (the waits double from one billing report interval up to this)
 CONST_USAGE_RETRY_MAX_SECONDS = 300.0
@@ -101,6 +104,8 @@ CONST_DEFAULT_MAX_THREADS = 64  # default thread pool size for task execution
 CONST_ISOLATED_ARG = '--isolated'
 CONST_CANCEL_WAIT_TIMEOUT_SECONDS = 5  # seconds to wait for graceful task cancellation
 CONST_STOP_WAIT_TIMEOUT = 30.0  # seconds TaskEngine.stop_task waits after its signals; then it lets go of the task
+# The reason of a run the server's own stop ended, and of the TASK_ENGINE_UNAVAILABLE that refuses a start meanwhile
+CONST_SHUTDOWN_REASON = 'shutdown'
 CONST_STATUS_UPDATE_FREQ = 1.0  # seconds between status broadcast updates
 CONST_MAX_READY_TIME = 5 * 60  # seconds to wait for task to become ready
 CONST_READY_POLL_INTERVAL = 0.250  # seconds between readiness checks
@@ -117,6 +122,7 @@ CONST_ENGINE_IDLE_TTL = 15 * 60  # seconds an engine runs with no activity befor
 CONST_ENGINE_RESTART_BACKOFF = 5.0  # seconds before a crashed listener engine restarts; doubles per attempt
 CONST_ENGINE_RESTART_MAX_PER_HOUR = 5  # listener restarts per listener control per rolling hour, then it stays stopped
 CONST_TASK_CANCELLED_CODE = 'TASK_CANCELLED'  # DAP error code of a request the caller cancelled (pipe.cancel())
+CONST_PIPE_RECLAIMED_CODE = 'PIPE_RECLAIMED'  # DAP error code of a frame for a pipe reclaimed while idle
 CONST_ENGINE_CUT_CODE = 'ENGINE_CUT'  # a task's word for a request its own end cut: it may have run in part
 CONST_CUT_PIPES_KEPT = 1000  # open pipes a withdrawal cut whose openers are still told why, the oldest going first
 CONST_CUT_PIPE_SECONDS = 600.0  # how long each is kept
@@ -205,6 +211,7 @@ CONST_LOG_KF_OPEN_CEILING = 4096
 # =============================================================================
 CONST_CLEANUP_DELAY_TIME = 5 * 60  # seconds grace period to keep completed tasks (5 minutes)
 CONST_TEARDOWN_WAIT_TIMEOUT = 30.0  # seconds TaskServer.stop_task waits for a user stop's teardown; then cleanup has it
+CONST_RELEASE_GLOBALS_TIMEOUT = 10.0  # seconds TaskEngine.release_globals waits for a child's release reply
 CONST_CLEANUP_SLEEP_TIME = 1 * 60  # seconds between cleanup scans (1 minute)
 
 # =============================================================================
@@ -218,6 +225,9 @@ CONST_AUTH_MAX_ATTEMPTS_PER_CONN = 5  # max rrext_account_authenticate calls per
 CONST_DEFAULT_WEB_PORT = 5565  # default web server port
 CONST_DEFAULT_WEB_HOST = 'localhost'  # default bind address (localhost only; use 0.0.0.0 in Docker/K8s)
 CONST_WEB_WS_MAX_SIZE = 250 * 1024 * 1024  # maximum WebSocket message size in bytes (250MB)
+# Seconds a stopping server waits for its open calls, then cancels them. With CONST_LOG_STOP_SEAL_SECONDS it stays
+# under the 30 s Kubernetes gives a pod by default (terminationGracePeriodSeconds)
+CONST_WEB_STOP_TIMEOUT_SECONDS = 15
 
 # =============================================================================
 # Data Connection Configuration
@@ -226,7 +236,21 @@ CONST_DATA_PIPE_TIMEOUT = 60.0  # seconds of inactivity before pipe is considere
 CONST_DATA_SHUTDOWN_TIMEOUT = 30.0  # seconds to wait for data connection shutdown
 CONST_SPEND_CHECK_TIMEOUT = 10.0  # seconds a task waits for EaaS's answer, once connected
 CONST_BILLING_UNAVAILABLE = 'Billing is unavailable right now; try again shortly'
-CONST_SPEND_ALLOW_SECONDS = 5.0  # seconds a task trusts an "allowed" answer before asking again
+# The server keeps one record of each paying org's credit (the credit watch) and reads the account again as
+# the org comes due (AccountBase.spend_allow_seconds): soon while the org's credit is nearly gone, seldom while
+# it has plenty. These two bound that wait. They also bound how long a task trusts an "allowed" answer before
+# it asks again: the longest for an org the server watches (it tells the task when the org runs out), the
+# shortest for a binding whose answer also carries a subscription.
+CONST_SPEND_ALLOW_SECONDS = 5.0  # the shortest, and what an answer that names no time stands for
+CONST_SPEND_ALLOW_MAX_SECONDS = 300.0  # the longest
+# seconds between the server's passes over the orgs that pay for its open work; a pass reads only the orgs due
+CONST_SPEND_SWEEP_SECONDS = 1.0
+# The server's frame that tells a task its credit allows no longer stand (TaskEngine.forget_credit)
+CONST_SPEND_STOP_COMMAND = 'rrext_spend_stop'
+# seconds the server waits for a task to answer that frame before it gives the send up and sends it again
+CONST_SPEND_STOP_TIMEOUT = 10.0
+# seconds past an allow's window a task still opens pipes on it when EaaS's answer to the next question is late
+CONST_SPEND_LATE_GRACE_SECONDS = 60.0
 # seconds a closed binding's traceId still routes to its owner (a late event is
 # stamped late; after the grace it goes to the ops stream, never to the next holder)
 CONST_BINDING_GRACE_SECONDS = 5.0

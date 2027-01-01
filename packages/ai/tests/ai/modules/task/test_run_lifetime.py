@@ -474,3 +474,28 @@ async def test_an_isolated_run_is_kept_while_its_profiler_has_any_live_connectio
     await ts._dapbase_on_disconnected(other)
     await _sweeps(ts, clock, every=60, count=1)
     assert _expired(ts, control)
+
+
+@pytest.mark.asyncio
+async def test_the_close_of_a_connection_that_never_signed_in_is_an_operators_event(catalog, engines, clock):
+    """Red while that close was sent with no user and no operator flag: every DASHBOARD subscriber was told of it.
+
+    A wildcard DASHBOARD subscription needs task.monitor and no more, and an event with no user is
+    filtered by no account. So the close of a connection that belongs to no account goes to operators
+    only, as a failed sign-in does; the close of a signed-in connection goes to its own user.
+    """
+    ts = _server()
+    told = []
+
+    async def record(type, event, user_id=None, org_id=None, operator=False):
+        told.append((event['body']['action'], event['body']['connectionId'], user_id, operator))
+
+    ts.broadcast_server_event = record
+    signed_in = _connect(ts, 'user-a', 1)
+    never_signed_in = _connect(ts, 'user-b', 2)
+    never_signed_in._account_info = None
+
+    await ts._dapbase_on_disconnected(signed_in)
+    await ts._dapbase_on_disconnected(never_signed_in)
+
+    assert told == [('connection_removed', 1, 'user-a', False), ('connection_removed', 2, None, True)]

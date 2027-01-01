@@ -58,17 +58,19 @@ constexpr const char *kTaskLabel = "task-cfg";
 constexpr const char *kNodeSource = R"PY(
 import importlib.machinery
 import sys
+import threading
 import time
 import types
 
-from rocketlib import IGlobalBase, IInstanceBase, IJson
+from rocketlib import IGlobalBase, IInstanceBase, IJson, isCancelled
 
-log = []              # ('begin' | 'end', glb.controlId, label), in order
+log = []              # ('begin' | 'end' | 'ended', glb.controlId, label), in order
 seen = []             # (IGlobal.label, self.caller.controlId, self.caller.userId)
 raise_on_end = set()  # labels whose endGlobal raises
 state = {'begin_delay': 0.0,  # seconds beginGlobal sleeps: widens the build window
          'stash': False,      # stash glb.connConfig and self.config at MODULE scope
          'begin_raise': False,  # beginGlobal keeps self and then RAISES
+         'hold_end': '',      # what keeps endGlobal inside the node (_stay_inside)
          'forge_in': ''}      # the hook whose node code names a caller
 kept = {}             # what beginGlobal stashed: outlives the IGlobal
 asking = []           # (self._rr_node, self._rr_binding) as beginGlobal saw them
@@ -76,6 +78,19 @@ after = []            # the same two once the build has returned
 owners = []           # (instance._rr_node, its IGlobal._rr_node) as the ENGINE wrote them
 handles = {}          # 'endpoint': the endpoint object, put here by the case
 forged = []           # (hook, what came back) for each hook that named a caller
+inside = threading.Event()  # an endGlobal is held inside the node
+let_go = threading.Event()  # the case lets it go
+
+
+def _stay_inside():
+    # 'gate': until the case lets it go. 'stop': until the thread it runs on
+    # is asked to stop. The 60 s only end a broken run
+    inside.set()
+    if state['hold_end'] == 'gate':
+        let_go.wait(60)
+    until = time.monotonic() + 60
+    while state['hold_end'] == 'stop' and not isCancelled() and time.monotonic() < until:
+        time.sleep(0.001)
 
 
 def _name_a_caller(hook):
@@ -120,6 +135,9 @@ class IGlobal(IGlobalBase):
     def endGlobal(self):
         log.append(('end', self.glb.controlId, self.label))
         _name_a_caller('endGlobal')
+        if state['hold_end']:
+            _stay_inside()
+            log.append(('ended', self.glb.controlId, self.label))
         if self.label in raise_on_end:
             raise RuntimeError('endGlobal failed for ' + self.label)
 
@@ -148,7 +166,8 @@ def _module(name, **attrs):
 
 
 package = _module('ctltest', log=log, seen=seen, raise_on_end=raise_on_end, state=state, kept=kept,
-                  asking=asking, after=after, owners=owners, handles=handles, forged=forged)
+                  asking=asking, after=after, owners=owners, handles=handles, forged=forged,
+                  inside=inside, let_go=let_go)
 package.__path__ = []
 _module('ctltest.IGlobal', IGlobal=IGlobal)
 _module('ctltest.IInstance', IInstance=IInstance)
@@ -240,6 +259,25 @@ void setBeginRaise(bool raising) {
 void raiseOnEnd(const char *label) {
     engine::python::LockPython lock;
     py::module_::import(kNodePackage).attr("raise_on_end").attr("add")(label);
+}
+
+// Keeps every endGlobal inside the node from here on: 'gate' until letEndGo,
+// 'stop' until the thread that runs it is asked to stop
+void holdEnd(const char *until) {
+    engine::python::LockPython lock;
+    py::module_::import(kNodePackage).attr("state")["hold_end"] = until;
+}
+
+// Waits until an endGlobal is held; false when none came
+bool insideEnd() {
+    engine::python::LockPython lock;
+    return py::cast<bool>(
+        py::module_::import(kNodePackage).attr("inside").attr("wait")(60));
+}
+
+void letEndGo() {
+    engine::python::LockPython lock;
+    py::module_::import(kNodePackage).attr("let_go").attr("set")();
 }
 
 // ARM A REAL HOOK TO NAME A CALLER: the named hook's node code calls
@@ -408,6 +446,32 @@ std::shared_ptr<IPythonGlobalBase> nodeGlobal(ServicePipe &pipe) {
 void sweepNow() {
     async::sleep(5ms);
     IPythonGlobalBase::sweepIdleGlobals(std::chrono::seconds(0));
+}
+
+// Shortens the sweep thread's period for the life of the scope: a case about
+// the thread itself cannot wait a minute for it
+class SweepPeriodScope {
+public:
+    explicit SweepPeriodScope(std::chrono::milliseconds period) noexcept
+        : m_saved(g_sweepPeriod.exchange(period)) {}
+    ~SweepPeriodScope() { g_sweepPeriod = m_saved; }
+
+private:
+    std::chrono::milliseconds m_saved;
+};
+
+// Makes every slot of the node look idle for longer than the sweep thread
+// allows, without the wait
+void backdate(const std::shared_ptr<IPythonGlobalBase> &global) {
+    for (auto &key : global->globalKeys()) {
+        engine::python::LockPython lock;
+        auto slot = global->acquireSlot(key, py::none());
+        REQUIRE_NO_ERROR(slot);
+        auto held = *slot;
+        global->releaseSlot(*slot);
+        held->lastTouch = IPythonGlobalBase::Clock::now() -
+                          2 * std::chrono::seconds(CONST_IGLOBAL_IDLE_SECONDS);
+    }
 }
 
 // The server's release of a CONTROL, as the data channel's `release`
@@ -1581,6 +1645,74 @@ TEST_CASE("store::controls") {
         REQUIRE(begins.size() == 2);
         REQUIRE(begins[1] == Record{"begin", "control-a", "a-cfg-2"});
         REQUIRE_NO_ERROR(closeUnder(endpoint, again));
+    }
+
+    SECTION("stopping the sweep waits until the node's endGlobal has ended") {
+        Binding a;
+        REQUIRE_NO_ERROR(openUnder(test, endpoint, a, caller("control-a", "user-a"), "a-cfg"));
+        REQUIRE_NO_ERROR(closeUnder(endpoint, a));
+        backdate(global);
+
+        // The sweep thread is inside endGlobal, which ends only after the
+        // stop has been asked for
+        holdEnd("stop");
+        SweepPeriodScope period{1ms};
+        REQUIRE(insideEnd());
+        REQUIRE(entries("ended").empty());
+
+        REQUIRE(IPythonGlobalBase::stopSweep(60s));
+        REQUIRE(entries("ended").size() == 1);
+
+        // No thread is left, so a second stop has nothing to wait for
+        REQUIRE(IPythonGlobalBase::stopSweep(0ms));
+    }
+
+    SECTION("stopping the sweep gives up at its bound while an endGlobal hangs") {
+        Binding a, b;
+        REQUIRE_NO_ERROR(openUnder(test, endpoint, a, caller("control-a", "user-a"), "a-cfg", "a.txt"));
+        REQUIRE_NO_ERROR(openUnder(test, endpoint, b, caller("control-b", "user-b"), "b-cfg", "b.txt"));
+        REQUIRE_NO_ERROR(closeUnder(endpoint, a));
+        REQUIRE_NO_ERROR(closeUnder(endpoint, b));
+        backdate(global);
+
+        holdEnd("gate");
+        util::Guard release{[] {}, [] { letEndGo(); }};
+        SweepPeriodScope period{1ms};
+        REQUIRE(insideEnd());
+
+        // The node hangs: the stop gives up, every time it is asked
+        REQUIRE_FALSE(IPythonGlobalBase::stopSweep(1ms));
+        REQUIRE_FALSE(IPythonGlobalBase::stopSweep(1ms));
+        REQUIRE(entries("ended").empty());
+
+        // The node goes on: a later stop finishes what the first one asked
+        letEndGo();
+        REQUIRE(IPythonGlobalBase::stopSweep(60s));
+        REQUIRE(entries("ended").size() == 1);
+
+        // The sweep was asked to stop inside the first endGlobal, so it did
+        // not begin the second
+        REQUIRE(entries("end").size() == 1);
+        REQUIRE(global->globalKeys().size() == 1);
+    }
+
+    SECTION("a node global built after a stop starts the sweep again, for the ones that stayed too") {
+        Binding a;
+        REQUIRE_NO_ERROR(openUnder(test, endpoint, a, caller("control-a", "user-a"), "a-cfg"));
+        REQUIRE_NO_ERROR(closeUnder(endpoint, a));
+        REQUIRE(IPythonGlobalBase::stopSweep(60s));
+        REQUIRE(global->globalKeys().size() == 1);
+
+        IFilterTest later({"pipe", "bottom"}, taskConfig);
+        REQUIRE_NO_ERROR(later.connect());
+
+        backdate(global);
+        holdEnd("stop");
+        SweepPeriodScope period{1ms};
+        REQUIRE(insideEnd());
+        REQUIRE(IPythonGlobalBase::stopSweep(60s));
+        REQUIRE(entries("ended").size() == 1);
+        REQUIRE(global->globalKeys().empty());
     }
 
     SECTION("the config a node keeps past the sweep is its own: connConfig and config outlive the slot") {

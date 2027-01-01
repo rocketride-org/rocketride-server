@@ -1,5 +1,7 @@
 ---
-title: Running Pipelines
+title: "Run Pipelines (Python SDK)"
+sidebar_label: Running Pipelines
+description: "Start a pipeline from Python with use(), watch its progress and stop it: the workflow behind the pipeline execution methods."
 sidebar_position: 3
 ---
 
@@ -34,7 +36,7 @@ Authority comes from the account on the request: every call carries your `rr_`
 API key (or your session), and the server checks on every call that this account
 owns the control it names (a control id you do not own is `permission_denied`).
 
-Beyond `filepath`/`pipeline`, `use()` accepts `source`, `threads`, `use_existing`,
+Beyond `filepath`/`pipeline`, `use()` accepts `source`, `threads` (`1`..`64` on an isolated run, which refuses a value outside that range with `TASK_INVALID_ARGUMENT`), `use_existing`,
 `args`, `ttl`, `pipelineTraceLevel` (trace verbosity for the
 [run log](/clients/python/logs)), `name` (a display name for the task),
 `app_id` (the app the pipeline is run for, below),
@@ -323,8 +325,12 @@ finds one you may use; see
 
 ## Stop with `terminate()`
 
-`terminate(token)` stops the pipeline and frees server resources. Long-lived tasks
-without a `ttl` run until terminated.
+`terminate(token)` stops the pipeline and frees server resources. A task started
+without `ttl` stops after 15 minutes idle (the server default, 900 s); pass
+`ttl=0` for a task that runs until you terminate it. Reusing an existing control
+with `use_existing=True` keeps that control's original `ttl` — to change an
+existing control to `ttl=0`, call `terminate()` first and start a new one with
+`ttl=0`.
 
 ## Discover services
 

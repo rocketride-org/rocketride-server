@@ -32,11 +32,12 @@ Key Features:
 - Upload files with progress tracking and parallel transfers
 - Stream data using pipes for large datasets
 - Support for various file formats and MIME types
-- Automatic retry and error handling
+- Server failures raised as ``PipeException``, with the server's message and code
 
 Usage:
     # Send simple text data
-    token = await client.use(filepath="text_processor.json")
+    run = await client.use(filepath="text_processor.json")
+    token = run["token"]
     result = await client.send(token, "Process this text")
 
     # Upload multiple files
@@ -62,30 +63,26 @@ from ..core import constants
 from ..core.constants import FEATURE_ONE_FRAME, FEATURE_STREAM, STREAM_EVENT, SUBMIT_INLINE_MAX
 from ..types import PIPELINE_RESULT, PipelineTraceLevel, UPLOAD_RESULT
 
-# A just-registered pipeline's per-pipe data listener can occasionally still be
-# binding when `open()` reaches it - observed under heavy concurrent load (e.g. many
-# pipelines opened at once in CI) as a transient "Connect call failed" on the
-# freshly assigned port. That's indistinguishable from a real "pipeline isn't
-# running" failure to the caller, so give it one short extra retry before
-# surfacing it as an error.
-#
-# The engine already retries this exact connect internally (up to 10 attempts,
-# 150ms apart - see task_engine.py's `_connect_data_client`) before it gives up
-# and reports "Connect call failed" back to us, so a single SDK-level attempt
-# already absorbs ~1.5s of engine-side retrying. Each retry here re-runs that
-# whole engine-side loop from scratch, so keep the attempt count low: at
-# `_PIPE_OPEN_RETRY_ATTEMPTS = 2` (one retry), worst case is two ~1.5s engine
-# cycles plus one short backoff, roughly 3.2s, before `open()` raises.
-_PIPE_OPEN_RETRY_ATTEMPTS = 2
-_PIPE_OPEN_RETRY_BACKOFF_SECONDS = 0.25
 
+def cancelled_error(unconfirmed: bool = False) -> PipeException:
+    """
+    The error a cancelled call raises when the SDK itself ends it (its signal set, its cancel answered or not).
 
-def _is_transient_pipe_open_error(message: str) -> bool:
-    # Deliberately narrower than "any connection-shaped error": a misconfigured
-    # `remote` node surfaces a plain "Connection refused" for a permanent failure
-    # that this retry can't fix (the engine's inner connect loop doesn't run for
-    # it), so only the exact race-condition signature above is retried.
-    return 'Connect call failed' in message
+    The class and code a cancel the server accepted answers with, so a caller classifies every
+    cancel alike.
+
+    Args:
+        unconfirmed: The server did not answer the cancel in time (``CANCEL_ANSWER_MS``, or the
+            client's ``request_timeout``): the message says so.
+
+    Returns:
+        A ``PipeException`` whose ``code`` is ``TASK_CANCELLED``.
+    """
+    if unconfirmed:
+        message = 'The request was cancelled; the server did not confirm the cancel'
+    else:
+        message = 'The request was cancelled'
+    return PipeException({'success': False, 'code': 'TASK_CANCELLED', 'message': message})
 
 
 class DataMixin(DAPClient):
@@ -185,8 +182,12 @@ class DataMixin(DAPClient):
             self._stream_seq = 0
             # One write of the pipe at a time (_one_write); made on first use, in the loop that writes
             self._write_lock: Optional[asyncio.Lock] = None
-            # Background cancel started by a cancelled write_streamed(), so _close_interrupted() does not duplicate it
+            # The cancel a write_streamed() cancelled with its task sent on its own: the close waits for its answer
             self._pending_cancel: Optional[asyncio.Future] = None
+            # A cancel of the pipe's request has gone, or is on its way: the SDK's own cleanup sends no second one
+            self._cancel_sent = False
+            # The cancel request still out: a cancel() called meanwhile waits for its answer, and sends no second frame
+            self._cancel_out: Optional[asyncio.Future] = None
 
         def _one_write(self) -> 'asyncio.Lock':
             """
@@ -251,19 +252,12 @@ class DataMixin(DAPClient):
             Must be called before writing data. The server assigns a unique
             pipe ID and prepares to receive your data.
 
-            If the only problem is a transient "Connect call failed" while the
-            pipeline's data listener is still starting up, this retries once
-            before giving up - worst case that adds ~1.75s (a short backoff,
-            then the engine's own internal connect retry runs again on the
-            retry). Any other failure raises immediately on the first attempt.
-
             Returns:
                 self: The opened pipe instance for method chaining
 
             Raises:
                 RuntimeError: If the pipe is already opened.
-                PipeException: If the server rejects the open request, or if it
-                    keeps failing with a transient connect error past the retry.
+                PipeException: If the server rejects the open request.
 
             Example:
                 pipe = await client.pipe(token, mimetype="text/plain")
@@ -273,45 +267,31 @@ class DataMixin(DAPClient):
             if self._opened:
                 raise RuntimeError('Pipe already opened')
 
-            pipe_session = 0
-            response = None
-            for attempt in range(1, _PIPE_OPEN_RETRY_ATTEMPTS + 1):
-                pipe_session = getattr(self._client, '_sse_pipe_session', 0)
-                request = self._client.build_request(
-                    'rrext_process',
-                    arguments={
-                        'subcommand': 'open',
-                        'object': self._objinfo,
-                        'mimeType': self._mime_type,
-                        'provider': self._provider,
-                        **({'params': self._params} if self._params else {}),
-                        **(
-                            {'pipelineTraceLevel': self._pipeline_trace_level}
-                            if self._pipeline_trace_level is not None
-                            else {}
-                        ),
-                    },
-                    token=self._token,
-                )
+            pipe_session = getattr(self._client, '_sse_pipe_session', 0)
+            request = self._client.build_request(
+                'rrext_process',
+                arguments={
+                    'subcommand': 'open',
+                    'object': self._objinfo,
+                    'mimeType': self._mime_type,
+                    'provider': self._provider,
+                    **({'params': self._params} if self._params else {}),
+                    **(
+                        {'pipelineTraceLevel': self._pipeline_trace_level}
+                        if self._pipeline_trace_level is not None
+                        else {}
+                    ),
+                },
+                token=self._token,
+            )
 
-                response = await self._client.request(request)
+            response = await self._client.request(request)
 
-                if not self._client.did_fail(response):
-                    break
-
+            if self._client.did_fail(response):
+                # A message that is not a string (a malformed answer) is raised as its text, and a
+                # falsey one such as 0 is kept: only an absent or empty message takes the default below
                 message = response.get('message')
-                if message is None:
-                    message = ''
-                elif not isinstance(message, str):
-                    # A well-behaved server always sends a string, but don't let a
-                    # malformed one (e.g. a bare int/bool) blow up the `in` check
-                    # below or the PipeException raised past the retry. `or ''`
-                    # here would also turn falsey-but-real values like `0`/`False`
-                    # into an empty message, so check for absence explicitly.
-                    message = str(message)
-                if attempt < _PIPE_OPEN_RETRY_ATTEMPTS and _is_transient_pipe_open_error(message):
-                    await asyncio.sleep(_PIPE_OPEN_RETRY_BACKOFF_SECONDS * attempt)
-                    continue
+                message = '' if message is None else str(message)
 
                 # The server's message stays the message: an application may show
                 # it to an end user. The developer checklist rides along as `hint`
@@ -473,8 +453,12 @@ class DataMixin(DAPClient):
             cancellation) leaves frames that are part of an object, not the object. The
             server finishes no such object: a ``close()`` on a streamed write it did not
             take whole fails. The SDK also asks it to cancel the pipe's request, as a
-            best effort: a refusal of the cancel is ignored, and when the caller's own
-            task is cancelled the cancel is sent without being waited for.
+            best effort: a refusal of the cancel is ignored, and no cancel goes when
+            one of the pipe has already gone (a ``cancel()``, or the call's signal).
+            The write's error is raised once the cancel has answered (within the
+            client's ``request_timeout``). When the caller's own task is cancelled,
+            its cancellation is raised at once and the cancel is sent on its own; a
+            later ``close()`` waits for that cancel's answer before it is sent.
 
             Args:
                 buffer: Data to send (bytes).
@@ -544,15 +528,21 @@ class DataMixin(DAPClient):
                 for ack in acks:
                     ack.cancel()
                 # What arrived is part of the object, not the object: the request is cancelled, so
-                # the close that releases the pipe commits nothing. The stream's own error is the
-                # one raised, whatever the cancel answers
-                if isinstance(interrupted, asyncio.CancelledError):
-                    # The caller's task is ending and cannot wait here: the cancel is sent on its own
-                    task = asyncio.ensure_future(self._cancel_interrupted())
-                    task.add_done_callback(lambda done: done.cancelled() or done.exception())
-                    self._pending_cancel = task
-                else:
-                    await self._cancel_interrupted()
+                # the close that releases the pipe commits nothing. Once only: a cancel of the pipe
+                # that has already gone (the caller's signal) is the one, and one still out is joined
+                # (cancel() sends no second frame) and waited for as this one would be. The stream's
+                # own error is the one raised, whatever the cancel answers
+                if not self._cancel_sent or self._cancel_out is not None:
+                    if isinstance(interrupted, asyncio.CancelledError):
+                        # The caller's task is ending and cannot wait here: the cancel is sent on its own,
+                        # and the close waits for its answer
+                        self._cancel_sent = True
+                        task = asyncio.ensure_future(self._cancel_interrupted())
+                        task.add_done_callback(lambda done: done.cancelled() or done.exception())
+                        self._pending_cancel = task
+                    else:
+                        # Its answer is awaited (within the client's request timeout), and the error raised then
+                        await self._cancel_interrupted()
                 raise
             finally:
                 lock.release()
@@ -564,12 +554,18 @@ class DataMixin(DAPClient):
             except Exception:
                 pass  # The pipe may already have ended; the stream's own error is what the caller gets
 
-        async def _close_interrupted(self) -> None:
-            """Cancel and close the pipe after a cancelled send; cleanup errors change nothing."""
-            pending, self._pending_cancel = self._pending_cancel, None
-            if pending is not None:
-                await asyncio.gather(pending, return_exceptions=True)
-            else:
+        async def _close_interrupted(self, cancelling: Optional[asyncio.Future] = None) -> None:
+            """
+            Cancel and close the pipe after a send that stopped; cleanup errors change nothing.
+
+            Args:
+                cancelling: A cancel of the pipe already sent, waited for instead of sending another.
+            """
+            # No second cancel: one already sent is waited for, and a failed streamed write's own
+            # cancel is waited for by the close
+            if cancelling is not None:
+                await asyncio.gather(cancelling, return_exceptions=True)
+            elif not self._cancel_sent:
                 await self._cancel_interrupted()
             try:
                 await self.close()
@@ -593,9 +589,10 @@ class DataMixin(DAPClient):
             write does; ``cancel()`` is how a caller ends a write that does not
             return. When that write failed, the close is still sent, to release
             the pipe, and answers as the server left the object: a streamed
-            write that did not finish has cancelled the pipe's request, so the
-            close raises ``PipeException`` code ``TASK_CANCELLED``; the write's
-            own error goes to whoever awaits the write. A close cancelled while
+            write that did not finish has cancelled the pipe's request (the close
+            is sent once that cancel has answered), so the close raises
+            ``PipeException`` code ``TASK_CANCELLED``; the write's own error goes
+            to whoever awaits the write. A close cancelled while
             it still waits for that write (``asyncio.wait_for`` over it, say)
             has sent nothing: the pipe stays open, and the caller closes or
             cancels it again.
@@ -634,6 +631,11 @@ class DataMixin(DAPClient):
                 # After the pipe's writes: a close sent while a write is still out would reach the
                 # server before the write's data, which answers it for an object with nothing in it
                 async with self._one_write():
+                    # A streamed write cancelled with its task sent its cancel on its own: the close
+                    # follows that cancel's answer, so it finishes nothing
+                    if self._pending_cancel is not None:
+                        await asyncio.wait({self._pending_cancel})
+                        self._pending_cancel = None
                     sent = True
                     response = await self._client.request(request)
 
@@ -687,7 +689,12 @@ class DataMixin(DAPClient):
             (a ``request_timeout`` configured on the client still applies, as
             the caller's own bound). Cancellation is cooperative: a node in the
             middle of its step finishes it first, and a cancel that arrives
-            while the LAST node runs lets that write complete.
+            while the LAST node runs lets that write complete. A ``cancel()``
+            called while another cancel of the pipe is still out sends no
+            second frame: it waits for that cancel's answer and ends as it does.
+            The answer is waited for within the client's ``request_timeout``,
+            or ``CANCEL_ANSWER_MS`` (30 s) when the client has none; past it
+            the cancel raises ``asyncio.TimeoutError``.
 
             Raises:
                 RuntimeError: If the pipe is not open.
@@ -714,22 +721,44 @@ class DataMixin(DAPClient):
             if not self._opened or self._closed:
                 raise RuntimeError('Pipe not opened')
 
-            request = self._client.build_request(
-                'rrext_process',
-                arguments={
-                    'subcommand': 'cancel',
-                    **self._binding_args(),
-                },
-                token=self._token,
-            )
+            # A cancel of this pipe still out is the one: this call waits for its answer, and no second frame goes
+            if self._cancel_out is None:
+                # From here the cancel goes: the SDK's own cleanup of this pipe sends no second one
+                self._cancel_sent = True
+                request = self._client.build_request(
+                    'rrext_process',
+                    arguments={
+                        'subcommand': 'cancel',
+                        **self._binding_args(),
+                    },
+                    token=self._token,
+                )
+                # Its answer is waited for within the client's request timeout, or CANCEL_ANSWER_MS without one
+                self._cancel_out = asyncio.ensure_future(
+                    self._client.request(request, timeout=self._client._cancel_timeout())
+                )
+                self._cancel_out.add_done_callback(self._cancel_answered)
 
-            response = await self._client.request(request)
+            # Shielded: a caller cancelled while it waits leaves the cancel running for the others, and observed
+            response = await asyncio.shield(self._cancel_out)
 
             if self._client.did_fail(response):
                 msg = response.get('message') or 'Failed to cancel a data pipe.'
                 response = dict(response)
                 response['message'] = msg
                 raise PipeException(response)
+
+        def _cancel_answered(self, cancel: 'asyncio.Future') -> None:
+            """
+            End the pipe's cancel request: a later ``cancel()`` sends a frame of its own, and the outcome is retrieved.
+
+            Args:
+                cancel: The cancel request, done.
+            """
+            self._cancel_out = None
+            # Retrieved here: when every waiter was cancelled, nobody else reads how it ended
+            if not cancel.cancelled():
+                cancel.exception()
 
         async def tool(self, *, tool: str, node_id: str = '', input: dict = None) -> Any:
             """
@@ -865,6 +894,7 @@ class DataMixin(DAPClient):
         mimetype: str = None,
         on_sse=None,
         params: Dict[str, Any] = None,
+        signal: Optional[asyncio.Event] = None,
     ) -> PIPELINE_RESULT:
         """
         Send data to a running pipeline.
@@ -886,24 +916,33 @@ class DataMixin(DAPClient):
 
             params: Per-call parameter values by public name (the pipeline's
                 ``parameters`` map); an unknown name is refused by the server
+            signal: Cancels the request when it is set, as on ``submit()`` by token: one
+                cancel frame for the one request, ``cancel()`` for a pipe, and the call waits
+                for that cancel's answer, not the request's: landed, or not answered within the
+                client's ``request_timeout`` (30 s, ``CANCEL_ANSWER_MS``, without one: the error
+                then says the server did not confirm the cancel), ``PipeException`` code
+                ``TASK_CANCELLED`` is raised and the request's own answer is dropped; refused (too
+                late to stop), the request's answer is the result. A pipe's releasing close goes on
+                a task of its own. Already set, nothing is sent and that ``PipeException`` is raised.
         Returns:
             Dict: Results from processing your data
 
         Raises:
             ValueError: If data is not string or bytes
-            PipeException: If the server rejects the underlying pipe open/write/close.
+            PipeException: If the server rejects the underlying pipe open/write/close; code
+                ``TASK_CANCELLED`` when ``signal`` was already set or its cancel landed or went unanswered.
 
         Example:
             # Send text data
-            token = await client.use(filepath="text_analyzer.json")
-            result = await client.send(token, "Analyze this text for sentiment")
+            run = await client.use(filepath="text_analyzer.json")
+            result = await client.send(run["token"], "Analyze this text for sentiment")
             print(f"Sentiment: {result['sentiment']}")
 
             # Send JSON data
             import json
             data = {"name": "John", "age": 30}
             result = await client.send(
-                token,
+                run["token"],
                 json.dumps(data),
                 mimetype="application/json"
             )
@@ -911,7 +950,7 @@ class DataMixin(DAPClient):
             # Send binary data
             with open("data.bin", "rb") as f:
                 binary_data = f.read()
-            result = await client.send(token, binary_data, mimetype="application/octet-stream")
+            result = await client.send(run["token"], binary_data, mimetype="application/octet-stream")
         """
         # Convert string to bytes if needed
         if isinstance(data, str):
@@ -935,11 +974,11 @@ class DataMixin(DAPClient):
         # request among its features, keep the pipe below
         if len(buffer) <= SUBMIT_INLINE_MAX and self._one_frame():
             return await self._process(
-                token, self._objinfo_with_size(objinfo, len(buffer)), mimetype, buffer, params, on_sse
+                token, self._objinfo_with_size(objinfo, len(buffer)), mimetype, buffer, params, on_sse, signal=signal
             )
 
         # Any other payload goes through a pipe of its own
-        return await self._send_through_pipe(token, buffer, objinfo, mimetype, on_sse, params)
+        return await self._send_through_pipe(token, buffer, objinfo, mimetype, on_sse, params, signal=signal)
 
     async def _send_through_pipe(
         self,
@@ -950,6 +989,7 @@ class DataMixin(DAPClient):
         on_sse,
         params: Optional[Dict[str, Any]],
         pipeline_trace_level: Optional[PipelineTraceLevel] = None,
+        signal: Optional[asyncio.Event] = None,
     ) -> PIPELINE_RESULT:
         """
         Send a whole payload through a temporary pipe: open, write (streamed to a server that takes it), close.
@@ -962,13 +1002,35 @@ class DataMixin(DAPClient):
             on_sse: async ``callback(type, data)`` for the pipe's SSE events, or None.
             params: Per-call parameter values by public name.
             pipeline_trace_level: The trace level the open binds the pipe at; None is the control's own.
+            signal: Cancels the pipe's request when it is set: ``cancel()`` once, while the pipe
+                is open, and that cancel's answer decides. Landed, or not answered within the
+                client's ``request_timeout`` (``CANCEL_ANSWER_MS`` without one), the call raises at
+                once: the write's or the close's own answer is dropped, and the close that releases
+                the pipe goes on a task of its own (a loop that ends as soon as the call returns,
+                as ``asyncio.run`` does, may never send it; the server releases the pipe when the
+                connection closes).
+                Refused (too late: the close pass has begun), it is logged and the pipe's own
+                answers decide. Set during the open (no pipe to name before it answers), no data
+                is written: the cancel goes once the open has answered, and the call raises once
+                the cancel has answered. After a failed open, write or close, the close that
+                releases the pipe is still under the signal: a cancel that lands or goes
+                unanswered ends the call ``TASK_CANCELLED`` without that close's answer; a refused
+                one leaves the failure as the call's error. The caller's task cancelled: its
+                cancellation is raised at once, and the cancel and the close go on their own; with
+                the open still out, they go on a task of their own once it has answered.
 
         Returns:
             The close body.
 
         Raises:
-            PipeException: The server refused the open, a write or the close.
+            PipeException: The server refused the open, a write or the close; code
+                ``TASK_CANCELLED`` when ``signal`` was already set (nothing is sent), was set
+                during the open (nothing is written) or its cancel landed or went unanswered.
         """
+        # A signal already set: nothing is sent
+        if signal is not None and signal.is_set():
+            raise cancelled_error()
+
         # Create and use a temporary pipe for the data, bound at the caller's trace level
         pipe = await self.pipe(
             token,
@@ -979,31 +1041,150 @@ class DataMixin(DAPClient):
             pipeline_trace_level=pipeline_trace_level,
         )
 
-        try:
-            await pipe.open()
+        # The signal cancels the pipe's request once, and only while the pipe is open: before the open
+        # has answered there is no pipe to name, so a signal set during the open is acted on once it has
+        cancelling: Optional[asyncio.Future] = None
+
+        async def cancel_quietly() -> str:
+            """Cancel the pipe; how the server answered: ``landed``, ``refused`` or ``unanswered``."""
+            try:
+                await pipe.cancel()
+                return 'landed'
+            except PipeException as err:
+                # Refused, among others as too late (the close pass has begun): the pipe's own answers decide
+                self.debug_message(f'Cancel of a data pipe refused: {err}')
+                return 'refused'
+            except Exception as err:
+                if not pipe.is_opened or pipe._closed:
+                    # The pipe ended meanwhile: its close has answered, and that answer decides
+                    return 'refused'
+                # No answer (its time ran out, the connection went): the call ends cancelled, unconfirmed
+                self.debug_message(f'Cancel of a data pipe not answered: {err}')
+                return 'unanswered'
+
+        def cancel_pipe() -> Optional[asyncio.Future]:
+            nonlocal cancelling
+            # One cancel of the pipe, whichever is seen first: the signal, or the caller's own
+            # cancellation; none when the pipe has sent its own (a streamed write that did not finish)
+            if cancelling is None and pipe.is_opened and not pipe._closed and not pipe._cancel_sent:
+                cancelling = asyncio.ensure_future(cancel_quietly())
+            return cancelling
+
+        async def cancel_lands(cancel: Optional[asyncio.Future]) -> bool:
+            """
+            Wait for a cancel's answer (left running, and observed, when the caller is cancelled meanwhile).
+
+            Returns:
+                True when the call ends cancelled (the cancel landed, or went unanswered: then ``unconfirmed``).
+            """
+            nonlocal unconfirmed
+            if cancel is None:
+                return False
+            await asyncio.wait({cancel})
+            unconfirmed = cancel.result() == 'unanswered'
+            return cancel.result() != 'refused'
+
+        async def write_and_close() -> PIPELINE_RESULT:
+            """The payload, then the close that answers for it."""
             # A server that says it takes streamed writes (FEATURE_STREAM in its login answer)
-            # gets the payload as a stream of frames; any other, one
-            # write of the whole payload, as before
+            # gets the payload as a stream of frames; any other, one write of the whole payload
             if self._streams() and len(buffer) > constants.STREAM_CHUNK:
                 await pipe.write_streamed(buffer)
             else:
                 await pipe.write(buffer)
             return await pipe.close()
 
+        def release_sse() -> None:
+            """Ended cancelled: the call's SSE callback goes now, not when the close that releases the pipe answers."""
+            if on_sse is not None and pipe.trace_id is not None:
+                self._unregister_sse_pipe(pipe.trace_id)
+
+        async def release_once_open() -> None:
+            """The open a cancelled caller left answers: the pipe it opened is cancelled, then closed (nothing went)."""
+            await asyncio.wait({opening})
+            if not opening.cancelled() and opening.exception() is None and pipe.is_opened:
+                await pipe._close_interrupted(cancel_pipe())
+
+        watcher = asyncio.ensure_future(signal.wait()) if signal is not None else None
+        work: Optional[asyncio.Future] = None
+        # The cancel went unanswered: the call's error says the server did not confirm it
+        unconfirmed = False
+        # Waited for, never awaited: a caller cancelled while the open is out leaves the open to answer,
+        # and the pipe it opens is then released on a task of its own
+        opening = asyncio.ensure_future(pipe.open())
+        try:
+            await asyncio.wait({opening})
+            opening.result()
+            if signal is not None and signal.is_set():
+                # Set while the open was out: no data goes, and the call ends once the cancel has answered
+                await cancel_lands(cancel_pipe())
+            else:
+                work = asyncio.ensure_future(write_and_close())
+                # Waited for, never awaited: a cancellation of the caller's task does not reach the work, so the
+                # branch below still finds the pipe open (a close in flight included) and cancels it first
+                await asyncio.wait({work} if watcher is None else {work, watcher}, return_when=asyncio.FIRST_COMPLETED)
+                # Set while the write or the close is out: one cancel, and its answer decides. Landed (or not
+                # answered), the call ends cancelled; refused, the pipe's own answers do
+                if work.done() or not await cancel_lands(cancel_pipe()):
+                    await asyncio.wait({work})
+                    return work.result()
+
         except asyncio.CancelledError:
-            # The caller's task is ending and cannot wait here: cancel and close on their own
-            if pipe.is_opened and not pipe._closed:
-                task = asyncio.ensure_future(pipe._close_interrupted())
+            # The caller's task is ending and cannot wait here: cancel and close on their own. The cancel is
+            # the one already sent (the signal's), else one sent now through cancel_pipe(). With the open
+            # still out, both wait for its answer
+            if not opening.done():
+                task = asyncio.ensure_future(release_once_open())
+                task.add_done_callback(lambda done: done.cancelled() or done.exception())
+            elif pipe.is_opened and not pipe._closed:
+                task = asyncio.ensure_future(pipe._close_interrupted(cancel_pipe()))
                 task.add_done_callback(lambda done: done.cancelled() or done.exception())
             raise
         except Exception:
-            # Clean up pipe on any error
-            if pipe.is_opened:
+            # The open, the write or the close failed. The close that releases the pipe stays under the signal,
+            # through the same one cancel: landed or unanswered, the call ends cancelled without that close's
+            # answer; refused, the close is waited for and the failure raised
+            if pipe.is_opened and not pipe._closed:
+                cleanup = asyncio.ensure_future(pipe.close())
+                cleanup.add_done_callback(lambda done: done.cancelled() or done.exception())
                 try:
-                    await pipe.close()
-                except Exception:
-                    pass  # Ignore cleanup errors
+                    await asyncio.wait(
+                        {cleanup} if watcher is None else {cleanup, watcher}, return_when=asyncio.FIRST_COMPLETED
+                    )
+                    if not cleanup.done() and await cancel_lands(cancel_pipe()):
+                        release_sse()
+                        raise cancelled_error(unconfirmed) from None
+                    await asyncio.wait({cleanup})
+                except asyncio.CancelledError:
+                    # The caller's task ended during the cleanup: the close in flight is cancelled once, on its own
+                    cancel_pipe()
+                    raise
             raise
+        finally:
+            # On every path: an event reused by the caller's next call is watched by nothing of this one
+            if watcher is not None:
+                watcher.cancel()
+            if work is not None:
+                # Ended cancelled: the write's or the close's own answer is dropped, its outcome retrieved
+                if not work.done():
+                    work.cancel()
+                work.add_done_callback(lambda done: done.cancelled() or done.exception())
+
+        # Cancelled: the call ends now, and the close that releases the pipe goes on its own, after the cancel
+        # (a cancelled pipe's close finishes nothing); the call's SSE callback goes now
+        release_sse()
+        task = asyncio.ensure_future(pipe._close_interrupted(cancelling))
+        task.add_done_callback(lambda done: done.cancelled() or done.exception())
+        raise cancelled_error(unconfirmed)
+
+    def _cancel_timeout(self) -> float:
+        """
+        How long, in ms, the SDK waits for the server's answer to a cancel.
+
+        Returns:
+            The client's ``request_timeout``, or ``CANCEL_ANSWER_MS`` (read now) when it has none.
+        """
+        return self._request_timeout if self._request_timeout is not None else constants.CANCEL_ANSWER_MS
 
     def _streams(self) -> bool:
         """
@@ -1039,6 +1220,8 @@ class DataMixin(DAPClient):
         buffer: bytes,
         params: Optional[Dict[str, Any]] = None,
         on_sse=None,
+        pipeline_trace_level: Optional[PipelineTraceLevel] = None,
+        signal: Optional[asyncio.Event] = None,
     ) -> Dict[str, Any]:
         """
         Send a whole small payload in one ``process`` request: what a pipe's open, write and close do together.
@@ -1055,6 +1238,11 @@ class DataMixin(DAPClient):
             buffer: The payload.
             params: Per-call parameter values by public name.
             on_sse: async ``callback(type, data)`` for the request's SSE events, or None.
+            pipeline_trace_level: The trace level the request's pipe is bound at, as a pipe's open
+                carries it; None is the control's own.
+            signal: Cancels the request when it is set while the request is out: one cancel frame
+                naming the request's ``seq`` (``_cancel_process``), never resent, whose answer
+                decides (``_request_cancellable``).
 
         Only for a server that names the request among its ``serverFeatures`` (``_one_frame``).
 
@@ -1062,38 +1250,142 @@ class DataMixin(DAPClient):
             The close body.
 
         Raises:
-            PipeException: The server refused the request or the pipeline failed it, or it kept failing
-                with a transient connect error past the retry.
+            PipeException: The server refused the request or the pipeline failed it; code
+                ``TASK_CANCELLED`` when ``signal`` was already set (nothing is sent) or its cancel landed
+                or went unanswered.
         """
-        arguments = {
-            'subcommand': 'process',
-            'object': objinfo if objinfo is not None else {},
-            'mimeType': mimetype or 'application/octet-stream',
-            **({'params': params} if params else {}),
-            'data': buffer,
-        }
-        for attempt in range(1, _PIPE_OPEN_RETRY_ATTEMPTS + 1):
-            request = self.build_request('rrext_process', arguments=dict(arguments), token=token)
-            seq = request.get('seq')
+        # A signal already set: nothing is sent
+        if signal is not None and signal.is_set():
+            raise cancelled_error()
+
+        request = self.build_request(
+            'rrext_process',
+            arguments={
+                'subcommand': 'process',
+                'object': objinfo if objinfo is not None else {},
+                'mimeType': mimetype or 'application/octet-stream',
+                **({'params': params} if params else {}),
+                **({'pipelineTraceLevel': pipeline_trace_level} if pipeline_trace_level is not None else {}),
+                'data': buffer,
+            },
+            token=token,
+        )
+        seq = request.get('seq')
+        if on_sse is not None and isinstance(seq, int):
+            self._register_sse_request(seq, on_sse)
+        try:
+            response = await self._request_cancellable(request, token, signal)
+        finally:
             if on_sse is not None and isinstance(seq, int):
-                self._register_sse_request(seq, on_sse)
-            try:
-                response = await self.request(request)
-            finally:
-                if on_sse is not None and isinstance(seq, int):
-                    self._unregister_sse_request(seq)
-            if not self.did_fail(response):
-                return response.get('body', {})
-            message = response.get('message')
-            message = '' if message is None else str(message)
-            # The pipeline's data listener was still starting: the frame never reached it, so
-            # nothing ran, and it is sent once more as a pipe's open is (see the note above)
-            if attempt < _PIPE_OPEN_RETRY_ATTEMPTS and _is_transient_pipe_open_error(message):
-                await asyncio.sleep(_PIPE_OPEN_RETRY_BACKOFF_SECONDS * attempt)
-                continue
-            response = dict(response)
-            response['message'] = message or 'Failed to process the data.'
-            raise PipeException(response)
+                self._unregister_sse_request(seq)
+        if not self.did_fail(response):
+            return response.get('body', {})
+        message = response.get('message')
+        message = '' if message is None else str(message)
+        response = dict(response)
+        response['message'] = message or 'Failed to process the data.'
+        raise PipeException(response)
+
+    async def _request_cancellable(
+        self, request: Dict[str, Any], token: Optional[str], signal: Optional[asyncio.Event]
+    ) -> Dict[str, Any]:
+        """
+        Send a one-frame request and wait for its answer, unless ``signal`` cancels it first.
+
+        A ``process`` request, or a ``submit`` (``rrext_submit``): the server holds both under
+        the ``seq`` they were sent with. When ``signal`` is set while the request is out, one
+        cancel names the request's ``seq`` (``_cancel_process``) and its answer is awaited,
+        not the request's: landed, or not answered within the client's ``request_timeout``,
+        the call raises ``TASK_CANCELLED`` and the request's own answer, whenever it comes, is
+        dropped; refused (the request had ended or its close pass had begun), the request's
+        answer is awaited and returned. The caller's task cancelled while the request is out (an
+        ``asyncio.wait_for`` running out), with a signal or without one, is a cancel too, as on
+        the pipe path: its cancellation is raised at once, and the same one cancel goes on its
+        own, unless the signal's has already gone. The watch on ``signal`` ends with the request,
+        on every path.
+
+        Args:
+            request: The request, numbered by ``build_request``.
+            token: The token it is sent with, or None (a submit by name carries none).
+            signal: The caller's cancel signal, or None.
+
+        Returns:
+            The server's answer to the request.
+
+        Raises:
+            PipeException: Code ``TASK_CANCELLED`` when ``signal`` is already set (nothing is sent),
+                or its cancel landed or went unanswered.
+            asyncio.CancelledError: The caller's task was cancelled; the request's cancel has gone.
+        """
+        # Set since the caller's own check (an on_trace callback can set it): nothing is sent
+        if signal is not None and signal.is_set():
+            raise cancelled_error()
+
+        seq = request.get('seq')
+        pending = asyncio.ensure_future(self.request(request))
+        watcher = asyncio.ensure_future(signal.wait()) if signal is not None else None
+        cancel: Optional[asyncio.Future] = None
+        try:
+            if watcher is not None:
+                await asyncio.wait({pending, watcher}, return_when=asyncio.FIRST_COMPLETED)
+                # Set while the request is out: one cancel, naming the request's number, and its answer
+                # decides; a request that has already answered is not cancelled
+                if not pending.done() and isinstance(seq, int):
+                    cancel = asyncio.ensure_future(self._cancel_process(token, seq))
+                    # Not cancelled with the caller: a caller cancelled meanwhile leaves it running, observed
+                    await asyncio.wait({cancel})
+                    if cancel.result() != 'refused':
+                        raise cancelled_error(unconfirmed=cancel.result() == 'unanswered')
+            return await pending
+        except asyncio.CancelledError:
+            # The caller's task is ending with the request unanswered (a cancelled request is one the
+            # caller's cancellation reached before its answer): the server would run it on for nobody.
+            # The task cannot wait, so the cancel goes on its own; one only, the signal's when it has gone
+            unanswered = not pending.done() or pending.cancelled()
+            if cancel is None and unanswered and isinstance(seq, int):
+                cancel = asyncio.ensure_future(self._cancel_process(token, seq))
+            raise
+        finally:
+            if watcher is not None:
+                watcher.cancel()
+            # Ended cancelled: the request's own answer is dropped, and its outcome retrieved
+            if not pending.done():
+                pending.cancel()
+            pending.add_done_callback(lambda done: done.cancelled() or done.exception())
+            if cancel is not None:
+                # A cancel nobody waits for any more (the caller's task was cancelled) is still observed
+                cancel.add_done_callback(lambda done: done.cancelled() or done.exception())
+
+    async def _cancel_process(self, token: Optional[str], seq: int) -> str:
+        """
+        Ask the server to cancel a one-frame request that is still out, by its number, and say how it answered.
+
+        A ``process`` request or a ``submit``: the cancel names no pipe, and the server finds the
+        request by ``requestSeq`` among this connection's pending requests of this caller,
+        whichever command it came as. It is sent once and never resent, and its answer waited for
+        within the client's ``request_timeout``, or ``CANCEL_ANSWER_MS`` without one. A refusal
+        means the request had already ended or its close pass had begun, so the request answers
+        with its result; it is logged.
+
+        Args:
+            token: The token the request was sent with, or None (the server does not use it for this cancel).
+            seq: The ``seq`` the request was sent under.
+
+        Returns:
+            ``landed``; ``refused``; or ``unanswered`` (its time ran out, the connection went).
+        """
+        try:
+            request = self.build_request(
+                'rrext_process', arguments={'subcommand': 'cancel', 'requestSeq': seq}, token=token
+            )
+            response = await self.request(request, timeout=self._cancel_timeout())
+        except Exception as err:
+            self.debug_message(f'Cancel of request {seq} not answered: {err}')
+            return 'unanswered'
+        if self.did_fail(response):
+            self.debug_message(f'Cancel of request {seq} refused: {response.get("message") or ""}')
+            return 'refused'
+        return 'landed'
 
     async def send_files(
         self,

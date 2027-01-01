@@ -1029,10 +1029,10 @@ class TestIInstanceIntegration:
         assert len(call_args) == 1
         ans = call_args[0]
         assert isinstance(ans, pkg.Answer), f'expected single Answer, got {type(ans).__name__}'
-        # The node sets a plain-text answer via ``Answer.setAnswer(...)`` (the
-        # real model has no ``getAnswer``); read it back from the ``answer``
-        # field, mirroring how the framework persists the response.
-        answer_text = ans.answer
+        # The node sets a plain-text answer via ``Answer.setAnswer(...)``: one
+        # text item, read back through ``getText()`` as a caller reads it.
+        assert [item.type for item in ans.items()] == ['text']
+        answer_text = ans.getText()
 
         # Structured format -- not raw concatenation
         # "Hybrid rerank", matching the node's display title -- the node

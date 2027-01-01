@@ -63,7 +63,7 @@ import threading
 import uuid
 import weakref
 from collections import deque
-from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 from urllib.parse import urlsplit
 
 from rocketlib import extended_length_path
@@ -78,6 +78,7 @@ from ai.constants import (
     CONST_LOG_HISTORY_SECONDS,
     CONST_LOG_STATUS_SAMPLE_SECONDS,
     CONST_LOG_STOP_SEAL_SECONDS,
+    CONST_SHUTDOWN_REASON,
     CONST_LOG_READ_MAX_EVENTS,
     CONST_LOG_READ_MAX_BYTES,
     CONST_LOG_SEGMENT_FETCH_BYTES,
@@ -92,7 +93,16 @@ from ai.account.audience import parse_owner
 from ai.account.roots import format_root
 from ai.account.store import StorageError, StorageNotFoundError, Store
 from .caller_stamp import TRACE_LEVELS
-from .run_log_seal import ESCAPE, SEAL_STAMP, SEAL_VERSION, TOKEN_END, TOKEN_START, escape_record, is_sealed_record
+from .run_log_seal import (
+    ESCAPE,
+    SEAL_STAMP,
+    SEAL_VERSION,
+    TOKEN_END,
+    TOKEN_START,
+    escape,
+    escape_record,
+    is_sealed_record,
+)
 from .task_home import _is_link_status, _server_running
 from rocketlib import warning
 
@@ -896,7 +906,7 @@ async def end_live_runs(bound_seconds: float = CONST_LOG_STOP_SEAL_SECONDS, *, d
             # end_run takes the writer's lock, so an end already in flight is
             # waited for here, and finds the writer closed (or retries a pending flush)
             if stored is None or writer.has_pending_flush:
-                stored = await writer.end_run('interrupted', 'the server stopped', reason='shutdown')
+                stored = await writer.end_run('interrupted', 'the server stopped', reason=CONST_SHUTDOWN_REASON)
             if not stored:
                 if writer.has_pending_flush:
                     await writer._tear_down()
@@ -1771,6 +1781,27 @@ def _escaped(text: str, end: int) -> bool:
     return (end - len(text[:end].rstrip(ESCAPE))) % 2 == 1
 
 
+def _dumps_jsonl(value: Any) -> str:
+    """Serialize ``value`` as compact UTF-8 JSON (non-finite floats as ``null``); ASCII escapes on lone surrogates."""
+    text = dumps_json(value, ensure_ascii=False, separators=(',', ':'), default=str)
+    try:
+        text.encode('utf-8')
+    except UnicodeEncodeError:
+        return dumps_json(value, ensure_ascii=True, separators=(',', ':'), default=str)
+    # Escape Unicode line/paragraph/next-line separators so JSONL records never split under splitlines() or JS parsers.
+    return text.replace('\u2028', '\\u2028').replace('\u2029', '\\u2029').replace('\u0085', '\\u0085')
+
+
+def _utf8_json_bytes(value: Any) -> int:
+    """Return the UTF-8 byte length of ``value`` as persisted in a JSONL segment."""
+    return len(_dumps_jsonl(value).encode('utf-8'))
+
+
+def _stored_json_bytes(value: Any, *, sealed: bool) -> int:
+    """Return the UTF-8 byte length of ``value`` after unstamped seal-escaping is applied."""
+    return _utf8_json_bytes(value if sealed else escape_record(value))
+
+
 def truncate_event(message: Dict[str, Any], max_bytes: int = CONST_LOG_EVENT_PAYLOAD_BYTES) -> Dict[str, Any]:
     """
     Cap an event's serialized size, preserving metadata + timestamps.
@@ -1807,31 +1838,33 @@ def truncate_event(message: Dict[str, Any], max_bytes: int = CONST_LOG_EVENT_PAY
     Returns:
         The original message if within the cap, else a truncated copy.
     """
-    line = dumps_json(message, separators=(',', ':'), default=str)
-    if len(line) <= max_bytes:
+    sealed = is_sealed_record(message)
+    line = _dumps_jsonl(message)
+    original_bytes = len(line.encode('utf-8'))
+    measured_bytes = original_bytes if sealed else _utf8_json_bytes(escape_record(message))
+    if measured_bytes <= max_bytes:
         return message
 
     # Deep-copy via JSON round trip (cheap at these sizes) then blank the
-    # known payload carriers with a marker recording the original length.
+    # known payload carriers with a marker recording the original byte length.
     clipped = json.loads(line)
     body = clipped.get('body')
     if isinstance(body, dict):
         # Trace/flow payloads: body.trace.data is the large carrier.
         trace = body.get('trace')
         if isinstance(trace, dict) and 'data' in trace:
-            trace['data'] = {'__truncated': True, '__originalBytes': len(line)}
+            trace['data'] = {'__truncated': True, '__originalBytes': original_bytes}
         # Output events: the output text itself is the carrier. Only a sealed record holds tokens to keep whole; any
         # other is still raw text, where a private-use character is the text's own.
         if 'output' in body and isinstance(body['output'], str):
             output = body['output']
-            body['output'] = (_cut_whole(output, 1024) if is_sealed_record(message) else output[:1024]) + '…[truncated]'
+            body['output'] = (_cut_whole(output, 1024) if sealed else output[:1024]) + '…[truncated]'
         # Status snapshots: notes/pipeflow can balloon.
         if 'pipeflow' in body:
             body['pipeflow'] = {'__truncated': True}
     # Status snapshots: the run's message history and its status line, which no cap bounds at their source
     status = clipped.get('event') == 'apaevt_status_update' and isinstance(body, dict)
     if status:
-        sealed = is_sealed_record(message)
         # The newest messages of each list; how many older ones were left out rides beside the lists, never in them
         dropped: Dict[str, int] = {}
         for name in ('errors', 'warnings'):
@@ -1846,7 +1879,7 @@ def truncate_event(message: Dict[str, Any], max_bytes: int = CONST_LOG_EVENT_PAY
             if isinstance(body.get(name), str):
                 body[name] = _cut_message(body[name], sealed)
     clipped['__truncated'] = True
-    if isinstance(body, dict) and len(dumps_json(clipped, separators=(',', ':'), default=str)) > max_bytes:
+    if isinstance(body, dict) and _stored_json_bytes(clipped, sealed=sealed) > max_bytes:
         if status:
             # A status is a reader's whole snapshot: it keeps its counts and state, losing its largest fields only
             _shrink_status(clipped, max_bytes, sealed)
@@ -1854,7 +1887,7 @@ def truncate_event(message: Dict[str, Any], max_bytes: int = CONST_LOG_EVENT_PAY
             # The size is in a field no carrier above names, so the body keeps its identity alone (the keyframe and
             # the readers take a body without trace data, as they take one whose data was cut)
             kept = {name: body[name] for name in _IDENTITY_FIELDS if name in body}
-            clipped['body'] = {**kept, '__truncated': True, '__originalBytes': len(line)}
+            clipped['body'] = {**kept, '__truncated': True, '__originalBytes': original_bytes}
     return clipped
 
 
@@ -1880,8 +1913,8 @@ def _shrink_status(clipped: Dict[str, Any], max_bytes: int, sealed: bool) -> Non
     dropped: Dict[str, int] = dict(body.get('__truncatedCount') or {})
 
     def size(value: Any) -> int:
-        """The serialized length of ``value``, as the line will hold it."""
-        return len(dumps_json(value, separators=(',', ':'), default=str))
+        """The serialized UTF-8 byte length of ``value``, as the line will hold it."""
+        return _stored_json_bytes(value, sealed=sealed)
 
     # Every text field at most as long as a status message, the identity's short ones untouched by it
     for name, value in list(body.items()):
@@ -1972,7 +2005,7 @@ def _bound_messages(messages: List[Any], budget: int, sealed: bool) -> List[Any]
         # Each message at its capped length, counted as the line will hold it (escapes included)
         if isinstance(item, str):
             item = _cut_message(item, sealed)
-        size = len(dumps_json(item, separators=(',', ':'), default=str)) + 1
+        size = _utf8_json_bytes(item) + 1
         if kept and used + size > budget:
             break
         kept.append(item)
@@ -2005,8 +2038,10 @@ def _bound_messages(messages: List[Any], budget: int, sealed: bool) -> List[Any]
 from rocketride._log_codec import (  # noqa: E402  (import placed with its section)
     DELTA_KEY as DELTA_KEY,
     DELETED_KEY as DELETED_KEY,
+    STATUS_DELTA_EVENTS as STATUS_DELTA_EVENTS,
     SegmentDecoder as SegmentDecoder,
     apply_shallow_delta as apply_shallow_delta,
+    fold_status_event as fold_status_event,
     shallow_delta as shallow_delta,
 )
 
@@ -2014,6 +2049,58 @@ from rocketride._log_codec import (  # noqa: E402  (import placed with its secti
 # =============================================================================
 # RUN LOG WRITER
 # =============================================================================
+
+
+def _first_held_seq(
+    control: Mapping[str, Any],
+    writer: Optional['RunLogWriter'] = None,
+    *,
+    spool_path: Optional[Callable[[int], str]] = None,
+) -> int:
+    """First sequence number still held by the log after segments are dropped, or 0 if nothing was logged."""
+    segments = control.get('segments') or []
+    if segments:
+        return int(segments[0].get('seq') or 0)
+    if writer is not None and writer._active_file is not None and writer._active_start_seq:
+        return int(writer._active_start_seq)
+    if (
+        writer is None
+        and spool_path is not None
+        and isinstance(control.get('active'), dict)
+        and control['active'].get('id') is not None
+        and control['active'].get('seq')
+        and os.path.exists(spool_path(int(control['active']['id'])))
+    ):
+        return int(control['active']['seq'])
+    last_seq = int(control.get('lastSeq') or 0)
+    return last_seq + 1 if last_seq else 0
+
+
+def _trim_chapters(
+    chapters: List[Dict[str, Any]],
+    first_kept_seq: Optional[int],
+    first_is_continuation: bool,
+    horizon_time: float,
+) -> List[Dict[str, Any]]:
+    """Keep chapters that are open or still overlap the retained segments."""
+    if first_kept_seq is None:
+        return [ch for ch in chapters if ch.get('endTime') is None or float(ch['endTime']) > horizon_time]
+
+    kept: List[Dict[str, Any]] = []
+    for idx, ch in enumerate(chapters):
+        end_time = ch.get('endTime')
+        if end_time is None or int(ch.get('beginSeq') or 0) >= first_kept_seq:
+            kept.append(ch)
+            continue
+        next_begin = int(chapters[idx + 1].get('beginSeq') or 0) if idx + 1 < len(chapters) else None
+        if next_begin is not None:
+            # Contiguous chapter sequences mean beginSeq < first_kept_seq < next_begin overlaps the
+            # retained segment even when that segment was resumed with a later run-begin or shares horizon_time.
+            if next_begin > first_kept_seq:
+                kept.append(ch)
+        elif first_is_continuation or float(end_time) > horizon_time:
+            kept.append(ch)
+    return kept
 
 
 class RunLogWriter:
@@ -2148,6 +2235,10 @@ class RunLogWriter:
         # bytes a reader has in hand.
         # Last status body as written (delta base). None => next status full.
         self._kf_prev_status: Optional[Dict[str, Any]] = None
+        # Folded status snapshot (last full snapshot + subsequent status delta events)
+        # carried into the next segment's keyframe without mutating the current segment's
+        # delta base.
+        self._kf_folded_status: Optional[Dict[str, Any]] = None
         # Per pipe id: list of open frames
         # {'component','doc','enterTime','enterSeq','seg','data'}.
         self._kf_open: Dict[Any, List[Dict[str, Any]]] = {}
@@ -2445,6 +2536,7 @@ class RunLogWriter:
                     teamId=self._team_id,
                 )
             )
+            prev_end_time = self._control.get('endTime')
             self._append_event(begin)
             self._active_has_chapter_start = True
 
@@ -2456,10 +2548,10 @@ class RunLogWriter:
             # the honest completion the dead process never wrote (self-healing
             # on every open).
             chapters: List[Dict[str, Any]] = self._control.setdefault('chapters', [])
-            stream_last = float(self._control.get('endTime') or begin['body']['eventTime'])
+            stream_last = float(prev_end_time) if prev_end_time is not None else float(begin['body']['eventTime'])
             for chapter in chapters:
                 if chapter.get('endTime') is None:
-                    dangling_end = min(stream_last, begin['body']['eventTime'])
+                    dangling_end = min(stream_last, float(begin['body']['eventTime']))
                     # Never end a chapter before it began (clock edge cases).
                     chapter['endTime'] = max(dangling_end, float(chapter.get('beginTime') or 0))
                     chapter['outcome'] = 'interrupted'
@@ -2778,11 +2870,16 @@ class RunLogWriter:
 
         # Status snapshots are sampled: at most one per interval keeps coarse
         # post-hoc metrics without bloating the log. The task's FINAL zeroed
-        # snapshot (body.final) always lands — it is the stream's last word
-        # on utilization and must never be sampled away.
+        # snapshot (body.final) and state/readiness transitions always land so
+        # replay reflects lifecycle state immediately.
         if event_type == 'apaevt_status_update':
-            now = (message.get('body') or {}).get('eventTime') or time.time()
-            if not message.get('body', {}).get('final'):
+            body = message.get('body') if isinstance(message.get('body'), dict) else {}
+            now = body.get('eventTime') or time.time()
+            prev = self._kf_folded_status if self._kf_folded_status is not None else self._kf_prev_status
+            state_changed = isinstance(prev, dict) and (
+                body.get('state') != prev.get('state') or body.get('serviceUp') != prev.get('serviceUp')
+            )
+            if not body.get('final') and not state_changed:
                 if now - self._last_status_logged < CONST_LOG_STATUS_SAMPLE_SECONDS:
                     return
             self._last_status_logged = now
@@ -2898,26 +2995,23 @@ class RunLogWriter:
         # keyframe was written when it was born).
         if self._active_bytes == 0:
             # The keyframe is the state built from sealed records: stamped as one, so it is read the same way
-            line = (
-                dumps_json({**self._keyframe_dict(), SEAL_STAMP: SEAL_VERSION}, separators=(',', ':'), default=str)
-                + '\n'
-            )
+            keyframe = self._keyframe_dict()
+            line = _dumps_jsonl({**keyframe, SEAL_STAMP: SEAL_VERSION}) + '\n'
             self._active_file.write(line)
-            self._active_bytes += len(line)
+            self._active_bytes += len(line.encode('utf-8'))
+            # Align this new segment's status delta base with the exact bounded keyframe status written above
+            # so subsequent status_update deltas decode identically from the segment keyframe.
+            kf_status = keyframe.get('status') or None
+            self._kf_prev_status = dict(kf_status) if kf_status else None
+            if kf_status is not None:
+                self._kf_folded_status = dict(kf_status)
             # After the first keyframe this process writes, its state IS the
             # continuous truth again.
             self._kf_complete = True
 
-        # A live reader reads this writer's catalog: one that names no active segment (a delete-all discarded it)
-        # names this one at once, not from the next control write on
-        if self._control.get('active') is None:
-            self._control['active'] = {
-                'id': seg_id,
-                'startTime': self._active_start_time,
-                'endTime': self._control.get('endTime'),
-                'chapterStart': self._active_has_chapter_start,
-                'seq': self._active_start_seq,
-            }
+        # A live reader reads this writer's catalog: name this segment at once (also after a delete-all
+        # discarded the active descriptor), not from the next control write on
+        self._sync_active_descriptor()
 
     def _track(self, message: Dict[str, Any]) -> None:
         """Advance the continuum's lastSeq and time span from one stamped event (before encoding)."""
@@ -2932,13 +3026,14 @@ class RunLogWriter:
         # The codec may have rebuilt the record (a status delta): the stamp rides the line as written
         if isinstance(message, dict) and message.get(SEAL_STAMP) != SEAL_VERSION:
             message = {**message, SEAL_STAMP: SEAL_VERSION}
-        line = dumps_json(message, separators=(',', ':'), default=str) + '\n'
+        line = _dumps_jsonl(message) + '\n'
         self._active_file.write(line)
-        self._active_bytes += len(line)
+        self._active_bytes += len(line.encode('utf-8'))
 
         # The chapter marker (the sequence and times were tracked before encoding)
         if message.get('event') == 'apaevt_log_lifecycle' and message.get('body', {}).get('action') == 'run-begin':
             self._active_has_chapter_start = True
+            self._sync_active_descriptor()
 
         # Size seal AFTER the write (write-then-check): checking before would
         # loop forever on any event larger than the segment target — an
@@ -2959,24 +3054,61 @@ class RunLogWriter:
         block IS the terminal's scrollback at this boundary.
         """
         open_frames: List[Dict[str, Any]] = []
+        open_traces: List[Dict[str, Any]] = []
         partial = False
+        for pid, doc_info in self._kf_docs.items():
+            if len(open_traces) >= CONST_LOG_KF_OPEN_CEILING:
+                partial = True
+                break
+            open_traces.append(
+                {
+                    'id': pid,
+                    'doc': doc_info.get('doc'),
+                    'beginSeq': doc_info.get('beginSeq'),
+                    'beginTime': doc_info.get('beginTime'),
+                    'calls': doc_info.get('calls', 0),
+                    'touched': sorted(doc_info.get('touched', ())),
+                }
+            )
+        frames_partial = False
         for pid, stack in self._kf_open.items():
+            if frames_partial:
+                break
             doc_info = self._kf_docs.get(pid, {})
             touched = sorted(doc_info.get('touched', ()))
             for frame in stack:
                 if len(open_frames) >= CONST_LOG_KF_OPEN_CEILING:
+                    frames_partial = True
                     partial = True
                     break
-                open_frames.append(
-                    {
-                        'id': pid,
-                        'component': frame.get('component'),
-                        'doc': doc_info.get('doc'),
-                        'enterTime': frame.get('enterTime'),
-                        'enterSeq': frame.get('enterSeq'),
-                        'touched': touched,
-                    }
-                )
+                open_frame: Dict[str, Any] = {
+                    'id': pid,
+                    'component': frame.get('component'),
+                    'doc': doc_info.get('doc'),
+                    'enterTime': frame.get('enterTime'),
+                    'enterSeq': frame.get('enterSeq'),
+                    'touched': touched,
+                }
+                if doc_info.get('beginTime') is not None:
+                    open_frame['beginTime'] = doc_info['beginTime']
+                if doc_info.get('beginSeq') is not None:
+                    open_frame['beginSeq'] = doc_info['beginSeq']
+                if doc_info.get('calls') is not None:
+                    open_frame['calls'] = doc_info['calls']
+                open_frames.append(open_frame)
+
+        status: Dict[str, Any] = {}
+        if self._kf_folded_status:
+            bounded_status = truncate_event(
+                {
+                    'type': 'event',
+                    'event': 'apaevt_status_update',
+                    SEAL_STAMP: SEAL_VERSION,
+                    'body': dict(self._kf_folded_status),
+                },
+                max_bytes=CONST_LOG_EVENT_PAYLOAD_BYTES,
+            )
+            status = dict(bounded_status.get('body') or {})
 
         return {
             'type': 'keyframe',
@@ -2985,8 +3117,9 @@ class RunLogWriter:
             'complete': self._kf_complete,
             'partial': partial,
             'chapter': self._kf_chapter,
-            'status': self._kf_prev_status or {},
+            'status': status,
             'byPipe': self._kf_by_pipe,
+            'openTraces': open_traces,
             'openFrames': open_frames,
             'closedRecent': list(self._kf_closed),
             'console': {
@@ -3017,12 +3150,30 @@ class RunLogWriter:
 
         # ---- Lifecycle: run boundaries reset the accumulated state ----------
         if event == 'apaevt_log_lifecycle' and isinstance(body, dict):
-            if body.get('action') == 'run-begin':
+            action = body.get('action')
+            if action == 'run-begin':
                 self._kf_chapter = {'beginSeq': body.get('logSeq'), 'beginTime': body.get('eventTime')}
                 self._kf_open.clear()
                 self._kf_docs.clear()
                 self._kf_closed.clear()
                 self._kf_console.clear()
+                self._kf_by_pipe = {}
+            elif action == 'run-end':
+                etime = float(body.get('eventTime') or 0)
+                for pid, info in list(self._kf_docs.items()):
+                    self._kf_closed.append(
+                        {
+                            'doc': info.get('doc'),
+                            'id': pid,
+                            'beginSeq': info.get('beginSeq'),
+                            'beginTime': info.get('beginTime'),
+                            'elapsed': max(0.0, etime - float(info.get('beginTime') or etime)),
+                            'calls': info.get('calls', 0),
+                            'touched': sorted(info.get('touched', ())),
+                        }
+                    )
+                self._kf_open.clear()
+                self._kf_docs.clear()
                 self._kf_by_pipe = {}
             return msg
 
@@ -3032,11 +3183,16 @@ class RunLogWriter:
             # The status as written is the delta base the decoder holds and the keyframes' snapshot: a cut one still
             # carries every count and the state (truncate_event never cuts a status to its identity)
             self._kf_prev_status = body
+            self._kf_folded_status = dict(body) if body else self._kf_folded_status
             if prev is None:
                 return msg
             encoded = dict(msg)
             encoded['body'] = {DELTA_KEY: shallow_delta(prev, body)}
             return encoded
+
+        if event in STATUS_DELTA_EVENTS and isinstance(body, dict) and self._kf_folded_status is not None:
+            self._kf_folded_status = fold_status_event(dict(self._kf_folded_status), msg)
+            return msg
 
         # ---- Flow: open/close frames, leave deltas, touched tracking --------
         if event == 'apaevt_flow' and isinstance(body, dict):
@@ -3052,7 +3208,7 @@ class RunLogWriter:
                 doc_info.setdefault('touched', set()).add(seg_id)
 
             if op == 'begin':
-                self._kf_docs[pid] = {
+                doc_entry: Dict[str, Any] = {
                     'doc': component,
                     'calls': 0,
                     'beginTime': etime,
@@ -3060,7 +3216,12 @@ class RunLogWriter:
                     # (slot ids recycle; the seq never does).
                     'beginSeq': body.get('logSeq'),
                     'touched': {seg_id},
+                    'pipes': list(body.get('pipes') or []),
                 }
+                for key in ('traceId', 'controlId', 'userId', 'runKind', 'audience', 'version', 'pinned', 'rung'):
+                    if key in body and body[key] is not None:
+                        doc_entry[key] = body[key]
+                self._kf_docs[pid] = doc_entry
                 self._kf_open[pid] = []
                 self._kf_by_pipe[pid] = body.get('pipes') or []
                 return msg
@@ -3158,8 +3319,7 @@ class RunLogWriter:
         seg_id = int(self._control.get('nextSegmentId', 0))
         self._control['nextSegmentId'] = seg_id + 1
 
-        # The sealed segment's size as stored (the file's bytes; the running
-        # count is in characters): what retention adds up
+        # The sealed segment's size as stored (on-disk UTF-8 bytes): what retention adds up
         try:
             size = os.path.getsize(self._active_path)
         except OSError:
@@ -3187,6 +3347,7 @@ class RunLogWriter:
         self._active_start_time = None
         self._active_start_seq = None
         self._active_has_chapter_start = False
+        self._sync_active_descriptor()
 
         self._upload_queue.append(seg_id)
         self._apply_retention()
@@ -3238,6 +3399,7 @@ class RunLogWriter:
         cutoff = time.time() - CONST_LOG_HISTORY_SECONDS
         retained = sum(int(seg.get('bytes') or 0) for seg in segments)
         evicted_any = False
+        horizon_time = 0.0
 
         while segments:
             # Oldest first, for any of the three reasons; the size alone never takes the last segment
@@ -3262,19 +3424,26 @@ class RunLogWriter:
             if seg_id in self._upload_queue:
                 self._upload_queue.remove(seg_id)
 
-            # Horizon bookkeeping + chapter trim.
+            # Horizon bookkeeping.
             self._control['horizonSeq'] = max(int(self._control.get('horizonSeq', 0)), int(evicted.get('seq') or 0))
-            horizon_time = evicted.get('endTime') or 0
-            self._control['chapters'] = [
-                ch for ch in self._control.get('chapters', []) if (ch.get('endTime') or time.time()) >= horizon_time
-            ]
+            horizon_time = max(horizon_time, float(evicted.get('endTime') or 0))
             self._control['startTime'] = segments[0].get('startTime') if segments else None
 
-        # The horizon is the first seq still held: a read from below it (the
-        # begin of a run whose first segments went) is told so, also when the
-        # evicted segment began exactly at that seq
-        if evicted_any and segments:
-            self._control['horizonSeq'] = max(int(self._control.get('horizonSeq', 0)), int(segments[0].get('seq') or 0))
+        if evicted_any:
+            # Step 2: move horizonSeq to the first sequence number still held
+            first_held = _first_held_seq(self._control, self)
+            if first_held:
+                self._control['horizonSeq'] = max(int(self._control.get('horizonSeq', 0)), first_held)
+
+            # Step 3: trim chapters that no longer overlap any retained segment
+            first_kept_seq = int(segments[0].get('seq') or 0) if segments else None
+            first_is_continuation = bool(segments) and not segments[0].get('chapterStart')
+            self._control['chapters'] = _trim_chapters(
+                self._control.get('chapters', []),
+                first_kept_seq,
+                first_is_continuation,
+                horizon_time,
+            )
 
     async def _delete_store_segment(self, seg_id: int) -> None:
         """Delete one evicted segment object from the store (best-effort)."""
@@ -3282,6 +3451,14 @@ class RunLogWriter:
             await self._store.delete(self._segment_path(seg_id))
         except Exception as e:
             self._debug(f'run-log {self._stream}: failed deleting evicted segment {seg_id}: {e}')
+
+    def _warn(self, detail: str) -> None:
+        """Report a run-log failure to both the debug channel and the server log at warning level."""
+        message = f'run-log {self._stream}: {detail}'
+        self._debug(message)
+        from rocketlib import warning
+
+        warning(message)
 
     async def _drain_uploads(self) -> bool:
         """
@@ -3318,7 +3495,7 @@ class RunLogWriter:
                 except Exception as e:
                     # Leave it queued — reads still serve from the spool copy.
                     self._last_store_error = str(e)
-                    self._debug(f'run-log {self._stream}: upload of segment {seg_id} failed (will retry): {e}')
+                    self._warn(f'upload of segment {seg_id} failed (will retry): {e}')
                     return False
                 # Evicted while the upload was awaited (retention on an append,
                 # or a reader's delete): it was still spooled, so neither
@@ -3404,7 +3581,7 @@ class RunLogWriter:
         except asyncio.CancelledError:
             return
         except Exception as e:
-            self._debug(f'run-log {self._stream}: worker error: {e}')
+            self._warn(f'worker error: {e}')
         finally:
             if self._worker is asyncio.current_task():
                 self._worker = None
@@ -3514,6 +3691,30 @@ class RunLogWriter:
         # Above everything this continuum was OFFERED (a status it sampled
         # away was still sent under its seq), not only what it recorded
         self._raise_seq_floor(self.last_offered_seq + 1)
+        # Close any traces still open when the run ends (e.g. task-engine crash
+        # or mid-flight termination) so replay tools and trace viewers see them
+        # terminated with the run's outcome instead of forever in flight.
+        if self._kf_docs:
+            err_msg = exit_message or (f'run {outcome} ({reason})' if reason else f'run ended ({outcome})')
+            escaped_err = escape(err_msg)
+            escaped_project = escape(self._project_id)
+            escaped_source = escape(self._source)
+            for pid, info in list(self._kf_docs.items()):
+                end_body: Dict[str, Any] = {
+                    'id': pid,
+                    'op': 'end',
+                    'pipes': list(info.get('pipes') or ([info['doc']] if info.get('doc') is not None else [])),
+                    'component': info.get('doc'),
+                    'trace': {'result': 'error', 'error': escaped_err},
+                    'project_id': escaped_project,
+                    'source': escaped_source,
+                }
+                for key in ('traceId', 'controlId', 'userId', 'runKind', 'audience', 'version', 'pinned', 'rung'):
+                    if key in info:
+                        end_body[key] = info[key]
+                self._append_event(
+                    self._stamp({'type': 'event', 'event': 'apaevt_flow', 'body': end_body, SEAL_STAMP: SEAL_VERSION})
+                )
         end = self._stamp(
             _lifecycle_event('run-end', outcome=outcome, detail=exit_message, **({'reason': reason} if reason else {}))
         )
@@ -3570,6 +3771,20 @@ class RunLogWriter:
     # CONTROL FILE
     # =========================================================================
 
+    def _sync_active_descriptor(self, control: Optional[Dict[str, Any]] = None) -> None:
+        """Keep ``control['active']`` (``self._control`` by default) in sync with the open active segment."""
+        target = self._control if control is None else control
+        if self._active_path is not None:
+            target['active'] = {
+                'id': int(target.get('nextSegmentId', 0)),
+                'startTime': self._active_start_time,
+                'endTime': target.get('endTime'),
+                'chapterStart': self._active_has_chapter_start,
+                'seq': self._active_start_seq,
+            }
+        else:
+            target.pop('active', None)
+
     async def _write_control(self, control: Optional[Dict[str, Any]] = None) -> bool:
         """
         Persist the control file to the store (single-writer, whole-object).
@@ -3584,16 +3799,7 @@ class RunLogWriter:
         # active descriptor — only mid-run state lives here, and only that
         # mid-run tail dies with the container (accepted crash-loss window).
         target = self._control if control is None else control
-        if self._active_path is not None:
-            target['active'] = {
-                'id': int(target.get('nextSegmentId', 0)),
-                'startTime': self._active_start_time,
-                'endTime': target.get('endTime'),
-                'chapterStart': self._active_has_chapter_start,
-                'seq': self._active_start_seq,
-            }
-        else:
-            target.pop('active', None)
+        self._sync_active_descriptor(target)
 
         try:
             # One request: cancelled (a bounded stop), it leaves the stored control as it was
@@ -3604,7 +3810,7 @@ class RunLogWriter:
             return True
         except Exception as e:
             self._last_store_error = str(e)
-            self._debug(f'run-log {self._stream}: control write failed: {e}')
+            self._warn(f'control write failed: {e}')
             return False
 
 
@@ -3749,7 +3955,17 @@ class RunLogReader:
             'segments' (startTime/endTime/chapterStart only — the activity
             spans), 'startTime', 'endTime', 'horizonSeq', 'completed'.
         """
-        control = await self._load_control()
+        key = writer_key(self._scope_id, self._stream)
+        writer = WRITERS.get(key)
+        if writer is not None and not writer.is_opening and writer._control:
+            control = writer._control
+        else:
+            async with stream_lock(key):
+                writer = WRITERS.get(key)
+                if writer is not None and not writer.is_opening and writer._control:
+                    control = writer._control
+                else:
+                    control = await self._load_control()
         spans = [
             {
                 # id + seq make the spans directly addressable by the raw
@@ -3762,13 +3978,33 @@ class RunLogReader:
             }
             for seg in self._routable_segments(control)
         ]
+        chapters = control.get('chapters', [])
+        completed = control.get('completed', True)
+        if writer is None:
+            stream_last = control.get('endTime')
+            chapters = [
+                (
+                    {
+                        **ch,
+                        'endTime': max(
+                            float(stream_last) if stream_last is not None else float(ch.get('beginTime') or 0),
+                            float(ch.get('beginTime') or 0),
+                        ),
+                        'outcome': 'interrupted',
+                    }
+                    if ch.get('endTime') is None
+                    else ch
+                )
+                for ch in chapters
+            ]
+            completed = True
         return {
-            'chapters': control.get('chapters', []),
+            'chapters': chapters,
             'segments': spans,
             'startTime': control.get('startTime'),
             'endTime': control.get('endTime'),
             'horizonSeq': control.get('horizonSeq', 0),
-            'completed': control.get('completed', True),
+            'completed': completed,
         }
 
     @staticmethod
@@ -3899,20 +4135,24 @@ class RunLogReader:
             from_time / to_time: Inclusive eventTime bounds (epoch seconds).
             to_segment: Read up to and including this segment id.
             cursor: Continuation seq from a previous page's 'nextSeq'.
-            max_events / max_bytes: Page limits (clamped to server defaults).
+            max_events / max_bytes: Page limits (clamped to 1..server defaults;
+                a page always emits at least one matching event so paging
+                advances even if that event exceeds ``max_bytes``, matching
+                ``segment_raw``).
             types: Optional event-type filter (server-side, saves bandwidth).
 
         Returns:
             Dict with 'events' (list), optional 'nextSeq' (continuation),
-            and optional 'truncatedAtSeq' (the request reached below the
-            retention horizon — the first available seq).
+            optional 'truncatedAtSeq' (the request reached below the
+            retention horizon — the first available seq), and optional
+            'corruptLines' (count of skipped torn/corrupt NDJSON lines).
         """
         control = await self._load_control()
         segments: List[Dict[str, Any]] = self._routable_segments(control)
 
-        # Clamp page limits: callers may lower, never raise.
-        max_events = min(int(max_events or CONST_LOG_READ_MAX_EVENTS), CONST_LOG_READ_MAX_EVENTS)
-        max_bytes = min(int(max_bytes or CONST_LOG_READ_MAX_BYTES), CONST_LOG_READ_MAX_BYTES)
+        # Clamp page limits: callers may lower (down to 1), never raise.
+        max_events = max(1, min(int(max_events or CONST_LOG_READ_MAX_EVENTS), CONST_LOG_READ_MAX_EVENTS))
+        max_bytes = max(1, min(int(max_bytes or CONST_LOG_READ_MAX_BYTES), CONST_LOG_READ_MAX_BYTES))
 
         # Effective lower bound: the cursor wins.
         if cursor is not None:
@@ -3950,17 +4190,36 @@ class RunLogReader:
 
         events: List[Dict[str, Any]] = []
         used_bytes = 0
-        next_seq: Optional[int] = None
+        corrupt_lines = 0
+
+        def _page(next_seq: Optional[int] = None) -> Dict[str, Any]:
+            result: Dict[str, Any] = {'events': events}
+            if next_seq is not None:
+                result['nextSeq'] = next_seq
+            if truncated_at:
+                result['truncatedAtSeq'] = truncated_at
+            if corrupt_lines:
+                result['corruptLines'] = corrupt_lines
+            return result
 
         for seg in wanted:
             # Per-segment decoder: keyframe seeds the delta bases; every line
             # is decoded (state building needs them all) BEFORE range filters,
             # so a page that starts mid-segment still reconstructs correctly.
             decoder = SegmentDecoder()
-            for line in await self._read_segment_lines(int(seg['id'])):
+            for line in await self._read_segment_lines(int(seg['id']), uploaded=seg.get('state') == 'uploaded'):
                 try:
                     msg = json.loads(line)
-                except json.JSONDecodeError:
+                except json.JSONDecodeError as exc:
+                    corrupt_lines += 1
+                    warning(f'Run-log segment {seg["id"]} of {self._stream} contains a corrupt line: {exc}')
+                    continue
+                if not isinstance(msg, dict):
+                    corrupt_lines += 1
+                    warning(
+                        f'Run-log segment {seg["id"]} of {self._stream} contains a non-object JSON line: '
+                        f'{type(msg).__name__}'
+                    )
                     continue
 
                 # Keyframe preambles are container metadata, not events.
@@ -3990,29 +4249,25 @@ class RunLogReader:
                 if from_seq is not None and seq < from_seq:
                     continue
                 if to_seq is not None and seq > to_seq:
-                    return {'events': events, **({'truncatedAtSeq': truncated_at} if truncated_at else {})}
+                    return _page()
                 if from_time is not None and etime < from_time:
                     continue
                 if to_time is not None and etime > to_time:
-                    return {'events': events, **({'truncatedAtSeq': truncated_at} if truncated_at else {})}
+                    return _page()
                 if types and msg.get('event') not in types:
                     continue
 
                 # Page limits: report the continuation point and stop.
-                if len(events) >= max_events or used_bytes + len(line) > max_bytes:
-                    next_seq = seq
-                    result: Dict[str, Any] = {'events': events, 'nextSeq': next_seq}
-                    if truncated_at:
-                        result['truncatedAtSeq'] = truncated_at
-                    return result
+                # Always emit at least one event so a single event larger than
+                # max_bytes still advances paging (matching segment_raw).
+                line_bytes = len(line.encode('utf-8'))
+                if events and (len(events) >= max_events or used_bytes + line_bytes > max_bytes):
+                    return _page(next_seq=seq)
 
                 events.append(msg)
-                used_bytes += len(line)
+                used_bytes += line_bytes
 
-        result = {'events': events}
-        if truncated_at:
-            result['truncatedAtSeq'] = truncated_at
-        return result
+        return _page()
 
     @staticmethod
     def _seg_last_seq(seg: Dict[str, Any], segments: List[Dict[str, Any]]) -> int:
@@ -4027,7 +4282,7 @@ class RunLogReader:
             return int(segments[idx + 1].get('seq') or 0) - 1
         return 2**62
 
-    async def _read_segment_lines(self, seg_id: int) -> List[str]:
+    async def _read_segment_lines(self, seg_id: int, *, uploaded: bool = True) -> List[str]:
         """
         Read the JSONL lines of one segment — spool first, store fallback.
 
@@ -4041,28 +4296,43 @@ class RunLogReader:
 
         Args:
             seg_id: Segment number within this stream.
+            uploaded: Whether the catalog marks this segment as durably uploaded.
+                Missing un-uploaded (crashed-process spool) segments return ``[]``;
+                missing uploaded segments and all non-not-found I/O errors warn and raise.
 
         Returns:
             The segment's non-empty lines (a segment is bounded at 16 MB,
             so whole-segment reads are the page ceiling by design).
         """
+        spool_err: Optional[OSError] = None
         local_path = self._spool_path(seg_id)
         if os.path.exists(local_path):
             LEASES.acquire(local_path)
             try:
                 with open(local_path, encoding='utf-8') as f:
                     return [line for line in f if line.strip()]
-            except OSError:
-                pass  # fall through to the store copy
+            except FileNotFoundError:
+                pass  # raced with delete after upload; fall through to store
+            except OSError as exc:
+                spool_err = exc  # fall through to the store copy if uploaded
             finally:
                 LEASES.release(local_path)
 
         try:
             raw = await self._store.read(self._segment_path(seg_id))
-        except Exception:
-            return []
+        except StorageNotFoundError as exc:
+            if spool_err is not None:
+                warning(f'Run-log segment {seg_id} of {self._stream} could not be read from spool: {spool_err}')
+                raise spool_err from None
+            if not uploaded:
+                return []
+            warning(f'Run-log segment {seg_id} of {self._stream} could not be read: {exc}')
+            raise
+        except Exception as exc:
+            warning(f'Run-log segment {seg_id} of {self._stream} could not be read: {exc}')
+            raise
         text = raw.decode('utf-8') if isinstance(raw, (bytes, bytearray)) else str(raw)
-        return [line for line in text.splitlines() if line.strip()]
+        return [line for line in text.split('\n') if line.strip()]
 
     # -------------------------------------------------------------------------
     # RAW SEGMENT FETCH (DVR v2 bulk path)
@@ -4110,6 +4380,7 @@ class RunLogReader:
             FileNotFoundError: When it is not in the spool, and the store has none that the log lists.
             ValueError: When it is not in the spool, and the log's stored catalog is damaged.
             StorageError: When the store cannot be read, and the spool has no file that can only be this log's.
+            OSError: When the spool holds the segment, but its file cannot be read.
         """
         limit = int(max_bytes) if max_bytes else CONST_LOG_SEGMENT_FETCH_BYTES
         limit = max(1, min(limit, CONST_LOG_SEGMENT_FETCH_BYTES))
@@ -4154,7 +4425,9 @@ class RunLogReader:
             FileNotFoundError: When it is not in the spool, and the store has none that the log lists.
             ValueError: When it is not in the spool, and the log's stored catalog is damaged.
             StorageError: When the store cannot be read, and the spool has no file that can only be this log's.
+            OSError: When the spool holds the segment, but its file cannot be read.
         """
+        spool_err: Optional[OSError] = None
         # Found with the catalog: how this stream's files are named
         try:
             control = await self._load_control()
@@ -4193,8 +4466,10 @@ class RunLogReader:
             fut.add_done_callback(lambda f: f.exception() if not f.cancelled() else None)
             try:
                 return await asyncio.shield(fut)
-            except OSError:
-                pass  # fall through to the store copy
+            except FileNotFoundError:
+                pass  # raced with delete after upload; fall through to store
+            except OSError as exc:
+                spool_err = exc  # fall through to the store copy if uploaded
 
         # In the spool these names are this stream's alone. In the store another one, whose catalog could not be
         # stored, may have left segments under them: there only those the catalog lists are this stream's
@@ -4202,12 +4477,21 @@ class RunLogReader:
             # It may have been stored, and have left the spool, since the catalog was read
             control = await self._load_control()
         if not self._lists(control, seg_id):
+            if spool_err is not None:
+                warning(f'Run-log segment {seg_id} of {self._stream} could not be read from spool: {spool_err}')
+                raise spool_err
             raise FileNotFoundError(f'segment {seg_id} is not in the log {self._stream}')
         try:
             raw = await self._store.read(self._segment_path(seg_id))
-        except StorageNotFoundError as e:
+        except StorageNotFoundError as exc:
+            if spool_err is not None:
+                warning(f'Run-log segment {seg_id} of {self._stream} could not be read from spool: {spool_err}')
+                raise spool_err from None
             # Only a missing file is a missing segment: any other failure of the store is raised as it is
-            raise FileNotFoundError(f'segment {seg_id} not found in spool or store') from e
+            raise FileNotFoundError(f'segment {seg_id} not found in spool or store') from exc
+        except Exception as exc:
+            warning(f'Run-log segment {seg_id} of {self._stream} could not be read: {exc}')
+            raise
         return raw if isinstance(raw, (bytes, bytearray)) else str(raw).encode('utf-8')
 
     # -------------------------------------------------------------------------
@@ -4285,13 +4569,19 @@ class RunLogReader:
             target['segments'] = [seg for seg in target.get('segments', []) if int(seg['id']) not in dropped_ids]
             # The horizon is the first seq still held, as retention sets it
             # (RunLogWriter._apply_retention): a read from inside the dropped range
-            # is told where the kept events begin
-            if dropped_segs and target['segments']:
-                first_held = int(target['segments'][0].get('seq') or 0)
-                target['horizonSeq'] = max(int(target.get('horizonSeq', 0)), first_held)
+            # is told where the kept events begin. With no sealed segment left, that is
+            # the active segment's first seq, or past the last event logged (_first_held_seq)
+            if dropped_segs:
+                first_held = _first_held_seq(target, writer, spool_path=self._spool_path)
+                if first_held:
+                    target['horizonSeq'] = max(int(target.get('horizonSeq', 0)), first_held)
             if chapter_cutoff is not None:
+                # An open chapter (no endTime) is still being written: it is kept even when the
+                # cutoff lies in the future
                 target['chapters'] = [
-                    ch for ch in target.get('chapters', []) if (ch.get('endTime') or time.time()) >= chapter_cutoff
+                    ch
+                    for ch in target.get('chapters', [])
+                    if ch.get('endTime') is None or float(ch['endTime']) >= chapter_cutoff
                 ]
             target['startTime'] = target['segments'][0].get('startTime') if target['segments'] else None
 

@@ -5,10 +5,11 @@
 
 """Unit tests for text_output configuration validation (no live SMB server).
 
-The share's server and login are the node's SMB share connection's, which only a
-start fetches. ``IValidator.validateConfig`` checks the node's own settings (the
-store path, the anonymize switch) and never connects: whatever share a stored
-configuration names, saving it reaches no server.
+The share's server, store path and login are the node's SMB share connection's,
+which only a start fetches and checks. ``IValidator.validateConfig`` checks the
+node's own setting (the anonymize switch) and never connects: saving reaches no
+server. The store path's rules are checked where it is read, at the start
+(``SmbTarget.check_settings``), before anything is connected.
 """
 
 import sys
@@ -43,7 +44,7 @@ def connects(monkeypatch):
 
 def make_validator(**overrides):
     """An IValidator over the node's resolved settings, as the engine builds it in CONFIG mode."""
-    settings = {'storePath': 'share/folder', 'anonymize': False}
+    settings = {'anonymize': False}
     settings.update(overrides)
     validator = IValidator()
     validator._config_restricted = settings
@@ -66,9 +67,11 @@ def test_saving_never_signs_in(connects, syntax_only):
         pytest.param('share/../x', 'Store Path should not contain dot-folders', id='dot-folder'),
     ],
 )
-def test_an_invalid_store_path_is_refused(connects, store_path, words):
+def test_an_invalid_store_path_on_the_connection_is_refused_at_the_start(connects, store_path, words):
+    """The store path is the connection's: the start's checks refuse it before anything is connected."""
+    connection = {'server': 'files.example.com', 'storePath': store_path, 'username': 'DOMAIN\\user', 'password': 'p'}
     with pytest.raises(ValueError, match=words):
-        make_validator(storePath=store_path).validateConfig(syntaxOnly=True)
+        SmbTarget({'anonymize': False}, connection).open()
 
     assert connects == []
 

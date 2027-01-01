@@ -1,5 +1,7 @@
 ---
-title: Examples
+title: "Examples (Python SDK)"
+sidebar_label: Examples
+description: "Complete runnable RocketRide Python SDK programs: connect, run a pipeline, upload files, stream with a pipe, chat, and send custom DAP requests."
 sidebar_position: 11
 ---
 
@@ -187,14 +189,13 @@ async def main():
         question.addExample('Summarize X', {'summary': '...', 'keywords': ['a', 'b']})
         question.addQuestion('Summarize the main points and list keywords.')
         response = await client.chat(token=token, question=question)
-        answer_text = (response.get('answers') or [None])[0]
-        answer = Answer(expectJson=True)
-        answer.setAnswer(answer_text or '')
-        if answer.isJson():
-            structured = answer.getJson()
+        answer = Answer.fromResult(response)
+        if answer.error:
+            print('The run failed:', answer.error.message)
+        elif answer.isJson():
+            print(answer.getJson())
         else:
-            structured = answer.getText()
-        print(structured)
+            print(answer.getText())
         await client.terminate(token)
 
 

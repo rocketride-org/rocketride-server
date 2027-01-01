@@ -1,3 +1,7 @@
+---
+description: "The five tools the RocketRide HTTP MCP server lists (search, execute_read, execute_write, execute_destructive and upload_file) and the function and result shapes the RocketRide agent skills rely on."
+---
+
 # MCP tool contract
 
 This file lists the names and shapes these skills rely on when they use the RocketRide HTTP MCP
@@ -165,6 +169,8 @@ All run through the execute tool named. `search` gives the full schema of each.
 | Function | Tool | Args | Result |
 | --- | --- | --- | --- |
 | `list_components` | read | `offset?, limit?` | `{components: [{name, category, summary, connectionType?, connectionName?}], total, offset, next_offset, note?}`, 50 a page (at most 100); pass `next_offset` as `offset` until it is null. No lanes. A node that takes a connection is listed once its type's standard name (`connectionName`) finds an active connection for you. |
+| `get_services` | read | `offset?, limit?` | `{services: {<name>: <summary>}, total, offset, next_offset}`: every component served to you, ready or not, each summary without its `icon` id. 50 a page (at most 100), and a page stops sooner at 30,000 characters; pass `next_offset` as `offset` until it is null. |
+| `credentials.types` | read | `offset?, limit?` | `{types: [{type, label, standardName, description, fields, ...}], total, offset, next_offset}`, paged as `get_services`. |
 | `describe_component` | read | `name` | The node's settings schema and lanes, plus `credentials: {status, connectionType, connectionName, scopes, setup}` for a node that takes a connection. `status` is `connected`, `not active`, `available`, `unconfirmed` or `unavailable here`, for the standard name. Relay `setup`, and write `"connection": "<name>"` in the node's config. Never a value. |
 | `resolve_config` | read | `provider, config?` | What a node's config becomes at load. |
 | `validate` | read | `pipeline` | `{errors, warnings, credentials}`. Zero errors before any run, and every `credentials` entry `bound`: `{node, type, label, name, status: bound \| unbound \| insufficient \| unchecked, reason?, message?, level?, connection?, missing?}`. |

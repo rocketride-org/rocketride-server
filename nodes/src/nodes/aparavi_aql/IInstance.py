@@ -341,11 +341,12 @@ class IInstance(IInstanceBase):
         # Invoke the LLM via the framework
         result = self.instance.invoke(IInvokeLLM.Ask(question=q))
 
-        if not result or not result.answer:
+        # The reply is a text answer: its text items are the query (a failed call has none)
+        text = result.getText().strip() if result else ''
+        if not text:
             raise ValueError('LLM failed to generate an AQL query.')
 
         # Strip any accidental markdown fences from the response
-        text = result.answer.strip()
         if text.startswith('```'):
             lines = text.split('\n')
             end = len(lines) - 1 if lines[-1].strip() == '```' else len(lines)

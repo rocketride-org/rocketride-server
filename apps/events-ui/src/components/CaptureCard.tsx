@@ -52,6 +52,8 @@ export interface ICaptureCardProps {
 	onSelectAllTypes: () => void;
 	/** Clear the subscription category selection. */
 	onClearTypes: () => void;
+	/** Server refusal message from the last failed Start attempt, if any. */
+	error?: string | null;
 }
 
 // =============================================================================
@@ -106,6 +108,17 @@ const styles = {
 		alignItems: 'center',
 		gap: 8,
 	} as CSSProperties,
+
+	// Inline refusal banner shown when addMonitor rejects a Start attempt.
+	errorBanner: {
+		padding: '8px 12px',
+		borderRadius: 6,
+		fontSize: 12,
+		lineHeight: '17px',
+		color: 'var(--rr-color-error)',
+		background: 'color-mix(in srgb, var(--rr-color-error) 10%, transparent)',
+		border: '1px solid color-mix(in srgb, var(--rr-color-error) 30%, transparent)',
+	} as CSSProperties,
 };
 
 // =============================================================================
@@ -130,6 +143,7 @@ export const CaptureCard: React.FC<ICaptureCardProps> = ({
 	onToggleType,
 	onSelectAllTypes,
 	onClearTypes,
+	error,
 }) => {
 	// Stable option list for the multi-select ToggleGroup (id === label here).
 	const typeOptions = useMemo(() => EVENT_TYPE_NAMES.map((name) => ({ id: name, label: name })), []);
@@ -195,6 +209,12 @@ export const CaptureCard: React.FC<ICaptureCardProps> = ({
 						</Button>
 					</div>
 				</div>
+
+				{error && (
+					<div role="alert" style={styles.errorBanner}>
+						{error}
+					</div>
+				)}
 			</div>
 		</Card>
 	);

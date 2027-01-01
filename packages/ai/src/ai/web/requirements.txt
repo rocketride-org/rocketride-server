@@ -7,7 +7,7 @@ opentelemetry-api<1.46
 # 1.5.0 is the first release whose GZipMiddleware leaves 206 Partial Content alone.
 starlette>=1.5.0
 uvicorn
-python-multipart
+python-multipart>=0.0.34
 aiofiles
 websockets
 # A connection's scope patterns (ai/common/scopes.py): RE2 matches in time

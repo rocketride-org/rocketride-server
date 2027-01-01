@@ -36,9 +36,10 @@ from typing import Any, Dict, List, Optional
 from rocketlib import debug, error, warning
 from ai.common.egress_chat import sanitize_provider_message
 
-from ai.common.agent import AgentBase, AgentContext
+from ai.common.agent import AgentBase, AgentContext, AgentRunError
 from ai.common.agent.types import AgentRunResult
 from ai.common.schema import Question
+from ai.common.util import ExplainedError
 
 from ai.common.utils import safe_str
 
@@ -55,6 +56,44 @@ _DEFAULT_MAX_WAVES = 10
 # targeted reads, so this is usually all of it; the cap bounds a wide one, and the
 # line then says where it was cut.
 _SYNTHESIS_PREVIEW_CHARS = 2000
+
+# The sentence a failed planning call ends with: what went wrong comes first.
+_PLANNING_FAILED = 'Planning the next step failed'
+_RUN_FAILED = 'The agent run failed.'
+
+
+def _planning_failure(exc: Exception, trace: Dict[str, Any]) -> AgentRunError:
+    """The failure a run ends with when a planning call raised: what went wrong in the agent's words, then that it failed.
+
+    A failure the model node explains (an ``ExplainedError``: a refused key, a rate limit, a reply
+    with no text, a reply that never read as JSON) keeps its code and its sentence, which our own
+    code wrote. Any other failure (a provider's error) names no cause: its text can be the
+    provider's words, and it stays in the run's trace, sanitized.
+
+    Args:
+        exc: What the planning call raised.
+        trace: The run's trace, the cause already in it.
+
+    Returns:
+        The ``AgentRunError`` the driver raises: the base answers with its sentence and keeps the trace.
+    """
+    said = str(exc).strip().rstrip('.') if isinstance(exc, ExplainedError) else ''
+    if said:
+        return AgentRunError(f'{_PLANNING_FAILED}: {said}. {_RUN_FAILED}', trace, code=exc.code, reason=exc.reason)
+    return AgentRunError(f'{_PLANNING_FAILED}. {_RUN_FAILED}', trace)
+
+
+def _traced_cause(exc: Exception) -> str:
+    """The cause of a failed planning call for the run's trace, sanitized: the exception, and what it was raised from.
+
+    A model node's own sentence (an ``ExplainedError``) leaves out what it was raised from, such as
+    where a reply that is not JSON stopped parsing; the trace keeps it.
+    """
+    said = f'{type(exc).__name__}: {sanitize_provider_message(str(exc), keep_end=True)}'
+    origin = exc.__cause__
+    if origin is None:
+        return said
+    return f'{said} (from {type(origin).__name__}: {sanitize_provider_message(str(origin), keep_end=True)})'
 
 
 def _tool_timeout(value: Any) -> Optional[float]:
@@ -286,6 +325,9 @@ class RocketRideDriver(AgentBase):
 
         Each iteration:
           1. Calls plan_wave() which builds the full prompt and fires one LLM call.
+             A planning call that fails ends the run as a failure, whatever was
+             gathered: it raises the agent's own sentence (``_planning_failure``)
+             with the trace, which holds the sanitized cause and what was gathered.
           2. Extracts scratch (persistent working notes) from the LLM response.
           3. Surfaces the LLM's thought to the UI via SSE.
           4. If done=true with no calls, resolves {{memory.ref:...}} template refs
@@ -294,10 +336,15 @@ class RocketRideDriver(AgentBase):
              done=true and every call succeeded, returns its answer.
           6. Prunes memory keys the LLM has finished with (remove field) and loops.
 
-        The trace records why the run stopped: done, max_waves, empty_plan or error.
+        The trace records why the run stopped: done, max_waves, empty_plan, or
+        error with the cause in ``error`` (on the ``AgentRunError`` raised).
 
         Returns:
             A ``(content, trace)`` tuple consumed by ``AgentBase.run_agent``.
+
+        Raises:
+            AgentRunError: A planning call failed; ``AgentBase.run_agent`` answers with its
+                sentence and keeps its trace in the answer payload.
         """
         run_id = context.run_id
         debug(f'rocketride wave _run start run_id={run_id}')
@@ -343,24 +390,15 @@ class RocketRideDriver(AgentBase):
                     verify_args=wave.verify_args,
                 )
             except Exception as exc:
+                # A failed plan ends the run as a failure, whatever was gathered before it.
+                # The caller (and a parent agent reading this run as its tool result) gets
+                # the agent's own sentence; the cause (a bad key, a rate limit, a reply that
+                # never read as JSON) goes to the trace, sanitized, with the work gathered.
                 error(f'rocketride wave plan failed run_id={run_id}: {type(exc).__name__}')
                 trace['stop_reason'] = 'error'
-                trace['error'] = f'{type(exc).__name__}: {sanitize_provider_message(str(exc), keep_end=True)}'
-                # A retry that failed after an unusable reply carries that reply's notes.
-                current_scratch = safe_str(getattr(exc, 'wave_scratch', '')) or current_scratch
-                if not waves and not current_scratch:
-                    # Nothing was gathered, so there is nothing to save; the cause
-                    # (a bad key, a rate limit, an unreadable reply) is the useful part.
-                    self.sendSSE(context, 'thinking', message='Planning failed.', stop_reason='error')
-                    return f'LLM error: {sanitize_provider_message(str(exc), keep_end=True)}', trace
-                # Work was gathered: answer from it instead of discarding it.
-                self.sendSSE(
-                    context,
-                    'thinking',
-                    message='Planning failed; answering from what was gathered...',
-                    stop_reason='error',
-                )
-                return self._synthesize(question=question, waves=waves, context=context, scratch=current_scratch), trace
+                trace['error'] = _traced_cause(exc)
+                self.sendSSE(context, 'thinking', message='Planning failed.', stop_reason='error')
+                raise _planning_failure(exc, trace) from exc
 
             # Update scratch from the LLM response.  Fall back to the previous
             # scratch if the LLM returned an empty string — we never want to
@@ -579,9 +617,18 @@ class RocketRideDriver(AgentBase):
                 debug(f'rocketride wave remove key={key!r} failed: {type(exc).__name__}')
 
     def _final_answer(self, result: Dict[str, Any], context: AgentContext) -> str:
-        """Return the answer of a done=true plan, with its memory refs filled in."""
+        """Return the answer of a done=true plan, with its memory refs filled in.
+
+        An answer the model wrote as JSON (the list of items the base asks for when a
+        media tool is wired, a JSON question's value, or any other JSON) is returned as
+        JSON text, its refs filled in inside every string it holds, so the base reads it
+        as written.
+        """
         self.sendSSE(context, 'thinking', message='Generating final answer...', stop_reason='done')
-        answer = safe_str(result.get('answer', ''))
+        answer = result.get('answer', '')
+        if isinstance(answer, (dict, list)):
+            return json.dumps(self._resolve_in_json(answer, context), ensure_ascii=False)
+        answer = safe_str(answer)
 
         # Resolve {{memory.ref:key:format:path}} references in the answer.
         # The LLM may reference bulk data (large tables, arrays) via these
@@ -590,6 +637,25 @@ class RocketRideDriver(AgentBase):
         # extraction and formatter, and substitutes the result into the answer
         # string — all without the LLM ever having seen the raw data.
         return resolve_answer_refs(answer, agent_base=self, context=context)
+
+    def _resolve_in_json(self, value: Any, context: AgentContext) -> Any:
+        """A JSON answer with the memory refs in every string it holds filled in, at any depth.
+
+        Each string is resolved as a text answer is (``resolve_answer_refs``): a tag for
+        stored data that is not text becomes that data's JSON text, and a tag for a key
+        that is not stored becomes ``[missing data: <key>]``. In the list of items, a
+        text item's text, a json item's value and a media item's fields are strings and
+        JSON like any other; a media path filled in this way must still be a file this
+        run produced, which the base checks. Keys, numbers, booleans and nulls are
+        returned as they are.
+        """
+        if isinstance(value, str):
+            return resolve_answer_refs(value, agent_base=self, context=context)
+        if isinstance(value, dict):
+            return {key: self._resolve_in_json(entry, context) for key, entry in value.items()}
+        if isinstance(value, list):
+            return [self._resolve_in_json(entry, context) for entry in value]
+        return value
 
     # ------------------------------------------------------------------
     # Final synthesis (fallback when max waves exhausted)

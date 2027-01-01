@@ -50,6 +50,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 from rocketride.core.exceptions import CommandException
 
 from .. import identity
+from ..answers import ANSWERING, TRACING, Held, answered, store_held, traced
 from ..errors import ToolError, declined, invalid_arguments, unknown_function, wrong_tool
 from ..functions import APP_PIPE_PARAM, Function, encode, read_pipe
 from ..runs import owner_of, send_once, wants_task
@@ -61,9 +62,9 @@ TOOL_FOR_KIND = {'read': 'execute_read', 'write': 'execute_write', 'delete': 'ex
 TOOL_FOR_PERMISSION = {'read': 'execute_read', 'write': 'execute_write', 'destructive': 'execute_destructive'}
 
 # Arguments through which a function would run a published pipe or reach its run: by its address, or
-# by a run's token. submit's name is only ever an address here; the others also take a run's token.
+# by a run's token. submit's name is only ever an address here; its token, like the others, also takes a run's.
 _ADDRESS_ARGS = {
-    'submit': ('name',),
+    'submit': ('name', 'token'),
     'send': ('token',),
     'chat': ('token',),
     'send_files': ('token',),
@@ -219,7 +220,7 @@ def _executor(tool: str, table: Dict[str, Function]):
             raise invalid_arguments(exc, fn.schema, 'args') from None
         if inline:
             kwargs['pipeline'] = _unwrapped(kwargs['pipeline'])
-        owner = None
+        owner, payload, stored = None, None, ()
         async with _deadline(fn.name):
             await _refuse_published_pipe(fn.name, kwargs, call.engine)
             asked, question = fn.name, await _question(fn, kwargs, call.engine)
@@ -247,10 +248,24 @@ def _executor(tool: str, table: Dict[str, Function]):
                 await _started_as_checked(call.engine, deployed, result)
             elif fn.starts_pipe:
                 await _armed_as_checked(fn, call.engine, kwargs, deployed, result)
+            if not owner and (fn.name in ANSWERING or fn.name in TRACING):
+                # A pipeline's result carries its answers as items and all its media by link, as a trace does its
+                # steps' media: media that came by value is stored in the caller's .tmp first, within this call's
+                # time. An answer's error fails the call.
+                held: Held = []
+                payload = (
+                    answered(encode(result), held)
+                    if fn.name in ANSWERING
+                    else {'ok': True, 'result': traced(encode(result), held)}
+                )
+                if held:
+                    stored = tuple(await call.engine.with_sdk(lambda sdk: store_held(sdk, held)))
         if owner:
             token, files, params = kwargs['token'], kwargs['files'], kwargs.get('params') or {}
             return await _handed(call, call.runs.start(owner, f'inline run {token}', None, files, params, token=token))
-        return Outcome({'ok': True, 'result': encode(result)}, untrusted=fn.untrusted, more=_more(fn))
+        if payload is None:
+            payload = {'ok': True, 'result': encode(result)}
+        return Outcome(payload, untrusted=fn.untrusted, more=_more(fn), stored=stored)
 
     return execute
 
@@ -300,7 +315,9 @@ async def _refuse_published_pipe(name: str, kwargs: Dict[str, Any], engine: Any)
 
 
 def _use_pipe(name: str, given: str, address: str) -> ToolError:
-    takes = 'an inline pipeline' if name == 'submit' else 'the run token of an inline pipeline you started'
+    takes = 'the run token of an inline pipeline you started'
+    if name == 'submit':
+        takes = f'an inline pipeline, or {takes},'
     first = 'Stop the run with execute_write terminate, then call' if name == 'restart' else 'Call'
     return ToolError(
         'UsePipe',

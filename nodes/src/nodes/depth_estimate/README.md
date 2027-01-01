@@ -67,8 +67,8 @@ stream that arrived with no description, or with an empty one, gets no `source` 
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `depth_estimate.maxEdge` | `number` | **Max input edge (px)**<br/>Downscale input so the long edge <= this value before inference; dense output is upsampled back to original. Lower = faster + less VRAM, higher = sharper depth. | `1024` |
-| `depth_estimate.profile` | `string` | **Model** | `"v2-small"` |
+| `profile` | `string (selector)` | **Model**<br/>One of: `v2-small` | `"v2-small"` |
+| `maxEdge` | `integer` | **Max input edge (px)**<br/>Downscale input so the long edge <= this value before inference; dense output is upsampled back to original. Lower = faster + less VRAM, higher = sharper depth. | `1024` |
 
 ## Source
 

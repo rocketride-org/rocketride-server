@@ -24,7 +24,7 @@
 			"name": "Gemini",
 			"provider": "rocketride.llm_gemini",
 			"config": {
-				"connection": "Google Gemini"
+				"connection": "Google API key"
 			},
 			"input": [
 				{

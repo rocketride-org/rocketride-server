@@ -5,6 +5,7 @@ import asyncio
 import base64
 import dataclasses
 import io
+import json
 import zipfile
 from types import SimpleNamespace
 
@@ -223,6 +224,122 @@ def test_nothing_that_grants_or_answers_consent_is_offered():
     assert {name for name in table if name.startswith('consent.')} == {'consent.list'}
     # The shell marks a run an app sends; a caller here can't claim to be one
     assert all('sent_from' not in table[name].schema['properties'] for name in ('use', 'submit', 'restart'))
+
+
+def test_no_function_offers_its_cancel_signal_to_a_model():
+    table = functions.load_functions()
+
+    # The SDK's request calls take a live asyncio.Event; the server gives it, a model never writes one
+    assert all(name in table for name in ('send', 'chat', 'submit'))
+    assert all('signal' not in f.schema['properties'] for f in table.values())
+
+
+def test_a_parameter_with_no_json_schema_fails_loudly_naming_the_function_and_parameter():
+    def method(self, token: str, lock: asyncio.Lock):
+        """A method whose second parameter no model could pass."""
+
+    with pytest.raises(ValueError, match=r"demo\.method: parameter 'lock'"):
+        functions._params_model('demo.method', method)
+
+
+class SignalSdk:
+    """An SDK client whose ``send`` is a one-frame request, answering once its cancel signal is set."""
+
+    def __init__(self):
+        self.signal = None
+        self.sent = asyncio.Event()
+        self.answered = False
+
+    async def send(self, token, data, objinfo=None, mimetype=None, on_sse=None, params=None, signal=None):
+        from rocketride.mixins.data import cancelled_error
+
+        self.signal = signal
+        self.sent.set()
+        if data == 'quick':
+            return {'answers': []}
+        # A call given no signal could only be dropped, never cancelled: it waits until its task ends
+        await (signal or asyncio.Event()).wait()
+        self.answered = True
+        raise cancelled_error()
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_call_sets_the_sdk_signal_and_waits_for_the_requests_answer():
+    sdk = SignalSdk()
+
+    task = asyncio.ensure_future(call('send', sdk, {'token': '=control/a', 'data': 'slow'}))
+    await sdk.sent.wait()
+    task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert sdk.signal is not None and sdk.signal.is_set() and sdk.answered
+
+
+class BlockedSdk:
+    """An SDK client whose request never answers, its cancel signal set or not: a node blocked in a provider call."""
+
+    def __init__(self):
+        self.signal = None
+        self.sent = asyncio.Event()
+        self.stopped = False
+        self.ended = asyncio.Event()
+
+    async def send(self, token, data, objinfo=None, mimetype=None, on_sse=None, params=None, signal=None):
+        self.signal = signal
+        self.sent.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            self.stopped = True
+            raise
+        finally:
+            self.ended.set()
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_call_whose_request_never_answers_ends_after_the_cancel_wait(monkeypatch):
+    """The signal is set and the answer awaited for ``CANCEL_WAIT_SECONDS`` only; then the SDK's call is stopped."""
+    monkeypatch.setattr(functions, 'CANCEL_WAIT_SECONDS', 0.05)
+    sdk = BlockedSdk()
+
+    task = asyncio.ensure_future(call('send', sdk, {'token': '=control/a', 'data': 'slow'}))
+    await sdk.sent.wait()
+    task.cancel()
+
+    # Bounded here only so a regression fails instead of hanging the suite
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(asyncio.shield(task), 10)
+    assert sdk.signal.is_set() and sdk.stopped
+
+
+@pytest.mark.asyncio
+async def test_a_call_cancelled_again_during_the_cancel_wait_still_stops_the_sdk_call(monkeypatch):
+    """A second cancel (the peer's, a client that went away) ends the grace wait early; the SDK's call is stopped all the same."""
+    monkeypatch.setattr(functions, 'CANCEL_WAIT_SECONDS', 60.0)
+    sdk = BlockedSdk()
+
+    task = asyncio.ensure_future(call('send', sdk, {'token': '=control/a', 'data': 'slow'}))
+    await sdk.sent.wait()
+    task.cancel()
+    # The signal is set as the grace wait begins: the second cancel lands inside it
+    await sdk.signal.wait()
+    task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(asyncio.shield(task), 10)
+    # Well short of the 60 s wait, so only the second cancel can have stopped the call
+    ended, _ = await asyncio.wait({asyncio.ensure_future(sdk.ended.wait())}, timeout=5)
+    assert ended, 'the SDK call was left running after the second cancel'
+    assert sdk.stopped
+
+
+@pytest.mark.asyncio
+async def test_a_call_that_is_not_cancelled_leaves_its_signal_unset():
+    sdk = SignalSdk()
+
+    assert await call('send', sdk, {'token': '=control/a', 'data': 'quick'}) == {'answers': []}
+    assert isinstance(sdk.signal, asyncio.Event) and not sdk.signal.is_set()
 
 
 def test_a_target_that_is_not_an_argument_is_refused(tmp_path):
@@ -647,6 +764,116 @@ async def test_list_components_and_fs_list_dir_page_with_next_offset():
     for name, args in (('list_components', {'limit': 101}), ('fs_list_dir', {'limit': 501})):
         with pytest.raises(ValidationError):
             table[name].check(args)
+
+
+class CatalogSdk:
+    """The SDK's two catalogs: 140 services with icons, and 60 credential types, one of them over 30,000 characters."""
+
+    SERVICES = {
+        f'rocketride.n{i:03}': {
+            'title': f'Node {i}',
+            'classType': ['text'],
+            'description': 'é' * 150,
+            'icon': str(i % 7),
+        }
+        for i in range(140)
+    }
+    TYPES = [
+        {'type': f't{i:02}', 'label': f'T{i}', 'standardName': f'T{i}', 'description': 'd', 'fields': []}
+        for i in range(60)
+    ]
+    TYPES[29]['scopes'] = [{'field': 'model', 'kind': 'choice', 'choices': [{'value': 'v' * 30_500}]}]
+
+    def __init__(self):
+        async def types():
+            return [dict(row) for row in self.TYPES]
+
+        self.credentials = SimpleNamespace(types=types)
+
+    async def get_services(self):
+        return {
+            'services': {name: dict(row) for name, row in self.SERVICES.items()},
+            'icons': {'0': '<svg/>'},
+            'version': 3,
+        }
+
+
+async def walk(name, key, args=None):
+    """Every page of ``name`` from offset 0, passing each next_offset on: the rows in order, and the pages as sent."""
+    from ai.modules.mcp.handlers import _result
+    from ai.modules.mcp.tooling import Outcome
+
+    table, sdk, rows, sent, offset = functions.load_functions(), CatalogSdk(), [], [], 0
+    while offset is not None:
+        page = await call(name, sdk, {**(args or {}), 'offset': offset}, table)
+        sent.append(_result(Outcome({'ok': True, 'result': page})).structured_content)
+        rows += list(page[key].items()) if key == 'services' else page[key]
+        offset = page['next_offset']
+        assert len(sent) <= len(CatalogSdk.SERVICES), 'the walk does not move on'
+        assert page['total'] == (len(CatalogSdk.SERVICES) if key == 'services' else len(CatalogSdk.TYPES))
+    return rows, sent
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('limit', [None, 100, 7])
+async def test_get_services_pages_to_the_last_component_each_once_and_no_page_is_cut(limit):
+    rows, sent = await walk('get_services', 'services', {} if limit is None else {'limit': limit})
+
+    assert [name for name, _ in rows] == list(CatalogSdk.SERVICES)
+    assert all(row == {k: v for k, v in CatalogSdk.SERVICES[name].items() if k != 'icon'} for name, row in rows)
+    assert not any(page.get('truncated') for page in sent)
+    assert all('icons' not in page['result'] for page in sent)
+    sizes = [len(page['result']['services']) for page in sent]
+    # 30,000 characters end a page before 50 rows (about 1,000 characters each); a limit of 7 ends it first
+    assert max(sizes) == 7 if limit == 7 else max(sizes) < functions.COMPONENTS_DEFAULT
+
+
+@pytest.mark.asyncio
+async def test_credentials_types_pages_to_the_last_type_each_once_and_a_type_over_the_bound_comes_alone():
+    rows, sent = await walk('credentials.types', 'types')
+
+    assert rows == CatalogSdk.TYPES
+    assert not any(page.get('truncated') for page in sent)
+    assert [[row['type'] for row in page['result']['types']] for page in sent if len(page['result']['types']) == 1] == [
+        ['t29']
+    ]
+
+
+@pytest.mark.asyncio
+async def test_catalog_pages_refuse_a_limit_over_100_and_end_past_the_last_item():
+    from ai.modules.mcp.tools.execute import _more
+
+    table = functions.load_functions()
+    for name, key in (('get_services', 'services'), ('credentials.types', 'types')):
+        assert {'offset', 'limit'} <= set(table[name].schema['properties'])
+        assert 'set offset, limit' in _more(table[name])
+        for bad in ({'limit': 101}, {'limit': 0}, {'offset': -1}, {'filter': 'x'}):
+            with pytest.raises(ValidationError):
+                table[name].check(bad)
+        past = await call(name, CatalogSdk(), {'offset': 500}, table)
+        assert (len(past[key]), past['next_offset']) == (0, None)
+        first = await call(name, CatalogSdk(), {}, table)
+        assert first['offset'] == 0 and 'version' not in first and 'icons' not in first
+        assert table[name].schema['properties']['limit']['default'] == 50
+
+
+@pytest.mark.asyncio
+async def test_a_full_catalog_page_stays_under_the_result_limit():
+    from ai.modules.mcp.handlers import RESULT_CHARS, _result
+    from ai.modules.mcp.tooling import Outcome
+
+    sdk = CatalogSdk()
+
+    async def types():
+        # 100 rows of about 400 characters each, of non-ASCII text, which the result sends escaped
+        return [{'type': f't{i:03}', 'description': 'é' * 64} for i in range(100)]
+
+    sdk.credentials = SimpleNamespace(types=types)
+    page = await call('credentials.types', sdk, {'limit': 100})
+    sent = _result(Outcome({'ok': True, 'result': page})).structured_content
+
+    assert 50 < len(page['types']) < 100 and page['next_offset'] == len(page['types'])
+    assert not sent.get('truncated') and len(json.dumps(sent)) <= RESULT_CHARS
 
 
 @pytest.mark.asyncio

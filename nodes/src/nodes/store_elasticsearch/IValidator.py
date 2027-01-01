@@ -26,123 +26,81 @@ Elasticsearch / OpenSearch save-time validation.
 
 The engine imports this module alone in CONFIG mode: the schema check is the
 resolver (``self.config``), then the checks that need no server: the index or
-collection name, the port and the host. An Elastic Cloud deployment's URL and
-key are its Elasticsearch connection's, and an OpenSearch login is its OpenSearch
+collection name. An Elasticsearch cluster's URL and key are its Elasticsearch
+connection's, and an OpenSearch server's URL and login are its OpenSearch
 connection's, which no save reads. A save runs on the server's event
 loop, so nothing here calls the server: a wrong key or password, or an
 unreachable host, is reported when the node starts (``IGlobal.beginGlobal``).
 """
 
-import math
 import re
 from typing import Mapping
 
 from rocketlib import IValidatorBase, warning
 
 from .backend import resolve_backend
-from .constants import BACKEND_OPENSEARCH, CONNECTION_PROFILES
+from .constants import BACKEND_OPENSEARCH
 
 # Index/collection name: 1-255 chars, lowercase letters, digits, . _ - ; no /
 INDEX_NAME_RE = re.compile(r'^[a-z0-9._-]{1,255}$')
 
 
-def port_number(port: object) -> int | None:
+def check_elasticsearch(config: Mapping) -> None:
     """
-    Read a stored port as a whole number, or None when it is not one.
+    Check the Elasticsearch config's index name.
 
-    An int is taken as it is, and so is a float with no fraction (9200.0),
-    which ``int()`` took before the save stopped probing. A string is
-    stripped and read by ``int()`` ("9200", " 9200 "), as the probe's
-    ``int(config['port'])`` read it. Anything else is not a port: a bool, a
-    float with a fraction, NaN or Infinity (``int()`` of either raises), a
-    blank or other non-numeric string, or any other type.
+    Reports a problem with ``warning()`` and never raises: the user is still
+    editing the node. An index name that is not text is reported as such.
+    The node holds no host or port: its cluster's URL is the connection's.
+
+    The index name should also start with a letter or a digit, and the warning
+    gives the reason for each prefix it can be: Elasticsearch refuses a name
+    starting with ``_`` or ``-`` outright, refuses the two dot-only names ``.``
+    and ``..`` outright too (they are called invalid), and deprecates a name starting with
+    ``.`` (except for hidden indices and internal indices managed by plugins,
+    in its own index-name rules), so a dotted name is discouraged, not refused:
+    the warning says only that, and makes no claim about what such an index
+    is. This warning is where that is said: the node sends to the index its
+    config names, and nothing between it and the cluster filters one.
 
     Args:
-        port: The stored value.
-
-    Returns:
-        The port, or None.
-    """
-    if isinstance(port, bool):
-        return None
-    if isinstance(port, int):
-        return port
-    if isinstance(port, float):
-        return int(port) if math.isfinite(port) and port.is_integer() else None
-    if isinstance(port, str):
-        try:
-            return int(port.strip())
-        except ValueError:
-            return None
-    return None
-
-
-def check_elasticsearch(config: Mapping, on_connection: bool = False) -> None:
-    """
-    Check the Elasticsearch config's index name and port.
-
-    Reports each problem with ``warning()`` and never raises: the user is
-    still editing the node. Each check runs whatever the other found, so a
-    bad index name and a bad port are both reported. A port that is not a
-    whole number (``port_number``) is reported as such, and so is an index
-    name that is not text.
-
-    An Elastic Cloud deployment type (``on_connection``) holds no port: its
-    cluster's URL is the connection's. Its index name must also start with a
-    letter or a digit, and the warning gives the reason for each prefix it
-    can be: Elasticsearch refuses a name starting with ``_`` or ``-``
-    outright, and reserves a leading ``.`` for its own hidden and system
-    indices, where a pipeline's documents have no business. What Elasticsearch
-    does with another dotted name has changed between versions, so the
-    warning says what the dot is for and leaves it there. This warning is
-    where that is said: the node sends to the index its config names, and
-    nothing between it and the cluster filters one.
-
-    Args:
-        config: The resolved node config (index; port on the self-managed branch).
-        on_connection: The deployment type reaches its cluster on the node's connection.
+        config: The resolved node config (index).
     """
     index = config['index'] or ''
     if not isinstance(index, str):
         warning('Index name must be text')
     elif not INDEX_NAME_RE.fullmatch(index.strip()):
         warning("Index name is invalid. Use 1-255 lowercase chars: letters, digits, '_', '-', '.'; no '/' or spaces")
-    elif on_connection and not index.strip()[0].isalnum():
+    elif index.strip() in ('.', '..'):
+        warning("Index name is invalid: Elasticsearch refuses the names '.' and '..'")
+    elif index.strip()[0] in '_-':
         warning(
-            'Index name must start with a lowercase letter or a digit on Elastic Cloud: '
-            "Elasticsearch refuses a name starting with '_' or '-', and reserves a leading '.' for "
-            'its own hidden and system indices'
+            "Index name must start with a lowercase letter or a digit: Elasticsearch refuses a name starting with '_' "
+            "or '-'"
         )
-    if on_connection:
-        return
-    port = port_number(config['port'])
-    if port is None:
-        warning('Port must be a whole number')
-    elif port == 0:
-        warning('Port cannot be 0')
+    elif index.strip()[0] == '.':
+        warning(
+            "Index name should not start with '.': Elasticsearch deprecates names starting with '.', except for "
+            'hidden indices and internal indices managed by plugins; start it with a lowercase letter or a digit'
+        )
 
 
 def check_opensearch(config: Mapping) -> None:
     """
-    Check the OpenSearch config's host and collection name.
+    Check the OpenSearch config's collection name.
 
-    Reports the first problem with ``warning()`` and never raises: the user
-    is still editing the node. A host or collection name that is not text is
-    a problem too.
+    Reports a problem with ``warning()`` and never raises: the user is still
+    editing the node. A collection name that is not text is a problem too.
+    The node holds no host: its server's URL is the connection's.
 
     Args:
-        config: The resolved node config (host, collection).
+        config: The resolved node config (collection).
     """
-    for label, value in (('Host', config['host']), ('Collection name', config['collection'])):
-        if not isinstance(value or '', str):
-            warning(f'{label} must be text')
-            return
-    host = (config['host'] or '').strip()
+    if not isinstance(config['collection'] or '', str):
+        warning('Collection name must be text')
+        return
     collection = (config['collection'] or '').strip()
 
-    if not host:
-        warning('Host is required for OpenSearch')
-        return
     if collection and not INDEX_NAME_RE.fullmatch(collection):
         warning("Collection name is invalid. Use 1-255 chars: letters, digits, '_', '-', '.'; no '/' or spaces")
 
@@ -172,5 +130,5 @@ class IValidator(IValidatorBase):
         if resolve_backend(logical_type) == BACKEND_OPENSEARCH:
             check_opensearch(config)
             return
-        # An Elastic Cloud deployment's URL and key are its connection's, chosen per level, not saved here
-        check_elasticsearch(config, on_connection=config['profile'] in CONNECTION_PROFILES)
+        # The cluster's URL and key are the connection's, chosen per level, not saved here
+        check_elasticsearch(config)

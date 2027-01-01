@@ -1,3 +1,7 @@
+---
+description: "Backend requirements for the rrext_account_org workspace verbs: create, leave and delete, the landing rule, billing and gating."
+---
+
 # Backend requirements: `rrext_account_org` workspace lifecycle verbs
 
 **For:** Ryan (engine/account)

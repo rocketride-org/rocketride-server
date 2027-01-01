@@ -27,12 +27,13 @@
 /**
  * Test support, never imported by product code. It fakes the outermost seam, ChatModel.send, so
  * a test drives the real session, the real adapter and the real loop. One script plays under
- * either adapter: each step is written as a native turn or as JSON text, whichever the request
- * asks for. 'rocketride' is stubbed in tests, so the client's own turn checks never run; this fake
- * checks the turn rules a provider enforces on every send instead.
+ * either adapter: each step is written as a native turn (the Answer's items) or as JSON text,
+ * whichever the request asks for. The fake sits before any Question is built, so the client's own
+ * checks never run; it checks the turn rules a provider enforces on every send instead.
  */
 
-import type { AssistantMessage, Message, Tool, ToolCallBlock } from 'rocketride';
+import { isToolCallItem, isToolResultItem } from 'rocketride';
+import type { Item, QuestionHistory, Tool, ToolCallItem } from 'rocketride';
 
 import type { ChatModel, ModelRequest, ModelResponse } from '../model';
 import type { Tokens } from '../usage';
@@ -46,7 +47,9 @@ export type Reply =
 	/** This reply, cut at the output limit: a native turn stops at max_tokens, a text reply is cut mid-JSON. */
 	| { readonly cut: Reply }
 	/** Exactly this text: a text reply as written, or a native answer. */
-	| { readonly text: string };
+	| { readonly text: string }
+	/** Exactly these items as a native turn (a reasoning item, a type this version does not know); as text, their text items joined. */
+	| { readonly items: readonly Item[] };
 
 /** One step of a script: a reply, an error the send throws, or either made from the request it answers. */
 export type Step = Reply | Error | ((request: ModelRequest) => Reply | Error);
@@ -62,6 +65,9 @@ export const cut = (reply: Reply): Reply => ({ cut: reply });
 
 /** Exactly this text. */
 export const raw = (text: string): Reply => ({ text });
+
+/** Exactly these items. */
+export const said = (...items: Item[]): Reply => ({ items });
 
 /** What every scripted native answer reports, so a test can see real tokens reach the meter. */
 export const SCRIPTED_TOKENS: Tokens = { input: 1000, output: 100, cacheRead: 0, cacheWrite: 0 };
@@ -103,19 +109,20 @@ export function scriptedModel(script: Step[], o: { native?: boolean; onSend?: (s
 		const step = typeof next === 'function' ? next(request) : next;
 		if (step instanceof Error) throw step;
 		if (request.kind === 'text') return { kind: 'text', text: textOf(step) };
-		const { message, stop } = turnOf(step, () => `c${++calls}`);
-		return { kind: 'turn', message, stop, tokens: SCRIPTED_TOKENS };
+		const { items, stop } = turnOf(step, () => `c${++calls}`);
+		return { kind: 'turn', items, stop, tokens: SCRIPTED_TOKENS };
 	};
 	return { name: 'scripted-model', send, requests, asked, broken };
 }
 
-/** A reply as a native turn. */
-function turnOf(step: Reply, id: () => string): { message: AssistantMessage; stop: 'end_turn' | 'tool_use' | 'max_tokens' } {
+/** A reply as a native turn: the Answer's items, and why it stopped. */
+function turnOf(step: Reply, id: () => string): { items: Item[]; stop: 'end_turn' | 'tool_use' | 'max_tokens' } {
 	if ('cut' in step) return { ...turnOf(step.cut, id), stop: 'max_tokens' };
-	if ('answer' in step) return { message: { role: 'assistant', content: [{ type: 'text', text: step.answer }] }, stop: 'end_turn' };
-	if ('text' in step) return { message: { role: 'assistant', content: [{ type: 'text', text: step.text }] }, stop: 'end_turn' };
-	const blocks: ToolCallBlock[] = step.calls.map(([tool, args]) => ({ type: 'tool_call', id: id(), name: tool, args: args ?? {} }));
-	return { message: { role: 'assistant', content: [...(step.thought ? [{ type: 'text' as const, text: step.thought }] : []), ...blocks] }, stop: 'tool_use' };
+	if ('answer' in step) return { items: [{ type: 'text', value: step.answer }], stop: 'end_turn' };
+	if ('text' in step) return { items: [{ type: 'text', value: step.text }], stop: 'end_turn' };
+	if ('items' in step) return { items: [...step.items], stop: step.items.some((item) => item.type === 'toolCall') ? 'tool_use' : 'end_turn' };
+	const calls: ToolCallItem[] = step.calls.map(([tool, args]) => ({ type: 'toolCall', value: { id: id(), name: tool, args: args ?? {} } }));
+	return { items: [...(step.thought ? [{ type: 'text' as const, value: step.thought }] : []), ...calls], stop: 'tool_use' };
 }
 
 /** A reply as the JSON a text model writes. */
@@ -126,6 +133,7 @@ function textOf(step: Reply): string {
 	}
 	if ('answer' in step) return JSON.stringify({ thought: 'finishing', done: true, answer: step.answer });
 	if ('text' in step) return step.text;
+	if ('items' in step) return step.items.flatMap((item) => (item.type === 'text' ? [String(item.value)] : [])).join('');
 	return JSON.stringify({ thought: step.thought, tool_calls: step.calls.map(([tool, args]) => ({ tool, args: args ?? {} })) });
 }
 
@@ -134,41 +142,53 @@ function textOf(step: Reply): string {
 // =============================================================================
 
 /**
- * The rules a provider enforces on a turn: messages start with the user's, roles alternate, the
- * last message is the user's, nothing is empty, and every tool call is answered exactly once in the
- * user message right after it, results before any text.
+ * The rules a provider enforces on a turn: the conversation is in `history` (never `messages`),
+ * its entries start with the user's, roles alternate, the last entry is the user's, nothing is
+ * empty, and every tool call is answered exactly once in the user entry right after it, results
+ * before any text.
  */
-function turnProblems(request: { readonly messages: readonly Message[]; readonly tools: readonly Tool[] }): string[] {
+function turnProblems(request: { readonly history: readonly QuestionHistory[]; readonly tools: readonly Tool[] }): string[] {
 	const problems: string[] = [];
-	const { messages } = request;
+	const { history } = request;
+	if ('messages' in request) problems.push('the request carries messages');
 	const names = request.tools.map((tool) => tool.name);
 	if (new Set(names).size !== names.length) problems.push('tool names are not unique');
-	if (messages[0]?.role !== 'user') problems.push("the first message is not the user's");
-	if (messages.at(-1)?.role !== 'user') problems.push("the last message is not the user's");
-	messages.forEach((message, i) => {
-		if (i > 0 && message.role === messages[i - 1].role) problems.push(`messages ${i - 1} and ${i} are both the ${message.role}'s`);
-		const content = blocksOf(message);
-		if (!content.length || content.some((block) => block.type === 'text' && !block.text?.trim())) problems.push(`message ${i} is empty or holds empty text`);
-		const asked = message.role === 'assistant' ? content.flatMap((block) => (block.type === 'tool_call' ? [block.id] : [])) : [];
-		const after = messages[i + 1];
-		const answered = after?.role === 'user' ? blocksOf(after).flatMap((block) => (block.type === 'tool_result' ? [block.callId] : [])) : [];
-		if (message.role === 'assistant' && [...asked].sort().join() !== [...answered].sort().join()) problems.push(`the calls of message ${i} are not each answered once in message ${i + 1}`);
-		if (message.role === 'user') {
-			const firstText = content.findIndex((block) => block.type === 'text');
-			const lastResult = content.map((block) => block.type).lastIndexOf('tool_result');
-			if (firstText !== -1 && lastResult > firstText) problems.push(`message ${i} has text before a tool result`);
-			const before = messages[i - 1];
-			const made = before?.role === 'assistant' ? blocksOf(before).flatMap((block) => (block.type === 'tool_call' ? [block.id] : [])) : [];
-			if (content.some((block) => block.type === 'tool_result' && !made.includes(block.callId))) problems.push(`message ${i} answers a call the message before it did not make`);
+	if (history[0]?.role !== 'user') problems.push("the first entry is not the user's");
+	if (history.at(-1)?.role !== 'user') problems.push("the last entry is not the user's");
+	history.forEach((entry, i) => {
+		if (i > 0 && entry.role === history[i - 1].role) problems.push(`entries ${i - 1} and ${i} are both the ${entry.role}'s`);
+		const content = itemsOf(entry);
+		if (!content.length || content.some((item) => item.type === 'text' && !String(item.value).trim())) problems.push(`entry ${i} is empty or holds empty text`);
+		const asked = entry.role === 'assistant' ? callIdsOf(content) : [];
+		const after = history[i + 1];
+		const answered = after?.role === 'user' ? resultIdsOf(itemsOf(after)) : [];
+		if (entry.role === 'assistant' && [...asked].sort().join() !== [...answered].sort().join()) problems.push(`the calls of entry ${i} are not each answered once in entry ${i + 1}`);
+		if (entry.role === 'user') {
+			const firstText = content.findIndex((item) => item.type === 'text');
+			const lastResult = content.map((item) => item.type).lastIndexOf('toolResult');
+			if (firstText !== -1 && lastResult > firstText) problems.push(`entry ${i} has text before a tool result`);
+			const before = history[i - 1];
+			const made = before?.role === 'assistant' ? callIdsOf(itemsOf(before)) : [];
+			if (resultIdsOf(content).some((callId) => !made.includes(callId))) problems.push(`entry ${i} answers a call the entry before it did not make`);
 		}
 	});
 	return problems;
 }
 
-/** A message's content as blocks. */
-function blocksOf(message: Message): Array<{ type: string; text?: string; id?: string; callId?: string } & Record<string, unknown>> {
-	if (typeof message.content === 'string') return message.content ? [{ type: 'text', text: message.content }] : [];
-	return message.content as unknown as Array<{ type: string } & Record<string, unknown>>;
+/** A history entry's content as items; a string is one text item. */
+function itemsOf(entry: QuestionHistory): Item[] {
+	if (typeof entry.content === 'string') return entry.content ? [{ type: 'text', value: entry.content }] : [];
+	return entry.content;
+}
+
+/** The ids of the tool calls among items. */
+function callIdsOf(items: readonly Item[]): string[] {
+	return items.filter(isToolCallItem).map((item) => item.value.id);
+}
+
+/** The call ids the tool results among items answer. */
+function resultIdsOf(items: readonly Item[]): string[] {
+	return items.filter(isToolResultItem).map((item) => item.value.callId);
 }
 
 // =============================================================================
@@ -195,12 +215,12 @@ export function resultsIn(request: ModelRequest): ShownResult[] {
 	}
 	const tools = new Map<string, string>();
 	const shown: ShownResult[] = [];
-	for (const message of request.messages) {
-		for (const block of blocksOf(message)) {
-			if (block.type === 'tool_call') tools.set(String(block.id), String(block.name));
-			if (block.type !== 'tool_result') continue;
-			const tool = tools.get(String(block.callId)) ?? '';
-			const content = String(block.content);
+	for (const entry of request.history) {
+		for (const item of itemsOf(entry)) {
+			if (isToolCallItem(item)) tools.set(item.value.id, item.value.name);
+			if (!isToolResultItem(item)) continue;
+			const tool = tools.get(item.value.callId) ?? '';
+			const content = item.value.content;
 			try {
 				shown.push({ ...(JSON.parse(content) as Record<string, unknown>), tool });
 			} catch {
@@ -212,7 +232,7 @@ export function resultsIn(request: ModelRequest): ShownResult[] {
 }
 
 /**
- * The notes a request's newest user message holds, under either adapter: the loop's refusals, late
+ * The notes a request's newest user entry holds, under either adapter: the loop's refusals, late
  * returns, the user's messages and other notes, and the session's own.
  */
 export function notesIn(request: ModelRequest): string[] {
@@ -221,6 +241,6 @@ export function notesIn(request: ModelRequest): string[] {
 		const lastStep = context.findLastIndex((item) => TEXT_STEP.test(item));
 		return context.slice(lastStep + 1);
 	}
-	const last = request.messages.at(-1);
-	return last ? blocksOf(last).flatMap((block) => (block.type === 'text' ? [String(block.text)] : [])) : [];
+	const last = request.history.at(-1);
+	return last ? itemsOf(last).flatMap((item) => (item.type === 'text' ? [String(item.value)] : [])) : [];
 }

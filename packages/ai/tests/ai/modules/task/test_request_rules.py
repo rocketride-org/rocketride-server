@@ -47,7 +47,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from ai.account.models import AccountInfo
-from ai.constants import CONST_DEFAULT_MAX_THREADS
+from ai.constants import CONST_DEFAULT_MAX_THREADS, CONST_SPEND_ALLOW_MAX_SECONDS, CONST_SPEND_ALLOW_SECONDS
 from ai.modules.task.engine_key import key_owner, properties_digest
 from ai.modules.task.task_control import AppPipeRef, DeploymentRef, TaskControl, sent_key
 from ai.modules.task.task_engine import TaskEngine
@@ -62,6 +62,7 @@ from .test_task_engine_sharing import ADDRESS, _pipeline, _server
 # The runtime-model fixtures, shared with the engine-sharing tests
 catalog = sharing.catalog
 engines = sharing.engines
+clock = sharing.clock
 deployments = sharing.deployments
 serving = sharing.serving
 seeded = isolated_tests.seeded
@@ -379,7 +380,7 @@ async def test_a_move_never_touches_my_published_control_once_its_stop_began(cat
 
 @pytest.mark.asyncio
 async def test_a_move_its_credit_check_refuses_leaves_my_published_control_exactly_as_it_was(
-    catalog, engines, deployments, monkeypatch
+    catalog, engines, deployments, monkeypatch, clock
 ):
     """The paying org of the moved run may not spend: nothing of the control, its row or the indexes changed."""
     ts = _server()
@@ -408,6 +409,8 @@ async def test_a_move_its_credit_check_refuses_leaves_my_published_control_exact
     async def broke(org_id):
         return 'Out of credits'
 
+    # The org ran out after the publication started, and its verdict has come due
+    clock.advance(CONST_SPEND_ALLOW_MAX_SECONDS)
     monkeypatch.setattr(deployments, 'check_spend', broke)
     refused = await _attempt(_send(ts, _pipeline(instructions=BRIEF)))
 
@@ -931,7 +934,7 @@ async def test_a_request_open_on_the_old_engine_finishes_there(catalog, engines,
 
 @pytest.mark.asyncio
 async def test_a_wake_the_credit_check_refuses_leaves_my_control_moved_for_its_next_request(
-    catalog, engines, deployments, monkeypatch
+    catalog, engines, deployments, monkeypatch, clock
 ):
     """
     Credit refused when the new engine would be built: the restart stands, nothing is started.
@@ -949,6 +952,16 @@ async def test_a_wake_the_credit_check_refuses_leaves_my_control_moved_for_its_n
         asked.append(org_id)
         return 'Out of credits' if len(asked) == 2 else None
 
+    stop_task = TaskEngine.stop_task
+
+    async def stop_while_the_org_comes_due(self, *args, **kwargs):
+        await stop_task(self, *args, **kwargs)
+        clock.advance(CONST_SPEND_ALLOW_MAX_SECONDS)
+
+    # The org is due at the restart's own check, which allows it, and due again by the time the old
+    # engine has stopped: the build of the new one finds it out of credit
+    clock.advance(CONST_SPEND_ALLOW_MAX_SECONDS)
+    monkeypatch.setattr(TaskEngine, 'stop_task', stop_while_the_org_comes_due)
     monkeypatch.setattr(deployments, 'check_spend', refuse_the_wake)
     refused = await _attempt(_send(ts, _rewired()))
 
@@ -957,6 +970,8 @@ async def test_a_wake_the_credit_check_refuses_leaves_my_control_moved_for_its_n
     assert control.moved and control.dormant and control.task is old and not old.is_live
     assert control.pipeline['components'][1]['input'][0]['lane'] == 'text'
 
+    # A refused org is read again after the shortest wait: topped up, it runs
+    clock.advance(CONST_SPEND_ALLOW_SECONDS)
     again = await _send(ts, _rewired())
     assert again['token'] == first['token'] and _runs_on_its_new_engine(control, old)
 

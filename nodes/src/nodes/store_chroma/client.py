@@ -128,9 +128,8 @@ def settings_for(server_url: str, headers: Optional[dict] = None, ca_file: Optio
         server_url: The connection's URL.
         headers: The headers every request carries, or None for none.
         ca_file: A file holding the roots the server's certificate is checked
-            against (the connection's own CA and the server's outbound CA,
-            or the usual roots and the server's CA for a connection naming
-            none), or None for chromadb's own roots.
+            against (the connection's own CA and the server's outbound CA),
+            or None for the node's usual roots.
 
     Returns:
         The settings.
@@ -176,17 +175,14 @@ def connect(creds: Any, tenant: str, database: str) -> Client:
     if fields.get('bearerToken'):
         headers['authorization'] = f'Bearer {fields["bearerToken"]}'
     # deferred: an engine-path import
-    from ai.common.utils.outbound import connection_roots_pem, current
+    from ai.common.utils.outbound import connection_roots_pem
 
-    # chromadb's httpx reads its roots from this file INSTEAD of its own. A connection that names a CA stays
-    # pinned to it, with the server's outbound CA beside it and no public root; one that names none gets the
-    # usual roots (certifi's) and the server's CA
+    # A connection that names a CA stays pinned to it, with the server's outbound CA beside it and no public root:
+    # chromadb hands the file to httpx, and the node's hold on chromadb's clients turns it into a context that trusts
+    # the file alone (``with_operator_roots``). One that names none gives no file, so chromadb's client takes the
+    # node's usual trust: certifi's roots and the server's CA (``clients_ignore_the_environment``)
     ca = str(fields.get('caCertificate') or '').strip()
-    operator = current()
-    trusted = ca or (operator is not None and operator.ca_pem)
-    ca_file = (
-        pem_file(connection_roots_pem(ca, base='certifi', pinned=True), prefix='rr-chroma-ca-') if trusted else None
-    )
+    ca_file = pem_file(connection_roots_pem(ca, base='certifi', pinned=True), prefix='rr-chroma-ca-') if ca else None
 
     try:
         # chromadb builds the session its client sends on and takes none from the node: no proxy from

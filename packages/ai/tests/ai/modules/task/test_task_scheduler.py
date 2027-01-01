@@ -41,14 +41,20 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 import ai.modules.task.task_scheduler as sched_mod
+from ai.account.deployment_backend import _actor_record
 from ai.modules.task.task_scheduler import TaskScheduler
 from ai.modules.task.task_server import ControlRegistry
+from ai.modules.task.types import TaskError
 from tests.loop_sleep import break_after, patch_module_sleep
 
 
 # ============================================================================
 # Helpers
 # ============================================================================
+
+
+# The scheduler as the audit trail stores it: a name without a user id
+_BY_SCHEDULER = {'userId': None, 'display': 'Scheduler', 'email': ''}
 
 
 def _dep(
@@ -250,6 +256,8 @@ class TestStartRun:
         dispatch.assert_not_awaited()
         account_stub.deployments_set_state.assert_awaited_once()
         assert account_stub.deployments_set_state.await_args.args[3] == 'errored'
+        # The scheduler is no user: an id here breaks the write on SaaS, where it is a foreign key
+        assert _actor_record(account_stub.deployments_set_state.await_args.args[4]) == _BY_SCHEDULER
 
     @pytest.mark.asyncio
     async def test_a_version_whose_deploy_failed_never_fires_and_marks_errored(
@@ -453,9 +461,11 @@ class TestStartRun:
         # Plan 8.3: an unattended @public run is the org's: no user, no team,
         # whatever stamp the row carries; it sits on the public rung
         entry = _entry(scheduler, team='@public')
-        account_stub.deployments_get.return_value = {**_dep(team='@public'), 'billingTeamId': 'team-dev'}
+        account_stub.deployments_get.return_value = {**_dep(team='@public', version=3), 'billingTeamId': 'team-dev'}
         await scheduler._start_run(entry)
         kwargs = dispatch.await_args.kwargs
+        # The run records the version it fires, so its usage rows name it (TaskEngine._unattended_publication)
+        assert kwargs['version'] == 3
         attribution = kwargs['attribution']
         assert (attribution.rung, attribution.owner_kind, attribution.owner_id) == ('public', 'org', 'org-1')
         assert (attribution.user_id, attribution.team_id, attribution.env_team) == ('', '', '')
@@ -537,6 +547,7 @@ class TestUnfitSchedule:
         dispatch.assert_not_awaited()
         paused = account_stub.deployments_schedule_set_paused.await_args.args
         assert paused[:5] == ('org-1', '=team/team-1', 'proj-1', 'src-1', True)
+        assert _actor_record(paused[5]) == _BY_SCHEDULER
         account_stub.deployments_set_state.assert_not_awaited()
 
         # The heap holds no entry for it, the guard reopened, the surfaces told
@@ -925,6 +936,38 @@ async def test_a_refused_fire_is_recorded_for_the_team_that_publishes_it(
     args, kwargs = recorded.await_args.args, recorded.await_args.kwargs
     assert args[1:5] == ('org-1', 'proj-1', _dep()['version'], 'schedule_refused')
     assert kwargs == {'text': text, 'source': 'src-1', 'audience': '=team/team-1'}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'raised, by_the_stop',
+    [
+        (TaskError.server_stopping(), True),
+        (TaskError.server_stopping(may_have_run=True), True),
+        (TaskError(TaskError.STOPPED, 'Engine exited with code 1'), False),
+        (RuntimeError('image not found'), False),
+        (TaskError(TaskError.ENGINE_UNAVAILABLE, 'the limit of active runs', reason='concurrency_limit'), False),
+        (TaskError(TaskError.ENGINE_START_FAILED, 'the engine did not start'), False),
+    ],
+    ids=['by the stop', 'as it started', 'ended by itself', 'launch failed', 'over the limit', 'did not start'],
+)
+async def test_a_fire_the_servers_stop_ends_is_no_refusal(
+    scheduler, account_stub, dispatch, monkeypatch, raised, by_the_stop
+):
+    """The team that publishes the deployment reads no failure for a run the server's own stop ended (#4532).
+
+    A refusal the deployment would get at any time is recorded, the server's stop or not.
+    """
+    recorded = AsyncMock(return_value=True)
+    monkeypatch.setattr(sched_mod.deployment_failures, 'record', recorded)
+    dispatch.side_effect = raised
+    scheduler._server.is_stopping = lambda: True
+
+    await scheduler._start_run(_entry(scheduler))
+
+    assert recorded.await_count == (0 if by_the_stop else 1)
+    account_stub.deployments_mark_run.assert_not_awaited()
+    assert scheduler._active_tokens == {}
 
 
 @pytest.mark.asyncio

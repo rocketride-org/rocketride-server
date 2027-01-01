@@ -87,6 +87,32 @@ def test_field_paths_split_plain_and_secret_fields_with_their_required_flag():
     assert secret == {'apikey': False}
 
 
+def test_field_paths_hold_each_credential_modes_fields_by_path_required_in_that_mode():
+    """The selector is a plain field; each mode's own fields are listed under ``<mode>.<name>``, once each."""
+    from ..credentials.types_fixture import arangoish, field, mode_field, moded
+
+    plain, secret = catalogue.field_paths(arangoish())
+
+    assert plain == {'url': False, 'credentialMode': False, 'basic.user': True}
+    assert secret == {'basic.password': False, 'jwt.token': True}
+    # A CA field inside a mode is one the commands check too
+    ca = {**mode_field('own', 'caCertificate'), 'role': 'ca'}
+    schema = moded([field('url')], {'own': [ca, mode_field('own', 'apikey')], 'none': [mode_field('none', 'apikey')]})
+    assert catalogue.ca_field_paths(schema) == ['own.caCertificate']
+    # The leaves, in the form's order: the selector itself, then its modes' fields
+    assert [prop['path'] for prop in catalogue.leaf_fields(schema)] == [
+        'url',
+        'credentialMode',
+        'own.caCertificate',
+        'own.apikey',
+        'none.apikey',
+    ]
+    # The listing shows the form as the engine resolved it: the selector holds its modes' fields
+    listed = catalogue.listing_entry('moded', schema)['fields']
+    assert [prop['path'] for prop in listed] == ['url', 'credentialMode']
+    assert list(listed[1]['enum']) == ['own', 'none']
+
+
 #: The connection types the shipped nodes declare, as the engine parses them
 SHIPPED_TYPES = (
     'anthropic',
@@ -114,13 +140,11 @@ SHIPPED_TYPES = (
     'exa',
     'falkordb',
     'firecrawl',
-    'gemini',
     'git',
     'github',
     'gmi',
     'gohighlevel',
     'google',
-    'google_cloud',
     'guild',
     'hotdata',
     'http',
@@ -134,7 +158,6 @@ SHIPPED_TYPES = (
     'mem0',
     'memory_redis',
     'microsoft',
-    'microsoft_users',
     'milvus',
     'minimax',
     'mistral',
@@ -144,6 +167,7 @@ SHIPPED_TYPES = (
     'nebius',
     'neo4j',
     'notion',
+    'ollama',
     'openai',
     'openai_compatible',
     'opensearch',
@@ -188,8 +212,10 @@ def test_the_shipped_catalogue_is_the_set_the_proxy_serves_today():
     a type added, removed or refused fails here by its name: the day the sets differ is a visible change. The
     connections batch added aparavi, butterbase, git, guild, http, masky, mcp, opensearch, oura, pipedrive and
     telegram. Pinecone and Weaviate became connection types when those two stores took a connection, SMB when its
-    node's key moved into a connection, and Google and Microsoft as sign-in connections. One kind of key is one type,
-    whichever nodes use it: AWS (an access key) and Google Cloud (a service account's key) (81 types).
+    node's key moved into a connection, and Google and Microsoft as sign-in connections, Ollama when its server's
+    address moved into a connection. One account is one type, whichever nodes use it and however it signs in: AWS (an
+    access key), Google (a sign-in, a service account or an API key) and Microsoft (a sign-in or an app registration)
+    (79 types).
     """
     # The types come from the engine's parse: a run without it lists none, so this pin is the engine's alone
     pytest.importorskip('rocketlib')

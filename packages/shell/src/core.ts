@@ -55,6 +55,10 @@ export type { IBusEndpoint, IBusRouter, SummonLookup } from './ops/busBridge';
 // The external-URL guard: the generic half of every `host.openExternal`.
 export { EXTERNAL_URL_SCHEMES, assertExternalUrl } from './ops/externalUrl';
 
+// Whether a field's name says it holds a secret: the debug log's rule and the agent's tool results'.
+export { secretKind } from './util/secretNames';
+export type { SecretKind } from './util/secretNames';
+
 // The workspace model - partitions, the store, the fs capability.
 export { SHELL_PARTITION, WorkspaceStore, appPartition } from './workspace/workspaceStore';
 export type { Partition } from './workspace/workspaceStore';

@@ -31,11 +31,12 @@ has: ``db_arango`` is multi-model and ``db_hydradb`` retrieves natively, so
 neither follows the natural-language-to-query loop this base implements.
 """
 
-from .cypher_safety import is_cypher_safe, strip_cypher_literals
+from .cypher_safety import CYPHER_SYNTAX_REFUSALS, check_read_cypher, is_cypher_safe, strip_cypher_literals
 from .graph_global_base import (
     DEFAULT_MAX_EXECUTE_ROWS,
     GraphGlobalBase,
     allow_execute,
+    extra_read_procedures,
     graph_description,
     max_execute_rows,
     max_validation_attempts,
@@ -43,11 +44,14 @@ from .graph_global_base import (
 from .graph_instance_base import DEFAULT_ROW_LIMIT, GraphInstanceBase
 
 __all__ = [
+    'CYPHER_SYNTAX_REFUSALS',
     'DEFAULT_MAX_EXECUTE_ROWS',
     'DEFAULT_ROW_LIMIT',
     'GraphGlobalBase',
     'GraphInstanceBase',
     'allow_execute',
+    'check_read_cypher',
+    'extra_read_procedures',
     'graph_description',
     'max_execute_rows',
     'max_validation_attempts',

@@ -114,6 +114,9 @@ def _http_500() -> httpx.HTTPStatusError:
     return httpx.HTTPStatusError('Server error 500 Internal Server Error', request=request, response=response)
 
 
+#: The node's wait for a parse that ends by itself: a catcher for a hang, never a measure of speed
+_HANG_GUARD_SECONDS = 300
+
 #: Each way a parse fails, by name: the steps every load of it plays.
 _FAILURES = {
     # The host cannot be reached, raised by the SDK (``ignore_errors`` off)
@@ -188,10 +191,17 @@ def parser_module(monkeypatch):
     monkeypatch.setattr(module, 'metrics', SimpleNamespace(event=events.append))
     module.booked = events
 
-    # Step 3: the node's wait and the stop's grace are short, so a hung parse times out at once
-    monkeypatch.setattr(module, 'PARSE_WAIT_SECONDS', 0.3)
+    # Step 3: the node's wait is a hang guard: these parses are scripted and end by themselves, so a short wait
+    # would measure only the machine. The one parse that never ends shortens it (``_hung``)
+    monkeypatch.setattr(module, 'PARSE_WAIT_SECONDS', _HANG_GUARD_SECONDS)
     monkeypatch.setattr(module, 'STOP_GRACE_SECONDS', 5)
     return module
+
+
+def _hung(module, monkeypatch, failure: str = 'timeout') -> None:
+    """For the parse that hangs for ever, the node waits 0.3 seconds: only that wait ends it, on any machine."""
+    if failure == 'timeout':
+        monkeypatch.setattr(module, 'PARSE_WAIT_SECONDS', 0.3)
 
 
 def _parser(module, steps: List[Callable[[], Any]]):
@@ -244,6 +254,7 @@ def _run(module, steps: List[Callable[[], Any]], path: str, monkeypatch):
 @pytest.mark.parametrize('failure', list(_FAILURES))
 def test_a_failed_parse_fails_the_object_and_writes_nothing(parser_module, monkeypatch, failure, path):
     """Each failure, by each path into the node, fails the object once with no host named, no lane written, no page booked."""
+    _hung(parser_module, monkeypatch, failure)
     codes, written = _run(parser_module, _FAILURES[failure], path, monkeypatch)
 
     # One completion code, the node's fixed sentence; the provider's host never in it
@@ -256,8 +267,9 @@ def test_a_failed_parse_fails_the_object_and_writes_nothing(parser_module, monke
 
 
 @pytest.mark.parametrize('failure', list(_FAILURES))
-def test_a_failed_parse_raises_from_the_parser_and_is_never_a_result(parser_module, failure):
+def test_a_failed_parse_raises_from_the_parser_and_is_never_a_result(parser_module, monkeypatch, failure):
     """The parser raises for each failure, never as a key refusal, and books no page."""
+    _hung(parser_module, monkeypatch, failure)
     parser = _parser(parser_module, _FAILURES[failure])
 
     with pytest.raises(Exception) as failed:
@@ -314,6 +326,7 @@ def test_a_later_documents_call_on_a_failed_object_parses_and_writes_nothing(par
 )
 def test_a_failure_the_node_detects_is_named_in_the_completion_code(parser_module, monkeypatch, failure, said):
     """A timeout, an empty answer or a missing result is named in the object's completion code."""
+    _hung(parser_module, monkeypatch, failure)
     codes, _ = _run(parser_module, _FAILURES[failure], 'tag lane', monkeypatch)
 
     assert len(codes) == 1
@@ -322,6 +335,7 @@ def test_a_failure_the_node_detects_is_named_in_the_completion_code(parser_modul
 
 def test_a_timed_out_parse_is_stopped_before_the_object_fails(parser_module, monkeypatch):
     """The node stops the hung worker (its loop's tasks cancelled) and then fails the object."""
+    _hung(parser_module, monkeypatch)
     process = ProcessApi()
     threads: List[threading.Thread] = []
     started = process.thread

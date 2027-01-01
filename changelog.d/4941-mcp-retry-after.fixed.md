@@ -1,0 +1,1 @@
+- **mcp (`Retry-After`)**: a client over the request limit is no longer told to wait 61 seconds for a 60-second window.

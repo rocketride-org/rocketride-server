@@ -1,0 +1,275 @@
+{
+	//
+	// Required:
+	//		The displayable name of this node
+	//
+	"title": "OpenAI Images",
+	"version": "1.0.0",
+	//
+	// Required:
+	//		The protocol is the endpoint protocol
+	//
+	"protocol": "rocketride.image_generate_openai://",
+	"permission": "read",
+	//
+	// Required:
+	//		Class type of the node - what it does: a media node, and an agent
+	//		tool (its generate_media tool, ai.common.media)
+	//
+	"classType": ["image", "tool"],
+	//
+	// Required:
+	//		Capabilities are flags that change the behavior of the underlying
+	//		engine
+	//
+	"capabilities": ["invoke", "experimental"],
+	//
+	// Optional:
+	//		Register is either filter, endpoint or ignored if not specified. If the
+	//		type is specified, a factory is registered of that given type
+	//
+	"register": "filter",
+	//
+	// Optional:
+	//		The node is the actual physical node to instantiate - if
+	//		not specified, the protocol will be used
+	//
+	"node": "python",
+	//
+	// Optional:
+	//		The path is the executable/script code - it is node dependent
+	//		and is optional for most nodes
+	//
+	"path": "nodes.image_generate_openai",
+	//
+	// Required:
+	//		The prefix map when added/removed when converting URLs <=> paths
+	//
+	"prefix": "image_generate_openai",
+	//
+	// Optional:
+	//		Description of this driver
+	//
+	"description": ["Generates images from a text description with OpenAI's Images API (GPT-Image-2.6 and GPT-Image-2.5, Sunburst and Flare). ", "The key is the node's OpenAI connection's, the same connection the OpenAI LLM and Vision nodes use. ", "Each image comes back in the answer as a stored file with a link (or inline when the caller asks), and down the image lane."],
+	//
+	// Optional:
+	//		The icon to display in the UI for this node
+	//
+	"icon": "openai.svg",
+	"documentation": "https://docs.rocketride.ai/nodes/image_generate_openai",
+	//
+	// Optional:
+	//		Rendering hints to the UI which indicate which fields of
+	//		the configuration should be used to display information
+	//
+	"tile": ["Model: ${parameters.image_generate_openai.model}", "Size: ${parameters.image_generate_openai.size}"],
+	//
+	// Optional:
+	//		As a pipe component, define what this pipe component takes
+	//		and what it produces. A media node answers on "answers" and writes
+	//		its media down the lane of its kind, each only when a node listens
+	//
+	"lanes": {
+		"questions": ["answers", "image"]
+	},
+	"input": [
+		{
+			"lane": "questions",
+			"description": "A question whose text describes the image to make.",
+			"output": [
+				{
+					"lane": "answers",
+					"description": "An answer with one image item per image: the stored file's path and link, or the image inline when the question asks for it."
+				},
+				{
+					"lane": "image",
+					"description": "Each image as an image stream, in the order OpenAI returned them."
+				}
+			]
+		}
+	],
+	//
+	// Optional:
+	//		Local property definitions. Every request field is a per-call
+	//		parameter and is stored flat; the values are the ones OpenAI's
+	//		Images API reference lists for images.generate. The node refuses a
+	//		transparent background in jpeg, and partial images with more than
+	//		one image, per call.
+	//
+	"propertyDefinitions": {
+		"image_generate_openai.apikey": {
+			"base": "llm.cloud.apikey",
+			"title": "API key",
+			"description": "The key the provider issued for this connection.",
+			"required": true
+		},
+		"image_generate_openai.size": {
+			"param": true,
+			"type": "string",
+			"title": "Size",
+			"description": "The image's width x height in pixels, or auto to let the model choose. GPT-Image-2.5 treats sizes above 2560 x 1440 as experimental.",
+			"default": "auto",
+			"enum": [
+				["auto", "Auto"],
+				["1024x1024", "1024 x 1024 (square)"],
+				["1536x1024", "1536 x 1024 (landscape)"],
+				["1024x1536", "1024 x 1536 (portrait)"],
+				["2560x1440", "2560 x 1440 (landscape)"],
+				["1440x2560", "1440 x 2560 (portrait)"],
+				["3840x2160", "3840 x 2160 (4K landscape)"],
+				["2160x3840", "2160 x 3840 (4K portrait)"]
+			]
+		},
+		"image_generate_openai.quality": {
+			"param": true,
+			"type": "string",
+			"title": "Quality",
+			"description": "Higher quality takes longer and costs more; auto lets the model choose.",
+			"default": "auto",
+			"enum": [
+				["auto", "Auto"],
+				["low", "Low"],
+				["medium", "Medium"],
+				["high", "High"],
+				["xhigh", "Extra high"],
+				["max", "Max"]
+			]
+		},
+		"image_generate_openai.background": {
+			"param": true,
+			"type": "string",
+			"title": "Background",
+			"description": "Transparent needs the png or webp format; auto lets the model choose.",
+			"default": "auto",
+			"enum": [
+				["auto", "Auto"],
+				["opaque", "Opaque"],
+				["transparent", "Transparent"]
+			]
+		},
+		"image_generate_openai.outputFormat": {
+			"param": true,
+			"type": "string",
+			"title": "Format",
+			"description": "The image file's format. jpeg is faster than png.",
+			"default": "png",
+			"enum": [
+				["png", "PNG"],
+				["jpeg", "JPEG"],
+				["webp", "WebP"]
+			]
+		},
+		"image_generate_openai.outputCompression": {
+			"param": true,
+			"type": "integer",
+			"title": "Compression",
+			"description": "Compression level, 0 to 100, for the jpeg and webp formats (100 is the API's default). Not sent for png.",
+			"default": 100,
+			"minimum": 0,
+			"maximum": 100
+		},
+		"image_generate_openai.moderation": {
+			"param": true,
+			"tool": false,
+			"type": "string",
+			"title": "Moderation",
+			"description": "How strictly OpenAI filters what it makes: auto is its standard filtering, low is less restrictive.",
+			"default": "auto",
+			"enum": [
+				["auto", "Auto"],
+				["low", "Low"]
+			]
+		},
+		"image_generate_openai.n": {
+			"param": true,
+			"tool": false,
+			"type": "integer",
+			"title": "Images",
+			"description": "How many images one request makes, 1 to 10. Each is billed.",
+			"default": 1,
+			"minimum": 1,
+			"maximum": 10
+		},
+		"image_generate_openai.partialImages": {
+			"advanced": true,
+			"param": true,
+			"tool": false,
+			"type": "integer",
+			"title": "Partial images",
+			"description": "Stream up to 3 partial images while one image is made, for progress in the status events only (they are never part of the answer). Each partial image is billed as 100 more output tokens. 0 sends one plain request.",
+			"default": 0,
+			"minimum": 0,
+			"maximum": 3
+		}
+	},
+	//
+	// Required:
+	//		Defines the properties shown in the pipeline builder side panel, in order.
+	//		The model is the selector, one branch per image model OpenAI offers,
+	//		the branch key the model id; a call may name any of them (params: {model}).
+	//
+	"properties": [
+		{
+			"name": "model",
+			"param": true,
+			"tool": false,
+			"type": "string",
+			"title": "Model",
+			"description": "The OpenAI image model",
+			"default": "gpt-image-2.6-flare",
+			"enum": {
+				"gpt-image-2.6-flare": { "title": "GPT-Image-2.6 Flare" },
+				"gpt-image-2.6-sunburst": { "title": "GPT-Image-2.6 Sunburst" },
+				"gpt-image-2.5-flare": { "title": "GPT-Image-2.5 Flare" },
+				"gpt-image-2.5-sunburst": { "title": "GPT-Image-2.5 Sunburst" }
+			}
+		},
+		"image_generate_openai.size",
+		"image_generate_openai.quality",
+		"image_generate_openai.background",
+		"image_generate_openai.outputFormat",
+		"image_generate_openai.outputCompression",
+		"image_generate_openai.n",
+		"image_generate_openai.moderation",
+		"image_generate_openai.partialImages"
+	],
+	//
+	// Optional:
+	//		The field of this node's OpenAI connection: its API key, the node's
+	//		own field defined above on the shared LLM API key definition. The
+	//		node reads it with self.server.credentials('openai') when the
+	//		pipeline starts.
+	//
+	"credentials": {
+		"type": "openai",
+		"label": "OpenAI",
+		"description": "The OpenAI API, with an API key.",
+		"properties": ["image_generate_openai.apikey"],
+		"scopes": [{ "field": "model" }]
+	},
+	//
+	// Optional:
+	//		Test configuration for automated node testing. "profiles" lists
+	//		values of the "model" selector. No image mock exists, so this runs
+	//		only when a real key is present (ROCKETRIDE_OPENAI_KEY): one small,
+	//		low-quality image, with only the image lane listening.
+	//
+	"test": {
+		"requires": ["ROCKETRIDE_OPENAI_KEY"],
+		"avoidMocks": true,
+		"connection": { "secretFields": { "apikey": "${ROCKETRIDE_OPENAI_KEY}" }, "scopes": { "model": "*" } },
+		"profiles": ["gpt-image-2.6-flare"],
+		"config": { "size": "1024x1024", "quality": "low" },
+		"outputs": ["image"],
+		"timeout": 300,
+		"cases": [
+			{
+				"name": "Generates an image",
+				"text": "a red fox in the snow",
+				"expect": {
+					"image": { "notEmpty": true }
+				}
+			}
+		]
+	}
+}

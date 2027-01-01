@@ -32,21 +32,22 @@ and hands the key to this chat, which talks to Mistral AI with the Mistral SDK.
 """
 
 import os
-import time
 from depends import depends  # type: ignore
 
 # Load the requirements
 requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
 depends(requirements)
 
-from typing import Any, Dict, Tuple
-from ai.common.schema import Answer, Question
-from ai.common.chat import ChatBase
+from typing import Any, Callable, Dict, List, Optional, Tuple
+from ai.common.chat import ChatBase, note_finish
 from rocketlib import warning
 from ai.common.egress_chat import sanitize_provider_message
+from ai.common.schema import Item, Question, StopReason, TextBlock, TextItem
 from ai.common.utils import close_async_client, no_cookies
 from ai.common.llm_adapter import report_llm_tokens
-from ai.common.validation import validate_prompt
+from ai.common.llm_tools import ConversationMessage, MediaBlock, MediaInputUnsupported, stop_reason
+from ai.common.util import ExplainedError
+from ai.common.validation import sanitize_prompt
 
 import httpx2
 from mistralai.client import Mistral
@@ -58,8 +59,8 @@ MISTRAL_API = 'https://api.mistral.ai'
 def _report_mistral_usage(response: Any, model: str, provider: str = 'mistral') -> None:
     """Report a ``chat.complete`` response's usage on the token counters.
 
-    This node overrides ``chat()`` and calls the Mistral SDK directly, so it never
-    reaches ``LangChainAdapter`` — without this its tokens go uncounted. ``UsageInfo``
+    This node's ``_chat()`` calls the Mistral SDK directly, so it never reaches
+    ``LangChainAdapter`` — without this its tokens go uncounted. ``UsageInfo``
     carries no cache detail, so both cache counters stay at zero.
     """
     usage = getattr(response, 'usage', None)
@@ -236,7 +237,10 @@ class Chat(ChatBase):
 
     def _format_user_error(self, error_msg: str) -> str:
         """
-        Convert API error messages to user-friendly format.
+        Word a failed call as one of this node's own sentences, chosen by the words of the provider's error.
+
+        The provider's text only chooses the sentence and is never part of it: it can hold request
+        ids or organization names, and it is in the run log. A sentence names at most the call's model.
         """
         error_lower = error_msg.lower()
 
@@ -276,9 +280,8 @@ class Chat(ChatBase):
         if any(phrase in error_lower for phrase in ['connection', 'network', 'unreachable']):
             return 'Network connection issue. Please check your internet connection.'
 
-        # Generic fallback
-        # Any other answer: the provider's own text, as the shared sanitizer leaves it (no host, address or key)
-        return f'Mistral AI API error: {sanitize_provider_message(error_msg)}'
+        # Any other answer
+        return 'Mistral AI API error: the run log holds its message.'
 
     def _shouldRetry(self, error: Exception) -> bool:
         """Determine if an error is retryable."""
@@ -301,53 +304,123 @@ class Chat(ChatBase):
 
         return any(phrase in error_msg for phrase in retryable_errors)
 
-    def _getRetryConfig(self, model: str) -> Tuple[int, float]:
-        """Get retry configuration based on model type."""
-        if 'large' in model:
-            return (3, 2.0)  # 3 retries, 2 second base delay for large models
-        elif 'medium' in model or 'magistral' in model:
-            return (2, 1.5)  # 2 retries, 1.5 second base delay for medium models
-        else:
-            return (2, 1.0)  # 2 retries, 1 second base delay for small models
+    def is_retryable_error(self, error: Exception) -> bool:
+        """Retry what this node retries (``_shouldRetry``); the shared retry loop asks here."""
+        return self._shouldRetry(error)
 
-    def chat(self, question: Question) -> Answer:
-        """Send a chat message to Mistral AI and get the response."""
-        prompt = validate_prompt(question.getPrompt(), self.getTotalTokens(), self.getTokens)
-        max_retries, base_delay = self._getRetryConfig(self.call.model)
-        last_error = None
+    def map_exception(self, error: Exception) -> Exception:
+        """Word a failed call as this node does (``_format_user_error``), for the shared retry loop to raise."""
+        return ExplainedError(self._format_user_error(str(error)))
 
-        for attempt in range(max_retries + 1):
-            try:
-                # Create the chat message
-                messages = [{'role': 'user', 'content': prompt}]
+    def _chat(self, prompt: str) -> str:
+        """
+        Send one prompt to Mistral AI and return the reply's text.
 
-                # Make the API call
-                chat_response = self._client.chat.complete(
-                    model=self.call.model,
-                    messages=messages,
-                    temperature=0.0,  # Using 0 for more deterministic responses
-                    max_tokens=None,  # Let model decide based on content
-                    random_seed=None,  # No fixed seed for variety
-                )
+        The shared ``chat()`` builds the Answer from it, its ``stopReason`` from the
+        reply's finish reason (kept here), and the shared retry loop retries it
+        (``is_retryable_error``) and words its failure (``map_exception``).
 
-                _report_mistral_usage(chat_response, self.call.model, self.usage_provider)
+        Args:
+            prompt: The prompt, already checked by ``chat_string``.
 
-                # Create and return the answer
-                answer = Answer(expectJson=question.expectJson)
-                answer.setAnswer(chat_response.choices[0].message.content)
-                return answer
+        Returns:
+            The reply's text. A reasoning model answers in chunks: the text chunks are
+            the answer, its thinking is not.
+        """
+        chat_response = self._client.chat.complete(
+            model=self.call.model,
+            messages=[{'role': 'user', 'content': prompt}],
+            temperature=0.0,  # Using 0 for more deterministic responses
+            max_tokens=None,  # Let model decide based on content
+            random_seed=None,  # No fixed seed for variety
+        )
 
-            except Exception as e:
-                last_error = e
+        _report_mistral_usage(chat_response, self.call.model, self.usage_provider)
 
-                if attempt < max_retries and self._shouldRetry(e):
-                    # Calculate delay with exponential backoff
-                    delay = base_delay * (2**attempt)
-                    time.sleep(delay)
-                    continue
-                else:
-                    break
+        choice = chat_response.choices[0]
+        note_finish(getattr(choice, 'finish_reason', None))
+        return _reply_text(choice)
 
-        # All retries failed or non-retryable error
-        user_friendly_error = self._format_user_error(str(last_error))
-        raise Exception(user_friendly_error)
+    def reply_items(
+        self,
+        question: Question,
+        system: str,
+        messages: List[ConversationMessage],
+        on_chunk: Optional[Callable[[str], None]],
+        on_reasoning_chunk: Optional[Callable[[str], None]],
+    ) -> Tuple[List[Item], StopReason]:
+        """
+        Send a structured conversation (a question with media) to Mistral AI and return the reply's text as items.
+
+        Mistral is called through its own SDK, so the conversation is encoded here
+        (``_mistral_message``) in place of the shared LangChain codec. The node has no
+        native tool calling, so a conversation that reaches here holds no tool calls or
+        results (``LLMBase`` refuses those first). Not streamed, as the text path is not.
+        The shared retry loop retries it and words its failure, as ``_chat``.
+
+        Args:
+            question: The question; Mistral is sent none of its tools (it has no native tool calling).
+            system: The system prompt to send.
+            messages: Its conversation (``conversation``), media already read.
+            on_chunk: Unused: the reply is not streamed.
+            on_reasoning_chunk: Unused: a reasoning model's thinking is not the answer.
+
+        Returns:
+            One text item (none for an empty reply), and the reply's stop reason.
+        """
+        body = [{'role': 'system', 'content': sanitize_prompt(system)}] if system.strip() else []
+        body += [self._mistral_message(message) for message in messages]
+
+        chat_response = self._with_retries(
+            lambda: self._client.chat.complete(model=self.call.model, messages=body, temperature=0.0)
+        )
+        _report_mistral_usage(chat_response, self.call.model, self.usage_provider)
+
+        choice = chat_response.choices[0]
+        text = _reply_text(choice)
+        items: List[Item] = [TextItem(value=text)] if text else []
+        return items, stop_reason(getattr(choice, 'finish_reason', None), False)
+
+    def _mistral_message(self, message: ConversationMessage) -> Dict[str, Any]:
+        """
+        Encode one message of the structured conversation as Mistral's chat API takes it.
+
+        Text is a ``text`` chunk; an image a ``image_url`` chunk holding a base64 data URL,
+        as Mistral's vision guide shows it (``{"type": "image_url", "image_url":
+        "data:image/jpeg;base64,..."}``). An assistant message is its text.
+
+        Args:
+            message: A user or assistant message (``conversation``).
+
+        Returns:
+            The message as a dict the Mistral SDK sends.
+
+        Raises:
+            MediaInputUnsupported: Media other than an image (no Mistral model's branch takes any).
+        """
+        if isinstance(message.content, str):
+            return {'role': message.role, 'content': sanitize_prompt(message.content)}
+        if message.role == 'assistant':
+            text = ''.join(block.text for block in message.content if isinstance(block, TextBlock))
+            return {'role': 'assistant', 'content': sanitize_prompt(text)}
+        chunks: List[Dict[str, Any]] = []
+        for block in message.content:
+            if isinstance(block, TextBlock):
+                chunks.append({'type': 'text', 'text': sanitize_prompt(block.text)})
+            elif isinstance(block, MediaBlock):
+                if block.kind != 'image':
+                    raise MediaInputUnsupported(block.kind, self.call.model)
+                chunks.append({'type': 'image_url', 'image_url': f'data:{block.mimeType};base64,{block.data}'})
+        return {'role': 'user', 'content': chunks}
+
+
+def _reply_text(choice: Any) -> str:
+    """
+    Return the text of one choice of a ``chat.complete`` response.
+
+    A reasoning model answers in chunks: the text chunks are the answer, its thinking is not.
+    """
+    content = choice.message.content
+    if isinstance(content, str):
+        return content
+    return ''.join(chunk.text for chunk in content or [] if getattr(chunk, 'type', None) == 'text')

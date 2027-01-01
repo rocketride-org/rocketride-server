@@ -35,9 +35,15 @@ test('an org admin is offered the claim form: the id field and Register', () => 
 test('a workspace with a default name and no signed-in account opens with an empty public name, and Register is off', () => {
 	const html = renderToStaticMarkup(<DeveloperIdGatePage gate={{ state: 'blocked', canRegister: true, organizationId: 'org-1', organizationName: "Jordan's Workspace" }} />);
 	assert.match(html, /<button[^>]*disabled=""[^>]*>Register<\/button>/);
+	assert.doesNotMatch(html, /role="alert"/);
 	// a personal workspace reads as one
 	assert.match(html, /Your workspace has no developer id yet\./);
 	assert.match(html, /set once for the whole workspace/);
+});
+
+test('a workspace name that is not allowed says why Register is off, before anything is typed', () => {
+	const html = renderToStaticMarkup(<DeveloperIdGatePage gate={{ state: 'blocked', canRegister: true, organizationId: 'org-1', organizationName: 'Rocket Ride Studio' }} />);
+	assert.match(html, /role="alert"[^>]*>Only RocketRide publishes under that name\./);
 });
 
 test('a member is told only an admin can set it, names no one, and is offered no form', () => {

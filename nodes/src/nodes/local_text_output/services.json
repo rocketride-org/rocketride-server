@@ -40,7 +40,7 @@
 	// Required:
 	//		Defines the properties shown in the pipeline builder side panel, in order
 	//
-	"properties": ["storePath", "local_text_output.exclude"],
+	"properties": [{ "base": "storePath", "description": "The folder on the pipeline host that the .txt files are written below, for example C:\\output on Windows or /var/rocketride/output on Linux. A local path only: this node does not write to S3, Azure Blob, SharePoint or OneDrive." }, "local_text_output.exclude"],
 	//
 	// Optional:
 	//		Test configuration for automated node testing. "profiles" lists values

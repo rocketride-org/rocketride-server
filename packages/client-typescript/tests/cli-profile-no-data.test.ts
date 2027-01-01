@@ -97,3 +97,51 @@ describe('profile without a completed session', () => {
 		expect(out).not.toContain(NO_DATA);
 	});
 });
+
+describe('profile timed run and standalone stop session identity', () => {
+	beforeEach(() => {
+		// runCliCommand arms a 2s forced exit; it must never fire inside the test worker
+		jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask', 'setImmediate'] });
+	});
+
+	afterEach(() => {
+		jest.clearAllTimers();
+		jest.useRealTimers();
+		jest.restoreAllMocks();
+		process.exitCode = 0;
+	});
+
+	it('passes started session to cprofileStop on timed run and omits it on standalone stop', async () => {
+		const calls: Array<{ target?: string | null; session?: string }> = [];
+		const stops: Array<{ target?: string | null; session?: string | null }> = [];
+		const client = {
+			cprofileStart: async (target?: string | null, session?: string) => {
+				calls.push({ target, session });
+				return { status: 'started', session: 'timed-A', owner: 'data:1' };
+			},
+			cprofileStop: async (target?: string | null, session?: string | null) => {
+				stops.push({ target, session });
+				return { status: 'completed', session: session ?? 'any', runtime: 0.05 };
+			},
+		};
+		jest.mocked(connectClient).mockResolvedValue(client as never);
+		jest.spyOn(console, 'log').mockImplementation(() => undefined);
+		jest.spyOn(console, 'error').mockImplementation(() => undefined);
+
+		const runProgram = new Command();
+		registerProfileCommands(runProgram);
+		const runPromise = runProgram.parseAsync(['node', 'rocketride', 'profile', 'run', '--token', 'TOK-1', '--duration', '0.02', '--uri', 'http://127.0.0.1:9']);
+		await jest.advanceTimersByTimeAsync(25);
+		await runPromise;
+		expect(process.exitCode).toBe(0);
+		// A plain start: the server strips any engine-side owner key a client sends
+		expect(calls).toEqual([{ target: 'TOK-1', session: undefined }]);
+		expect(stops[0]).toEqual({ target: 'TOK-1', session: 'timed-A' });
+
+		const stopProgram = new Command();
+		registerProfileCommands(stopProgram);
+		await stopProgram.parseAsync(['node', 'rocketride', 'profile', 'stop', '--token', 'TOK-1', '--uri', 'http://127.0.0.1:9']);
+		expect(process.exitCode).toBe(0);
+		expect(stops[1]).toEqual({ target: 'TOK-1', session: undefined });
+	});
+});

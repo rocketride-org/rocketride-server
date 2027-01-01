@@ -767,9 +767,11 @@ export class ConnectionManager implements IConnectionManager {
 	 * @param context - What raised the request: the app the visitor was opening
 	 *                  (`appId`, else the pending app id) and whether the shell's
 	 *                  auth gate raised it rather than a click (`auto`). Reported
-	 *                  on the auth:start telemetry fact.
+	 *                  on the auth:start telemetry fact. `idp` names an external
+	 *                  identity provider to go straight to; `createAccount` asks
+	 *                  for the registration form instead of the login page.
 	 */
-	public async startOAuth(register?: boolean, context?: { appId?: string; auto?: boolean; signupProperties?: SignupProperties }): Promise<void> {
+	public async startOAuth(register?: boolean, context?: { appId?: string; auto?: boolean; signupProperties?: SignupProperties; idp?: 'google' | 'microsoft'; createAccount?: boolean }): Promise<void> {
 		// One-shot: a redirect is coming; never start a second authorize in the
 		// same page load (that invalidates the first code and 400s the exchange).
 		// The guard is released on any path that does NOT actually navigate, so a
@@ -787,6 +789,8 @@ export class ConnectionManager implements IConnectionManager {
 		}
 		startProps.from_path = window.location.pathname;
 		startProps.auto = context?.auto === true;
+		// Only a provider the sign-in is really sent to
+		if (context?.idp && (this.authProvider as { hasIdp?: (idp: string) => boolean } | null)?.hasIdp?.(context.idp)) startProps.idp = context.idp;
 		let signupValue: unknown;
 		try {
 			if (register) signupValue = context?.signupProperties;
@@ -817,7 +821,7 @@ export class ConnectionManager implements IConnectionManager {
 				// The provider owns pending signup context (CloudAuthProvider stashes
 				// it); the providerless legacy Zitadel path was removed with the bus
 				// rework, so attribution has exactly one entry point.
-				await this.authProvider.signIn(undefined, register, signup);
+				await this.authProvider.signIn(undefined, register, signup, { idp: context?.idp, createAccount: context?.createAccount });
 			} catch (err) {
 				setAuthPhase(prevPhase);
 				this.updateConnectionStatus({ authPhase: prevPhase.state });

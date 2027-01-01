@@ -1328,6 +1328,25 @@ def test_report_tree_without_data_has_no_functions():
     assert result['truncated'] is False
 
 
+@pytest.mark.parametrize('bad_session', [{'a': 1}, {}, ['x'], [], 123, 0, True, 'x' * 257])
+def test_start_rejects_non_string_and_oversized_session(bad_session):
+    """Non-string and overly long session names return an error without starting or mutating state."""
+    result = profiler.start('task:1', session=bad_session)
+    assert result['status'] == 'error'
+    assert profiler._active is False
+    assert profiler._owner_id is None
+    assert profiler._session_name is None
+
+
+def test_start_rejects_invalid_clock_type_before_mutating_state():
+    """An invalid clock_type fails cleanly without overwriting session metadata."""
+    result = profiler.start('task:1', session='good', clock_type='bogus')
+    assert result['status'] == 'error'
+    assert profiler._active is False
+    assert profiler._owner_id is None
+    assert profiler._session_name is None
+
+
 def _count_non_root_nodes(root: dict) -> int:
     """Count all nodes strictly below the synthetic '<root>' wrapper."""
     return len(_paths(root)) - 1

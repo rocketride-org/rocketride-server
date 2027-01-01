@@ -25,6 +25,7 @@ import { PlanPicker, planAmount } from '../../checkout/PlanPicker';
 import type { CheckoutPlan } from '../../checkout/types';
 import { useShellLook } from '../../../components/workspace/WorkspaceContext';
 import { injectCheckoutStyles, lookClass } from '../../checkout/checkoutStyles';
+import type { PlanChangeResult } from '../planChange';
 
 // =============================================================================
 // STYLES
@@ -39,6 +40,11 @@ const S = {
 	body: {
 		maxHeight: '60vh',
 		overflowY: 'auto' as const,
+		// A scrolling box clips at its padding edge, and a plan card draws its outline outside its own box (up to
+		// 2px when selected: checkoutStyles `.rr-co-card.is-on`). The padding gives the outline room; the margin
+		// takes it back, so the cards still line up with the rows above and below.
+		padding: 2,
+		margin: -2,
 		scrollbarWidth: 'thin' as const,
 		// The REAL token is --rr-bg-scrollbar-thumb (the old --rr-scrollbar-thumb
 		// name never existed, so this always fell back to the hardcoded grey).
@@ -122,10 +128,26 @@ export interface UpgradeModalProps {
 	 * confirm. Ignored if it equals the current plan. Defaults to no selection.
 	 */
 	preselectedPriceId?: string;
-	/** Called when the user confirms the plan change. */
-	onUpgrade: (newPriceId: string) => Promise<void>;
+	/** Called when the user confirms the plan change. The dialog does not read the result. */
+	onUpgrade: (newPriceId: string) => Promise<PlanChangeResult | void>;
 	/** Called when the modal is dismissed. */
 	onClose: () => void;
+	// The props below are part of the frozen shell API (v2). The dialog accepts
+	// them and does not use them.
+	/** The app whose plan changes. */
+	appId?: string;
+	/** When the current period ends (ISO). */
+	renewsAt?: string | null;
+	/** The current plan's period. */
+	currentInterval?: string | null;
+	/** The subscription's status. */
+	status?: string;
+	/** True when the plan is set to end at the period's end. */
+	cancelAtPeriodEnd?: boolean;
+	/** Why the plans could not be read, or null. */
+	plansError?: string | null;
+	/** Reads the plans again. */
+	onRetryPlans?: () => void;
 }
 
 // =============================================================================

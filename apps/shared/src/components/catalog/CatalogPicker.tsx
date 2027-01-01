@@ -324,6 +324,16 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 		() => (listing ? listingView(listing, shownApps, { loading: loading || loadingMore, failed: failed || timedOut }) : null),
 		[listing, shownApps, loading, loadingMore, failed, timedOut],
 	);
+	// A listing shown, however it was reached (an entry, an address, Back or Forward): one view each time it comes
+	// up. Remembered by id, so a catalog re-read that drops and returns the entry does not count twice.
+	const viewedListing = useRef<string | null>(null);
+	const shownId = listingShown?.kind === 'entry' ? listingShown.entry.id : null;
+	useEffect(() => {
+		if (!listing) { viewedListing.current = null; return; }
+		if (!shownId || viewedListing.current === shownId) return;
+		viewedListing.current = shownId;
+		onEvent?.({ type: 'view', appId: shownId });
+	}, [listing, shownId, onEvent]);
 	const closeListing = useCallback(() => onCloseListing?.(), [onCloseListing]);
 	// The listing page starts at the top: the Catalog's scroll (in whatever
 	// element the page scrolls in) is kept when a listing is opened and put
@@ -341,7 +351,6 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 		// A host with listing addresses opens the listing page; one already showing it stays
 		if (onOpenListing) {
 			if (listing && listingMatches(app, listing)) return;
-			onEvent?.({ type: 'view', appId: app.id });
 			const scroller = listing ? null : scrollerOf(rootRef.current);
 			if (scroller) listScroll.current = { el: scroller, top: scroller.scrollTop };
 			onOpenListing(app);

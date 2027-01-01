@@ -78,14 +78,7 @@ grammar module.
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `code.splitter.auto.language` | `string` |  | const: `"auto"` |
-| `code.splitter.c.language` | `string` |  | const: `"c"` |
-| `code.splitter.cpp.language` | `string` |  | const: `"cpp"` |
-| `code.splitter.javascript.language` | `string` |  | const: `"javascript"` |
-| `code.splitter.profile` | `string` | **Code splitter profile** | `"auto"` |
-| `code.splitter.python.language` | `string` |  | const: `"python"` |
-| `code.splitter.strlen` | `number` | **Maximum string length** | `512` |
-| `code.splitter.typescript.language` | `string` |  | const: `"typescript"` |
+| `language` | `string (selector)` | **Language**<br/>The parser used to split the source. Auto detect recognises the language from the source text itself and emits no chunks when it cannot tell.<br/>One of: `auto`, `c`, `cpp`, `python`, `javascript`, `typescript` | `"auto"` |
 
 ## Dependencies
 

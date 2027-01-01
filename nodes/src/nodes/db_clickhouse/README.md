@@ -140,10 +140,10 @@ sequence with `execute`, or end it with `commit` or `rollback` first.
 
 ## Configuration
 
-Choose the node's ClickHouse connection, then set the database and target
-table. Most question-answering setups need the connection, the database, and a
-useful database description; the generated schema below is the complete field
-reference.
+Choose the node's ClickHouse connection (which names the database), then set the
+target table. Most question-answering setups need the connection, the table,
+and a useful database description; the generated schema below is the complete
+field reference.
 
 ### Database description
 
@@ -158,10 +158,10 @@ replace the actual table and column information collected at startup.
 The node logs in with its **ClickHouse** connection, chosen in **Settings >
 Agent Connections**: the server's host and port, the user (empty is
 `default`), an optional password (an empty one is a valid login for a
-ClickHouse user that has none), and whether to use TLS. The node fetches the
-connection once when it starts and sends the login only to that server. The
-database, table and every other setting are the node's. The save-time check
-does not probe the server; the start does.
+ClickHouse user that has none), whether to use TLS, and the database to sign in
+to (below). The node fetches the connection once when it starts and sends the
+login only to that server. The table and every other setting are the node's.
+The save-time check does not probe the server; the start does.
 
 The connection's host is a host name or address, not a URL: the node speaks
 ClickHouse's native protocol (port 9000, or 9440 with TLS), not its HTTP
@@ -181,9 +181,20 @@ roots stand.
 
 ### Target database and table
 
-The database selects the connection's database; the table identifies the
-target table whose schema is also cached at startup. Set both to the exact
-objects the LLM should use. The node reflects the full database for LLM context,
+The database is the connection's **Database** field: the database on its
+server the node signs in to (empty is ClickHouse's `default`). The node has no
+database setting of its own, and a pipeline that still stores one on the node is
+refused as an unknown setting; one published pipeline reaches each caller's own
+database through that caller's connection. The table, the node's own setting,
+identifies the target table whose schema is also cached at startup. Set both to
+the exact objects the LLM should use.
+
+The connection's database is where the node signs in, not a limit: the
+connection lists no allowed databases, and a statement that names another
+database (`other.table`) is sent as written, because ClickHouse statements are
+not read for the databases they name. The database user's own grants decide what
+such a statement may reach, so give that user only the databases it should
+answer from. The node reflects the full database for LLM context,
 but it warns if this particular target table does not exist. Since the declared
 lanes do not accept data for insertion, create and populate ClickHouse tables
 outside this node.
@@ -272,7 +283,6 @@ columns and best-effort primary keys but no foreign-key relationships.
 | Field | Type | Description | Default |
 |---|---|---|---|
 | `db_description` | `string` | **Database description**<br/>What is this database used for? Describe its content and purpose, this helps the LLM generate more accurate queries. | `""` |
-| `database` | `string` | **Database name**<br/>Name of database | `"default"` |
 | `table` | `string` | **Table name**<br/>Name of table | `"table"` |
 | `max_attempts` | `integer` | **Max validation attempts**<br/>Maximum number of times to re-ask the LLM if EXPLAIN rejects the generated SQL | `5` |
 | `allow_execute` | `boolean` | **Allow direct query execution**<br/>Permit the execute, begin, commit, and rollback tool functions to run raw SQL without LLM translation or safety checks. Leave OFF unless a trusted application explicitly needs to issue SQL directly. | `false` |

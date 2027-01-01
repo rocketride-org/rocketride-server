@@ -209,6 +209,11 @@ test('invalid sets aria-invalid on the trigger; valid leaves it off', () => {
 test('clicking the trigger opens the list and clicking it again closes it', () => {
 	const { view, tree } = draw();
 	assert.equal(isOpen(tree), false);
+	// The trigger as laid out, 240px wide: a shallow render attaches no element, so the test stands one in
+	propsOf(
+		find(tree, (element) => element.type === AnchoredPopup),
+		'popup'
+	).anchorRef.current = { offsetWidth: 240 };
 	const opened = clickTrigger(view, tree);
 	assert.equal(isOpen(opened), true);
 	assert.equal(propsOf(find(opened, isTrigger), 'trigger')['aria-expanded'], true);
@@ -216,7 +221,13 @@ test('clicking the trigger opens the list and clicking it again closes it', () =
 		find(opened, (element) => element.type === AnchoredPopup),
 		'popup'
 	);
-	assert.equal(popup.matchAnchorWidth, true);
+	// The list is as wide as its longest row and never narrower than the trigger: it is not held to the trigger's
+	// width, and its least width is the trigger's as measured, within the page
+	assert.equal(popup.matchAnchorWidth, undefined);
+	const menu = popup.style as React.CSSProperties;
+	assert.equal(menu.width, 'max-content');
+	assert.equal(menu.maxWidth, 'calc(100vw - 16px)');
+	assert.equal(menu.minWidth, 'min(240px, calc(100vw - 16px))');
 	assert.ok(
 		find(opened, (element) => (element.props as AnyProps).role === 'listbox'),
 		'no listbox'
@@ -328,7 +339,10 @@ test('a row chosen from the keyboard leaves focus on the trigger, not on the pag
 	const ref = ((trigger as unknown as { ref?: unknown }).ref ?? (trigger.props as AnyProps).ref) as { current: unknown };
 	ref.current = { focus: () => order.push('focus') };
 	const opened = clickTrigger(view, tree);
-	propsOf(find(findAll(opened, isOption)[1], (element) => element.type === PopupRow), 'claude row').onClick();
+	propsOf(
+		find(findAll(opened, isOption)[1], (element) => element.type === PopupRow),
+		'claude row'
+	).onClick();
 	// Focus goes back to the trigger before the choice is handed on
 	assert.deepEqual(order, ['focus', 'claude']);
 });
@@ -543,7 +557,7 @@ test('typing marks the next row whose label starts with the letters typed', () =
 	assert.equal(again.calls.selected.length, 0, 'typing chooses nothing');
 });
 
-test("rows of a group sit under its heading; a row with no group has none", () => {
+test('rows of a group sit under its heading; a row with no group has none', () => {
 	const { view, tree } = draw({
 		options: [
 			{ id: 'a', label: 'Mine A', group: 'Mine' },

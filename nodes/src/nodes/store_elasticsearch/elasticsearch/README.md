@@ -1,12 +1,9 @@
 ---
-title: Elasticsearch
+title: Elasticsearch store node
+sidebar_label: Elasticsearch
 date: 2026-04-08
 sidebar_position: 1
 ---
-
-<head>
-  <title>Elasticsearch - RocketRide Documentation</title>
-</head>
 
 ## What it does
 

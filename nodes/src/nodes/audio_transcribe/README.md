@@ -21,7 +21,7 @@ Transcription runs through `ai.common.models.Whisper`: it routes to the model
 server when the engine is started with `--modelserver`, otherwise it runs
 locally via `faster-whisper`; no API key is required either way. When a
 `documents` listener is attached, it also writes one document per merged
-sentence; the declared lanes remain the `text` outputs below.
+sentence, stamped with the sentence's start time.
 
 ## Lanes
 
@@ -29,6 +29,8 @@ sentence; the declared lanes remain the `text` outputs below.
 | --- | --- | --- |
 | `audio` | `text` | Transcribe the audio stream into merged text sentences. |
 | `video` | `text` | Transcribe audio decoded from the video stream into merged text sentences. |
+| `audio` | `documents` | One document per merged sentence, with its start time in the metadata. |
+| `video` | `documents` | The same, for audio decoded from the video stream. |
 
 ## Profiles
 
@@ -116,6 +118,16 @@ so setting one leaves the others alone. `vad_threshold` and
 
 ## Notes
 
+### Inference failures
+
+A transcription that fails inside Whisper, for example CUDA out of memory,
+fails the object with `Whisper inference failed: <cause>` instead of passing
+it on with an empty transcript. This holds in-process and with
+`--modelserver`: any deployed model server returns the error. A long
+recording is transcribed in windows, and one failed window fails the whole
+object, although the text of the other windows is still sent on. A recording
+with no speech still completes with empty text.
+
 ### Segmentation and documents
 
 Transcription calls are guarded per run mode: with in-process inference a
@@ -166,22 +178,16 @@ no longer exists: the selector now lists the five models themselves.
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `transcribe.base.model` | `string` | **Model**<br/>The Whisper model to use for transcription. Defaults to the model this profile selects | `"base"` |
-| `transcribe.beam_size` | `number` | **Beam Size**<br/>Beam size for decoding. 1 is greedy (fastest); higher is slower and usually more accurate | `5` |
-| `transcribe.chunk_duration` | `number` | **Chunk Duration (s)**<br/>Seconds of audio to buffer before sending a chunk to Whisper | `60` |
-| `transcribe.compute_type` | `string` | **Compute Type**<br/>CTranslate2 weight precision. float16 needs a GPU and falls back to int8 on CPU; float32 is the most precise and the slowest | `"float16"` |
-| `transcribe.default.model` | `string` | **Model**<br/>The Whisper model to use for transcription. Defaults to the model this profile selects | `"base"` |
-| `transcribe.language` | `string` | **Language**<br/>ISO 639-1 code of the spoken language (e.g. en, ru, de). Must match the audio; a mismatch produces garbled half-translated text | `"en"` |
-| `transcribe.large-v3.model` | `string` | **Model**<br/>The Whisper model to use for transcription. Defaults to the model this profile selects | `"large-v3"` |
-| `transcribe.medium.model` | `string` | **Model**<br/>The Whisper model to use for transcription. Defaults to the model this profile selects | `"medium"` |
-| `transcribe.profile` | `string` | **Model Profile**<br/>Whisper model preset. Each profile keeps its own copy of the settings below, so switching profiles does not disturb another profile's overrides | `"default"` |
-| `transcribe.small.model` | `string` | **Model**<br/>The Whisper model to use for transcription. Defaults to the model this profile selects | `"small"` |
-| `transcribe.tiny.model` | `string` | **Model**<br/>The Whisper model to use for transcription. Defaults to the model this profile selects | `"tiny"` |
-| `transcribe.vad_filter` | `boolean` | **VAD Filter**<br/>Use Whisper's built-in Silero VAD to drop non-speech before transcribing | `true` |
-| `transcribe.vad_max_speech_duration_s` | `number` | **VAD Maximum Speech (s)**<br/>Split speech chunks longer than this. 0 means no limit | `0` |
-| `transcribe.vad_min_silence_duration_ms` | `number` | **VAD Minimum Silence (ms)**<br/>Silence this long ends a speech chunk | `500` |
-| `transcribe.vad_speech_pad_ms` | `number` | **VAD Speech Padding (ms)**<br/>Padding added to each side of a detected speech chunk | `400` |
-| `transcribe.vad_threshold` | `number` | **VAD Speech Threshold**<br/>Silero speech probability above which audio counts as speech (0-1) | `0.5` |
+| `model` | `string (selector)` | **Model**<br/>The Whisper model to use for transcription<br/>One of: `tiny`, `base`, `small`, `medium`, `large-v3` | `"base"` |
+| `language` | `string` | **Language**<br/>ISO 639-1 code of the spoken language (e.g. en, ru, de). Must match the audio; a mismatch produces garbled half-translated text | `"en"` |
+| `compute_type` | `string` | **Compute Type**<br/>CTranslate2 weight precision. float16 needs a GPU and falls back to int8 on CPU; float32 is the most precise and the slowest | `"float16"` |
+| `chunk_duration` | `integer` | **Chunk Duration (s)**<br/>Seconds of audio to buffer before sending a chunk to Whisper | `60` |
+| `beam_size` | `integer` | **Beam Size**<br/>Beam size for decoding. 1 is greedy (fastest); higher is slower and usually more accurate | `5` |
+| `vad_filter` | `boolean` | **VAD Filter**<br/>Use Whisper's built-in Silero VAD to drop non-speech before transcribing | `true` |
+| `vad_threshold` | `number` | **VAD Speech Threshold**<br/>Silero speech probability above which audio counts as speech (0-1) | `0.5` |
+| `vad_min_silence_duration_ms` | `integer` | **VAD Minimum Silence (ms)**<br/>Silence this long ends a speech chunk | `500` |
+| `vad_speech_pad_ms` | `integer` | **VAD Speech Padding (ms)**<br/>Padding added to each side of a detected speech chunk | `400` |
+| `vad_max_speech_duration_s` | `number` | **VAD Maximum Speech (s)**<br/>Split speech chunks longer than this. 0 means no limit | `0` |
 
 ## Dependencies
 

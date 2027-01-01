@@ -332,28 +332,41 @@ def test_a_write_that_timed_out_holds_done_until_it_lands_and_is_checked(wave, m
 
 @pytest.mark.full
 def test_a_run_that_fails_waits_for_its_timed_out_call_before_it_ends(wave, monkeypatch):
-    """The answer is ready, but a call is still inside the engine, so the run must not end yet.
+    """The run has failed, but a call is still inside the engine, so the run must not end yet.
 
     It ends once the call returns, and its memory is cleared after that, so the late
     write leaves nothing behind.
     """
-    release, answered, memory, out = threading.Event(), threading.Event(), Memory(), {}
+    from ai.common.util import ExplainedError
+
+    release, failed, memory, out, synthesized = threading.Event(), threading.Event(), Memory(), {}, []
 
     def planning_fails():
         raise RuntimeError('Rate limit exceeded.')
+
+    def status(context, kind, message='', **kw):
+        if message == 'Planning failed.':
+            failed.set()
 
     steps = iter([lambda: _reply(tool_calls=[call('workspace.write', path='src/App.tsx')]), planning_fails])
     monkeypatch.setattr(wave.rocketride_agent, 'plan_wave', lambda **kw: next(steps)())
     driver = _driver(wave)
     driver.call_tool = lambda context, tool, args: release.wait(timeout=30) and {'ok': True}
-    driver.sendSSE = lambda *a, **kw: None
-    driver._synthesize = lambda **kw: answered.set() or 'answered from what was gathered'
+    driver.sendSSE = status
+    driver._synthesize = lambda **kw: synthesized.append(kw) or 'synthesized'
+
+    def run() -> None:
+        """Run the driver; the failure it ends with is the outcome."""
+        try:
+            driver._run(context=context, question=None)
+        except ExplainedError as exc:
+            out['error'] = exc
 
     context = _context(wave, memory, tool_timeout=int(LIMIT))
-    thread = threading.Thread(target=lambda: out.update(result=driver._run(context=context, question=None)))
+    thread = threading.Thread(target=run)
     thread.start()
     try:
-        assert answered.wait(WAIT), 'the run never reached its fallback answer'
+        assert failed.wait(WAIT), 'the run never reached its planning failure'
         thread.join(timeout=LIMIT)
         assert thread.is_alive(), 'the run ended while its timed-out call was still running'
     finally:
@@ -361,9 +374,8 @@ def test_a_run_that_fails_waits_for_its_timed_out_call_before_it_ends(wave, monk
         thread.join(timeout=WAIT)
 
     assert not thread.is_alive()
-    answer, trace = out['result']
-    assert answer == 'answered from what was gathered'
-    assert trace['stop_reason'] == 'error'
+    assert str(out['error']) == 'Planning the next step failed. The agent run failed.'
+    assert synthesized == [], 'a failed plan is not answered from what was gathered'
     assert memory.data == {}, 'the late write was left in memory'
 
 

@@ -318,8 +318,8 @@ public:
     ///		merged) and, in front of them, the ones the calling thread's
     ///		custom services settle (settleCallTypes). Each is {type,
     ///		label, description,
-    ///		properties (expanded), oneOf}, description and oneOf only
-    ///		when the type has them. See "Credential types" in
+    ///		properties (expanded)}, description only
+    ///		when the type has one. See "Credential types" in
     ///		services.cpp
     //-----------------------------------------------------------------
     static ErrorOr<json::Value> getCredentialTypes() noexcept;

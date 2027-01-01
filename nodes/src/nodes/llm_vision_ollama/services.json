@@ -81,11 +81,12 @@
 	//		Local property definitions. The model is the selector (one branch per
 	//		model, the branch value is the model id); each branch pins its context
 	//		window and capabilities as constants, and the leaves every model shares
-	//		(credentials, generation settings) sit at the root and are stored flat.
-	//		The "custom" branch takes a model id the catalog does not list.
+	//		(the prompts) sit at the root and are stored flat.
+	//		The "custom" branch takes a model id the catalog does not list. The
+	//		server's address is the node's Ollama connection's (see "credentials"),
+	//		not the node's.
 	//
 	"propertyDefinitions": {
-		"llm_vision_ollama.serverbase": { "base": "llm.local.serverbase", "default": "http://localhost:11434/v1" },
 		"llm_vision_ollama.systemPrompt": {
 			"type": "string",
 			"format": "textarea",
@@ -269,18 +270,36 @@
 				}
 			}
 		},
-		"llm_vision_ollama.serverbase",
 		"llm_vision_ollama.systemPrompt",
 		"llm_vision_ollama.prompt"
 	],
 	//
 	// Optional:
+	//		The node's Ollama connection: the server's address, from the shared
+	//		definition (core/services.common.llm.json), so every Ollama node
+	//		declares the same form. beginGlobal reads it with
+	//		self.server.credentials('ollama'). The connection holds no key: an
+	//		Ollama server takes none.
+	//
+	"credentials": {
+		"type": "ollama",
+		"label": "Ollama",
+		"description": "An Ollama server at its own address, such as http://localhost:11434/v1 (an address without /v1 gets it). It takes no key, and the address holds no login.",
+		"properties": ["llm.local.serverbase"],
+		"scopes": [{ "field": "model" }]
+	},
+	//
+	// Optional:
 	//		Test configuration for automated node testing. "profiles" lists
 	//		values of the "model" selector; the framework writes the selected one
-	//		at "model" and the mock credentials at their paths.
+	//		at "model". "connection" is the connection the test adds to the
+	//		keyring and chooses for the node: its fields and what it allows, as
+	//		rrext_credentials create takes them.
 	//
 	"test": {
 		"profiles": ["gemma4:12b"],
+		// A placeholder server: the mocked SDK sends nothing
+		"connection": { "fields": { "serverbase": "http://localhost:11434/v1" }, "scopes": { "model": "*" } },
 		"outputs": ["text"],
 		"timeout": 30,
 		"cases": [

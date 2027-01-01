@@ -83,6 +83,11 @@ CONST_WS_PING_INTERVAL = 15
 # the connection is considered dead and will be closed
 CONST_WS_PING_TIMEOUT = 300
 
+# WebSocket close handshake timeout in seconds (matches the TS SDK's 500 ms
+# close fallback so disconnect()/detach() against a hung peer returns promptly
+# after deauth rather than blocking up to CONST_SOCKET_TIMEOUT).
+CONST_WS_CLOSE_TIMEOUT = 0.5
+
 # The largest WebSocket message the server takes and may send, in bytes: its
 # CONST_WEB_WS_MAX_SIZE (250 MiB). The server closes the connection (code 1009) on
 # a larger one. One value with the server and the TypeScript SDK
@@ -126,6 +131,11 @@ STREAM_CHUNK = 255 * 1024
 STREAM_WINDOW = 32
 # Acknowledged writes that may be unanswered before the sender waits for the oldest
 STREAM_ACKS_OUTSTANDING = 2
+
+# How long, in ms, a cancelled call waits for the server's answer to its cancel when the client has
+# no request_timeout (one set bounds it instead); after it the call ends TASK_CANCELLED, saying the
+# server did not confirm the cancel. Read at each cancel. The TypeScript SDK's has the same name and value
+CANCEL_ANSWER_MS = 30_000
 
 # The wire protocol major this SDK speaks. It is sent as `protocol` in the login
 # arguments; the server refuses a login whose protocol it does not speak.

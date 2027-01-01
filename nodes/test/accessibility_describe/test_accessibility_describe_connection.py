@@ -3,7 +3,10 @@
 # Copyright (c) 2026 Aparavi Software AG
 # =============================================================================
 
-"""The Accessibility Describe node fetches its ``gemini`` connection once, in beginGlobal, and builds its client."""
+"""
+The Accessibility Describe node fetches its ``google`` connection (API key mode) once, in beginGlobal, and builds its
+client.
+"""
 
 import importlib
 import importlib.util
@@ -18,7 +21,7 @@ from rocketlib.testing.credentials import CredentialRefused, StandInServer
 
 NODE_DIR = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'accessibility_describe'
 
-#: The key of the node's Gemini connection, as the stand-in server serves it
+#: The Gemini API key of the node's Google connection, as the stand-in server serves it
 KEY = 'AIza-test-connection-key'  # gitleaks:allow
 
 #: Every client the node built
@@ -73,11 +76,11 @@ def _iglobal(monkeypatch, server):
 
 
 def test_the_key_is_fetched_once_and_the_client_closed_at_the_end(monkeypatch):
-    server = StandInServer({'gemini': {'apikey': KEY}}, scopes={'gemini': {'model': '*'}})
+    server = StandInServer({'google': {'credentialMode': 'apiKey', 'apikey': KEY}}, scopes={'google': {'model': '*'}})
     glb = _iglobal(monkeypatch, server)
 
     glb.beginGlobal()
-    assert server.fetches == ['gemini'], 'one fetch, in beginGlobal'
+    assert server.fetches == ['google'], 'one fetch, in beginGlobal'
     assert [client.kwargs['api_key'] for client in BUILT] == [KEY]
 
     glb.endGlobal()
@@ -86,8 +89,8 @@ def test_the_key_is_fetched_once_and_the_client_closed_at_the_end(monkeypatch):
 
 
 def test_a_refused_fetch_fails_begin_global(monkeypatch):
-    server = StandInServer({'gemini': {'apikey': KEY}}, scopes={'gemini': {'model': '*'}})
-    server.refuse('gemini', 'not_chosen', 'No connection is chosen for this node')
+    server = StandInServer({'google': {'credentialMode': 'apiKey', 'apikey': KEY}}, scopes={'google': {'model': '*'}})
+    server.refuse('google', 'not_chosen', 'No connection is chosen for this node')
     glb = _iglobal(monkeypatch, server)
 
     with pytest.raises(CredentialRefused, match='No connection is chosen'):

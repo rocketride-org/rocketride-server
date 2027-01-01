@@ -30,9 +30,14 @@
  * keeps from its form: Test, Discard changes?, a connection's problem, save
  * warnings, the key entered again when an edit moves where it goes, what a
  * connection allows (drawn from the type, a new one starting as its type
- * starts one, an override copying it, an edit sending it when it changed),
- * removing a held optional secret, and a type
- * whose chosen branch holds a sign-in. Run via `./builder shell:test`.
+ * starts one, an override copying it, an edit sending it when it changed, a
+ * sign-in narrowing it only where the grant covers less than was asked),
+ * removing a held optional secret, and a type with credential modes (its
+ * selector, the sign-in only in the mode that holds it and its grant sent
+ * under that mode's path, an add limited to the modes a node takes, the
+ * chosen mode's key on top, a saved connection moved to another mode removing
+ * the old mode's held secrets, and one saved before its type had modes saved
+ * again with the mode shown). Run via `./builder shell:test`.
  *
  * The runner has no DOM, so the pane is drawn by a shallow render
  * (util/testShallow): its function is called with a hook dispatcher of its
@@ -54,7 +59,11 @@ import NodeConfigForm from '../../components/node-config/NodeConfigForm';
 import type { INodeConfigFormProps } from '../../components/node-config/NodeConfigForm';
 import { ToggleGroup } from '../../components/toggle-group/ToggleGroup';
 import SignInControl from '../../components/node-config/widgets/SignInControl';
+import { coveredAccesses, requestedScopes } from '../../components/node-config/signIn';
+import type { ISignInResult, SignInAllowed } from '../../components/node-config/signIn';
 import { find, findAll, shallow } from '../../util/testShallow';
+
+import type { CredentialTypeScope } from 'rocketride';
 
 import type { AgentConnectionsApi, ConnectionPaneRequest, ConnectionTestTarget, IAgentConnectionsContext, IConnection, IConnectionRecord, IConnectionType, ICreateConnectionInput, IUpdateConnectionInput } from './api';
 import { ConnectionPaneOver } from './ConnectionPane';
@@ -62,8 +71,8 @@ import type { IConnectionPaneOverProps } from './ConnectionPane';
 import { ConnectionTestView } from './ConnectionTestView';
 import { createMemoryAgentConnectionsApi } from './memoryApi';
 import type { IMemoryAgentConnectionsOptions, IMemoryConnectionSeed, MemoryAgentConnectionsApi } from './memoryApi';
-import { SAVE_BEFORE_TEST_HINT } from './model';
-import { CALLERS, TYPES, sampleFor } from './sampleWorkspace';
+import { NO_MODE_SAVED, SAVE_BEFORE_TEST_HINT } from './model';
+import { CALLERS, TYPES, sampleFor, sampleWithModes } from './sampleWorkspace';
 import { createAgentConnectionsStore } from './store';
 import type { AgentConnectionsStore } from './store';
 import { TypeTile } from './TypeTile';
@@ -1333,6 +1342,43 @@ const signInOf = (tree: React.ReactElement): AnyProps | undefined => find(tree, 
 /** What a finished Google sign-in hands back: the grant, and the accesses it covers. */
 const SIGNED_IN = { grant: '{"refresh_token":"new-refresh-0001"}', allowed: { driveAccess: ['readonly'], gmailAccess: ['send'] } };
 
+/** What signing the signed-out c4 in again hands back: the one access it allows, Drive read only, covered. */
+const SIGNED_IN_AGAIN = { grant: SIGNED_IN.grant, allowed: { driveAccess: ['readonly'] } };
+
+/** Google's API scope root, as the sign-in table names its scopes. */
+const GOOGLE_API = 'https://www.googleapis.com/auth';
+
+/** A setting of Google's that no sign-in asks for: a vision model. */
+const VISION_MODEL: CredentialTypeScope = {
+	field: 'model',
+	kind: 'choice',
+	title: 'Vision Model',
+	choices: [
+		{ value: 'gemini-3-flash-preview', title: 'Gemini 3 Flash Preview', service: 'llm_vision_gemini', serviceTitle: 'Gemini Vision' },
+		{ value: 'gemini-3-pro-preview', title: 'Gemini 3 Pro Preview', service: 'llm_vision_gemini', serviceTitle: 'Gemini Vision' },
+	],
+};
+
+/**
+ * The sample workspace with Google allowing a vision model beside its accesses.
+ *
+ * @param connections - The connections, besides the sample's.
+ * @returns The options.
+ */
+const sampleWithVision = (connections: IMemoryConnectionSeed[] = []): IMemoryAgentConnectionsOptions => {
+	const seeded = sampleFor('member');
+	return { ...seeded, types: TYPES.map((type) => (type.type === 'google' ? { ...type, scopes: [...(type.scopes ?? []), VISION_MODEL] } : type)), connections: [...seeded.connections!, ...connections] };
+};
+
+/**
+ * What a finished Google sign-in hands back for what the control asks, the grant naming the scopes given.
+ *
+ * @param asked - What the control asks for (its `allowed`).
+ * @param grantedScope - The scopes the person granted, space-separated; absent: every scope asked.
+ * @returns The result.
+ */
+const googleSignIn = (asked: SignInAllowed, grantedScope?: string): ISignInResult => ({ grant: SIGNED_IN.grant, allowed: coveredAccesses('google', asked, grantedScope ?? requestedScopes('google', asked).join(' '), []) });
+
 test('a sign-in connection not signed in: no grant input, the sign-in under what it allows, and Add waits for it', async () => {
 	const { store } = await loaded('member');
 	const tree = pane(store, { mode: 'add', full: true, type: 'google' }).tree();
@@ -1379,12 +1425,15 @@ test('signed out: signing in again sends the grant and what it covers, and no st
 		},
 	}));
 	const { tree } = pane(store, { mode: 'edit', connectionId: 'c4' });
-	signInOf(tree())!.onSignedIn(SIGNED_IN);
+	signInOf(tree())!.onSignedIn(SIGNED_IN_AGAIN);
 	formOf(tree()).onSubmit({});
+	await settle();
+	// c4 allows no Gmail, and the sign-in adds no access the connection did not allow: the save asks first
+	button(tree(), 'Save anyway')!.onClick();
 	await settle();
 	await settle();
 	assert.equal(sent.length, 1);
-	assert.deepEqual(sent[0], { scopes: SIGNED_IN.allowed, secretFields: { grant: SIGNED_IN.grant } });
+	assert.deepEqual(sent[0], { scopes: SIGNED_IN_AGAIN.allowed, secretFields: { grant: SIGNED_IN.grant } });
 	assert.equal('status' in sent[0], false);
 });
 
@@ -1393,14 +1442,17 @@ test('signed out: the sign-in offers itself again, and signing in makes it activ
 	const { tree, calls } = pane(store, { mode: 'edit', connectionId: 'c4' });
 	assert.equal(signInOf(tree())!.signedIn, false);
 	assert.deepEqual(signInOf(tree())!.allowed, { driveAccess: ['readonly'] });
-	signInOf(tree())!.onSignedIn(SIGNED_IN);
+	signInOf(tree())!.onSignedIn(SIGNED_IN_AGAIN);
 	const now = tree();
 	assert.ok(button(now, 'Save'));
 	formOf(now).onSubmit({});
 	await settle();
+	// c4 allows no Gmail, so the save asks first
+	button(tree(), 'Save anyway')!.onClick();
+	await settle();
 	await settle();
 	const row = await api.getConnection('c4');
-	assert.deepEqual([row.status, row.scopes], ['active', SIGNED_IN.allowed]);
+	assert.deepEqual([row.status, row.scopes], ['active', SIGNED_IN_AGAIN.allowed]);
 	assert.deepEqual(api.secretsOf('c4'), { grant: SIGNED_IN.grant });
 	assert.equal(calls.saved.length, 1);
 	// Saved: signed in, what it covers shown, nothing left to save
@@ -1419,6 +1471,53 @@ test('read only: someone else sign-in connection shows signed in, and its sign-i
 	await store.reload();
 	const control = signInOf(pane(store, { mode: 'view', connectionId: 'g2' }).tree())!;
 	assert.deepEqual([control.signedIn, control.disabled], [true, true]);
+});
+
+test('signed in with everything granted: Add keeps "All" for every access and every other setting, and so does the saved connection', async () => {
+	const created: ICreateConnectionInput[] = [];
+	const { store, api } = await loadedOver(sampleWithVision(), (base) => ({
+		createConnection: async (input: ICreateConnectionInput) => {
+			created.push(input);
+			return base.createConnection(input);
+		},
+	}));
+	const { tree } = pane(store, { mode: 'add', full: true, type: 'google' });
+	nameField(tree()).onChange({ target: { value: 'Google work' } });
+	const everything = { driveAccess: '*', gmailAccess: '*', model: '*' };
+	assert.deepEqual(allowedOf(tree())!.value, everything);
+	// The person grants every scope asked at the consent screen
+	signInOf(tree())!.onSignedIn(googleSignIn(signInOf(tree())!.allowed));
+	assert.deepEqual(allowedOf(tree())!.value, everything);
+	formOf(tree()).onSubmit({});
+	await settle();
+	await settle();
+	assert.deepEqual(
+		created.map((input) => input.scopes),
+		[everything],
+	);
+	const added = (await api.listConnections()).find((connection) => connection.name === 'Google work')!;
+	assert.deepEqual(added.scopes, everything);
+});
+
+test('signing in again keeps every setting the sign-in does not ask for, and narrows an access only to what was granted', async () => {
+	const sent: IUpdateConnectionInput[] = [];
+	const signedOut: IMemoryConnectionSeed = { id: 'g5', name: 'Google vision', type: 'google', level: { kind: 'user' }, ownerName: 'Rod', fields: {}, scopes: { driveAccess: '*', gmailAccess: ['readonly'], model: '*' }, status: 'auth_required', secrets: { grant: '{"refresh_token":"sample-refresh-5e0a"}' } };
+	const { store, api } = await loadedOver(sampleWithVision([signedOut]), (base) => ({
+		updateConnection: async (connectionId: string, changes: IUpdateConnectionInput) => {
+			sent.push(changes);
+			return base.updateConnection(connectionId, changes);
+		},
+	}));
+	const { tree } = pane(store, { mode: 'edit', connectionId: 'g5' });
+	assert.deepEqual(signInOf(tree())!.allowed, { driveAccess: '*', gmailAccess: ['readonly'], model: '*' });
+	// Drive granted read only at the consent screen, Gmail as asked
+	signInOf(tree())!.onSignedIn(googleSignIn(signInOf(tree())!.allowed, `${GOOGLE_API}/drive.readonly ${GOOGLE_API}/gmail.readonly`));
+	formOf(tree()).onSubmit({});
+	await settle();
+	await settle();
+	const kept = { driveAccess: ['readonly'], gmailAccess: ['readonly'], model: '*' };
+	assert.deepEqual(sent, [{ scopes: kept, secretFields: { grant: SIGNED_IN.grant } }]);
+	assert.deepEqual((await api.getConnection('g5')).scopes, kept);
 });
 // =============================================================================
 // A SETTING THAT ALLOWS NOTHING
@@ -1775,4 +1874,496 @@ test('a save sends the revision the screen opened with; refused as changed by so
 	await settle();
 	await settle();
 	assert.deepEqual([updates[1]?.name, updates[1]?.revision], ['Claude work', 'r2']);
+});
+
+// =============================================================================
+// A TYPE WITH CREDENTIAL MODES
+// =============================================================================
+
+/** The modes a form's credentialMode selector offers, and the fields each holds, by path. */
+const modesIn = (props: INodeConfigFormProps): Record<string, string[]> => {
+	const selector = (props.schema.properties ?? []).find((field) => field.path === 'credentialMode');
+	return Object.fromEntries(Object.entries((selector?.enum ?? {}) as Record<string, { properties?: Array<{ path?: string }> }>).map(([mode, branch]) => [mode, (branch.properties ?? []).map((field) => String(field.path))]));
+};
+
+test('a type with modes: the selector and its modes are drawn, the sign-in field none of them, and the sign-in shows only in the mode that holds it', async () => {
+	const { store } = await loadedOver(sampleWithModes('member'));
+	const { tree } = pane(store, { mode: 'add', full: true, type: 'google' });
+	// The grant is the sign-in control's: the user mode draws no input for it
+	assert.deepEqual(modesIn(formOf(tree())), { user: [], serviceAccount: ['serviceAccount.serviceKey', 'serviceAccount.projectId'], apiKey: ['apiKey.apikey'] });
+	// The default mode (user) signs in: the control is there, and Add waits for it
+	assert.ok(signInOf(tree()));
+	assert.equal(button(tree(), 'Add connection')!.disabled, true);
+
+	// A service account, or an API key: no sign-in, and Add does not wait for one
+	formOf(tree()).onChange({ credentialMode: 'serviceAccount' });
+	assert.equal(signInOf(tree()), undefined);
+	assert.equal(button(tree(), 'Add connection')!.disabled, false);
+	formOf(tree()).onChange({ credentialMode: 'apiKey' });
+	assert.equal(signInOf(tree()), undefined);
+});
+
+test("signed in on a type with modes: Add sends the mode and the grant under the mode's sign-in field", async () => {
+	const created: ICreateConnectionInput[] = [];
+	const { store, api } = await loadedOver(sampleWithModes('member'), (base) => ({
+		createConnection: async (input: ICreateConnectionInput) => {
+			created.push(input);
+			return base.createConnection(input);
+		},
+	}));
+	const { tree, calls } = pane(store, { mode: 'add', full: true, type: 'google' });
+	nameField(tree()).onChange({ target: { value: 'Google work' } });
+	signInOf(tree())!.onSignedIn(SIGNED_IN);
+	formOf(tree()).onSubmit({ credentialMode: 'user' });
+	await settle();
+	await settle();
+	assert.deepEqual(
+		created.map((input) => [input.fields, input.secretFields, input.scopes]),
+		[[{ credentialMode: 'user' }, { 'user.grant': SIGNED_IN.grant }, SIGNED_IN.allowed]],
+	);
+	const added = (await api.listConnections()).find((connection) => connection.name === 'Google work')!;
+	assert.deepEqual(api.secretsOf(added.id), { 'user.grant': SIGNED_IN.grant });
+	assert.equal(calls.closed, 1);
+});
+
+test('signed out in its user mode: signing in again sends the grant under user.grant and makes it active', async () => {
+	const sent: IUpdateConnectionInput[] = [];
+	const { store, api } = await loadedOver(sampleWithModes('member'), (base) => ({
+		updateConnection: async (connectionId: string, changes: IUpdateConnectionInput) => {
+			sent.push(changes);
+			return base.updateConnection(connectionId, changes);
+		},
+	}));
+	const { tree } = pane(store, { mode: 'edit', connectionId: 'c4' });
+	assert.equal(signInOf(tree())!.signedIn, false);
+	signInOf(tree())!.onSignedIn(SIGNED_IN_AGAIN);
+	formOf(tree()).onSubmit(formOf(tree()).config);
+	await settle();
+	// c4 allows no Gmail, so the save asks first
+	button(tree(), 'Save anyway')!.onClick();
+	await settle();
+	await settle();
+	assert.deepEqual(sent, [{ scopes: SIGNED_IN_AGAIN.allowed, secretFields: { 'user.grant': SIGNED_IN.grant } }]);
+	assert.equal((await api.getConnection('c4')).status, 'active');
+	// A connection in its API key mode draws no sign-in at all
+	assert.equal(signInOf(pane(store, { mode: 'edit', connectionId: 'g3' }).tree()), undefined);
+});
+
+test('an add started from a node that takes one mode offers that mode alone, preselected, and adds in it', async () => {
+	const created: ICreateConnectionInput[] = [];
+	const { store } = await loadedOver(sampleWithModes('member'), (base) => ({
+		createConnection: async (input: ICreateConnectionInput) => {
+			created.push(input);
+			return base.createConnection(input);
+		},
+	}));
+	const { tree } = pane(store, { mode: 'add', type: 'google', name: 'Gemini work', credentialModes: ['apiKey'] });
+	const form = formOf(tree());
+	assert.deepEqual(modesIn(form), { apiKey: ['apiKey.apikey'] });
+	assert.equal((form.schema.properties ?? []).find((field) => field.path === 'credentialMode')?.default, 'apiKey');
+	// No sign-in in that mode; the selector and the key on top, nothing of another mode
+	assert.equal(signInOf(tree()), undefined);
+	assert.equal(button(tree(), 'Add connection')!.disabled, false);
+	assert.deepEqual([...(form.drawnElsewhere ?? [])], []);
+	form.onSubmit({ apiKey: { apikey: 'the-pasted-key' } });
+	await settle();
+	await settle();
+	assert.deepEqual(
+		created.map((input) => [input.name, input.fields, input.secretFields]),
+		[['Gemini work', { credentialMode: 'apiKey' }, { 'apiKey.apikey': 'the-pasted-key' }]],
+	);
+});
+
+test("opened from a need, a type with modes shows the selector and the chosen mode's key on top, and that mode's other fields under More options", async () => {
+	const { store } = await loadedOver(sampleWithModes('member'));
+	const { tree } = pane(store, { mode: 'add', type: 'google', name: 'Robot' });
+	formOf(tree()).onChange({ credentialMode: 'serviceAccount' });
+	// On top: the selector and the service account's key; every other field of any mode drawn elsewhere
+	assert.deepEqual([...(formOf(tree()).drawnElsewhere ?? [])].sort(), ['apiKey.apikey', 'serviceAccount.projectId']);
+	// Under More options: the mode's other field by its own path, never the selector (drawn on top: there it only
+	// declares the other modes' fields)
+	moreOf(tree())!.onToggle(true);
+	const more = findAll(tree(), (element) => element.type === NodeConfigForm)[1].props as INodeConfigFormProps;
+	assert.deepEqual(
+		(more.schema.properties ?? []).map((field) => field.path),
+		['serviceAccount.serviceKey', 'serviceAccount.projectId', 'credentialMode']
+	);
+	assert.deepEqual([...(more.drawnElsewhere ?? [])].sort(), ['credentialMode', 'serviceAccount.serviceKey']);
+
+	// The API key mode: its key on top, nothing of it left for More options
+	formOf(tree()).onChange({ credentialMode: 'apiKey' });
+	assert.deepEqual([...(formOf(tree()).drawnElsewhere ?? [])].sort(), ['serviceAccount.projectId', 'serviceAccount.serviceKey']);
+});
+
+test('opened from a need, a key typed in one mode before switching to another is kept, never an unknown setting under More options, and never sent', async () => {
+	const created: ICreateConnectionInput[] = [];
+	const { store } = await loadedOver(sampleWithModes('member'), (base) => ({
+		createConnection: async (input: ICreateConnectionInput) => {
+			created.push(input);
+			return base.createConnection(input);
+		},
+	}));
+	const { tree } = pane(store, { mode: 'add', type: 'google', name: 'Robot' });
+	// An API key typed, then the service account chosen and its key typed: the draft keeps the API key
+	formOf(tree()).onChange({ credentialMode: 'apiKey', apiKey: { apikey: 'typed-first' } });
+	formOf(tree()).onChange({ credentialMode: 'serviceAccount', apiKey: { apikey: 'typed-first' }, serviceAccount: { serviceKey: 'the-service-key' } });
+	moreOf(tree())!.onToggle(true);
+	const more = findAll(tree(), (element) => element.type === NodeConfigForm)[1].props as INodeConfigFormProps;
+	assert.deepEqual(more.config, { credentialMode: 'serviceAccount', apiKey: { apikey: 'typed-first' }, serviceAccount: { serviceKey: 'the-service-key' } });
+
+	// The More options form, drawn: the chosen mode's other field, and no banner calling the API key unknown
+	const renderForm = (NodeConfigForm as unknown as { render: (props: INodeConfigFormProps, ref: React.Ref<unknown>) => React.ReactElement }).render;
+	const drawn = shallow((given: INodeConfigFormProps) => renderForm(given, { current: null }), more).render();
+	assert.equal(
+		find(drawn, (element) => element.type === Banner),
+		undefined,
+		'no "cannot be saved" banner'
+	);
+	const ids = new Set(findAll(drawn, (element) => typeof (element.props as AnyProps).id === 'string').map((element) => String((element.props as AnyProps).id)));
+	assert.deepEqual(
+		[...ids].filter((id) => /apiKey|serviceAccount|credentialMode/.test(id)),
+		['rr-cfg-connection-google-serviceAccount-projectId']
+	);
+
+	// Added, it holds the chosen mode alone
+	formOf(tree()).onSubmit(formOf(tree()).config);
+	await settle();
+	await settle();
+	assert.deepEqual(
+		created.map((input) => [input.fields, input.secretFields]),
+		[[{ credentialMode: 'serviceAccount' }, { 'serviceAccount.serviceKey': 'the-service-key' }]]
+	);
+});
+
+test("an add started from a node of one credential mode offers the standard name and that mode's title, beside a sign-in holding the bare name", async () => {
+	const { store } = await loadedOver(sampleWithModes('member'));
+	// The person's sign-in is named Google: the API key connection is offered Google API key, never told the name is taken
+	const tree = pane(store, { mode: 'add', full: true, type: 'google', credentialModes: ['apiKey'] }).tree();
+	assert.equal(nameField(tree).value, 'Google API key');
+	assert.deepEqual(banners(tree, 'info'), []);
+	// Every mode: the bare standard name, which the sign-in holds
+	assert.equal(nameField(pane(store, { mode: 'add', full: true, type: 'google' }).tree()).value, '');
+});
+
+// =============================================================================
+// A SAVED CONNECTION MOVED TO ANOTHER CREDENTIAL MODE
+// =============================================================================
+
+/** OpenSearch: a user and password (basic), or no login; the password required in basic alone. */
+const OPENSEARCH: IConnectionType = {
+	type: 'opensearch',
+	label: 'OpenSearch',
+	standardName: 'OpenSearch',
+	sendingFields: ['url', 'basic.username', 'caCertificate'],
+	fields: [
+		{ name: 'url', path: 'url', title: 'URL', type: 'string', required: true },
+		{
+			name: 'credentialMode',
+			path: 'credentialMode',
+			title: 'Authentication',
+			type: 'string',
+			default: 'basic',
+			enum: {
+				basic: {
+					title: 'Basic authentication',
+					properties: [
+						{ name: 'username', path: 'basic.username', title: 'Username', type: 'string', required: true },
+						{ name: 'password', path: 'basic.password', title: 'Password', type: 'string', secret: true, required: true },
+					],
+				},
+				none: { title: 'No authentication', properties: [] },
+			},
+		},
+		{ name: 'caCertificate', path: 'caCertificate', title: 'CA certificate', type: 'string' },
+	],
+};
+
+/** n8n: an API key every mode shares, and the webhook's credential in its mode. */
+const N8N: IConnectionType = {
+	type: 'n8n',
+	label: 'n8n',
+	standardName: 'n8n',
+	sendingFields: ['url', 'verifyTls'],
+	fields: [
+		{ name: 'url', path: 'url', title: 'n8n URL', type: 'string', required: true },
+		{ name: 'apikey', path: 'apikey', title: 'API Key', type: 'string', secret: true },
+		{
+			name: 'credentialMode',
+			path: 'credentialMode',
+			title: 'Webhook authentication',
+			type: 'string',
+			default: 'none',
+			enum: {
+				none: { title: 'None', properties: [] },
+				bearer: { title: 'Bearer token', properties: [{ name: 'webhookToken', path: 'bearer.webhookToken', title: 'Webhook token', type: 'string', secret: true, required: true }] },
+				jwt: { title: 'JWT', properties: [{ name: 'webhookToken', path: 'jwt.webhookToken', title: 'Webhook token', type: 'string', secret: true, required: true }] },
+			},
+		},
+		{ name: 'verifyTls', path: 'verifyTls', title: 'Verify TLS', type: 'boolean', default: true },
+	],
+};
+
+/** Weaviate: a key of the same short name in each mode, required in the cloud alone. */
+const WEAVIATE: IConnectionType = {
+	type: 'weaviate',
+	label: 'Weaviate',
+	standardName: 'Weaviate',
+	sendingFields: ['url', 'own.grpcPort'],
+	fields: [
+		{ name: 'url', path: 'url', title: 'URL', type: 'string', required: true },
+		{
+			name: 'credentialMode',
+			path: 'credentialMode',
+			title: 'Server',
+			type: 'string',
+			default: 'own',
+			enum: {
+				own: {
+					title: 'Your own Weaviate server',
+					properties: [
+						{ name: 'grpcPort', path: 'own.grpcPort', title: 'gRPC Port', type: 'number', default: 50051 },
+						{ name: 'apikey', path: 'own.apikey', title: 'API key', type: 'string', secret: true },
+					],
+				},
+				cloud: { title: 'Weaviate Cloud server', properties: [{ name: 'apikey', path: 'cloud.apikey', title: 'API key', type: 'string', secret: true, required: true }] },
+			},
+		},
+	],
+};
+
+/** FalkorDB: a host and port, or a URL that is itself a secret; a password every mode shares. */
+const FALKORDB: IConnectionType = {
+	type: 'falkordb',
+	label: 'FalkorDB',
+	standardName: 'FalkorDB',
+	sendingFields: ['server.host', 'server.port', 'server.username', 'server.tls'],
+	fields: [
+		{
+			name: 'credentialMode',
+			path: 'credentialMode',
+			title: 'Connect with',
+			type: 'string',
+			default: 'server',
+			enum: {
+				server: {
+					title: 'Host and port',
+					properties: [
+						{ name: 'host', path: 'server.host', title: 'Host', type: 'string', required: true },
+						{ name: 'port', path: 'server.port', title: 'Port', type: 'number', required: true },
+						{ name: 'username', path: 'server.username', title: 'Username (optional)', type: 'string' },
+						{ name: 'tls', path: 'server.tls', title: 'TLS', type: 'boolean', default: false },
+					],
+				},
+				url: { title: 'URL', properties: [{ name: 'url', path: 'url.url', title: 'URL', type: 'string', secret: true, required: true }] },
+			},
+		},
+		{ name: 'password', path: 'password', title: 'Password', type: 'string', secret: true },
+	],
+};
+
+/** MCP: over Streamable HTTP with an optional token, or a local command with its variables. */
+const MCP: IConnectionType = {
+	type: 'mcp',
+	label: 'MCP server',
+	standardName: 'MCP',
+	sendingFields: ['streamableHttp.url', 'stdio.commandLine'],
+	fields: [
+		{
+			name: 'credentialMode',
+			path: 'credentialMode',
+			title: 'Transport',
+			type: 'string',
+			default: 'streamableHttp',
+			enum: {
+				streamableHttp: {
+					title: 'Streamable HTTP',
+					properties: [
+						{ name: 'url', path: 'streamableHttp.url', title: 'URL', type: 'string', required: true },
+						{ name: 'bearer', path: 'streamableHttp.bearer', title: 'Bearer token (optional)', type: 'string', secret: true },
+					],
+				},
+				stdio: {
+					title: 'STDIO',
+					properties: [
+						{ name: 'commandLine', path: 'stdio.commandLine', title: 'Command line', type: 'string', required: true, default: 'python -m rocketride_mcp' },
+						{ name: 'env', path: 'stdio.env', title: 'Environment variables', type: 'string', secret: true },
+					],
+				},
+			},
+		},
+	],
+};
+
+/**
+ * One of the person's own active connections.
+ *
+ * @param id - Its id.
+ * @param type - Its type.
+ * @param fields - Its plain fields.
+ * @param secrets - The secret fields it holds.
+ * @returns The seed.
+ */
+const ownSeed = (id: string, type: string, fields: Record<string, unknown>, secrets: Record<string, string>): IMemoryConnectionSeed => ({ id, type, name: `${type}-${id}`, level: { kind: 'user' }, ownerName: 'Rod', fields, scopes: {}, status: 'active', secrets });
+
+/** The person's connections, each in the mode the review moved it from, and one saved before its type had modes. */
+const MODE_SEEDS: IMemoryConnectionSeed[] = [
+	ownSeed('os1', 'opensearch', { url: 'https://search.example.com:9200', credentialMode: 'basic', 'basic.username': 'admin' }, { 'basic.password': 'pw-0001' }),
+	ownSeed('n1', 'n8n', { url: 'https://n8n.example.com', credentialMode: 'bearer', verifyTls: true }, { apikey: 'n8n-key-0001', 'bearer.webhookToken': 'tok-0001' }),
+	ownSeed('w1', 'weaviate', { url: 'https://abc.weaviate.cloud', credentialMode: 'cloud' }, { 'cloud.apikey': 'wv-cloud-0001' }),
+	ownSeed('w2', 'weaviate', { url: 'http://localhost:8080', credentialMode: 'own', 'own.grpcPort': 50051 }, { 'own.apikey': 'wv-own-0001' }),
+	ownSeed('f1', 'falkordb', { credentialMode: 'url' }, { 'url.url': 'redis://user:pass@db.example.com:6379' }),
+	ownSeed('m1', 'mcp', { credentialMode: 'stdio', 'stdio.commandLine': 'python -m my_server' }, { 'stdio.env': 'TOKEN=abc' }),
+	// Saved before n8n had modes: it states none
+	ownSeed('n0', 'n8n', { url: 'https://old-n8n.example.com', verifyTls: true }, { apikey: 'n8n-key-0002' }),
+];
+
+/**
+ * A saved connection opened in Edit, every update sent recorded and passed to
+ * the seam, once the pane has read which secrets it holds.
+ *
+ * @param connectionId - The connection.
+ * @returns The pane, what it sent, and the seam underneath.
+ */
+async function modesPane(connectionId: string) {
+	const sent: IUpdateConnectionInput[] = [];
+	const { store, api } = await loadedOver({ context: CALLERS.member, types: [OPENSEARCH, N8N, WEAVIATE, FALKORDB, MCP], connections: MODE_SEEDS }, (base) => ({
+		updateConnection: async (id: string, changes: IUpdateConnectionInput) => {
+			sent.push(changes);
+			return base.updateConnection(id, changes);
+		},
+	}));
+	const { tree } = pane(store, { mode: 'edit', connectionId });
+	tree();
+	await settle();
+	return { tree, sent, api };
+}
+
+/**
+ * Moves the open connection to another mode, with what that mode is given,
+ * and saves the form's values.
+ *
+ * @param tree - The pane.
+ * @param values - The mode and the new mode's values, over what the form holds.
+ * @returns The "Removed when you save" words just before the save.
+ */
+async function moveAndSave(tree: () => React.ReactElement, values: Record<string, unknown>): Promise<string | undefined> {
+	formOf(tree()).onChange({ ...formOf(tree()).config, ...values });
+	const words = removalWords(tree());
+	formOf(tree()).onSubmit(formOf(tree()).config);
+	await settle();
+	await settle();
+	return words;
+}
+
+test('OpenSearch basic to no authentication: the save removes the basic password, and says so first', async () => {
+	const { tree, sent, api } = await modesPane('os1');
+	const words = await moveAndSave(tree, { credentialMode: 'none' });
+	assert.equal(words, 'Removed when you save: Password (Basic authentication). ');
+	assert.deepEqual(sent, [{ fields: { url: 'https://search.example.com:9200', credentialMode: 'none' }, clearSecretFields: ['basic.password'] }]);
+	assert.deepEqual(api.secretsOf('os1'), {});
+	assert.deepEqual(banners(tree(), 'error'), []);
+});
+
+test("a move of mode offers no Undo for the old mode's key; choosing that mode again takes the removal back", async () => {
+	const { tree } = await modesPane('os1');
+	formOf(tree()).onChange({ ...formOf(tree()).config, credentialMode: 'none' });
+	assert.equal(removalWords(tree()), 'Removed when you save: Password (Basic authentication). ');
+	assert.equal(button(tree(), 'Undo'), undefined);
+	formOf(tree()).onChange({ ...formOf(tree()).config, credentialMode: 'basic' });
+	assert.equal(removalWords(tree()), undefined);
+});
+
+test('n8n bearer to JWT: the new token goes, the bearer token is removed, the shared API key is kept', async () => {
+	const { tree, sent, api } = await modesPane('n1');
+	const words = await moveAndSave(tree, { credentialMode: 'jwt', jwt: { webhookToken: 'jwt-0001' } });
+	assert.equal(words, 'Removed when you save: Webhook token (Bearer token). ');
+	assert.deepEqual(sent, [
+		{
+			fields: { url: 'https://n8n.example.com', credentialMode: 'jwt', verifyTls: true },
+			secretFields: { 'jwt.webhookToken': 'jwt-0001' },
+			clearSecretFields: ['bearer.webhookToken'],
+			destination: { url: 'https://n8n.example.com', verifyTls: true },
+		},
+	]);
+	assert.deepEqual(api.secretsOf('n1'), { apikey: 'n8n-key-0001', 'jwt.webhookToken': 'jwt-0001' });
+});
+
+test('n8n bearer to none: the bearer token is removed, the shared API key is kept', async () => {
+	const { tree, sent, api } = await modesPane('n1');
+	await moveAndSave(tree, { credentialMode: 'none' });
+	assert.deepEqual(sent, [{ fields: { url: 'https://n8n.example.com', credentialMode: 'none', verifyTls: true }, clearSecretFields: ['bearer.webhookToken'] }]);
+	assert.deepEqual(api.secretsOf('n1'), { apikey: 'n8n-key-0001' });
+});
+
+test('Weaviate cloud to its own server without a key: the cloud key is removed, named with its mode', async () => {
+	const { tree, sent, api } = await modesPane('w1');
+	const words = await moveAndSave(tree, { credentialMode: 'own' });
+	assert.equal(words, 'Removed when you save: API key (Weaviate Cloud server). ');
+	assert.deepEqual(sent, [{ fields: { url: 'https://abc.weaviate.cloud', credentialMode: 'own', 'own.grpcPort': 50051 }, clearSecretFields: ['cloud.apikey'] }]);
+	assert.deepEqual(api.secretsOf('w1'), {});
+});
+
+test('Weaviate own server to the cloud, its key typed: the key of the same short name is given, and only the old one removed', async () => {
+	const { tree, sent, api } = await modesPane('w2');
+	const words = await moveAndSave(tree, { credentialMode: 'cloud', cloud: { apikey: 'wv-cloud-0002' } });
+	assert.equal(words, 'Removed when you save: API key (Your own Weaviate server). ');
+	assert.deepEqual(sent, [
+		{
+			fields: { url: 'http://localhost:8080', credentialMode: 'cloud' },
+			secretFields: { 'cloud.apikey': 'wv-cloud-0002' },
+			clearSecretFields: ['own.apikey'],
+			destination: { url: 'http://localhost:8080' },
+		},
+	]);
+	assert.deepEqual(api.secretsOf('w2'), { 'cloud.apikey': 'wv-cloud-0002' });
+});
+
+test("FalkorDB URL to host and port: the URL is removed and only the host mode's fields are sent", async () => {
+	const { tree, sent, api } = await modesPane('f1');
+	const words = await moveAndSave(tree, { credentialMode: 'server', server: { host: 'db.example.com', port: 6379 } });
+	assert.equal(words, 'Removed when you save: URL (URL). ');
+	assert.deepEqual(sent, [{ fields: { credentialMode: 'server', 'server.host': 'db.example.com', 'server.port': 6379, 'server.tls': false }, clearSecretFields: ['url.url'] }]);
+	assert.deepEqual(api.secretsOf('f1'), {});
+});
+
+test('MCP STDIO with variables to Streamable HTTP without a token: the variables are removed and the command line is not sent', async () => {
+	const { tree, sent, api } = await modesPane('m1');
+	const words = await moveAndSave(tree, { credentialMode: 'streamableHttp', streamableHttp: { url: 'https://mcp.example.com/mcp' } });
+	assert.equal(words, 'Removed when you save: Environment variables (STDIO). ');
+	assert.deepEqual(sent, [{ fields: { credentialMode: 'streamableHttp', 'streamableHttp.url': 'https://mcp.example.com/mcp' }, clearSecretFields: ['stdio.env'] }]);
+	assert.deepEqual(api.secretsOf('m1'), {});
+});
+
+test('an edit that keeps the mode removes nothing', async () => {
+	const { tree, sent } = await modesPane('w2');
+	formOf(tree()).onChange({ ...formOf(tree()).config, own: { grpcPort: 50051, apikey: 'wv-own-0002' } });
+	assert.equal(removalWords(tree()), undefined);
+	formOf(tree()).onSubmit(formOf(tree()).config);
+	await settle();
+	await settle();
+	assert.deepEqual(sent, [{ secretFields: { 'own.apikey': 'wv-own-0002' }, destination: { url: 'http://localhost:8080', 'own.grpcPort': 50051 } }]);
+});
+
+// --- Saved before its type had credential modes ---
+
+test('a connection saved before credential modes says so and offers Save at once, which saves it with the mode shown', async () => {
+	const { tree, sent, api } = await modesPane('n0');
+	// Said once above the fields, and Save offered though nothing was changed
+	assert.deepEqual(banners(tree(), 'warning'), [NO_MODE_SAVED]);
+	assert.equal(drawer(tree()).dirty, false);
+	assert.equal(button(tree(), 'Save')?.disabled, false);
+	// Saved: the mode shown goes, nothing is removed, and the pane is clean with neither the words nor Save
+	formOf(tree()).onSubmit(formOf(tree()).config);
+	await settle();
+	await settle();
+	assert.deepEqual(sent, [{ fields: { url: 'https://old-n8n.example.com', credentialMode: 'none', verifyTls: true } }]);
+	assert.deepEqual(api.secretsOf('n0'), { apikey: 'n8n-key-0002' });
+	assert.deepEqual(banners(tree(), 'warning'), []);
+	assert.equal(button(tree(), 'Save'), undefined);
+});
+
+test('a connection that states its mode says nothing of credential modes and offers no Save until changed', async () => {
+	const { tree } = await modesPane('os1');
+	assert.deepEqual(banners(tree(), 'warning'), []);
+	assert.equal(button(tree(), 'Save'), undefined);
 });

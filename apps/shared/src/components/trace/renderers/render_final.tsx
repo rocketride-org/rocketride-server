@@ -12,6 +12,7 @@ import { renderAudio, isAudio } from './render_audio';
 import { renderVideo, isVideo } from './render_video';
 import { renderTable, isTable } from './render_table';
 import { JsonTree } from 'shared/components/json-tree';
+import { recordOfText } from 'shared/utils/jsonRecord';
 
 // =============================================================================
 // STYLES
@@ -35,10 +36,6 @@ const S = {
 	} as CSSProperties,
 };
 
-// =============================================================================
-// HELPERS
-// =============================================================================
-
 // Pipeline result fields are always arrays (IInstance.py appends one item per write call).
 // Wrap functions operate on individual items; renderSection iterates the array.
 // Exported for unit tests: the wrap ∘ check composition per lane is the load-bearing
@@ -53,17 +50,15 @@ export const LANE_RENDERERS: Array<{
 		type: 'answers',
 		check: isAnswer,
 		render: renderAnswer,
-		// For string items: detect JSON by checking first/last chars and pass expectJson so format_answer renders it correctly.
-		wrap: (_k, v) => {
-			const isJsonStr = typeof v === 'string' && v.trimStart().startsWith('{') && v.trimEnd().endsWith('}');
-			return { answers: { answer: v, ...(isJsonStr ? { expectJson: true } : {}) } };
-		},
+		// The entry goes to the SDK reader as it came (every form: items, turn, older dump, string, JSON).
+		// A string that is one JSON object is passed as an older JSON Answer's dump, so it draws as JSON.
+		wrap: (_k, v) => ({ answers: typeof v === 'string' && recordOfText(v) !== null ? { answer: v, expectJson: true } : v }),
 	},
 	{ type: 'questions', check: isQuestion, render: renderQuestion, wrap: (_k, v) => ({ questions: v }) },
 	{ type: 'documents', check: isDocument, render: renderDocument, wrap: (_k, v) => ({ documents: v }) },
 	{ type: 'image', check: isImage, render: renderImage, wrap: (_k, v) => v },
 	{ type: 'text', check: isText, render: renderText, wrap: (_k, v) => ({ text: v }) },
-	// Media lanes emit {mime_type, <lane>, metadata?}; the guard inspects that shape
+	// Media lanes emit {mimeType, <lane>|path, ...}; the guard inspects that shape
 	// directly, so the item must pass through unwrapped (as 'image' does above).
 	{ type: 'audio', check: isAudio, render: renderAudio, wrap: (_k, v) => v },
 	{ type: 'video', check: isVideo, render: renderVideo, wrap: (_k, v) => v },

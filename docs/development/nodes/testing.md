@@ -1,3 +1,7 @@
+---
+description: "Automated testing for Python pipeline nodes, with test configurations defined directly in the node's service JSON files."
+---
+
 # RocketRide Node Test Framework
 
 This framework enables automated testing of Python pipeline nodes by defining test configurations directly in `service*.json` files.

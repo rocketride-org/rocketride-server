@@ -61,7 +61,7 @@ const CSS = [
 	'.rr-dk-req-acts{display:flex;flex-wrap:wrap;margin-top:8px}',
 	'.rr-dk-req-acts>*+*{margin-left:8px}',
 	'.rr-dk-req-btn{display:inline-flex;align-items:center;justify-content:center;height:28px;padding:0 10px;border-radius:8px;border:1px solid var(--rr-border-hover);background:var(--rr-bg-card);color:var(--rr-text-primary);font-family:var(--rr-font-family);font-size:13px;font-weight:600;line-height:1;white-space:nowrap;cursor:pointer;transition:background .15s,transform .1s,opacity .15s}',
-	'.rr-dk-req-btn:hover{background:var(--rr-bg-panel)}',
+	'.rr-dk-req-btn:hover{background:linear-gradient(var(--rr-bg-toolbar-hover),var(--rr-bg-toolbar-hover)) var(--rr-bg-card)}',
 	'.rr-dk-req-btn:active{transform:scale(.97)}',
 	'.rr-dk-req-btn[disabled]{opacity:.45;cursor:default;transform:none}',
 	'.rr-dk-req-btn.is-ink{background:var(--rr-text-primary);border-color:var(--rr-text-primary);color:var(--rr-bg-default)}',

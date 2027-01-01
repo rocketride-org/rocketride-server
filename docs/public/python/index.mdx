@@ -18,10 +18,16 @@ against the engine from your own application.
 ## Install
 
 ```bash
-pip install rocketride
+python -m pip install rocketride
 ```
 
-Python 3.10+. The [`rocketride` CLI](/connect/cli) is installed with the package.
+This page is for `rocketride` 2.0 on Python 3.10 or newer, against engine 4.0
+or RocketRide Cloud. 2.0 is not on PyPI yet (it has 1.7.0); the command above
+installs 2.0 once it is published. The [`rocketride` CLI](/connect/cli) is installed with the
+package. The SDK is a client: it needs a running engine, local
+(`ws://localhost:5565`, started as in
+[Start an engine and check it](/quickstart/sdk-integration#start-an-engine-and-check-it))
+or RocketRide Cloud (`https://api.rocketride.ai`).
 
 ## Quickstart
 

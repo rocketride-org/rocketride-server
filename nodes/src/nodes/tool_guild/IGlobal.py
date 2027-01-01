@@ -24,9 +24,9 @@
 """
 Guild.ai tool node - global (shared) state.
 
-Reads the workspace coordinates and run options from the resolved node config;
-the trigger API key, the endpoint, the CA and TLS verification come from the
-node's Guild connection, held on the instance. Tool logic lives on IInstance via
+Reads the run options from the resolved node config; the workspace (its owner
+and name), the trigger API key, the endpoint, the CA and TLS verification come
+from the node's Guild connection, held on the instance. Tool logic lives on IInstance via
 @tool_function; the pipeline lane handlers live there too (dual node).
 """
 
@@ -77,7 +77,9 @@ class IGlobal(IGlobalBase):
     """Global state for tool_guild: one caller's HTTP session to Guild, built once and closed in endGlobal."""
 
     base_url: str = DEFAULT_BASE_URL
+    #: The workspace's owner, the first path segment of the Guild app URL (the connection's field)
     owner: str = ''
+    #: The workspace the agents run in, the second path segment (the connection's field)
     workspace: str = ''
     #: Whether every request verifies the server's TLS certificate (the connection's field)
     verify_tls: bool = True
@@ -91,29 +93,21 @@ class IGlobal(IGlobalBase):
         Fetch the Guild connection, read the resolved config and open the caller's HTTP session.
 
         Raises:
-            ValueError: No Guild connection could be had (the server's words), its key is incomplete or its CA is
-                too large; a blank owner or workspace; or a session cap outside 1..MAX_SESSIONS.
+            ValueError: No Guild connection could be had (the server's words), its workspace owner or workspace is
+                blank, its key is incomplete or its CA is too large; or a session cap outside 1..MAX_SESSIONS.
         """
-        # The resolved config: owner and workspace required by the schema, and the session cap (agent,
-        # resultMode and timeout are per call), no process-env fallback
+        # The resolved config: the session cap (agent, resultMode and timeout are per call), no process-env fallback
         cfg = self.config
 
-        # The key, endpoint, CA and TLS verification of the node's Guild connection, held on this instance.
+        # The workspace, key, endpoint, CA and TLS verification of the node's Guild connection, held on this instance.
         # NOTE: the endpoint is deliberately NOT validated via validate_public_url - Guild
         # offers enterprise / self-hosted deployments which may sit on a private host,
         # which that SSRF guard rejects. The host only ever comes from the connection;
         # agent-supplied values are confined to path segments by
         # guild_client.safe_segment.
-        key_id, key_secret, self.base_url, ca_pem, self.verify_tls = self._fetch_connection()
-
-        # Required by the schema, but a whitespace-only value passes `required` and would
-        # build /api/workspaces//...: refuse it here, naming the field.
-        self.owner = cfg.owner.strip()
-        if not self.owner:
-            raise ValueError('tool_guild: owner must not be blank')
-        self.workspace = cfg.workspace.strip()
-        if not self.workspace:
-            raise ValueError('tool_guild: workspace must not be blank')
+        self.owner, self.workspace, key_id, key_secret, self.base_url, ca_pem, self.verify_tls = (
+            self._fetch_connection()
+        )
 
         # Guild bills per automation (100/month on the free tier), so the node
         # caps how many sessions one request may start. The cap is the node's
@@ -129,18 +123,20 @@ class IGlobal(IGlobalBase):
 
     def _fetch_connection(self) -> tuple:
         """
-        The Guild connection's key, endpoint, CA and TLS verification, fetched from the server for this control.
+        The Guild connection's workspace, key, endpoint, CA and TLS verification, fetched from the server for this control.
 
-        The key goes only to the connection's endpoint (Guild Cloud when it names none). TLS verification is the
-        connection's, so neither the pipeline nor a call can turn it off for the key; only a false value turns it off,
-        and an absent, None or unreadable one verifies.
+        The workspace (its owner and name) is the connection's, so one published pipeline runs each caller's agents
+        in that caller's own workspace. The key goes only to the connection's endpoint (Guild Cloud when it names
+        none). TLS verification is the connection's, so neither the pipeline nor a call can turn it off for the key;
+        only a false value turns it off, and an absent, None or unreadable one verifies.
 
         Returns:
-            ``(key_id, key_secret, base_url, ca_pem, verify_tls)``.
+            ``(owner, workspace, key_id, key_secret, base_url, ca_pem, verify_tls)``.
 
         Raises:
-            ValueError: No connection to be had (the server's words, and what to do), a connection whose key is
-                incomplete, or one whose CA is over the connection-CA limit. Never quotes the key or the CA.
+            ValueError: No connection to be had (the server's words, and what to do), a connection whose workspace
+                owner or workspace is blank, one whose key is incomplete, or one whose CA is over the connection-CA
+                limit. Never quotes the key or the CA.
         """
         try:
             fields = self.server.credentials(CONNECTION_TYPE).fields
@@ -149,6 +145,13 @@ class IGlobal(IGlobalBase):
                 f'tool_guild runs on a Guild connection, but none could be had ({e}); choose a connection for this '
                 'node in its settings, or add one under Settings > Agent Connections'
             ) from None
+        # A blank owner or workspace would build /api/workspaces//...: refuse it here, naming the field
+        owner = str(fields.get('owner') or '').strip()
+        if not owner:
+            raise ValueError("tool_guild: the Guild connection's workspace owner is empty")
+        workspace = str(fields.get('workspace') or '').strip()
+        if not workspace:
+            raise ValueError("tool_guild: the Guild connection's workspace is empty")
         key_id = str(fields.get('keyId') or '').strip()
         key_secret = str(fields.get('keySecret') or '').strip()
         if not key_id or not key_secret:
@@ -160,7 +163,7 @@ class IGlobal(IGlobalBase):
         # it here, in the same words, before any trust is built from it
         if len(ca_pem) > MAX_CONNECTION_CA:
             raise ValueError(ca_problem(ca_pem, 'caCertificate'))
-        return key_id, key_secret, base_url, ca_pem, parse_bool(fields.get('verifyTls'), default=True)
+        return owner, workspace, key_id, key_secret, base_url, ca_pem, parse_bool(fields.get('verifyTls'), default=True)
 
     def endGlobal(self) -> None:
         """Close the caller's HTTP session."""

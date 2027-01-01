@@ -41,7 +41,7 @@ from ai.modules.task.task_engine import TaskEngine
 from ai.modules.task.task_server_facade import _InProcessConn
 
 from . import test_task_engine_sharing as sharing
-from .test_task_engine_sharing import ADDRESS, _caller, _pipeline, _server, _start
+from .test_task_engine_sharing import ADDRESS, _caller, _pipeline, _server, _start, frame_written
 
 catalog = sharing.catalog
 engines = sharing.engines
@@ -73,7 +73,8 @@ def frames(monkeypatch):
     """The engine's data path, in memory: every frame's arguments, in order."""
     sent: List[Dict[str, Any]] = []
 
-    async def send(self, request):
+    async def send(self, request, *, on_send=None):
+        frame_written(on_send)
         arguments = request['arguments']
         sent.append(arguments)
         if arguments['subcommand'] == 'open':

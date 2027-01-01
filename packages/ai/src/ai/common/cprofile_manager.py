@@ -112,6 +112,9 @@ def _relativize_path(path: str) -> str:
     return normalised
 
 
+# Maximum length for a caller-supplied profiling session name.
+MAX_SESSION_NAME_LENGTH = 256
+
 # Prefixes that identify project code (not system/stdlib).
 # Used by report_tree() to filter when include_system=False.
 _PROJECT_PREFIXES = (
@@ -605,6 +608,25 @@ class CProfileManager:
                     'owner': self._owner_id,
                 }
 
+            # Validate inputs before mutating state or clearing prior stats
+            if session is not None:
+                if not isinstance(session, str):
+                    return {
+                        'status': 'error',
+                        'message': f'Invalid session name: expected string, got {type(session).__name__}',
+                    }
+                if len(session) > MAX_SESSION_NAME_LENGTH:
+                    return {
+                        'status': 'error',
+                        'message': f'Session name too long ({len(session)} chars; max {MAX_SESSION_NAME_LENGTH})',
+                    }
+
+            if clock_type not in ('wall', 'cpu'):
+                return {
+                    'status': 'error',
+                    'message': f"Invalid clock_type '{clock_type}': must be 'wall' or 'cpu'",
+                }
+
             # Assign session name (auto-generate if not provided)
             self._session_name = session or f'session_{int(time.time())}'
             self._owner_id = owner_id
@@ -614,11 +636,6 @@ class CProfileManager:
             yappi.clear_stats()
 
             # Set clock type — 'wall' for wall-clock, 'cpu' for CPU time
-            if clock_type not in ('wall', 'cpu'):
-                return {
-                    'status': 'error',
-                    'message': f"Invalid clock_type '{clock_type}': must be 'wall' or 'cpu'",
-                }
             yappi.set_clock_type(clock_type)
 
             # Name threads by Thread.name, not by class, so workers differ
@@ -635,15 +652,22 @@ class CProfileManager:
                 'start_time': self._start_time,
             }
 
-    def stop(self, owner_id: str) -> Dict[str, Any]:
+    def stop(
+        self,
+        owner_id: str,
+        *,
+        expected_session: Optional[str] = None,
+    ) -> Dict[str, Any]:
         """
         Stop the active profiling session and generate reports.
 
-        Only the owning connection may stop the session.  The generated
+        Only the owner that started the session may stop it. The generated
         report and structured stats are stored for later retrieval.
 
         Args:
             owner_id: Must match the owner that started the session.
+            expected_session: Optional session name that must match the active
+                session; when provided and mismatched, the stop is refused.
 
         Returns:
             Dict with status, session name, and runtime on success,
@@ -662,6 +686,14 @@ class CProfileManager:
                 return {
                     'status': 'error',
                     'message': f'Session owned by {self._owner_id}, not {owner_id}',
+                    'owner': self._owner_id,
+                }
+
+            if expected_session is not None and self._session_name != expected_session:
+                return {
+                    'status': 'error',
+                    'message': f"Active profiling session is '{self._session_name}', not '{expected_session}'",
+                    'session': self._session_name,
                     'owner': self._owner_id,
                 }
 

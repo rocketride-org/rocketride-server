@@ -41,6 +41,9 @@ from urllib3 import HTTPResponse
 #: The connection's endpoint: the discard port on loopback, which nothing here connects to.
 _ENDPOINT = 'http://127.0.0.1:9'
 
+#: What the connection allows for the database: every one
+ALL = {'arangodb': {'database': ['*']}}
+
 #: Where an environment proxy would send the node's requests.
 _PROXY = 'http://127.0.0.1:9'
 
@@ -173,7 +176,7 @@ def operator_netrc(monkeypatch, tmp_path):
 
 def _unstarted(node, token: str):
     """The node's global on a connection that holds a token login to the endpoint, as the engine builds it."""
-    served = StandInServer({'arangodb': {'endpoint': _ENDPOINT, 'token': token}})
+    served = StandInServer({'arangodb': {'endpoint': _ENDPOINT, 'token': token}}, scopes=ALL)
     node_class = type('_Node', (node.IGlobal,), {'server': served})
     glb = node_class.__new__(node_class)
     glb.glb = SimpleNamespace(
@@ -287,10 +290,11 @@ def test_a_failed_start_says_what_to_fix_in_one_sentence_and_logs_the_kind_only(
 
 
 @pytest.mark.parametrize(
-    ('ping_status', 'sentence', 'kind'),
+    ('ping_status', 'sentence', 'older_kind'),
     [
-        # A refused token (401, error 11) makes python-arango try to refresh it, which a token login cannot
-        # (JWTRefreshError, no status), and its verify wraps that in ArangoClientError
+        # A refused token (401, error 11): python-arango before 8.4 tries to refresh it, which a token login
+        # cannot (JWTRefreshError, no status), and its verify wraps that in ArangoClientError. From 8.4 on it
+        # raises ServerConnectionError with the status, as for the other two
         (
             401,
             'ArangoDB refused the login: check the user and password, or the token',
@@ -302,7 +306,7 @@ def test_a_failed_start_says_what_to_fix_in_one_sentence_and_logs_the_kind_only(
     ids=['ping-401', 'ping-403', 'ping-404'],
 )
 def test_a_ping_the_server_refuses_names_the_setting_to_fix_not_the_endpoint(
-    node, wire, monkeypatch, ping_status, sentence, kind
+    node, wire, monkeypatch, ping_status, sentence, older_kind
 ):
     """python-arango raises ServerConnectionError WITH the ping's status: the status decides the sentence."""
     logged = []
@@ -316,8 +320,8 @@ def test_a_ping_the_server_refuses_names_the_setting_to_fix_not_the_endpoint(
     assert str(raised.value).startswith(sentence), str(raised.value)
     assert 'could not be reached' not in str(raised.value)
     # The log names the kind, the status and ArangoDB's error number, and no host
-    kind = kind or f'ServerConnectionError (HTTP {ping_status}, error {_PING_ERRORS[ping_status]})'
-    assert logged == [f'ArangoDB connection failed: {kind}']
+    kinds = [f'ServerConnectionError (HTTP {ping_status}, error {_PING_ERRORS[ping_status]})', older_kind]
+    assert logged in [[f'ArangoDB connection failed: {kind}'] for kind in kinds if kind]
     assert glb.client is None
 
 

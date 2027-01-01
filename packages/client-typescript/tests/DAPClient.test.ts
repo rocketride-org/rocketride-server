@@ -31,6 +31,7 @@ import {
 	SENSITIVE_PROTOCOL_SUFFIXES,
 	TransportBase,
 } from '../src/client/core/TransportBase';
+import { ConnectionException } from '../src/client/exceptions';
 import type { DAPMessage } from '../src/client/types';
 
 interface RedactionFixture {
@@ -364,7 +365,7 @@ describe('DAPClient send refusals', () => {
 		expect((client as unknown as { _pendingRequests: Map<number, unknown> })._pendingRequests.size).toBe(0);
 	});
 
-	test('any other send failure is still the plain send failure', async () => {
+	test('any other send failure rejects with ConnectionException', async () => {
 		const transport = new ControlledTransport();
 		const client = new ObservableDAPClient(transport);
 		transport.send = async () => {
@@ -373,6 +374,113 @@ describe('DAPClient send refusals', () => {
 
 		const outcome = await requestOutcome(client.request({ type: 'request', seq: 0, command: 'ping' }));
 
+		expect(outcome.status).toBe('rejected');
+		expect((outcome as { error: unknown }).error).toBeInstanceOf(ConnectionException);
 		expect(String((outcome as { error: unknown }).error)).toMatch(/Could not send request/);
+	});
+
+	test('a ConnectionException thrown by transport.send() is preserved verbatim', async () => {
+		const transport = new ControlledTransport();
+		const client = new ObservableDAPClient(transport);
+		const sendErr = new ConnectionException({ message: 'Connection lost during send: broken pipe' });
+		transport.send = async () => {
+			throw sendErr;
+		};
+
+		const outcome = await requestOutcome(client.request({ type: 'request', seq: 0, command: 'ping' }));
+
+		expect(outcome.status).toBe('rejected');
+		expect((outcome as { error: unknown }).error).toBe(sendErr);
+	});
+
+	test('transport loss rejects in-flight and subsequent requests with ConnectionException', async () => {
+		const transport = new ControlledTransport();
+		const client = new ObservableDAPClient(transport);
+
+		const inFlight = requestOutcome(client.request({ type: 'request', seq: 0, command: 'rrext_get_tasks' }));
+		await transport.disconnected('Connection closed unexpectedly', true);
+
+		const first = await inFlight;
+		expect(first.status).toBe('rejected');
+		expect((first as { error: unknown }).error).toBeInstanceOf(ConnectionException);
+		expect((first as { error: Error }).error.message).toBe('Connection closed unexpectedly');
+
+		const next = await requestOutcome(client.request({ type: 'request', seq: 0, command: 'rrext_get_tasks' }));
+		expect(next.status).toBe('rejected');
+		expect((next as { error: unknown }).error).toBeInstanceOf(ConnectionException);
+		expect((next as { error: Error }).error.message).toBe('Server is not connected');
+	});
+});
+
+describe('DAPClient abandoned pipe open cleanup', () => {
+	test('late open grant after timeout sends cancel then close to release the pipe slot', async () => {
+		const transport = new ControlledTransport();
+		const client = new ObservableDAPClient(transport);
+
+		const openReq = client.buildRequest('rrext_process', {
+			arguments: { subcommand: 'open', mimeType: 'text/plain' },
+			token: 'addr-token',
+		});
+		const openOutcome = await requestOutcome(client.request(openReq, 20));
+		expect(openOutcome.status).toBe('rejected');
+		expect(String((openOutcome as { error: unknown }).error)).toMatch(/timed out after 20ms/);
+
+		// Auto-reply to follow-up cancel/close frames so the cleanup sequence runs to completion.
+		const origSend = transport.send.bind(transport);
+		transport.send = async (msg: DAPMessage) => {
+			await origSend(msg);
+			if (msg.command === 'rrext_process' && (msg.arguments?.subcommand === 'cancel' || msg.arguments?.subcommand === 'close')) {
+				setImmediate(() => {
+					void transport.receive(responseFor(msg, {}));
+				});
+			}
+		};
+
+		// Deliver the late open grant; controlId overrides the fallback token.
+		await transport.receive(responseFor(transport.sent[0], { pipeId: 7, traceId: 'tr-1', controlId: 'ctrl-42' }));
+		await new Promise((resolve) => setTimeout(resolve, 25));
+
+		const followUps = transport.sent.slice(1);
+		expect(followUps.map((m) => m.arguments)).toEqual([
+			{ subcommand: 'cancel', pipeId: 7, traceId: 'tr-1', token: 'ctrl-42' },
+			{ subcommand: 'close', pipeId: 7, traceId: 'tr-1', token: 'ctrl-42' },
+		]);
+	});
+
+	test('late failed open reply or reply on a replaced transport sends no cleanup', async () => {
+		const transport = new ControlledTransport();
+		const client = new ObservableDAPClient(transport);
+
+		const failedOpenReq = client.buildRequest('rrext_process', {
+			arguments: { subcommand: 'open' },
+			token: 'tok-1',
+		});
+		const firstOutcome = await requestOutcome(client.request(failedOpenReq, 20));
+		expect(firstOutcome.status).toBe('rejected');
+
+		await transport.receive({
+			type: 'response',
+			seq: 2001,
+			request_seq: transport.sent[0].seq,
+			command: 'rrext_process',
+			success: false,
+			message: 'busy',
+		});
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		expect(transport.sent).toHaveLength(1);
+
+		// Second timed-out open followed by transport replacement: old reply must not touch new transport.
+		const replacedOpenReq = client.buildRequest('rrext_process', {
+			arguments: { subcommand: 'open' },
+			token: 'tok-2',
+		});
+		const secondOutcome = await requestOutcome(client.request(replacedOpenReq, 20));
+		expect(secondOutcome.status).toBe('rejected');
+
+		const replacement = new ControlledTransport();
+		client.bindTransport(replacement);
+		await transport.receive(responseFor(transport.sent[1], { pipeId: 9, controlId: 'ctrl-9' }));
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		expect(replacement.sent).toHaveLength(0);
 	});
 });

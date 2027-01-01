@@ -409,6 +409,19 @@ class Store(DocumentStoreBase):
         if not chunks:
             return
 
+        # Refuse an infinite, near-zero or NaN vector before the collection is created or flush() deletes the old chunks of its object
+        for chunk in chunks:
+            embedding = chunk.embedding
+            if (
+                embedding is not None
+                and len(embedding)
+                and chunk.metadata.objectId != CONTROL_OBJECT_ID
+                and not 1e-6 < sum(x * x for x in embedding) ** 0.5 < float('inf')
+            ):
+                raise Exception(
+                    f'Chunk {chunk.metadata.chunkId} of {chunk.metadata.objectId} has an infinite, near-zero or NaN vector, which Astra cannot store'
+                )
+
         if checkCollection and not self.createCollection(chunks):
             return
 
@@ -421,7 +434,7 @@ class Store(DocumentStoreBase):
         objectIds = self.objectIdsToReplace(chunks)
 
         def flush():
-            """Delete the replaced objects (first call only), then insert the queued documents that have a vector."""
+            """Delete the replaced objects (first call only), then insert the queued documents."""
             nonlocal documents
             nonlocal objectIds
 
@@ -431,15 +444,9 @@ class Store(DocumentStoreBase):
                 for objectId in objectIds:
                     collection.delete_many({'meta.objectId': objectId})
 
-            def is_valid_vector(vector):
-                magnitude = sum(x * x for x in vector) ** 0.5
-                return magnitude > 1e-6
-
-            valid_docs = [doc for doc in documents if is_valid_vector(doc.get('$vector', [1]))]
-
             # Insert the new documents
-            if len(valid_docs):
-                collection.insert_many(valid_docs)
+            if len(documents):
+                collection.insert_many(documents)
 
             # Clear them
             objectIds = []
@@ -454,16 +461,17 @@ class Store(DocumentStoreBase):
             if embedding is None:
                 raise Exception('No embedding in document')
 
-            # Handle control document with zero vectors
+            # Astra rejects zero vectors; 1e-3 keeps the control row well above the 1e-6 near-zero
+            # threshold that refuses chunks above (1e-8 fell under it and the row was dropped)
             if chunk.metadata.objectId == CONTROL_OBJECT_ID and all(x == 0 for x in embedding):
-                embedding = [1e-8] * len(embedding)
+                embedding = [1e-3] * len(embedding)
 
             # Create the document structure for AstraDB
             document = {
                 '_id': str(uuid4()),
                 '$vector': DataAPIVector(embedding),
                 'content': chunk.page_content,
-                'meta': chunk.metadata.__dict__,  # Convert metadata to dict
+                'meta': chunk.metadata.toDict(),
             }
 
             documents.append(document)

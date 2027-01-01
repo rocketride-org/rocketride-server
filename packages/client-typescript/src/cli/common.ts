@@ -300,6 +300,21 @@ export function missingLines(err: unknown): string[] {
 	return (err.missing ?? []).map((entry) => `  ${entry.node}: ${entry.text}`);
 }
 
+/**
+ * The lines that say why each parameter of a refused call was refused: one
+ * per `errors` entry of a `TASK_PARAM_REJECTED` refusal, its public name and
+ * its reason (`  linkValidity: "linkValidity" must be one of [300, 900, 3600]`);
+ * the reason alone for a refusal of the call's `params` as a whole, which
+ * names no parameter.
+ *
+ * @param err - What the command threw.
+ * @returns The lines, in the server's order; none for any other failure.
+ */
+export function rejectedParamLines(err: unknown): string[] {
+	if (!(err instanceof DAPException)) return [];
+	return (err.errors ?? []).map((entry) => (entry.name ? `  ${entry.name}: ${entry.reason}` : `  ${entry.reason}`));
+}
+
 /** The local files a command reads, as the command line named them; an argument not given is undefined. */
 export type LocalInputs = ReadonlyArray<string | undefined>;
 
@@ -351,8 +366,9 @@ export async function runCliCommand(options: ConnectionOptions, inputsOrFn: Loca
 		}
 	} catch (err) {
 		code = out.fail(err instanceof Error ? err.message : String(err), hintFor(err, options.uri));
-		// A refused run: which node needs which connection, beneath the error, on stderr with it
-		for (const line of missingLines(err)) {
+		// A refused run: which node needs which connection, and why each refused
+		// parameter was refused, beneath the error, on stderr with it
+		for (const line of [...missingLines(err), ...rejectedParamLines(err)]) {
 			if (!Output.silenced) console.error(line);
 		}
 	} finally {

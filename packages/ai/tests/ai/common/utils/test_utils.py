@@ -4,7 +4,7 @@
 # =============================================================================
 
 """
-Unit tests for ``ai.common.utils.safe_str``.
+Unit tests for ``ai.common.utils.safe_str`` and ``ai.common.utils.allocate_keys``.
 
 This is the shared `safe_str` used by every node-side agent driver
 (`agent_langchain`, `agent_deepagent`, `agent_crewai`, `agent_rocketride`).
@@ -19,7 +19,7 @@ Run with::
 
 from __future__ import annotations
 
-from ai.common.utils import safe_str
+from ai.common.utils import allocate_keys, safe_str
 
 
 class TestSafeStr:
@@ -73,3 +73,20 @@ class TestSafeStr:
                 raise ValueError('also boom')
 
         assert safe_str(_Broken()) == ''
+
+
+class TestAllocateKeys:
+    def test_unique_keys_keep_their_names(self):
+        assert allocate_keys(['a', 'b']) == ['a', 'b']
+
+    def test_repeated_keys_get_suffixes(self):
+        assert allocate_keys(['file', 'file']) == ['file_0', 'file_1']
+
+    def test_generated_key_never_shadows_a_submitted_one(self):
+        # ``file_0`` is submitted, so the repeated ``file`` fields skip it
+        keys = allocate_keys(['file', 'file', 'file_0'])
+        assert keys == ['file_1', 'file_2', 'file_0']
+        assert len(set(keys)) == 3
+
+    def test_empty(self):
+        assert allocate_keys([]) == []

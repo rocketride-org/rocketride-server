@@ -1,3 +1,7 @@
+---
+description: "Contributor notes on the App Builder in the VS Code extension: the contracts its develop, preview and deploy surfaces expose."
+---
+
 # App Builder (app development surface)
 
 The VS Code extension hosts the **App Builder** — the surface for developing,
@@ -204,9 +208,35 @@ review history). The `preflight` checks are tiered accordingly (`tier:
 
 PACKAGE also carries the strict-type-checking waiver:
 `appManifest.typecheck: false` makes the server build SKIP its verify phase
-(the user's own `tsc --noEmit`) and bundle anyway — the waiver is recorded in the
-version's build.log and surfaces as a standing warn row in the readiness
-checks. Absent/`true` = strict, the default.
+(the platform's `tsc --noEmit`, run on the app's `tsconfig.json`) and bundle
+anyway — the waiver is recorded in the version's build.log and surfaces as a
+standing warn row in the readiness checks. Absent/`true` = strict, the default;
+the verify phase needs a `tsconfig.json` in the app folder, and an app without
+one is bundled with no type check.
+
+The server build runs the platform's toolchain, not the app's, and applies
+only some of the app's settings. For app developers that means:
+
+- TypeScript is the platform's version; a `typescript` the app installs, or a
+  `tsc` in its tree, is not used.
+- `.npmrc` files and pnpmfiles are removed before the install, and lifecycle
+  scripts do not run. `pnpm-workspace.yaml` keeps only an allowlist of keys,
+  and a `packages` entry with braces (`{apps,packages}/*`) is refused: list
+  each folder on its own line.
+  Seven of those settings are also read from the root `package.json`'s `pnpm`
+  field (`overrides`, `peerDependencyRules`, `allowedDeprecatedVersions`,
+  `ignoredOptionalDependencies`, `supportedArchitectures`,
+  `neverBuiltDependencies`, `ignoredBuiltDependencies`), and its `resolutions`
+  are read as overrides.
+- postcss and babel config files are not applied (so tailwind does not run),
+  and the `postcss`, `browserslist`, `packageManager` and `devEngines` keys in
+  `package.json` are ignored. Only `package.json` manifests are accepted
+  (`package.yaml` and `package.json5` are refused).
+- A dependency is refused when `pnpm-lock.yaml` resolves it to a local path
+  (`link:`, `file:`, `git+file:`, a directory or a tarball) outside the build
+  workspace. An import may name a loader only when it is a bundler builtin or
+  the platform's CSS loader, and modules must be inside the build workspace or
+  the platform toolchain.
 
 ## Account & checkout messages
 

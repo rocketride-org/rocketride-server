@@ -50,7 +50,7 @@ import asyncio
 import copy
 import time
 from types import MethodType, SimpleNamespace
-from typing import Any, Dict, List
+from typing import Any, Callable, Dict, List, Optional
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -61,8 +61,8 @@ from rocketride.types.task import TASK_STATE
 from ai.account.audience import audience_fields
 from ai.account.models import AccountInfo
 from ai.common import node_config
-from ai.constants import CONST_DEFAULT_MAX_THREADS, CONST_ENGINE_IDLE_TTL
-from ai.modules.task import deploy_events, task_control, task_engine, task_server
+from ai.constants import CONST_DEFAULT_MAX_THREADS, CONST_ENGINE_IDLE_TTL, CONST_SPEND_ALLOW_MAX_SECONDS
+from ai.modules.task import credit_watch, deploy_events, run_log, task_control, task_engine, task_server
 from ai.modules.task.commands.cmd_data import DataCommands
 from ai.modules.task.commands.cmd_task import TaskCommands
 from ai.modules.task.task_control import RESOLVE_ATTACH, DeploymentRef, TaskControl
@@ -78,7 +78,7 @@ from ai.modules.task.engine_key import (
 )
 from ai.modules.task.task_conn import TaskConn
 from ai.modules.task.task_engine import TaskEngine, component_facts
-from ai.modules.task.task_server import ControlRegistry, EngineRegistry, Resolution, TaskServer
+from ai.modules.task.task_server import ControlRegistry, EngineRegistry, Resolution, TaskServer, _RejoinReleases
 from ai.modules.task.types import EngineState, TaskError
 from ai.modules.task.trace_owner import TraceOwners
 from tests.loop_sleep import patch_module_sleep
@@ -155,12 +155,14 @@ class _View:
     def descriptor_of(self, key):
         return {'type': TYPES.get(type(self._defaults.get(key)), 'string')}
 
-    def overlay(self, params):
+    def overlay(self, params, names=None):
+        # As ConfigView.overlay: a refusal calls each setting by the name ``names`` gives it, else by its key
         for key, value in params.items():
+            label = (names or {}).get(key, key)
             if key not in self.param_keys:
-                raise rocketlib.ConfigError(f'"{key}" is not a parameter of this node')
+                raise rocketlib.ConfigError(f'"{label}" is not a parameter of this node')
             if not isinstance(value, (str, list)):
-                raise rocketlib.ConfigError(f'"{key}" must be a string')
+                raise rocketlib.ConfigError(f'"{label}" must be a string')
         return self
 
 
@@ -208,6 +210,9 @@ def engines(monkeypatch):
     monkeypatch.setattr(TaskEngine, 'start_task', start)
     monkeypatch.setattr(TaskEngine, 'stop_task', stop)
     monkeypatch.setattr(TaskEngine, 'wait_terminated', terminated)
+    # The engines never end, so a run log one opens (an object error's output line) is never closed: each test
+    # gets a registry of its own, or that writer is found as the live one of its stream by the next test's run
+    monkeypatch.setattr(run_log, 'WRITERS', {})
     return stopped
 
 
@@ -234,11 +239,11 @@ def members(monkeypatch):
 
 @pytest.fixture
 def clock(monkeypatch):
-    """Drive the idle clocks of controls, engines and the ttl pass by hand."""
+    """Drive the idle clocks of controls, engines and the ttl pass, and the credit watch's, by hand."""
     fake_clock = _Clock()
     fake_time = SimpleNamespace(**{name: getattr(time, name) for name in dir(time) if not name.startswith('_')})
     fake_time.monotonic = lambda: fake_clock.now
-    for module in (task_control, task_engine, task_server):
+    for module in (credit_watch, task_control, task_engine, task_server):
         monkeypatch.setattr(module, 'time', fake_time)
     return fake_clock
 
@@ -253,7 +258,8 @@ def _server() -> TaskServer:
     ts = TaskServer.__new__(TaskServer)
     ts._engines_stopping = set()
     ts._task_control = ControlRegistry()
-    ts._engines = EngineRegistry()
+    ts._rejoin_releases = _RejoinReleases(ts._release_control_globals)
+    ts._engines = EngineRegistry(on_unregister=ts._rejoin_releases.forget_engine)
     ts._engine_unavailable = {}
     ts.trace_owners = TraceOwners()
     ts._deployment_revoked = {}
@@ -262,7 +268,11 @@ def _server() -> TaskServer:
     ts._engine_restarts = {}
     ts._restart_tasks = set()
     ts._release_tasks = set()
+    ts._credit_stops = set()
+    # As the real server does at its start: an empty credit watch that tells this server when an org stops
+    credit_watch.credit_watch.reset(on_stop=ts._stop_spend)
     ts._ttl_stops = set()
+    ts._start_stops = set()
     ts._connections = {}
     ts._connection_id = 0
     ts._unauthed_by_ip = {}
@@ -351,6 +361,20 @@ async def _start(
 def _copy(**kwargs):
     """The same shape under another project id: another control of the owner on the same engine."""
     return _pipeline(project_id='docBrainCopy', **kwargs)
+
+
+def frame_written(on_send: Optional[Callable[[], None]]) -> None:
+    """
+    A stand-in for ``TaskEngine._send_data`` writes its frame: it calls ``on_send`` there, as the real one does.
+
+    The real data path calls the caller's ``on_send`` once, right before the frame's write; a one-frame request is
+    marked sent there, or stopped there by a cancel that came first (``InFlightRequest.sending``, which raises).
+
+    Args:
+        on_send: What the caller passed, or None.
+    """
+    if on_send is not None:
+        on_send()
 
 
 # =============================================================================
@@ -629,6 +653,36 @@ async def test_threads_and_args_key_an_engine_of_their_own_only_when_isolated(ca
     assert ignored.task is stock.task
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('bad_threads', [0, -1, CONST_DEFAULT_MAX_THREADS + 1, 100, True, False, 4.5, '4'])
+async def test_threads_out_of_range_refused_before_launch(catalog, engines, bad_threads):
+    """An isolated run's invalid thread count is refused with TASK_INVALID_ARGUMENT (field='threads'), no engine started."""
+    ts = _server()
+    with pytest.raises(TaskError) as excinfo:
+        await _start(ts, _pipeline(), user='user-a', threads=bad_threads, args=['--isolated'])
+    assert excinfo.value.code == TaskError.INVALID_ARGUMENT
+    assert excinfo.value.field == 'threads'
+    assert not engines
+
+
+@pytest.mark.asyncio
+async def test_threads_out_of_range_refused_on_restart(catalog, engines):
+    """A restart asking for an out-of-range thread count is refused and leaves the running control untouched."""
+    ts = _server()
+    control = await _start(ts, _pipeline(), user='user-a', threads=4, args=['--isolated'])
+    engine = control.task
+    request = {
+        'command': 'restart',
+        'arguments': {'token': control.control_id, 'pipeline': _pipeline(), 'threads': 65, 'args': ['--isolated']},
+    }
+    conn = MagicMock(_account_info=_account('user-a'))
+    with pytest.raises(TaskError) as excinfo:
+        await ts.restart_task(request, conn)
+    assert excinfo.value.code == TaskError.INVALID_ARGUMENT
+    assert excinfo.value.field == 'threads'
+    assert control.task is engine and engine._threads == 4
+
+
 # =============================================================================
 # SHARED ENGINES ON THE PUBLISHED RUNGS (C.25)
 # =============================================================================
@@ -866,7 +920,9 @@ async def test_a_shared_engine_carries_no_user_identity_and_no_user_env(catalog,
 
 
 @pytest.mark.asyncio
-async def test_a_shared_engines_credit_check_asks_the_callers_org_and_refuses_no_caller(catalog, engines, monkeypatch):
+async def test_a_shared_engines_credit_check_asks_the_callers_org_and_refuses_no_caller(
+    catalog, engines, monkeypatch, clock
+):
     """The paying unit is the org of the binding's control, a caller's own; work with no binding on a shared engine has nobody to pay.
 
     The old expectation was wrong: it asked the credit of whatever org a
@@ -880,7 +936,8 @@ async def test_a_shared_engines_credit_check_asks_the_callers_org_and_refuses_no
     engine = (await _publish(ts, _pipeline(), user='user-a', org='org-a')).task
     b = await _publish(ts, _pipeline(project_id='docBeta'), user='user-b', org='org-b')
     assert b.task is engine and b.orgId == 'org-b'
-    # Asked from here on: each start above asked its own org already
+    # Asked from here on: each start above asked its own org already, and both orgs have come due since
+    clock.advance(CONST_SPEND_ALLOW_MAX_SECONDS)
     check = AsyncMock(return_value=None)
     monkeypatch.setattr(ai.account.account, 'check_spend', check, raising=False)
     caller = AccountInfo(userId='user-b', organization={'id': 'org-b', 'name': '', 'permissions': [], 'teams': []})
@@ -889,7 +946,7 @@ async def test_a_shared_engines_credit_check_asks_the_callers_org_and_refuses_no
     answered = await task_engine._check_spend(
         engine, {'caller': {'orgId': 'org-b', 'userId': 'user-b', 'correlationId': 'd' * 32}}, None
     )
-    assert answered.body == {'refusal': None}
+    assert answered.body['refusal'] is None
     check.assert_awaited_once_with('org-b')
 
     for arguments in ({}, {'caller': {'orgId': 'org-b', 'userId': 'user-b'}}):
@@ -1794,9 +1851,16 @@ def _data_conn(ts, control):
 
 @pytest.fixture
 def serving(monkeypatch):
-    """Engines that answer data requests at once."""
+    """Engines that answer data requests at once, each frame written as the real data path writes it."""
+
+    async def answered(
+        request: Dict[str, Any], *, stream: bool = False, on_send: Optional[Callable[[], None]] = None
+    ) -> Dict[str, Any]:
+        frame_written(on_send)
+        return {'body': {'ok': True}}
+
     monkeypatch.setattr(TaskEngine, 'wait_for_running', AsyncMock())
-    monkeypatch.setattr(TaskEngine, '_send_data', AsyncMock(return_value={'body': {'ok': True}}))
+    monkeypatch.setattr(TaskEngine, '_send_data', AsyncMock(side_effect=answered))
 
 
 @pytest.mark.asyncio
@@ -2791,6 +2855,210 @@ async def _stop_left_running(ts, control) -> TaskEngine:
     return engine
 
 
+# =============================================================================
+# THE SERVER'S STOP (#4532)
+# =============================================================================
+
+
+@pytest.fixture
+def pending(engines, monkeypatch):
+    """Engines whose start waits, as for a pod in Pending, until a stop ends it; ``slow`` turns that on."""
+    state = SimpleNamespace(slow=False, starting=[], stopped=engines, reached=asyncio.Event())
+    start_at_once, record_stop = TaskEngine.start_task, TaskEngine.stop_task
+
+    async def start(self):
+        if not state.slow:
+            return await start_at_once(self)
+        self.state = EngineState.STARTING
+        self.stop_came = asyncio.Event()
+        state.starting.append(self)
+        state.reached.set()
+        await self.stop_came.wait()
+        raise self._stopped_before_start()
+
+    async def stop(self, reason='user', graceful=False):
+        await record_stop(self, reason, graceful)
+        if self in state.starting:
+            self.stop_came.set()
+
+    monkeypatch.setattr(TaskEngine, 'start_task', start)
+    monkeypatch.setattr(TaskEngine, 'stop_task', stop)
+    return state
+
+
+async def _until_starting(state, count) -> None:
+    """Wait until ``count`` engines are starting."""
+    while len(state.starting) < count:
+        state.reached.clear()
+        await asyncio.wait_for(state.reached.wait(), timeout=5)
+
+
+@pytest.mark.asyncio
+async def test_the_servers_stop_ends_every_start_in_flight_and_leaves_running_engines(catalog, pending):
+    """Two starts wait for their pods as the server's stop begins: both end at once; the engine that runs is left."""
+    ts = _server()
+    running = await _start(ts, _pipeline(), user='user-a')
+    pending.slow = True
+    starts = [
+        asyncio.ensure_future(_start(ts, _listener(project_id=f'listener{n}'), user=f'user-{n}')) for n in range(2)
+    ]
+    await _until_starting(pending, 2)
+    assert len(ts._engines) == 3
+
+    stops = ts.stop_starts()
+    # The server waits for these before it exits, and its shutdown cancels none of them
+    assert len(stops) == 2 and not ts._release_tasks & set(stops)
+    # The hook asks again: no engine is stopped twice
+    await asyncio.sleep(0)
+    ts.stop_starts()
+    ended = await asyncio.wait_for(asyncio.gather(*starts, return_exceptions=True), timeout=5)
+
+    assert [(error.code, error.reason) for error in ended] == [(TaskError.ENGINE_UNAVAILABLE, 'shutdown')] * 2
+    assert sorted(pending.stopped, key=lambda stop: stop[0].engine_key) == sorted(
+        ((engine, 'shutdown') for engine in pending.starting), key=lambda stop: stop[0].engine_key
+    )
+    assert list(ts._engines.values()) == [running.task] and running.engine_state == 'running'
+
+
+@pytest.mark.asyncio
+async def test_the_servers_stop_of_a_start_lasts_until_its_teardown_is_through(catalog, pending, monkeypatch):
+    """A second Ctrl+C exits once these stops are done: the run log is closed after the engine reads stopped."""
+    ts = _server()
+    closing, closed = asyncio.Event(), asyncio.Event()
+
+    async def close_the_log(self):
+        closing.set()
+        await closed.wait()
+
+    monkeypatch.setattr(TaskEngine, 'wait_terminated', close_the_log)
+    pending.slow = True
+    start = asyncio.ensure_future(_start(ts, _listener(), user='user-a'))
+    await _until_starting(pending, 1)
+
+    (stop,) = ts.stop_starts()
+    waited = asyncio.ensure_future(closing.wait())
+    await asyncio.wait({stop, waited}, timeout=5, return_when=asyncio.FIRST_COMPLETED)
+    assert waited.done() and not stop.done()
+
+    closed.set()
+    await asyncio.wait_for(asyncio.gather(stop, start, return_exceptions=True), timeout=5)
+    assert stop.done() and stop.exception() is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('meanwhile', [EngineState.RUNNING, EngineState.STOPPING])
+async def test_the_servers_stop_of_a_start_reads_the_engine_again_before_it_stops_it(
+    catalog, pending, monkeypatch, meanwhile
+):
+    """Between the sweep and its stop the engine confirms running, and is left, or another stop takes it."""
+    ts = _server()
+    ended = asyncio.Event()
+    monkeypatch.setattr(TaskEngine, 'wait_terminated', lambda self: ended.wait())
+    pending.slow = True
+    start = asyncio.ensure_future(_start(ts, _listener(), user='user-a'))
+    await _until_starting(pending, 1)
+    (engine,) = pending.starting
+
+    (stop,) = ts.stop_starts()
+    engine.state = meanwhile
+    for _ in range(3):
+        await asyncio.sleep(0)
+
+    # The one another stop took is waited for until its teardown is through
+    assert pending.stopped == [] and stop.done() is (meanwhile is EngineState.RUNNING)
+    ended.set()
+    engine.stop_came.set()
+    await asyncio.wait_for(asyncio.gather(stop, start, return_exceptions=True), timeout=5)
+
+
+@pytest.mark.asyncio
+async def test_a_start_another_stop_ended_is_waited_for_and_keeps_that_stops_reason(catalog, pending, monkeypatch):
+    """A user stopped the start just before the server stops: the exit waits until it is undone and its log closed."""
+    ts = _server()
+    running = await _start(ts, _pipeline(), user='user-a')
+    pending.slow = True
+    start = asyncio.ensure_future(_start(ts, _listener(), user='user-a'))
+    await _until_starting(pending, 1)
+    (engine,) = pending.starting
+    undone = asyncio.Event()
+    monkeypatch.setattr(TaskEngine, 'wait_terminated', lambda self: undone.wait())
+
+    # Both stops are through, the teardowns are not; the engine that ran has no start to undo
+    await ts._stop_engine_now(engine, 'user')
+    await ts._stop_engine_now(running.task, 'user')
+
+    (waited,) = ts.stop_starts()
+    await asyncio.sleep(0)
+    assert not waited.done() and waited not in ts._release_tasks
+    undone.set()
+    await asyncio.wait_for(asyncio.gather(waited, start, return_exceptions=True), timeout=5)
+    assert pending.stopped == [(engine, 'user'), (running.task, 'user')]
+
+
+@pytest.mark.asyncio
+async def test_the_servers_stop_cancels_a_pending_listener_restart(catalog, engines):
+    """A listener restart still waiting out its backoff would be one more start for the stop to wait for."""
+    ts = _server()
+    restart = asyncio.ensure_future(asyncio.Event().wait())
+    ts._restart_tasks.add(restart)
+
+    ts.stop_starts()
+    assert restart.cancelling() == 1
+
+    # The hook and the shutdown ask again: a second cancel would cut short the teardown the first one began
+    ts.stop_listener_restarts()
+    assert restart.cancelling() == 1
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(restart, timeout=5)
+    assert ts.is_stopping()
+
+
+@pytest.mark.asyncio
+async def test_a_stopping_server_starts_no_engine(catalog, engines):
+    """A start that arrives once the server was told to exit builds nothing; one that needs no engine is served."""
+    ts = _server()
+    ts._server.server = SimpleNamespace(should_exit=False)
+    running = await _start(ts, _pipeline(), user='user-a')
+    ts._server.server.should_exit = True
+
+    with pytest.raises(TaskError) as refused:
+        await _start(ts, _listener(), user='user-a')
+    assert (refused.value.code, refused.value.reason) == (TaskError.ENGINE_UNAVAILABLE, 'shutdown')
+    assert 'server is stopping' in str(refused.value) and refused.value.address
+    assert list(ts._engines.values()) == [running.task] and list(ts._task_control) == [running.key]
+
+    # The same shape for another caller: the engine that runs is shared, as before
+    joined = await _start(ts, _copy(), user='user-b')
+    assert joined.task is running.task
+
+
+@pytest.mark.asyncio
+async def test_a_start_behind_one_the_servers_stop_ended_starts_nothing(catalog, pending):
+    """Two callers start one shape, the second waiting for the first's start: the stop ends the first, and the second
+    does not start the engine again.
+    """
+    ts = _server()
+    ts._server.server = SimpleNamespace(should_exit=False)
+    pending.slow = True
+    first = asyncio.ensure_future(_start(ts, _pipeline(), user='user-a'))
+    await _until_starting(pending, 1)
+    second = asyncio.ensure_future(_start(ts, _copy(), user='user-b'))
+    (gate,) = ts._engines._starts.values()
+
+    async def until_second_waits():
+        while gate.users < 2:
+            await asyncio.sleep(0)
+
+    await asyncio.wait_for(until_second_waits(), timeout=5)
+
+    ts._server.server.should_exit = True
+    ts.stop_starts()
+    ended, refused = await asyncio.wait_for(asyncio.gather(first, second, return_exceptions=True), timeout=5)
+
+    assert {(error.code, error.reason) for error in (ended, refused)} == {(TaskError.ENGINE_UNAVAILABLE, 'shutdown')}
+    assert len(pending.starting) == 1 and dict(ts._engines) == {}
+
+
 def _listener(**kwargs):
     """A self-driven shape: the prompt as the entry source (no door classType), as a listener's."""
     return {**_pipeline(**kwargs), 'source': 'prompt_1'}
@@ -3379,6 +3647,10 @@ class _Deployments:
         """No balance in memory: the org may always open a pipe."""
         return None
 
+    async def spend_allow_seconds(self, org_id):
+        """No balance to run out of: the server looks at the org again after its longest wait."""
+        return CONST_SPEND_ALLOW_MAX_SECONDS
+
     async def concurrency_limit(self, org_id):
         """No plan in memory: no limit on the org's active controls."""
         return None
@@ -3964,6 +4236,213 @@ async def test_capped_listener_does_not_restart_when_claiming_peer_leaves_during
 
 
 @pytest.mark.asyncio
+async def test_a_listener_restart_cap_notifies_owner_status_output_run_log_and_ops(catalog, engines, clock, restarts):
+    """When the hourly listener restart cap is hit, owner status, output events, run log, and OPS all report it."""
+    ts = _server()
+    task_events: List[tuple] = []
+    server_events: List[tuple] = []
+
+    async def capture_task_event(event_type, key, event, *args, **kwargs):
+        task_events.append((event_type, key, event))
+
+    async def capture_server_event(event_type, event, *args, **kwargs):
+        server_events.append((event_type, event))
+
+    ts.broadcast_task_event = capture_task_event
+    ts.broadcast_server_event = capture_server_event
+
+    # A private engine: the owner's status and output notices are a private engine's (#4551 shares by default)
+    listener = await _start(ts, _pipeline(), user='user-a', ttl=0, args=['--isolated'])
+
+    # First 5 crashes schedule automatic restarts; status stays 'Stopped unexpectedly' and output notes the delay
+    pending_status = None
+    for idx in range(5):
+        crashed = listener.task
+        crashed._crash = 'SIGKILL (code 9)'
+        await _crash(crashed)
+        if idx == 0:
+            pending_status = (crashed.get_status().status, crashed.get_status().exitMessage)
+        await _settle(ts)
+    assert pending_status == ('Stopped unexpectedly', 'Stopped unexpectedly')
+    assert any(
+        ev.get('event') == 'output' and 'automatic restart' in (ev.get('body') or {}).get('output', '').lower()
+        for _, _, ev in task_events
+    )
+
+    # Attach a mock run-log writer before the 6th (capped) crash so we verify both output append and run-end detail
+    task_events.clear()
+    server_events.clear()
+    capped_engine = listener.task
+    capped_engine._crash = 'SIGKILL (code 9)'
+    appended: List[dict] = []
+    writer = SimpleNamespace(
+        is_live=True,
+        is_opening=False,
+        last_offered_seq=0,
+        mark_ending=MagicMock(),
+        append=appended.append,
+        end_run=AsyncMock(return_value=True),
+    )
+    capped_engine._run_logs[listener.key] = writer
+
+    await _crash(capped_engine)
+    await _settle(ts)
+
+    # Status and exitMessage distinguish capped stop from a crash awaiting restart
+    capped_status = (capped_engine.get_status().status, capped_engine.get_status().exitMessage)
+    assert capped_status != pending_status
+    assert 'leaving it stopped' in capped_status[0].lower()
+    assert 'automatic restarts' in capped_status[1].lower()
+
+    # Live owner output event and run log both record the give-up
+    outputs = [(ev.get('body') or {}).get('output', '') for _, _, ev in task_events if ev.get('event') == 'output']
+    assert any('leaving it stopped' in line.lower() for line in outputs)
+    assert any(
+        'leaving it stopped' in ((ev.get('body') or {}).get('output', '')).lower()
+        for ev in appended
+        if ev.get('event') == 'output'
+    )
+    writer.end_run.assert_awaited_once()
+    assert 'leaving it stopped' in writer.end_run.await_args.args[1].lower()
+
+    # OPS stream receives listener_restart_stopped
+    ops = [ev for ev_type, ev in server_events if ev_type == EVENT_TYPE.OPS and ev.get('event') == 'apaevt_ops']
+    assert any(
+        (ev.get('body') or {}).get('kind') == 'listener_restart_stopped'
+        and 'leaving it stopped' in ((ev.get('body') or {}).get('message', '')).lower()
+        for ev in ops
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_shared_listener_restart_and_cap_reach_every_holder(catalog, engines, clock, restarts):
+    """On a shared engine each holder gets the restart and cap notices: an output line of its own and its status."""
+    ts = _server()
+    task_events: List[tuple] = []
+
+    async def capture_task_event(event_type, key, event, *args, **kwargs):
+        task_events.append((event_type, key, event))
+
+    async def capture_server_event(event_type, event, *args, **kwargs):
+        pass
+
+    ts.broadcast_task_event = capture_task_event
+    ts.broadcast_server_event = capture_server_event
+
+    # Two users' listeners on the default (shared) engine
+    a = await _start(ts, _pipeline(), user='user-a', team='team-a', org='org-a', ttl=0)
+    b = await _start(ts, _pipeline(), user='user-b', team='team-b', org='org-b', ttl=0)
+    assert a.task is b.task and a.task.shared
+
+    def outputs(key):
+        return [
+            (ev.get('body') or {}).get('output', '').lower()
+            for _, to, ev in task_events
+            if to == key and ev.get('event') == 'output'
+        ]
+
+    # The first backoff waits until the test lets it pass, so the holders' view meanwhile can be read
+    gate = asyncio.Event()
+
+    async def held_sleep(seconds):
+        restarts.slept.append(seconds)
+        await gate.wait()
+
+    task_server.asyncio.sleep = held_sleep
+
+    # A crash schedules the automatic restart: each holder hears of it, and reads it in its status meanwhile
+    crashed = a.task
+    await _crash(crashed)
+    assert a.task is crashed and a.dormant
+    for holder in (a, b):
+        assert any('automatic restart scheduled in 5s' in line for line in outputs(holder.key))
+        view = holder.status_view()
+        assert 'automatic restart scheduled in 5s' in view['status'].lower()
+        assert view['exitMessage'] == ''
+    gate.set()
+    await _settle(ts)
+    assert a.task is not crashed and a.task is b.task and a.engine_state == 'running'
+    # The restarted engine has no notice: its holders' status is the shared engine's blank again
+    assert a.status_view()['status'] == ''
+
+    # Four more crashes, then the sixth in the hour: the cap
+    for _ in range(4):
+        await _crash(a.task)
+        await _settle(ts)
+    task_events.clear()
+    capped = a.task
+    await _crash(capped)
+    await _settle(ts)
+    assert a.dormant and b.dormant and a.task is capped
+    for holder in (a, b):
+        assert any('leaving it stopped' in line for line in outputs(holder.key))
+        view = holder.status_view()
+        assert view['engine']['availability'] == 'stopped'
+        assert 'leaving it stopped' in view['status'].lower()
+        assert 'leaving it stopped' in view['exitMessage'].lower()
+
+
+@pytest.mark.asyncio
+async def test_a_listener_restart_failure_cap_and_mid_restart_stop(catalog, engines, clock, restarts, monkeypatch):
+    """Failed restart attempts retry up to the cap and notify owner + OPS; stopping mid-restart emits nothing."""
+    ts = _server()
+    task_events: List[tuple] = []
+    server_events: List[tuple] = []
+
+    async def capture_task_event(event_type, key, event, *args, **kwargs):
+        task_events.append((event_type, key, event))
+
+    async def capture_server_event(event_type, event, *args, **kwargs):
+        server_events.append((event_type, event))
+
+    ts.broadcast_task_event = capture_task_event
+    ts.broadcast_server_event = capture_server_event
+
+    # Case 1: listener crashes once, then every ensure_engine attempt raises until the hourly cap is reached
+    listener = await _start(ts, _pipeline(), user='user-a', ttl=0, args=['--isolated'])
+    monkeypatch.setattr(ts, 'ensure_engine', AsyncMock(side_effect=RuntimeError('boom')))
+    listener.task._crash = 'SIGKILL (code 9)'
+    await _crash(listener.task)
+    await _settle(ts)
+
+    assert restarts.slept == [5.0, 10.0, 20.0, 40.0, 80.0]
+    view = listener.status_view()
+    assert 'leaving it stopped' in view['status'].lower()
+    assert any(
+        ev.get('event') == 'output' and 'automatic restart failed' in (ev.get('body') or {}).get('output', '').lower()
+        for _, _, ev in task_events
+    )
+    ops_kinds = [
+        (ev.get('body') or {}).get('kind')
+        for ev_type, ev in server_events
+        if ev_type == EVENT_TYPE.OPS and ev.get('event') == 'apaevt_ops'
+    ]
+    assert 'listener_restart_stopped' in ops_kinds
+    assert 'output' not in ops_kinds
+
+    # Case 2: listener is stopped while ensure_engine is in flight -> no extra retry slot, no OPS leak
+    task_events.clear()
+    server_events.clear()
+    restarts.slept.clear()
+    ts2 = _server()
+    ts2.broadcast_task_event = capture_task_event
+    ts2.broadcast_server_event = capture_server_event
+    listener2 = await _start(ts2, _pipeline(), user='user-a', ttl=0, args=['--isolated'])
+
+    async def stop_during_restart(control):
+        await ts2.stop_task(control.key)
+        raise RuntimeError('stopped mid-restart')
+
+    monkeypatch.setattr(ts2, 'ensure_engine', stop_during_restart)
+    listener2.task._crash = 'SIGKILL (code 9)'
+    await _crash(listener2.task)
+    await _settle(ts2)
+
+    assert restarts.slept == [5.0]
+    assert not any(ev_type == EVENT_TYPE.OPS for ev_type, _ in server_events)
+
+
+@pytest.mark.asyncio
 async def test_a_stopping_server_restarts_no_crashed_listener(catalog, engines, restarts):
     """Once the stop begins no listener restarts behind its seal: the crash leaves the holders dormant."""
     ts = _server()
@@ -3975,6 +4454,79 @@ async def test_a_stopping_server_restarts_no_crashed_listener(catalog, engines, 
 
     assert listener.dormant and listener.engine_state == 'stopped'
     assert restarts.slept == [] and not ts._restart_tasks
+
+
+@pytest.mark.asyncio
+async def test_uvicorn_exiting_blocks_listener_restart_before_lifespan_shutdown(catalog, engines, restarts):
+    """R08-C05-06-b1: once uvicorn sets should_exit on SIGTERM/stop, no crashed listener restarts during drain."""
+    ts = _server()
+    uv = SimpleNamespace(should_exit=False, force_exit=False)
+    ts._server.server = uv
+    listener = await _start(ts, _pipeline(), user='user-a', ttl=0)
+    # Set after the start: a stopping server refuses new starts (#4939)
+    uv.should_exit = True
+
+    await _crash(listener.task)
+    await _settle(ts)
+
+    assert listener.dormant and listener.engine_state == 'stopped'
+    assert restarts.slept == [] and not ts._restart_tasks
+
+
+@pytest.mark.asyncio
+async def test_uvicorn_exiting_aborts_already_scheduled_listener_restart(catalog, engines, monkeypatch):
+    """R08-C05-06-b1: a listener restart already sleeping in backoff aborts if uvicorn begins exiting."""
+    ts = _server()
+    uv = SimpleNamespace(should_exit=False, force_exit=False)
+    ts._server.server = uv
+    listener = await _start(ts, _pipeline(), user='user-a', ttl=0)
+    crashed = listener.task
+
+    async def flip_exit_during_backoff(delay):
+        uv.should_exit = True
+
+    monkeypatch.setattr(task_server.asyncio, 'sleep', flip_exit_during_backoff)
+
+    await _crash(crashed)
+    await _settle(ts)
+
+    assert listener.task is crashed and listener.dormant and listener.engine_state == 'stopped'
+
+
+@pytest.mark.asyncio
+async def test_ensure_engine_refuses_new_build_if_shutdown_begins_while_waiting_in_start_gate(
+    catalog, engines, restarts, monkeypatch
+):
+    """#4987417846: if server shutdown begins while a listener restart waits in the start lock, _build refuses."""
+    ts = _server()
+    uv = SimpleNamespace(should_exit=False, force_exit=False)
+    ts._server.server = uv
+    listener = await _start(ts, _pipeline(), user='user-a', ttl=0)
+    crashed = listener.task
+    key = crashed.engine_key
+    built_before = len(engines)
+
+    entered_gate = asyncio.Event()
+    orig_try_start_lock = ts._engines.try_start_lock
+
+    async def spy_try_start_lock(lock_key):
+        if lock_key == key and ts._restart_tasks:
+            entered_gate.set()
+        return await orig_try_start_lock(lock_key)
+
+    monkeypatch.setattr(ts._engines, 'try_start_lock', spy_try_start_lock)
+
+    # Hold the start lock before the crash so _restart_listener blocks inside ensure_engine's start gate.
+    async with ts._engines.start_lock(key):
+        await _crash(crashed)
+        await asyncio.wait_for(entered_gate.wait(), timeout=2.0)
+        assert listener.dormant
+        assert ts._restart_tasks
+        uv.should_exit = True
+
+    await _settle(ts)
+    assert len(engines) == built_before
+    assert listener.task is crashed and listener.dormant and listener.engine_state == 'stopped'
 
 
 @pytest.mark.asyncio
@@ -4169,3 +4721,249 @@ async def test_a_source_promoted_to_a_listener_after_the_calls_own_read_is_refus
         await _resolve(ts, 'acme.docBrain', data_only, 'task.data')
 
     assert list(ts._task_control) == [] and ts._engines == {}
+
+
+@pytest.mark.asyncio
+async def test_use_skips_control_being_terminated_or_removed(catalog, engines, monkeypatch):
+    """A use() racing terminate() or remove_task() never hands back the dying control (R04-C04-05-b1)."""
+    ts = _server()
+    first = await _start(ts, _pipeline(), user='user-a')
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    orig_announce = ts._announce_ended
+
+    async def slow_announce(control, reason):
+        entered.set()
+        await release.wait()
+        return await orig_announce(control, reason)
+
+    monkeypatch.setattr(ts, '_announce_ended', slow_announce)
+    removing = asyncio.create_task(ts.remove_task(first.key, reason='user'))
+    await entered.wait()
+
+    # While first is paused inside remove_task's _announce_ended, a new use() must not reuse it
+    second = await _start(ts, _pipeline(), user='user-a')
+    assert second is not first and second.control_id != first.control_id
+
+    release.set()
+    await removing
+    assert first.key not in ts._task_control and ts._task_control[second.key] is second
+    assert second.task.holds == {second.key}
+
+
+@pytest.mark.asyncio
+async def test_use_skips_control_terminated_during_wait_for_running_without_leaking_ignored(
+    catalog, engines, monkeypatch
+):
+    """A control terminated while use(wait_for_running=True, useExisting=True) awaits is never handed back.
+
+    The call is refused with TASK_STOPPED (the request rules of #4551: a stop that began while the caller's
+    control came up is not answered with), and the next use() starts a fresh control with nothing ignored.
+    """
+    ts = _server()
+    first = await _start(ts, _pipeline(), user='user-a')
+    orig_wait = first.task.wait_for_running
+
+    async def terminate_mid_wait(*, start=False):
+        if first.key in ts._task_control:
+            await ts.stop_task(first.key)
+        return await orig_wait(start=start)
+
+    monkeypatch.setattr(first.task, 'wait_for_running', terminate_mid_wait)
+    req = {'command': 'execute', 'arguments': {'pipeline': _pipeline(instructions=['updated']), 'useExisting': True}}
+
+    async def use() -> Dict[str, Any]:
+        return await ts.start_task(
+            req,
+            MagicMock(),
+            client_id='user-a',
+            user_id='user-a',
+            team_id='team-1',
+            org_id='org-1',
+            developer_id='acme',
+            wait_for_running=True,
+        )
+
+    with pytest.raises(TaskError) as refused:
+        await use()
+    assert refused.value.code == TaskError.STOPPED
+
+    result = await use()
+    assert result['reused'] is False and result['token'] != first.control_id
+    assert result['ignored'] == []
+
+
+@pytest.mark.asyncio
+async def test_use_refuses_control_removed_while_wait_for_running_ends_normally(catalog, engines, monkeypatch):
+    """A control removed while its engine came up is refused after the wait, not handed back as reused.
+
+    The wait itself ends normally here, and ``remove_task`` has finished (``stopping`` is back to 0), so
+    neither ``wait_for_running`` nor ``_refuse_stopping`` refuses: only the registry check after
+    ``_bring_up`` in ``_reuse`` (R04-C04-05-b1) does.
+    """
+    ts = _server()
+    first = await _start(ts, _pipeline(), user='user-a')
+    removed = []
+
+    async def remove_mid_wait(*, start=False):
+        removed.append(await ts.remove_task(first.key))
+        return None
+
+    monkeypatch.setattr(first.task, 'wait_for_running', remove_mid_wait)
+    req = {'command': 'execute', 'arguments': {'pipeline': _pipeline(), 'useExisting': True}}
+    answers = []
+
+    with pytest.raises(TaskError) as refused:
+        answers.append(
+            await ts.start_task(
+                req,
+                MagicMock(),
+                client_id='user-a',
+                user_id='user-a',
+                team_id='team-1',
+                org_id='org-1',
+                developer_id='acme',
+                wait_for_running=True,
+            )
+        )
+    assert removed == [first] and not first.stopping
+    assert isinstance(refused.value, PermissionError) and refused.value.code == TaskError.PERMISSION_DENIED
+    assert answers == [] and first.key not in ts._task_control
+
+
+@pytest.mark.asyncio
+async def test_ttl_does_not_release_control_while_open_pipe_is_within_reap_timeout(catalog, engines, clock):
+    """An open pipe holds a short-ttl control alive between writes up to CONST_DATA_PIPE_TIMEOUT (R04-C04-08-b1)."""
+    from ai.modules.task.commands.cmd_data import DataCommands
+
+    ts = _server()
+    control = await _start(ts, _pipeline(), user='user-a', ttl=10)
+    control.task._send_data = AsyncMock(
+        side_effect=[
+            {'body': {'pipeId': 1, 'traceId': '1.1.1'}},
+            {'body': {'ok': True}},
+            {'body': {'text': ['done']}},
+        ]
+    )
+    conn = DataCommands.__new__(DataCommands)
+    conn._server = ts
+    conn._account_info = _account('user-a')
+    conn._connection_id = 1
+    conn._session_epoch = 0
+    conn._transport = None
+    conn.get_control = lambda req, perm='': ts.control_by_id(
+        (req.get('arguments') or {}).get('token') or '', conn._account_info, perm or None
+    )
+    conn._require_credit = AsyncMock()
+    conn.debug_message = MagicMock()
+    conn.build_response = lambda req, body=None: {'body': body}
+
+    await DataCommands.on_rrext_process(
+        conn, {'command': 'rrext_process', 'arguments': {'token': control.control_id, 'subcommand': 'open'}}
+    )
+    # Pause 50s (> ttl=10, < CONST_DATA_PIPE_TIMEOUT=60): still alive
+    clock.advance(50)
+    await ts._ttl_cycle()
+    assert control.key in ts._task_control and control.task.is_live and not control.stopping
+
+    # Write refreshes OpenPipe.last_activity, so surviving past the original 60s mark works
+    await DataCommands.on_rrext_process(
+        conn,
+        {
+            'command': 'rrext_process',
+            'arguments': {
+                'token': control.control_id,
+                'subcommand': 'write',
+                'pipeId': 1,
+                'traceId': '1.1.1',
+                'data': b'x',
+            },
+        },
+    )
+    clock.advance(55)  # t=105 (55s after write < 60s reap timeout)
+    await ts._ttl_cycle()
+    assert control.key in ts._task_control and control.task.is_live and not control.stopping
+
+    # Past CONST_DATA_PIPE_TIMEOUT (t=110 = 60s after write), abandoned pipe no longer holds the control
+    clock.advance(5)
+    await ts._ttl_cycle()
+    await asyncio.gather(*list(ts._ttl_stops))
+    # A ttl stop ends the control and its last hold's engine; the cleanup pass removes the ended control (#4551)
+    assert not control.task.is_live
+
+
+@pytest.mark.asyncio
+async def test_callers_attaching_to_a_timed_out_start_get_engine_start_failed(catalog, engines, monkeypatch):
+    """Both attach paths (existing control and twin reuse) wrap wait_for_running TimeoutError as ENGINE_START_FAILED."""
+    ts = _server()
+    in_start = asyncio.Event()
+    finish_start = asyncio.Event()
+    wait_calls = 0
+    all_waiting = asyncio.Event()
+    release_wait = asyncio.Event()
+    gate_entries = 0
+
+    real_acquire = ts._acquire_engine
+
+    async def counting_acquire(*args, **kwargs):
+        nonlocal gate_entries
+        gate_entries += 1
+        return await real_acquire(*args, **kwargs)
+
+    async def slow_start(self):
+        self.state = EngineState.STARTING
+        in_start.set()
+        await finish_start.wait()
+
+    async def timed_out_wait(self, *, start=False):
+        nonlocal wait_calls
+        wait_calls += 1
+        if wait_calls >= 4:
+            all_waiting.set()
+        await release_wait.wait()
+        raise TimeoutError('No subprocess events received')
+
+    monkeypatch.setattr(ts, '_acquire_engine', counting_acquire)
+    monkeypatch.setattr(TaskEngine, 'start_task', slow_start)
+    monkeypatch.setattr(TaskEngine, 'wait_for_running', timed_out_wait)
+
+    def _call(pipeline):
+        return ts.start_task(
+            {'command': 'execute', 'arguments': {'pipeline': copy.deepcopy(pipeline)}},
+            MagicMock(),
+            client_id='user-a',
+            user_id='user-a',
+            team_id='team-1',
+            org_id='org-1',
+            developer_id='acme',
+            wait_for_running=True,
+        )
+
+    async def _until(ready) -> None:
+        async def spin():
+            while not ready():
+                await asyncio.sleep(0)
+
+        await asyncio.wait_for(spin(), timeout=5)
+
+    # t0 holds the engine start_lock in slow_start so t1 (same shape, different project from t0) queues on the
+    # gate, and t2 (t1's pipe) waits on t1's admission (#4551), then answers on t1's control once it registered.
+    t0 = asyncio.create_task(_call(_copy()))
+    await asyncio.wait_for(in_start.wait(), timeout=5)
+    t1 = asyncio.create_task(_call(_pipeline()))
+    t2 = asyncio.create_task(_call(_pipeline()))
+    await _until(lambda: gate_entries >= 2)
+    finish_start.set()
+    # Wait for t0, t1, t2 to reach wait_for_running (t1's control is now registered), then t3 finds t1's control
+    await _until(lambda: wait_calls >= 3)
+    t3 = asyncio.create_task(_call(_pipeline()))
+    await asyncio.wait_for(all_waiting.wait(), timeout=5)
+    assert gate_entries == 2  # t0 and t1 entered the gate; t2 and t3 attached to t1's control (_bring_up)
+    release_wait.set()
+
+    results = await asyncio.gather(t0, t1, t2, t3, return_exceptions=True)
+    for err in results:
+        assert isinstance(err, TaskError), f'expected TaskError, got {type(err).__name__}: {err}'
+        assert err.code == TaskError.ENGINE_START_FAILED
+        assert err.engineKey
+        assert err.address

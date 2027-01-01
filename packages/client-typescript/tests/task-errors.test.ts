@@ -30,9 +30,11 @@
  * developer checklist in `hint`.
  */
 
+import { jest } from '@jest/globals';
 import { DataPipe, RocketRideClient } from '../src/client/client';
-import { CONNECTIONS_LANDING_SECTION, CommandException, DAPException, PipeException } from '../src/client/exceptions';
+import { CONNECTIONS_LANDING_SECTION, CommandException, ConnectionException, DAPException, PipeException } from '../src/client/exceptions';
 import { Question } from '../src/client/schema/Question';
+import { runCliCommand } from '../src/cli/common';
 
 /** A client stub: enough surface for DataPipe.open(), no transport. */
 function stubClient(response: Record<string, unknown>): RocketRideClient {
@@ -163,6 +165,66 @@ describe('task error codes', () => {
 		expect(err.message).toBe('Failed to open a data pipe.');
 		expect(err.code).toBeUndefined();
 		expect(err.hint).toMatch(/^Common causes:/);
+	});
+});
+
+/** Two refused parameters as the server names them: the public name, and why in words that never quote the value. */
+const REJECTIONS = [
+	{ name: 'linkValidity', reason: '"linkValidity" must be one of [300, 900, 3600]' },
+	{ name: 'zzbad', reason: 'not a parameter of this pipeline' },
+];
+
+/** A `TASK_PARAM_REJECTED` packet as the server sends it. */
+function paramRefusal(extra: Record<string, unknown> = {}): Record<string, unknown> {
+	return {
+		success: false,
+		message: "params rejected on 'acme.return_media.webhook_1' (your sent pipeline on @me): linkValidity, zzbad",
+		code: 'TASK_PARAM_REJECTED',
+		errors: REJECTIONS,
+		...extra,
+	};
+}
+
+describe('a parameter refusal', () => {
+	it('carries each reason by public name, the name the Python SDK reads, malformed entries left out', () => {
+		expect(new PipeException(paramRefusal()).errors).toEqual(REJECTIONS);
+		const noisy = new PipeException(paramRefusal({ errors: [...REJECTIONS, { name: 'x' }, { name: 7, reason: 'r' }, 'y', null] }));
+		expect(noisy.errors).toEqual(REJECTIONS);
+	});
+
+	it("reads no other packet's errors: a validation's are not a parameter refusal", () => {
+		expect(new DAPException({ message: 'invalid', code: 'NODE_NOT_ENTITLED', errors: [{ name: 'x', reason: 'y' }] }).errors).toEqual([]);
+		expect(new DAPException({ message: 'boom' }).errors).toEqual([]);
+		expect(new PipeException(paramRefusal({ errors: 'linkValidity' })).errors).toEqual([]);
+	});
+
+	it('reaches the caller of open() with every reason', async () => {
+		const err = await openAndCatch(paramRefusal());
+
+		expect(err.code).toBe('TASK_PARAM_REJECTED');
+		expect(err.errors).toEqual(REJECTIONS);
+	});
+
+	it('is printed by the CLI one line per refused parameter, a refusal of the params as a whole by its reason alone', async () => {
+		const errors: string[] = [];
+		jest.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+			errors.push(args.map(String).join(' '));
+		});
+		// The command's force-exit timer never fires under fake timers, and is cleared after
+		jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask', 'setImmediate'] });
+		try {
+			const refused = new PipeException(paramRefusal({ errors: [...REJECTIONS, { name: '', reason: 'params is not a mapping' }] }));
+			await runCliCommand({}, async () => {
+				throw refused;
+			});
+			expect(errors).toEqual([`Error: ${refused.message}`, '  linkValidity: "linkValidity" must be one of [300, 900, 3600]', '  zzbad: not a parameter of this pipeline', '  params is not a mapping']);
+			expect(process.exitCode).toBe(1);
+		} finally {
+			jest.clearAllTimers();
+			jest.useRealTimers();
+			jest.restoreAllMocks();
+			process.exitCode = 0;
+		}
 	});
 });
 
@@ -319,5 +381,32 @@ describe('RocketRideClient.validate() and restart() failure', () => {
 		expect(caught).not.toBeInstanceOf(CommandException);
 		expect((caught as Error).message).toContain('getTaskToken');
 		expect(sent).toBe(0);
+	});
+
+	it('ping(), validate(), restart(), and setEvents() preserve ConnectionException on transport loss', async () => {
+		const client = new RocketRideClient({ env: {} });
+		const drop = new ConnectionException({ message: 'Connection closed unexpectedly' });
+		(client as unknown as Record<string, unknown>).request = async () => {
+			throw drop;
+		};
+
+		for (const call of [
+			() => client.ping(),
+			() => client.validate({ pipeline: { schema: 2, components: [] } }),
+			() => client.restart({ token: 'tk', projectId: 'p', source: 's', pipeline: {} }),
+			// A pipe's own subscription goes straight out
+			() => client.setEvents('tk', ['apaevt_status_update'], 7),
+		]) {
+			const caught = await call().catch((e: unknown) => e);
+			expect(caught).toBe(drop);
+		}
+
+		// A whole-task subscription is kept for the next login while no session is live (it is replayed
+		// then); once the session is live, a transport lost under its request is still a ConnectionException
+		const internals = client as unknown as Record<string, unknown>;
+		internals.isConnected = () => true;
+		internals._monitorSessionLive = true;
+		const caught = await client.setEvents('tk', ['apaevt_status_update']).catch((e: unknown) => e);
+		expect(caught).toBe(drop);
 	});
 });

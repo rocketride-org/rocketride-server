@@ -33,10 +33,11 @@ This module works in conjunction with TaskServer to:
 """
 
 import asyncio
-import time
 import uuid
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Dict, Optional, Set, Tuple
+
+from rocketlib import debug
 
 from ai.account.base import OutOfCreditsError
 from ai.common.close_body import object_failed
@@ -47,7 +48,14 @@ from .. import caller_stamp, store_gate
 from ..address import refuse_team_option
 from ..task_control import OpenPipe, is_control_id
 from ..types import SessionChanged, TaskError, require_session, session_standing, standing_holds
-from .engine_access import engine_for, refuse_data_to_self_driven, wait_running
+from .engine_access import (
+    engine_for,
+    is_stop_pass_through,
+    refuse_data_to_self_driven,
+    stopped_error,
+    stopped_in_flight,
+    wait_running,
+)
 
 #: The refusal of a frame whose session was replaced before it went out (R314).
 _SESSION_CHANGED = 'The session changed while the request was prepared: send it again'
@@ -73,6 +81,9 @@ _ENGINE_RELEASES: Set['asyncio.Task'] = set()
 #: ``release`` names a global key that controls of other callers may share
 #: (``TaskServer`` sends it when the last control using the key ends)
 SERVER_ONLY_SUBCOMMANDS = frozenset({'release'})
+
+#: Pipes a control remembers after their engine gave their slot to a later open (``TaskControl.handed_on``)
+MAX_HANDED_ON = 256
 
 #: How long a pipe stays in flight on the frames of its stream that went to the engine as events, when
 #: nothing ends that sooner. An event has no answer, so the engine's work on it is in flight until an
@@ -134,6 +145,54 @@ def _stream_settled(record: OpenPipe) -> None:
 _DATA_FRAMES = frozenset({'open', 'process'})
 
 
+def _object_error_text(body: Any) -> str:
+    """Extract the failure message from a close or process body carrying ``error``."""
+    if not isinstance(body, dict) or 'error' not in body:
+        return ''
+    err = body.get('error')
+    if isinstance(err, dict):
+        return str(err.get('message') or err.get('error') or '')
+    return str(err or '')
+
+
+def is_object_runtime_error(exc: Exception) -> bool:
+    """True for uncoded pipeline node RuntimeErrors, False for coded refusals (cancellation, billing, task errors)."""
+    from ai.account.base import SubscriptionRequiredError
+
+    from ..types import TaskError
+
+    return isinstance(exc, RuntimeError) and not isinstance(
+        exc, (TaskError, OutOfCreditsError, SubscriptionRequiredError)
+    )
+
+
+async def record_object_error(
+    server: Any,
+    control: 'TaskControl',
+    engine: 'TaskEngine',
+    message: str,
+    trace_id: str = '',
+) -> None:
+    """
+    Record a failed pipeline object's error where the run is watched (private status.errors + output/run log).
+
+    Best-effort: never masks or alters the request's reply or exception, never mutates a shared engine's
+    engine-level status, and never leaks an error to another holder or to OPS.
+    """
+    if not message or not callable(getattr(engine, 'report_to_owner', None)):
+        return
+    try:
+        from .. import credential_scrub
+
+        masked = credential_scrub.mask(message, [control.key])
+    except Exception as exc:
+        debug(f'Task {getattr(engine, "id", "?")}: object error mask failed: {type(exc).__name__}')
+        return
+    if not masked:
+        return
+    await engine.report_to_owner(control.key, masked, trace_id=trace_id, server=server)
+
+
 def _answered_trace(body: Any) -> str:
     """
     The wire traceId a response body names, or ``''`` when it names none.
@@ -172,6 +231,75 @@ class _Frame:
     record: Optional[OpenPipe] = None
     trace_number: Optional[int] = None
     trace_level: str = ''
+
+
+class InFlightRequest:
+    """
+    A one-frame request this connection has in flight, under the ``seq`` it was sent with.
+
+    A ``process`` frame (``DataCommands.on_rrext_process``) or a ``submit``
+    with inline data (``SubmitCommands.on_rrext_submit``): either becomes one
+    ``process`` frame on an engine. Made when the request is accepted, gone
+    when it ends (``DataCommands._one_frame_began`` / ``_one_frame_ended``).
+    Read and written on the event loop only, so it takes no lock.
+
+    Attributes:
+        caller: Who sent it (``caller_stamp.caller_identity``): only they may cancel it.
+        control: The control it runs through, once it is about to be sent to its engine.
+        engine: The engine it is sent to, from then.
+        correlation_id: Its server-minted request id on that engine, from then.
+        cancelled: A cancel came before its frame was written: it stops at the end of its current wait, or at the
+            write itself.
+        sent: Its frame is written to its engine's channel (``sending``): a cancel now goes to that engine, on that
+            channel, after it.
+    """
+
+    __slots__ = ('caller', 'control', 'engine', 'correlation_id', 'cancelled', 'sent')
+
+    def __init__(self, caller: Tuple[str, str, str]) -> None:
+        """Make the entry of a request just accepted: not sent, not cancelled."""
+        self.caller = caller
+        self.control: Optional['TaskControl'] = None
+        self.engine: Optional['TaskEngine'] = None
+        self.correlation_id = ''
+        self.cancelled = False
+        self.sent = False
+
+    def going_to(self, control: 'TaskControl', engine: 'TaskEngine', correlation_id: str) -> None:
+        """
+        Record where the request goes, as it is about to be sent; it is sent unless a cancel marked it.
+
+        Args:
+            control: The control it runs through.
+            engine: The engine it goes to.
+            correlation_id: Its request id there.
+        """
+        self.control, self.engine, self.correlation_id = control, engine, correlation_id
+
+    def refuse_if_cancelled(self) -> None:
+        """
+        Stop the request here when a cancel marked it.
+
+        Raises:
+            TaskError: TASK_CANCELLED, the code an engine-side cancel answers with.
+        """
+        if self.cancelled:
+            raise TaskError(TaskError.CANCELLED, 'The request was cancelled before it ran')
+
+    def sending(self) -> None:
+        """
+        Its frame is written now: the ``on_send`` of ``TaskEngine._send_data``.
+
+        Called with nothing awaited between it and the write, so a cancel
+        either marked the request first, and the frame is never written, or
+        finds it sent, and the cancel it forwards is written to the channel
+        after the frame, where the engine already knows the request.
+
+        Raises:
+            TaskError: TASK_CANCELLED when a cancel marked it first.
+        """
+        self.refuse_if_cancelled()
+        self.sent = True
 
 
 class DataCommands(DAPConn):
@@ -240,7 +368,9 @@ class DataCommands(DAPConn):
                 kind, ``arguments.pipe_id`` names an open binding. An open may
                 name ``pipelineTraceLevel``: the level the engine binds its pipe
                 at for the whole transaction (``caller_stamp``), else the
-                control's.
+                control's. A ``cancel`` that names no ``pipeId`` names
+                ``requestSeq`` instead: the ``seq`` of a ``process`` request this
+                connection has in flight (``_cancel_by_request``).
 
         Returns:
             The engine's response body in an envelope keyed off this request.
@@ -248,7 +378,9 @@ class DataCommands(DAPConn):
         Raises:
             PermissionError: The caller has no access, names a pipe that is
                 not open on their control (or that another caller opened:
-                the same answer, so it says nothing of that pipe), uses a
+                the same answer, so it says nothing of that pipe), cancels a
+                ``requestSeq`` that names no one-frame request of theirs
+                running on this connection, uses a
                 scoped key on a publication that is not free, or sends a
                 subcommand only the server sends (``release``).
             TaskError: The engine could not start, or the params were rejected.
@@ -261,6 +393,8 @@ class DataCommands(DAPConn):
         """
         # Read in Step 1; None until then (a frame refused before Step 1 is answered with its own error)
         standing = None
+        # A one-frame request's entry in this connection's table, from its acceptance to its end (_one_frame_began)
+        one_frame = None
         try:
             arguments = request.get('arguments')
             if not isinstance(arguments, dict):
@@ -285,6 +419,10 @@ class DataCommands(DAPConn):
             if subcommand == 'process' and pipe_id is not None:
                 raise ValueError('A process request names no pipeId: it opens, writes and closes its own')
 
+            # An open starts a binding of its own: it never names an existing pipe
+            if subcommand == 'open' and pipe_id is not None:
+                raise ValueError('An open request names no pipeId: it opens a new pipe')
+
             # A stream frame belongs to an open pipe, never to a binding of its own
             if subcommand == 'write_stream' and pipe_id is None:
                 raise ValueError('A write_stream frame names the pipeId of an open pipe')
@@ -301,10 +439,25 @@ class DataCommands(DAPConn):
             # Who the frame is from, as an open pipe compares it: the account
             # (user and org, or the unattended principal), never the socket
             caller = caller_stamp.caller_identity(info)
+
+            # A one-frame request is cancelled by its REQUEST: the cancel names the number this connection sent
+            # the process frame under (requestSeq), never a pipe, and goes where that request runs under its own
+            # id, with no binding, engine start or credit check of its own (_cancel_by_request)
+            if subcommand == 'cancel' and pipe_id is None:
+                return await self._cancel_by_request(request, arguments, caller, standing)
+
+            # A one-frame request is reachable for a cancel naming its number from here, its acceptance, until
+            # it ends (the finally below). A cancel before its frame is written marks it, and the request stops
+            # at the next of its waits (_refuse_if_cancelled): after the address, the store gate, the engine and
+            # the credit, or at the write itself (InFlightRequest.sending)
+            if subcommand == 'process':
+                one_frame = self._one_frame_began(request.get('seq'), caller)
+
             # A pipe a withdrawal took away tells its opener why (TaskServer.note_cut), whatever is left of its run
             if pipe_id is not None:
                 self._server.refuse_cut_pipe(arguments.get('token'), pipe_id, caller, arguments.get('traceId'))
             control = await self._control_for(request, subcommand, pipe_id)
+            self._refuse_if_cancelled(one_frame)
 
             # The control was resolved for that session (an address awaits the
             # resolver): one a second `auth` replaced meanwhile is refused
@@ -323,20 +476,29 @@ class DataCommands(DAPConn):
             # replaced during their awaits is refused with no await before the
             # binding is admitted and the frame's _caller minted
             if pipe_id is None:
-                frame = await self._new_binding(control, arguments, info, epoch)
+                frame = await self._new_binding(control, arguments, info, epoch, one_frame=one_frame)
                 require_session(self, epoch, _SESSION_CHANGED)
                 # The deploy dispatch is known by its connection (TaskConn.deploy_dispatch),
                 # never by the credential; a connection that does not say so is not it
                 dispatch = getattr(self, 'deploy_dispatch', False) is True
                 self._server.admit_binding(control, frame.engine, frame.correlation_id, info, dispatch=dispatch)
             else:
-                frame = self._attached_binding(control, pipe_id, arguments.get('traceId'), caller)
+                require_trace = getattr(self, '_protocol', 1) >= 2
+                frame = self._attached_binding(
+                    control,
+                    pipe_id,
+                    arguments.get('traceId'),
+                    caller,
+                    require_trace=require_trace,
+                    answered=subcommand != 'write_stream',
+                )
 
             # Step 3: forward with the caller stamped, as activity of this
             # control; a close retires its record whatever the engine answered.
             # The publication the frame went out on is read now: a repoint
             # while the engine answers moves the control, not this request
             publication = control.publication()
+            index_map = getattr(control, 'index_map', None) if pipe_id is None else None
             succeeded = False
             body = None
             kept = False
@@ -351,15 +513,48 @@ class DataCommands(DAPConn):
                 # the answer: its events reach it stamped with its own number
                 # of the request, which it has held since before it sent it
                 seq = request.get('seq') if subcommand == 'process' else None
-                self._claim(control, claimed, publication, seq if isinstance(seq, int) else None, frame.trace_level)
+                self._claim(
+                    control,
+                    claimed,
+                    publication,
+                    seq if isinstance(seq, int) else None,
+                    index_map=index_map,
+                    trace_level=frame.trace_level,
+                )
                 frame.engine.bind_tree(frame.correlation_id, claimed)
             if subcommand == 'process':
                 # A one-frame request is in flight from its send to its answer (ControlStats.in_flight)
                 control.stats.totalCount += 1
+            stopped = stopped_in_flight(self._server, control)
+            if one_frame is not None:
+                # Where a cancel that comes once the frame has gone goes: the request's engine, under its id
+                one_frame.going_to(control, frame.engine, frame.correlation_id)
+
             try:
                 try:
-                    body = await self._forward(control, frame, request, arguments)
+                    body = await self._forward(control, frame, request, arguments, one_frame=one_frame)
                     succeeded = True
+                    if subcommand in ('close', 'process') and object_failed(body):
+                        err_text = _object_error_text(body)
+                        if err_text:
+                            err_trace = (
+                                (frame.record.trace_id if frame.record is not None else '')
+                                or claimed
+                                or _answered_trace(body)
+                                or ''
+                            )
+                            await record_object_error(self._server, control, frame.engine, err_text, err_trace)
+                except Exception as exc:
+                    if not is_stop_pass_through(exc) and stopped():
+                        raise stopped_error(control, self._server) from None
+                    if (
+                        isinstance(exc, RuntimeError)
+                        and subcommand in ('close', 'process')
+                        and is_object_runtime_error(exc)
+                    ):
+                        err_trace = (frame.record.trace_id if frame.record is not None else '') or claimed or ''
+                        await record_object_error(self._server, control, frame.engine, str(exc), err_trace)
+                    raise
                 finally:
                     if subcommand == 'close' and frame.record is not None:
                         # Transport success is not object success: a close the
@@ -389,18 +584,21 @@ class DataCommands(DAPConn):
                         # close do, by what the engine answered
                         self._note_processed(control, arguments, succeeded and not object_failed(body))
 
+                if object_failed(body) and stopped():
+                    raise stopped_error(control, self._server)
+
                 # Step 4: a successful open is a binding the control now has open,
                 # answered with the control it opened on: an open that named an
                 # address learns the id its later frames name. A standalone tool
                 # call was a binding that opened and closed; so was a one-frame
                 # request, answered with its control as an open is
                 if subcommand == 'open':
-                    kept = self._record_open(control, frame, body, caller, publication)
+                    kept = self._record_open(control, frame, body, caller, publication, index_map=index_map)
                     if kept:
                         body['controlId'] = control.control_id
                         body['address'] = control.address
                 elif subcommand == 'tool' and pipe_id is None:
-                    self._note_borrowed(control, frame, body, publication)
+                    self._note_borrowed(control, frame, body, publication, index_map=index_map)
                 elif subcommand == 'process' and isinstance(body, dict):
                     body['controlId'] = control.control_id
                     body['address'] = control.address
@@ -410,7 +608,7 @@ class DataCommands(DAPConn):
                     # it answered is this control's too, for what arrives late
                     ran_as = _answered_trace(body)
                     if ran_as and ran_as != claimed:
-                        self._claim(control, ran_as, publication, trace_level=frame.trace_level)
+                        self._claim(control, ran_as, publication, index_map=index_map, trace_level=frame.trace_level)
                         self._server.trace_owners.release(ran_as)
                         frame.engine.bind_tree(frame.correlation_id, ran_as)
             finally:
@@ -455,6 +653,18 @@ class DataCommands(DAPConn):
                     f'The connection closed before the open was answered: pipe {body["pipeId"]} was released'
                 )
 
+            # Step 6a: an open answered after its control began stopping or was
+            # unregistered (e.g. terminated while the open waited for a free slot
+            # on a shared engine): no later frame can address this control, so
+            # release the pipe and its engine slot at once and report TASK_STOPPED.
+            if kept and (control.stopping or self._server._task_control.get(control.key) is not control):
+                self._release_unanswered_open(control, frame, body)
+                raise TaskError(
+                    TaskError.STOPPED,
+                    f'Task "{control.id}" stopped before the open was answered: pipe {body["pipeId"]} was released',
+                    address=control.address,
+                )
+
             # Protocol-1 SDKs keep sending the address they passed to open on later
             # write/close/cancel/tool frames instead of the returned controlId.
             if subcommand == 'open' and kept and getattr(self, '_protocol', None) == 1:
@@ -494,6 +704,10 @@ class DataCommands(DAPConn):
             if standing is not None and not standing_holds(self, standing):
                 raise SessionChanged(_ANSWER_SESSION_CHANGED) from None
             raise
+        finally:
+            # A one-frame request that has ended, however it ended, is out of a cancel's reach
+            if one_frame is not None:
+                self._one_frame_ended(request.get('seq'), one_frame)
 
     # ==== The steps ===================================================================
 
@@ -584,7 +798,13 @@ class DataCommands(DAPConn):
         return self.get_control(request, 'task.data')
 
     async def _new_binding(
-        self, control: 'TaskControl', arguments: Dict[str, Any], account: Any, epoch: int
+        self,
+        control: 'TaskControl',
+        arguments: Dict[str, Any],
+        account: Any,
+        epoch: int,
+        *,
+        one_frame: Optional['InFlightRequest'] = None,
     ) -> '_Frame':
         """
         Start a binding: an open, or a standalone tool call.
@@ -598,6 +818,9 @@ class DataCommands(DAPConn):
                 dormant engine's start (its databases authorized with the
                 session's credential) run only while it is still the
                 connection's (``engine_for``).
+            one_frame: A one-frame request's entry: a cancel that marked it
+                stops the binding after the wait it landed in (the store
+                gate, the engine, the credit), before the next step is taken.
 
         Returns:
             The frame: the engine under the control's hold, a fresh request id,
@@ -605,8 +828,9 @@ class DataCommands(DAPConn):
 
         Raises:
             TaskError: TASK_PARAM_REJECTED; TASK_INVALID_ARGUMENT (``field='token'``)
-                for data sent to a run whose source drives itself; or the
-                engine could not start.
+                for data sent to a run whose source drives itself; TASK_CANCELLED
+                for a one-frame request its caller cancelled; or the engine
+                could not start.
             OutOfCreditsError: The paying unit is out of credit.
             PermissionError: A scoped key on a publication that is not free.
             SubscriptionRequiredError: No subscription to a paid publication.
@@ -614,8 +838,9 @@ class DataCommands(DAPConn):
         # Step 1: the store gate (plan 0 S9/S10, 8.4), before a stopped engine
         # is started for a caller who may not use the listing: a binding that
         # names a control id reaches no resolver, so the control's own cached
-        # verdict answers here
+        # verdict answers here. A request cancelled meanwhile starts no engine
         await store_gate.require_access(control, account)
+        self._refuse_if_cancelled(one_frame)
 
         # Step 1a: data for a source that takes none is refused before a dormant
         # engine is started for it; a tool call hands the source no data
@@ -629,6 +854,8 @@ class DataCommands(DAPConn):
         # session replaced
         # session replaced; the data check is made again on the shape that starts
         engine = await engine_for(self, control, 'task.data', epoch=epoch, refusal=_SESSION_CHANGED, data=carries_data)
+        # A request cancelled while the engine started asks no credit
+        self._refuse_if_cancelled(one_frame)
 
         # Step 3: per-call params enter by the open: admitted by public name
         # against the control's parameters map, then by value against the
@@ -641,6 +868,8 @@ class DataCommands(DAPConn):
         # the subprocess (plan 0 S9); the engine-side gate stays for the
         # bindings EaaS never sees
         await self._require_credit(control)
+        # A request cancelled while its credit was asked is admitted to nothing
+        self._refuse_if_cancelled(one_frame)
 
         # Step 5: a server-minted request id; a client never names another
         # request's binding (ALB seam 7). The request tree is numbered here
@@ -655,7 +884,13 @@ class DataCommands(DAPConn):
 
     @staticmethod
     def _attached_binding(
-        control: 'TaskControl', pipe_id: Any, trace_id: Any, caller: Tuple[str, str, str]
+        control: 'TaskControl',
+        pipe_id: Any,
+        trace_id: Any,
+        caller: Tuple[str, str, str],
+        *,
+        require_trace: bool = False,
+        answered: bool = False,
     ) -> '_Frame':
         """
         The binding a write/close/cancel/tool frame names, from the control's open-pipe record.
@@ -695,6 +930,11 @@ class DataCommands(DAPConn):
             pipe_id: The slot the frame names.
             trace_id: The ``traceId`` the frame names, or None.
             caller: Who the frame is from (``caller_stamp.caller_identity``).
+            require_trace: Whether a frame naming no tree is refused when the open answered with one
+                (protocol 2 connections).
+            answered: Whether the engine answers the frame. One naming a pipe whose slot was handed on then
+                goes to that pipe's engine, which refuses it under its own request id and knows why the pipe
+                ended (``PIPE_RECLAIMED`` for one it reaped idle).
 
         Returns:
             The frame on the recorded engine, under the open's request id.
@@ -705,14 +945,27 @@ class DataCommands(DAPConn):
                 was opened as, or (for a frame naming no tree) is open on more
                 than one engine.
         """
+        # Step 0: a pipe that ended when its engine gave the slot out again: the engine says how it ended. The
+        # frame carries that pipe's request id, so the engine never runs it in the binding on the slot now
+        gone = control.handed_on.get(str(trace_id)) if answered and trace_id is not None else None
+        if gone is not None and gone.opener == caller:
+            return _Frame(engine=gone.engine, correlation_id=gone.correlation_id, record=gone)
+
         # Step 1: the slot's records the caller opened, on the caller's control. Another caller's are left out
         # before anything below looks at the slot, so each answer is the one it would be without them
         records = [record for record in control.open_pipes.get(pipe_id) or [] if record.opener == caller]
         if not records:
             raise PermissionError(f'Pipe {pipe_id} is not open on your control for {control.address!r}')
 
-        # Step 2: a frame naming no tree resolves by slot alone, and only to the slot's one pipe
+        # Step 2: a frame naming no tree resolves by slot alone on protocol 1
+        # (1.x SDKs), and only to the slot's one pipe; protocol 2 requires traceId
+        # whenever the open answered with one so a stale handle cannot reach a reused slot
         if trace_id is None:
+            if require_trace and any(record.trace_id for record in records):
+                raise PermissionError(
+                    f'Pipe {pipe_id} on your control for {control.address!r} requires the traceId '
+                    'the open answered with'
+                )
             if len(records) > 1:
                 raise PermissionError(
                     f'Pipe {pipe_id} names a pipe on each of {len(records)} engines of your control for '
@@ -735,6 +988,144 @@ class DataCommands(DAPConn):
             )
         return _Frame(engine=record.engine, correlation_id=record.correlation_id, record=record)
 
+    def _one_frame_began(self, seq: Any, caller: Tuple[str, str, str]) -> Optional['InFlightRequest']:
+        """
+        Make a one-frame request reachable for a cancel naming its number (``_cancel_by_request``), from its acceptance.
+
+        Keyed by the ``seq`` this connection sent the ``process`` frame under,
+        in a table of the connection's own, so only this connection reaches
+        it. The table's cost on the request is this one insert and the delete
+        in ``_one_frame_ended``; the event loop is the only thread that touches
+        the table or the entry, so no lock is taken.
+
+        Args:
+            seq: The ``seq`` of the inbound ``process`` request.
+            caller: Who sent it (``caller_stamp.caller_identity``).
+
+        Returns:
+            The entry, to hand to ``_one_frame_ended``; None when the request has
+            no number, or its number is already in flight (a client that reuses
+            one keeps the first request reachable, not the second).
+        """
+        if not isinstance(seq, int) or isinstance(seq, bool):
+            return None
+        running = getattr(self, '_one_frame_requests', None)
+        if running is None:
+            running = self._one_frame_requests = {}
+        entry = InFlightRequest(caller)
+        return entry if running.setdefault(seq, entry) is entry else None
+
+    def _one_frame_ended(self, seq: Any, entry: 'InFlightRequest') -> None:
+        """
+        Put a one-frame request out of a cancel's reach once it has ended, however it ended.
+
+        Args:
+            seq: The ``seq`` the entry is under.
+            entry: What ``_one_frame_began`` returned.
+        """
+        running = getattr(self, '_one_frame_requests', None)
+        if running is not None and running.get(seq) is entry:
+            del running[seq]
+
+    @staticmethod
+    def _refuse_if_cancelled(entry: Optional['InFlightRequest']) -> None:
+        """
+        Stop a one-frame request its caller cancelled before it was forwarded, at the wait the cancel landed in.
+
+        Called after each wait between the request's acceptance and its send
+        (the address, the store gate, the engine, the credit), so the request
+        takes the next step only when no cancel came; the waits of the send
+        itself end at the write (``InFlightRequest.sending``). What it already
+        holds is released by the paths that release it on any failure: the
+        binding and its claimed tree by the handler's ``finally``, the
+        control's request count by ``_forward``'s.
+
+        Args:
+            entry: The request's entry; None for a frame that is not a one-frame request.
+
+        Raises:
+            TaskError: TASK_CANCELLED, the code an engine-side cancel answers with.
+        """
+        if entry is not None:
+            entry.refuse_if_cancelled()
+
+    async def _cancel_by_request(
+        self,
+        request: Dict[str, Any],
+        arguments: Dict[str, Any],
+        caller: Tuple[str, str, str],
+        standing: Any,
+    ) -> Dict[str, Any]:
+        """
+        Cancel a one-frame request this connection sent, named by its number (``requestSeq``).
+
+        A ``process`` frame or a ``submit`` with inline data (``SubmitCommands``):
+        both are in the one table, by the ``seq`` they were sent under, and
+        both become one ``process`` frame on an engine. Neither names a pipe:
+        its client learns no pipe id before the answer. So the cancel names the ``seq`` its client sent the
+        ``process`` frame under, looked up in this connection's own table
+        (``_one_frame_began``): another connection's numbers are not there,
+        and a request another caller sent on this connection (the session
+        changed since) gets the same refusal as a number nothing runs under,
+        which says nothing of that request.
+
+        A request whose frame is not yet written (still resolving its address,
+        passing the store gate, starting its engine, asking its credit, waiting
+        for its engine to run or for the engine's data channel) is marked
+        cancelled and the cancel is acknowledged at once: the request stops at
+        the end of the wait it is in, at the latest at the write
+        (``InFlightRequest.sending``), and answers ``TASK_CANCELLED``. A
+        request whose frame is written is cancelled by its engine: the cancel
+        goes there, stamped with the request's own ``correlationId``, by which
+        the engine finds it (``DataConn._cancel_one_frame``). Either way the
+        cancel starts no binding, starts no engine and asks no credit.
+
+        Args:
+            request: The inbound DAP request (its envelope is reused).
+            arguments: Its arguments: ``subcommand`` ``cancel`` and ``requestSeq``.
+            caller: Who sent the cancel (``caller_stamp.caller_identity``).
+            standing: The sender's standing (``session_standing``), for the answer (R324).
+
+        Returns:
+            ``{cancelled: True}`` (the engine's answer once the request was forwarded), in an envelope keyed off
+            this request.
+
+        Raises:
+            PermissionError: The number names no one-frame request this caller has running on this connection.
+            SessionChanged: Another principal holds the connection once the engine has answered (R324).
+        """
+        # Step 1: the request the number names, on this connection, sent by this caller
+        seq = arguments.get('requestSeq')
+        running = getattr(self, '_one_frame_requests', None) or {}
+        entry = running.get(seq) if isinstance(seq, int) and not isinstance(seq, bool) else None
+        if entry is None or entry.caller != caller:
+            raise PermissionError(f'Request {seq!r} is not running on your control')
+
+        # Step 2: not written yet: marked, and the request stops at the end of its current wait. Nothing is
+        # awaited between this read and the mark, and the request reads the mark at the write itself
+        # (InFlightRequest.sending), so it either sees the mark and is never written, or its frame is on the
+        # engine's channel already and the cancel below is written to that channel after it
+        if not entry.sent:
+            entry.cancelled = True
+            self.debug_message(f'Cancelled request {seq} before it was forwarded')
+            return self.build_response(request, body={'cancelled': True})
+
+        # Step 3: to the engine the request runs on, under the request's own id. A frame of its own (no params,
+        # no tree number), so the stamp carries the id and nothing that starts a binding; the number is the
+        # server's to read and does not go on
+        forwarded = {name: value for name, value in arguments.items() if name != 'requestSeq'}
+        body = await self._forward(
+            entry.control,
+            _Frame(engine=entry.engine, correlation_id=entry.correlation_id),
+            request,
+            forwarded,
+        )
+
+        # Step 4: the answer is the principal's who sent the cancel (R324), read after the last await
+        if not standing_holds(self, standing):
+            raise SessionChanged(_ANSWER_SESSION_CHANGED)
+        return self.build_response(request, body=body)
+
     async def _forward(
         self,
         control: 'TaskControl',
@@ -742,6 +1133,8 @@ class DataCommands(DAPConn):
         request: Dict[str, Any],
         arguments: Dict[str, Any],
         caller: Any = None,
+        *,
+        one_frame: Optional['InFlightRequest'] = None,
     ) -> Any:
         """
         Send one frame to its engine with the caller stamped; return the engine's body.
@@ -754,9 +1147,15 @@ class DataCommands(DAPConn):
             caller: The account the frame's ``_caller`` is minted from; None
                 for the connection's own (a frame the client sent, minted
                 with no await after its session check).
+            one_frame: A one-frame request's entry: it is marked sent at the
+                frame's write (``_send_data``'s ``on_send``), and a cancel that
+                marked it before then stops the frame there, unwritten.
 
         Returns:
             The engine's response body.
+
+        Raises:
+            TaskError: TASK_CANCELLED for a one-frame request cancelled before it was sent.
         """
         # Step 1: strip-then-inject the caller context (plan 5.3): every
         # reserved key the client sent is removed, the server's _caller set
@@ -825,7 +1224,10 @@ class DataCommands(DAPConn):
                             _stream_settled(frame.record)
                         raise
                 else:
-                    response = await frame.engine._send_data(forwarded)
+                    # A one-frame request is marked sent at the write, or stopped there by a cancel that came first
+                    response = await frame.engine._send_data(
+                        forwarded, on_send=None if one_frame is None else one_frame.sending
+                    )
         finally:
             # An acknowledged write of the stream that came back, sent after every event so far:
             # the engine has taken them all (or the stream failed), so they are in flight no more.
@@ -839,6 +1241,8 @@ class DataCommands(DAPConn):
             ):
                 _stream_settled(frame.record)
             control.end_request()
+            if frame.record is not None:
+                frame.record.last_activity = control.last_activity
             # The engine the frame went to dates its idle time from it, at the
             # instant the control's own clock just took: a pipe finishing on an
             # engine a restart moved the control off keeps that engine from
@@ -853,6 +1257,7 @@ class DataCommands(DAPConn):
         body: Any,
         opener: Tuple[str, str, str],
         publication: Tuple[str, Optional[int]],
+        index_map: Any = None,
     ) -> bool:
         """
         Record a successful open on the control: the slot, its engine, its request tree and who opened it.
@@ -888,6 +1293,10 @@ class DataCommands(DAPConn):
         # slot's pipes on other engines stay
         for ended in [record for record in control.open_pipes.get(slot, []) if record.engine is frame.engine]:
             self._retire(control, ended, False)
+            if ended.trace_id:
+                control.handed_on[ended.trace_id] = ended
+                if len(control.handed_on) > MAX_HANDED_ON:
+                    del control.handed_on[next(iter(control.handed_on))]
 
         # Step 3: the new pipe's record, its count, and its request tree claimed for the control
         control.open_pipes.setdefault(slot, []).append(
@@ -896,10 +1305,11 @@ class DataCommands(DAPConn):
                 trace_id=trace_id,
                 correlation_id=frame.correlation_id,
                 opener=opener,
+                last_activity=control.last_activity,
             )
         )
         control.stats.totalCount += 1
-        self._claim(control, trace_id, publication, trace_level=frame.trace_level)
+        self._claim(control, trace_id, publication, index_map=index_map, trace_level=frame.trace_level)
         # The tree is the binding's on the engine: it is final when the binding ends (R327)
         frame.engine.bind_tree(frame.correlation_id, trace_id)
         return True
@@ -918,11 +1328,9 @@ class DataCommands(DAPConn):
         """
         size = len(arguments.get('data') or b'')
         if succeeded:
-            control.stats.completedCount += 1
-            control.stats.completedSize += size
+            control.stats.completed(size)
         else:
-            control.stats.failedCount += 1
-            control.stats.failedSize += size
+            control.stats.failed(size)
 
     def _claim(
         self,
@@ -930,6 +1338,7 @@ class DataCommands(DAPConn):
         trace_id: str,
         publication: Tuple[str, Optional[int]],
         request_seq: Optional[int] = None,
+        index_map: Any = None,
         trace_level: str = '',
     ) -> None:
         """
@@ -944,6 +1353,7 @@ class DataCommands(DAPConn):
             trace_id: The tree's wire traceId.
             publication: The publication the request went out on (``TaskControl.publication`` then).
             request_seq: The opener's number of a one-frame request (``TraceOwner.request_seq``), else None.
+            index_map: The pipeline component map the request opened under.
             trace_level: The level the request runs at.
         """
         team, version = publication
@@ -958,6 +1368,7 @@ class DataCommands(DAPConn):
             version=version,
             app_id=control.app_id,
             request_seq=request_seq,
+            index_map=index_map if index_map is not None else getattr(control, 'index_map', None),
             trace_level=trace_level,
         )
 
@@ -1074,11 +1485,9 @@ class DataCommands(DAPConn):
 
         # Step 2: the control's own counts (plan 7.5): what its bindings did
         if succeeded:
-            control.stats.completedCount += 1
-            control.stats.completedSize += record.bytes
+            control.stats.completed(record.bytes)
         else:
-            control.stats.failedCount += 1
-            control.stats.failedSize += record.bytes
+            control.stats.failed(record.bytes)
         # Step 3: the tree is released; it lingers for the grace, then is
         # forgotten. The binding has ended: its nodes reach no state or files,
         # and no event of its stream is in flight any more
@@ -1087,7 +1496,12 @@ class DataCommands(DAPConn):
         record.engine.end_binding(record.correlation_id)
 
     def _note_borrowed(
-        self, control: 'TaskControl', frame: '_Frame', body: Any, publication: Tuple[str, Optional[int]]
+        self,
+        control: 'TaskControl',
+        frame: '_Frame',
+        body: Any,
+        publication: Tuple[str, Optional[int]],
+        index_map: Any = None,
     ) -> None:
         """
         A standalone tool call opened and closed a binding in one frame: claim and release its tree.
@@ -1106,8 +1520,8 @@ class DataCommands(DAPConn):
         if not trace_id:
             return
         control.stats.totalCount += 1
-        control.stats.completedCount += 1
-        self._claim(control, trace_id, publication, trace_level=frame.trace_level)
+        control.stats.completed()
+        self._claim(control, trace_id, publication, index_map=index_map, trace_level=frame.trace_level)
         self._server.trace_owners.release(trace_id)
         frame.engine.bind_tree(frame.correlation_id, trace_id)
 
@@ -1228,10 +1642,12 @@ class DataCommands(DAPConn):
         """
         Refuse a request on a control whose paying unit is out of credit (plan 0 S9).
 
-        One ledger question per control per allow window, not one per request:
-        an allow is trusted for ``CONST_SPEND_ALLOW_SECONDS`` (the engine's
-        own gate uses the same window); a refusal is never cached, so a topped
-        up account is admitted on its next request.
+        Read from the server's credit watch (``credit_watch``): one record
+        per paying org, which the account is asked about only as the org
+        comes due, not once per request or per control. A request of an org
+        the watch holds as refused is not routed to its engine. A refused org
+        is read again within ``CONST_SPEND_ALLOW_SECONDS``, so a topped up
+        account is admitted within that time.
 
         Args:
             control: The resolved control; its org is the paying unit.
@@ -1239,14 +1655,8 @@ class DataCommands(DAPConn):
         Raises:
             OutOfCreditsError: The account refused the spend.
         """
-        from ai.account import account
+        from ..credit_watch import credit_watch
 
-        # Step 1: a recent allow answers without asking
-        now = time.monotonic()
-        if control.credit_allowed(now):
-            return
-        # Step 2: ask the account for the paying unit; remember an allow only
-        refusal = await account.check_spend(control.billing.org_id)
+        refusal = await credit_watch.verdict(control.billing.org_id)
         if refusal:
             raise OutOfCreditsError(f'{refusal} ({control.address})')
-        control.credit_allowed_at = now

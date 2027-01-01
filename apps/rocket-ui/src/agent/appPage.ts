@@ -38,7 +38,7 @@
  */
 
 import type { RocketRideClient } from 'shell';
-import { PageGoneError, type ActionOutcome, type AppPage, type PageAction, type PageProblem, type PageUse, type PreviewApp, type PreviewLease } from 'shared/modules/agent/host';
+import { PageGoneError, type ActionOutcome, type AppPage, type BootConfirm, type PageAction, type PageProblem, type PageUse, type PreviewApp, type PreviewLease } from 'shared/modules/agent/host';
 import { BENIGN_ERROR } from 'shared/modules/agent/toolkits/appCheck';
 import { messageOf, sleep } from 'shared/modules/agent/toolkits/common';
 import type { WebDevSession } from '../surfaces/preview/session/devSession';
@@ -82,7 +82,7 @@ const NOT_RUN: ActionOutcome = { status: 'not_run' };
  *
  * @throws When the preview did not start, or `lifetime` aborted before it did.
  */
-export async function openAppPage(client: RocketRideClient, app: PreviewApp, opts: { lifetime: AbortSignal; conversationId: string; confirm?: () => Promise<void> }): Promise<AppPage> {
+export async function openAppPage(client: RocketRideClient, app: PreviewApp, opts: { lifetime: AbortSignal; conversationId: string; confirm?: BootConfirm }): Promise<AppPage> {
 	// step: the shell announces its dev hooks before any app code runs, on the first load and after every
 	// reload, so a pipeline the app starts as it mounts is recorded too. The preview answers the page's
 	// dialogs from then on, and the log hears what they said
@@ -138,7 +138,7 @@ class HostedPage implements AppPage {
 		return this.hidden.session;
 	}
 
-	async use(actions: readonly PageAction[], signal: AbortSignal, confirm?: () => Promise<void>): Promise<PageUse> {
+	async use(actions: readonly PageAction[], signal: AbortSignal, confirm?: BootConfirm): Promise<PageUse> {
 		const release = await this.lock.acquire(signal);
 		// step: a call that runs out of time waiting for the page still ends as a result
 		if (!release) return { outcomes: actions.map(() => NOT_RUN), outline: [], problems: [{ kind: 'not_ready', text: PAGE_TEXT.busy }] };

@@ -32,13 +32,50 @@ without asking whether they are still on the team; this is where that question
 is asked.
 """
 
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, Callable, Optional
 
-from ..types import EngineState, TaskError, require_session
+from ai.account.base import OutOfCreditsError, SubscriptionRequiredError
+
+from ..types import EngineState, SessionChanged, TaskError, require_session
 
 if TYPE_CHECKING:
     from ..task_control import TaskControl
     from ..task_engine import TaskEngine
+    from ..task_server import TaskServer
+
+#: Intentional refusal exceptions that must not be rewritten to TASK_STOPPED when a task stops mid-flight.
+_PASS_THROUGH = (SessionChanged, TaskError, PermissionError, OutOfCreditsError, SubscriptionRequiredError)
+
+
+def stopped_in_flight(server: 'TaskServer', control: 'TaskControl') -> Callable[[], bool]:
+    """Snapshot the control's registration now; the returned check is True once a stop removed it."""
+    registry = getattr(server, '_task_control', None)
+    was_registered = registry is not None and registry.get(control.key) is control
+    return lambda: was_registered and registry.get(control.key) is not control
+
+
+def stopped_error(control: 'TaskControl', server: Optional['TaskServer'] = None) -> TaskError:
+    """
+    The error a request in flight gets when its control was stopped: TASK_STOPPED.
+
+    A stop for a revoked connection keeps its own coded refusal
+    (``TASK_ENGINE_UNAVAILABLE`` with reason ``connection revoked``), the one
+    every later call on the control reads, so the request in flight learns why.
+    """
+    revoked_map = getattr(server, '_connection_revoked_controls', None) if server is not None else None
+    revoked = revoked_map.get(control.key) if isinstance(revoked_map, dict) else None
+    if revoked is not None:
+        return server._connection_revoked_error(revoked)
+    return TaskError(
+        TaskError.STOPPED,
+        f'Task "{control.id}" was stopped while this request was in flight',
+        address=control.address,
+    )
+
+
+def is_stop_pass_through(exc: BaseException) -> bool:
+    """Return True when ``exc`` is an intentional refusal rather than a stop-induced transport error."""
+    return isinstance(exc, _PASS_THROUGH)
 
 
 async def engine_for(
@@ -49,6 +86,7 @@ async def engine_for(
     epoch: Optional[int] = None,
     refusal: str = '',
     data: bool = False,
+    before_start: Optional[Callable[[], None]] = None,
 ) -> 'TaskEngine':
     """
     The engine a request through ``control`` runs on, started again when it is dormant.
@@ -69,6 +107,8 @@ async def engine_for(
         refusal: The ``SessionChanged`` message when the epoch moved.
         data: The request carries a caller's data (an open, a one-frame request, a submit): the engine
             that starts is refused when its source drives itself (:func:`refuse_data_to_self_driven`).
+        before_start: Optional caller check invoked right before waking or joining a dormant engine
+            (after drains and restarts settle); raises to refuse the wake-up.
 
     Returns:
         TaskEngine: The engine under the control's hold.
@@ -100,6 +140,8 @@ async def engine_for(
         # waiting for a target it never binds. Refused on the shape that will actually start
         if data and getattr(shape, 'self_driven', False):
             raise _data_refusal(control)
+        if before_start is not None:
+            before_start()
 
     # Step 2: the live engine, or the one started again under the same key
     # (plan 7.2). Starting a team pipe's listener or scan again is

@@ -64,7 +64,7 @@ import os
 import re
 import secrets
 import threading
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from rocketride._json_numbers import dumps_json
 
@@ -133,25 +133,38 @@ def client_text(text: str) -> str:
     return read_text(text, lambda _match: MASK)
 
 
+def _entries(container: Any):
+    return iter(container.items()) if isinstance(container, Mapping) else enumerate(container)
+
+
 def _walk(value: Any, change: Callable[[str], str]) -> Any:
     if isinstance(value, str):
         return change(value)
     if not isinstance(value, (Mapping, list)):
         return value
     root: Any = {} if isinstance(value, Mapping) else [None] * len(value)
-    stack: List[Tuple[Any, Any]] = [(value, root)]
+    active: Set[int] = {id(value)}
+    stack: List[Tuple[Any, Any, Any]] = [(value, root, _entries(value))]
     while stack:
-        src, dst = stack.pop()
-        entries = src.items() if isinstance(src, Mapping) else enumerate(src)
-        for key, item in entries:
-            if isinstance(item, str):
-                dst[key] = change(item)
-            elif isinstance(item, (Mapping, list)):
-                child: Any = {} if isinstance(item, Mapping) else [None] * len(item)
-                dst[key] = child
-                stack.append((item, child))
-            else:
-                dst[key] = item
+        src, dst, it = stack[-1]
+        try:
+            key, item = next(it)
+        except StopIteration:
+            stack.pop()
+            active.discard(id(src))
+            continue
+        if isinstance(item, str):
+            dst[key] = change(item)
+        elif isinstance(item, (Mapping, list)):
+            item_id = id(item)
+            if item_id in active:
+                raise ValueError('cyclic container in run_log_seal._walk')
+            child: Any = {} if isinstance(item, Mapping) else [None] * len(item)
+            dst[key] = child
+            active.add(item_id)
+            stack.append((item, child, _entries(item)))
+        else:
+            dst[key] = item
     return root
 
 
@@ -259,37 +272,47 @@ def backstop(value: Any) -> Any:
         return TOKEN.sub(MASK, value) if TOKEN_START in value else value
     if not isinstance(value, (Mapping, list)):
         return value
-    # Iterative post-order so deep records (near Python's recursion limit) never raise; keeps identity when unchanged
-    first_entries = iter(value.items() if isinstance(value, Mapping) else enumerate(value))
-    stack: List[List[Any]] = [[value, None, first_entries, None, None]]
-    result: Any = value
-    while stack:
+
+    # Iterative post-order walk preserving copy-on-write identity:
+    # frame = [orig, entries_iter, copy_or_none, pending_key, pending_child]
+    active: Set[int] = {id(value)}
+    stack: List[List[Any]] = [[value, _entries(value), None, None, None]]
+    while True:
         frame = stack[-1]
-        src, changed, entries = frame[0], frame[1], frame[2]
+        orig, it, copy_obj, _, _ = frame
         try:
-            key, item = next(entries)
+            key, item = next(it)
         except StopIteration:
+            result = orig if copy_obj is None else copy_obj
             stack.pop()
-            result = src if changed is None else changed
-            if stack and result is not stack[-1][4]:
-                parent = stack[-1]
-                if parent[1] is None:
-                    parent[1] = dict(parent[0]) if isinstance(parent[0], Mapping) else list(parent[0])
-                parent[1][parent[3]] = result
+            active.discard(id(orig))
+            if not stack:
+                return result
+            parent = stack[-1]
+            p_orig, _, p_copy, p_key, p_child = parent
+            if result is not p_child:
+                if p_copy is None:
+                    p_copy = dict(p_orig) if isinstance(p_orig, Mapping) else list(p_orig)
+                    parent[2] = p_copy
+                p_copy[p_key] = result
             continue
+
         if isinstance(item, str):
             if TOKEN_START in item:
-                new = TOKEN.sub(MASK, item)
-                if new is not item:
-                    if changed is None:
-                        changed = dict(src) if isinstance(src, Mapping) else list(src)
-                        frame[1] = changed
-                    changed[key] = new
+                new_item = TOKEN.sub(MASK, item)
+                if new_item is not item:
+                    if copy_obj is None:
+                        copy_obj = dict(orig) if isinstance(orig, Mapping) else list(orig)
+                        frame[2] = copy_obj
+                    copy_obj[key] = new_item
         elif isinstance(item, (Mapping, list)):
-            frame[3], frame[4] = key, item
-            child_entries = iter(item.items() if isinstance(item, Mapping) else enumerate(item))
-            stack.append([item, None, child_entries, None, None])
-    return result
+            item_id = id(item)
+            if item_id in active:
+                raise ValueError('cyclic container in run_log_seal.backstop')
+            active.add(item_id)
+            frame[3] = key
+            frame[4] = item
+            stack.append([item, _entries(item), None, None, None])
 
 
 # ==== Sealing and opening =====================================================
@@ -374,6 +397,7 @@ def seal_copies(value: Any, forms: Sequence[str], seal: Callable[[str], str]) ->
     Returns:
         The two copies; the same object for a copy where nothing changed.
     """
+    # The shortest held form: a text shorter than it cannot hold one, so it is never scanned
     if forms:
         min_len = getattr(forms, '_min_len', None)
         if min_len is None:
@@ -381,29 +405,49 @@ def seal_copies(value: Any, forms: Sequence[str], seal: Callable[[str], str]) ->
     else:
         min_len = 0
 
-    def _walk_seal(node: Any) -> Tuple[Any, Any]:
-        if isinstance(node, str):
-            spans = held_spans(node, forms) if forms and node and len(node) >= min_len else []
-            if not spans:
-                return node, escape(node)
-            return replace_spans(node, spans, lambda _held: MASK), replace_spans(node, spans, seal, escape)
-        if isinstance(node, Mapping):
-            client: Dict[Any, Any] = {}
-            stored: Dict[Any, Any] = {}
-            for name, item in node.items():
-                # A key holding a held value is masked in both copies: readers never unseal a key
-                spans = (
-                    held_spans(name, forms) if forms and isinstance(name, str) and name and len(name) >= min_len else []
-                )
-                key = replace_spans(name, spans, lambda _held: MASK) if spans else name
-                client[key], stored[key] = _walk_seal(item)
-            return client, stored
-        if isinstance(node, list):
-            pairs = [_walk_seal(item) for item in node]
-            return [pair[0] for pair in pairs], [pair[1] for pair in pairs]
-        return node, node
+    def _seal_str(text: str) -> Tuple[str, str]:
+        spans = held_spans(text, forms) if forms and text and len(text) >= min_len else []
+        if not spans:
+            return text, escape(text)
+        return replace_spans(text, spans, lambda _held: MASK), replace_spans(text, spans, seal, escape)
 
-    return _walk_seal(value)
+    if isinstance(value, str):
+        return _seal_str(value)
+    if not isinstance(value, (Mapping, list)):
+        return value, value
+
+    root_c: Any = {} if isinstance(value, Mapping) else [None] * len(value)
+    root_s: Any = {} if isinstance(value, Mapping) else [None] * len(value)
+    active: Set[int] = {id(value)}
+    stack: List[Tuple[Any, Any, Any, Any]] = [(value, root_c, root_s, _entries(value))]
+    while stack:
+        src, dst_c, dst_s, it = stack[-1]
+        try:
+            raw_key, item = next(it)
+        except StopIteration:
+            stack.pop()
+            active.discard(id(src))
+            continue
+        if isinstance(src, Mapping) and forms and isinstance(raw_key, str) and len(raw_key) >= max(min_len, 1):
+            # A key holding a held value is masked in both copies: readers never unseal a key
+            spans = held_spans(raw_key, forms)
+            key = replace_spans(raw_key, spans, lambda _held: MASK) if spans else raw_key
+        else:
+            key = raw_key
+        if isinstance(item, str):
+            dst_c[key], dst_s[key] = _seal_str(item)
+        elif isinstance(item, (Mapping, list)):
+            item_id = id(item)
+            if item_id in active:
+                raise ValueError('cyclic container in run_log_seal.seal_copies')
+            child_c: Any = {} if isinstance(item, Mapping) else [None] * len(item)
+            child_s: Any = {} if isinstance(item, Mapping) else [None] * len(item)
+            dst_c[key], dst_s[key] = child_c, child_s
+            active.add(item_id)
+            stack.append((item, child_c, child_s, _entries(item)))
+        else:
+            dst_c[key] = dst_s[key] = item
+    return root_c, root_s
 
 
 def escape_record(record: Any) -> Any:

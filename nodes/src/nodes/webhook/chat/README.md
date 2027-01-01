@@ -5,10 +5,6 @@ date: 2026-04-09
 sidebar_position: 1
 ---
 
-<head>
-  <title>Chat - RocketRide Documentation</title>
-</head>
-
 ## What it does
 
 Source node for chat. Users type questions in the Playground, and each submission flows through the pipeline as a `questions` lane. Results are returned in the Playground.
