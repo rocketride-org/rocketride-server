@@ -181,6 +181,18 @@ def test_a_connect_result_without_an_org_has_no_teams_to_stamp():
     assert AccountInfo(userId='u', auth='rr_k', userToken='rr_k').to_connect_result()['organization'] is None
 
 
+def test_a_team_name_resolves_in_either_encoding():
+    # A name typed with a decomposed accent (as macOS writes file names) is the team stored with a composed one
+    from ai.account.models import team_id_of_name
+
+    info = _named(('t-1', 'Caf\u00e9'), ('t-2', 'Production'))
+    for name in ('Caf\u00e9', 'Cafe\u0301', 'CAFE\u0301'):
+        assert team_id_of_name(info, name) == 't-1'
+    # Two teams stored under both spellings before the rule: each answers to its own
+    both = _named(('t-1', 'Caf\u00e9'), ('t-2', 'Cafe\u0301'))
+    assert team_id_of_name(both, 'caf\u00e9') == 't-1' and team_id_of_name(both, 'cafe\u0301') == 't-2'
+
+
 def test_a_team_name_resolves_ignoring_case_within_the_membership():
     from ai.account.models import team_id_of_name
 

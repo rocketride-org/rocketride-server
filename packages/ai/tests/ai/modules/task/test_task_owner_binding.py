@@ -235,3 +235,57 @@ async def test_the_owner_still_reuses_its_run():
 
     result = await _start(ts, user_id='user-1')
     assert result['reused'] is True and result['token'] == control.key and result['address'] == ADDRESS
+
+
+# =============================================================================
+# A finished run does not block the next one of its publication
+# =============================================================================
+
+
+@pytest.fixture
+def publisher_in_org(monkeypatch):
+    """The publisher is still a member of the organization: that check is not under test."""
+    monkeypatch.setattr('ai.modules.task.task_server.require_publisher', AsyncMock())
+
+
+async def _run_now(ts):
+    """A run-now or a schedule of an ``@me`` publication: a deployment's run with no caller."""
+    return await ts.start_task(
+        _request(),
+        MagicMock(),
+        client_id='user-1',
+        user_id='user-1',
+        team_id='team-1',
+        org_id='org-1',
+        owner_kind='user',
+        deployment=DeploymentRef(org_id='org-1', team_id='=user/user-1', project_id='acme.proj-tk'),
+        rung='me',
+        caller_id='',
+        developer_id='acme',
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('reason', [None, 'ttl', 'crash'])
+async def test_a_finished_unattended_run_is_replaced_by_the_next(no_launch, publisher_in_org, reason):
+    """However its engine ended, a run nobody called has no next request to wait for: the next start takes its place."""
+    ts = _server()
+    first = ts._task_control[(await _run_now(ts))['token']]
+    first.task.state = EngineState.STOPPED
+    first.task.dormant_reason = reason
+
+    second = await _run_now(ts)
+    assert second['token'] != first.key
+    assert list(ts._task_control) == [second['token']]
+
+
+@pytest.mark.asyncio
+async def test_a_running_unattended_run_still_refuses_a_second(no_launch, publisher_in_org):
+    """Only a finished run is replaced: one that runs is never doubled."""
+    ts = _server()
+    first = ts._task_control[(await _run_now(ts))['token']]
+    first.task.state = EngineState.RUNNING
+
+    with pytest.raises(ValueError, match='already running'):
+        await _run_now(ts)
+    assert list(ts._task_control) == [first.key]

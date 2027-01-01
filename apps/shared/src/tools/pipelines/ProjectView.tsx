@@ -65,7 +65,7 @@ import { sourceInputLanes } from './panels/params/callBody';
 import { isMarkedSource, isSourceComponent } from './utils/parse';
 import { paramTargetProviders, pipelineExampleParams } from './panels/params/callExamples';
 import { watchOpenNode } from './openNodeRequest';
-import type { ServiceParamDescriptor } from 'rocketride';
+import type { ServiceParamDescriptor, ServiceProperty } from 'rocketride';
 
 
 // =============================================================================
@@ -495,7 +495,16 @@ const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, serv
 			);
 		}
 	}, [targetedProviders, components, servicesJson, getNodeSchema, handleGetNodeSchema]);
-	const exampleParams = useMemo(() => pipelineExampleParams(project?.parameters, components, (provider) => servicesJson?.[provider]?.params ?? (provider in fetchedDefinitions ? ((fetchedDefinitions[provider]?.params as ServiceParamDescriptor[] | undefined) ?? []) : undefined)), [project?.parameters, components, servicesJson, fetchedDefinitions]);
+	const exampleParams = useMemo(
+		() =>
+			pipelineExampleParams(
+				project?.parameters,
+				components,
+				(provider) => servicesJson?.[provider]?.params ?? (provider in fetchedDefinitions ? ((fetchedDefinitions[provider]?.params as ServiceParamDescriptor[] | undefined) ?? []) : undefined),
+				(provider) => servicesJson?.[provider]?.properties ?? (fetchedDefinitions[provider]?.properties as ServiceProperty[] | undefined)
+			),
+		[project?.parameters, components, servicesJson, fetchedDefinitions]
+	);
 
 	// --- Mode switch ---------------------------------------------------------
 

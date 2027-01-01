@@ -7221,6 +7221,51 @@ def test_usage_for_a_control_with_no_request_is_attributed_as_its_trees_are():
     assert t._attribute_control('gone') is None
 
 
+def test_the_publication_of_a_run_nobody_called_is_named_and_no_other_is():
+    """A Run now's or a schedule's private engine names its publication and version; no other run does.
+
+    A called run, a sent pipeline and a shared engine name none: their requests' own usage rows do.
+    """
+    from ai.modules.task.task_control import DeploymentRef, TaskControl
+    from ai.modules.task.types import TaskError
+
+    deployment = DeploymentRef(org_id='org-1', team_id='=team/team-1', project_id='acme.proj')
+
+    def engine_of(*controls, shared=False):
+        by_key = {control.key: control for control in controls}
+
+        def control_by_key(key):
+            if key not in by_key:
+                raise TaskError(TaskError.NOT_REGISTERED, 'gone')
+            return by_key[key]
+
+        t = _task()
+        t._server.control_by_key = control_by_key
+        t._holds = {**{key: True for key in by_key}, 'gone': True}
+        t.shared = shared
+        return t
+
+    def control(key, **fields):
+        return TaskControl(key=key, address='acme.proj.src', orgId='org-1', teamId='team-1', rung='team', **fields)
+
+    unattended = control('fired', deployment=deployment, version=3, trigger='schedule')
+    usage = engine_of(unattended)._unattended_publication()
+    assert (usage.control_key, usage.address, usage.rung, usage.team, usage.version) == (
+        'fired',
+        'acme.proj.src',
+        'team',
+        '=team/team-1',
+        3,
+    )
+    # Somebody called it: the caller's usage rows name it
+    called = control('called', deployment=deployment, version=3, caller_id='user-1')
+    assert engine_of(called)._unattended_publication() is None
+    # A sent pipeline serves through no publication
+    assert engine_of(control('sent'))._unattended_publication() is None
+    # A shared engine's cost is split over its callers' own rows
+    assert engine_of(unattended, shared=True)._unattended_publication() is None
+
+
 def test_a_hold_and_its_release_reach_the_launchs_metrics():
     """The metrics keep a control's entry while it holds the engine and drop it after; no metrics, nothing to tell."""
     t = _task()

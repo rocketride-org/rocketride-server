@@ -108,6 +108,7 @@ from typing import (
     Union,
 )
 from ai.constants import (
+    CONST_CANCEL_WAIT_TIMEOUT_SECONDS,
     CONST_CLEANUP_DELAY_TIME,
     CONST_CLEANUP_SLEEP_TIME,
     CONST_TEARDOWN_WAIT_TIMEOUT,
@@ -4636,6 +4637,7 @@ class TaskServer(DAPBase):
             # Installed BEFORE the send: permission checks read it from here on,
             # whatever the client does with the event
             conn._account_info = fresh
+            conn._watch_expiry()
             try:
                 await asyncio.wait_for(
                     conn.send_event('apaext_account', body=fresh.to_push_result()), IDENTITY_PUSH_SEND_TIMEOUT
@@ -5374,6 +5376,7 @@ class TaskServer(DAPBase):
             self._task_control.get(control.key) is control
             and control.task is engine
             and not control.moved
+            and not control.stopping
             and control.key in engine.holds
         )
         if not current:
@@ -8163,7 +8166,7 @@ class TaskServer(DAPBase):
         # that serves the address (``_serving_published``)
         def _serving_me() -> Optional[TaskControl]:
             """What serves the pipe for the caller now: a sent pipeline's call only; a deployment's run is refused."""
-            live = self._live_under(control.index_key, control.address)
+            live = self._live_under(control.index_key, control.address, unattended=not sent and not control.caller_id)
             if live and not sent:
                 raise ValueError(f'Pipeline is already running (task {live[0].id}); stop it and run again.')
             # Two files of one app version may name the same address: a run of an
@@ -8464,7 +8467,7 @@ class TaskServer(DAPBase):
 
     # ==== Spec calls: the checks a start and a restart share =====================
 
-    def _live_under(self, index_key: str, address: str) -> List[TaskControl]:
+    def _live_under(self, index_key: str, address: str, *, unattended: bool = False) -> List[TaskControl]:
         """
         The live controls under one index key, the most recently touched first; a finished one goes.
 
@@ -8474,9 +8477,14 @@ class TaskServer(DAPBase):
         engine is done is replaced: unregistered here, its holds going by the hold rule; its subscriptions stay,
         they are the replacement's too.
 
+        A dormant one waits for its caller's next request. An unattended run (a schedule, a run-now) has no
+        caller, so for its next start a dormant one is done as well: left registered, it would refuse every
+        later run of the publication as already running. One a restart moved to another engine is not done.
+
         Args:
             index_key: The index key a start registers under.
             address: The start's address, carried by a refusal.
+            unattended: The start is a deployment's run with no caller.
 
         Returns:
             The live (or dormant) controls under the key.
@@ -8494,7 +8502,7 @@ class TaskServer(DAPBase):
             # The control's own stop has begun, while its shared engine runs on for its other holders
             if existing.stopping:
                 continue
-            if engine.is_task_complete() and not existing.dormant:
+            if engine.is_task_complete() and (not existing.dormant or (unattended and not existing.moved)):
                 self._unregister_control(existing, keep_hold=True)
                 self._release_holds_soon(existing, 'restart')
                 self.debug_message(f'Replaced finished task "{existing.id}"...')
@@ -10553,13 +10561,36 @@ class TaskServer(DAPBase):
                 address=control.address,
             )
 
+    async def _await_open_requests(self, control: TaskControl) -> None:
+        """
+        Wait until the requests open through ``control`` have ended, ``CONST_CANCEL_WAIT_TIMEOUT_SECONDS`` at most.
+
+        For a stop that leaves the engine running for its other holders. The control stays registered
+        meanwhile, so every check of a frame still applies to it, and whatever else ends it (its publication
+        disabled, a revoked connection, an operator's stop) ends the wait too. It is marked stopping, so no
+        new request joins (``admit_binding``).
+
+        Args:
+            control: The stopping control.
+        """
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + CONST_CANCEL_WAIT_TIMEOUT_SECONDS
+        while (
+            self._task_control.get(control.key) is control
+            and any(engine.is_live and engine.bindings_of(control.key) for engine in control.held_engines())
+            and loop.time() < deadline
+        ):
+            await asyncio.sleep(0.05)
+
     async def stop_task(self, key: str, reason: str = 'user') -> bool:
         """
         Terminate a control: release its hold, stopping the engine if it was the last.
 
         ``terminate`` is a release (plan 7.2): an engine other controls hold
         keeps serving them and only this control goes. When this was the last
-        hold the engine stops at once: there is no linger. A dormant control
+        hold the engine stops at once: there is no linger. On an engine that
+        keeps running, a ``'user'`` stop first lets the control's open requests
+        finish (``_await_open_requests``). A dormant control
         (its engine already stopped on its inactivity timer) just goes. The
         idle expiry (reason ``'ttl'``) comes through here too. A stop with
         reason ``'user'`` that stops the engine waits for its teardown and
@@ -10618,6 +10649,12 @@ class TaskServer(DAPBase):
             # the engine already stopped: the control goes, that is all
             graceful = reason in ('user', 'ttl')
             if self._shares_engine(control) or control.dormant:
+                # The requests the caller has open there finish first: with the control gone their next
+                # frame would find nothing to run through
+                if reason == 'user':
+                    await self._await_open_requests(control)
+                    if self._task_control.get(control.key) is not control:
+                        return True
                 await self.remove_task(control.key, reason=reason, graceful=graceful)
                 self.debug_message(f'Task "{control.id}" released its engine (reason: {reason})')
                 return True

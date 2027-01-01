@@ -472,6 +472,9 @@ class ControlUsage:
             and pricing never reads them.
         ended: Its control released this engine: the entry is dropped once
             everything it used is posted.
+        earlier: The versions it served before it moved to the one in
+            ``attribution``, by what served them (``_served``): the CPU their
+            requests measured is posted under them, whenever it is split.
     """
 
     attribution: TraceUsage
@@ -481,6 +484,44 @@ class ControlUsage:
     shown_custom: Dict[str, float] = field(default_factory=dict)
     advisory: Dict[str, int] = field(default_factory=dict)
     ended: bool = False
+    earlier: Dict[Tuple[Any, ...], 'EarlierVersion'] = field(default_factory=dict)
+
+    def tally(self, usage: TraceUsage) -> Union['ControlUsage', 'EarlierVersion']:
+        """Where a tree's split figures belong: the earlier version that served it, else the control itself."""
+        return self.earlier.get(_served(usage), self)
+
+
+@dataclass
+class EarlierVersion:
+    """
+    What a control's requests on a version it has moved off measured, split and posted apart from the current one's.
+
+    Attributes:
+        attribution: Who the control was on that version.
+        closed: As ``ControlUsage.closed``, of that version's trees.
+        seen: As ``ControlUsage.seen``, of that version's trees.
+    """
+
+    attribution: TraceUsage
+    closed: Dict[str, float] = field(default_factory=dict)
+    seen: Dict[str, float] = field(default_factory=dict)
+
+
+@dataclass
+class VersionTime:
+    """
+    The in-flight time of one control's requests on one version, on this engine.
+
+    Attributes:
+        in_flight: That version's requests in flight now.
+        window_ms: As ``InFlightTime.window_ms``, of that version's requests
+            alone; two versions in flight together each count the time.
+        measured_ms: As ``InFlightTime.measured_ms``, of ``window_ms`` here.
+    """
+
+    in_flight: int = 0
+    window_ms: float = 0.0
+    measured_ms: float = 0.0
 
 
 class SampleEnd(NamedTuple):
@@ -492,12 +533,14 @@ class SampleEnd(NamedTuple):
         busy: Whether it was busy (``TaskMetrics._take_busy``).
         in_flight: Each control's in-flight milliseconds of the window up to then (``InFlightTime.window_ms``).
         weights: What each control's requests had measured up to then (``TaskMetrics._control_weights``).
+        versions: ``in_flight`` by version (``InFlightTime.versions``), per control key.
     """
 
     at: float
     busy: bool
     in_flight: Dict[str, float]
     weights: Dict[str, float]
+    versions: Dict[str, Dict[Tuple[Any, ...], float]] = {}
 
 
 @dataclass
@@ -537,6 +580,8 @@ class InFlightTime:
         attribution: Who the control is, as the server knew it when it
             admitted the control's binding: its requests are counted under
             it when the control is gone by the report.
+        versions: The same time by what served it (``_served``): how a share
+            is divided when the control moved to another version.
     """
 
     in_flight: int = 0
@@ -547,6 +592,7 @@ class InFlightTime:
     charged_ms: float = 0.0
     requests: int = 0
     attribution: Optional['TraceUsage'] = None
+    versions: Dict[Tuple[Any, ...], VersionTime] = field(default_factory=dict)
 
 
 @dataclass
@@ -569,6 +615,16 @@ class ReportWrites:
     lines: List[Tuple[str, Dict[str, float]]] = field(default_factory=list)
     debits: List[Tuple[str, str, float]] = field(default_factory=list)
     context: Optional[Dict[str, Any]] = None
+
+
+def _served(usage: TraceUsage) -> Tuple[Any, ...]:
+    """What answered, of an attribution: the address, the rung, the publication and its version."""
+    return usage.address, usage.rung, usage.team, usage.version
+
+
+def _registry_name(address: str) -> str:
+    """The pipe's registry name (``developerId.pipeId``) of an address."""
+    return '.'.join(address.split('.')[:2]) if address else ''
 
 
 def usage_key(
@@ -706,7 +762,7 @@ class UsageSink:
             return
         user_id = getattr(billing, 'user_id', '') or None
         team_id = getattr(billing, 'team_id', '') or None
-        pipe = '.'.join(usage.address.split('.')[:2]) if usage.address else ''
+        pipe = _registry_name(usage.address)
         app_id = usage.app_id or None
         for resource, amount in tokens.items():
             # A request counted is a row even with nothing to charge; a
@@ -1172,6 +1228,7 @@ class TaskMetrics:
         attribute_control: Optional[Callable[[str], Optional['TraceUsage']]] = None,
         own_pipes: bool = False,
         own_source: bool = False,
+        publication: Optional[Callable[[], Optional['TraceUsage']]] = None,
     ):
         """
         Initialize metrics collector for a process tree, or for a runtime's sampler.
@@ -1212,6 +1269,9 @@ class TaskMetrics:
                 progress from service-up until it ends, so every sample after
                 service-up is busy, a request in flight or not. False for every
                 engine whose work arrives as requests the server forwards
+            publication: The publication a private engine runs for with no
+                caller (a schedule, a run-now, a listener), or None: carried
+                on the owner's debit rows, so what the run cost names it
 
         Raises:
             psutil.NoSuchProcess: If process does not exist
@@ -1255,6 +1315,9 @@ class TaskMetrics:
         self._attribute_control = attribute_control
         self._own_pipes = own_pipes
         self._own_source = own_source
+        # Asked at every report, and the last answer kept: the final report can come after the control is gone
+        self._publication = publication
+        self._published: Optional[TraceUsage] = None
         # Where a closed tree's usage goes (plan 8.2)
         self.usage_sink = usage_sink if usage_sink is not None else UsageSink()
         # Closed buckets whose owner was not known when they arrived (a
@@ -1391,7 +1454,7 @@ class TaskMetrics:
         # pays for it (_give_up)
         self._weighed: Dict[int, Dict[str, float]] = {}
         self._reserved: Dict[int, float] = {}
-        self._reserved_claims: Dict[int, Tuple[ControlUsage, str]] = {}
+        self._reserved_claims: Dict[int, Tuple[ControlUsage, str, TraceUsage]] = {}
         # Per tree given up since the last split: the thread and child CPU (ms) it
         # measured that no split weighed. It weighs in the next split only, its
         # share charged to nobody, so the window's other callers never pay it
@@ -1556,6 +1619,8 @@ class TaskMetrics:
         for record in self._in_flight.values():
             self._advance(record, now)
             record.window_ms = min(record.window_ms, record.measured_ms)
+            for version in record.versions.values():
+                version.window_ms = min(version.window_ms, version.measured_ms)
 
     def _cancel_closing(self) -> None:
         """Drop a last reading that was to close the gate: the pipeline came back."""
@@ -1632,9 +1697,13 @@ class TaskMetrics:
         weights: Dict[str, float] = {}
         for key, control in self._controls.items():
             running = opened.get(key, {})
+            # Summed over the versions it served: each one's trees count against what that version has seen
             weights[key] = _cpu_weight(
                 {
-                    name: control.closed.get(name, 0.0) + running.get(name, 0.0) - control.seen.get(name, 0.0)
+                    name: sum(
+                        tally.closed.get(name, 0.0) + running.get(served, {}).get(name, 0.0) - tally.seen.get(name, 0.0)
+                        for served, tally in [((), control), *control.earlier.items()]
+                    )
                     for name in CONST_SPLIT_TIMERS
                 }
             )
@@ -2078,13 +2147,28 @@ class TaskMetrics:
         self._in_flight_seen = any(record.in_flight > 0 for record in self._in_flight.values())
         return busy
 
+    def _in_flight_mark(self) -> Tuple[Dict[str, float], Dict[str, Dict[Tuple[Any, ...], float]]]:
+        """
+        The in-flight time so far, taken at a sample's end: what that sample measures the CPU of.
+
+        Returns:
+            ``(in_flight, versions)``: per control key, its ``window_ms``, and its versions' ``window_ms``.
+        """
+        in_flight: Dict[str, float] = {}
+        versions: Dict[str, Dict[Tuple[Any, ...], float]] = {}
+        if not self._in_flight:
+            return in_flight, versions
+        now = time.monotonic()
+        for key, record in self._in_flight.items():
+            self._advance(record, now)
+            in_flight[key] = record.window_ms
+            versions[key] = {served: version.window_ms for served, version in record.versions.items()}
+        return in_flight, versions
+
     def _end_sample(self) -> SampleEnd:
         """End a sample now that is accumulated later, after a wait: what comes from here on is the next one's."""
-        now = time.monotonic()
-        for record in self._in_flight.values():
-            self._advance(record, now)
-        in_flight = {key: record.window_ms for key, record in self._in_flight.items()}
-        return SampleEnd(time.time(), self._take_busy(), in_flight, self._control_weights())
+        in_flight, versions = self._in_flight_mark()
+        return SampleEnd(time.time(), self._take_busy(), in_flight, self._control_weights(), versions)
 
     def _accumulate_sample(
         self,
@@ -2093,6 +2177,7 @@ class TaskMetrics:
         in_flight: Optional[Dict[str, float]] = None,
         *,
         cpu_ready: bool = True,
+        versions: Optional[Dict[str, Dict[Tuple[Any, ...], float]]] = None,
     ) -> None:
         """
         Accumulate current sample into totals.
@@ -2120,8 +2205,10 @@ class TaskMetrics:
                 a request that began during the read is the next sample's. None
                 takes it now, for a caller that awaited nothing since the end.
             in_flight: Each control's in-flight time at the sample's end
-                (``SampleEnd``), when the caller awaited something since: the
-                split's weights hold none of the wait. None measures it now.
+                (``SampleEnd``, ``_in_flight_mark``), when the caller awaited
+                something since: the split's weights hold none of the wait, and
+                a request that began during the wait is not in it. None measures it now.
+            versions: The same time by version (``SampleEnd.versions``), taken with ``in_flight``.
         """
         # Step 1: the sample's CPU and whether it was busy, taken whether or
         # not billing has started, so startup CPU never reaches a later sample
@@ -2130,14 +2217,17 @@ class TaskMetrics:
         cpu_ms, self._sample_cpu_ms = max(0.0, self._sample_cpu_ms), 0.0
         if busy is None:
             busy = self._take_busy()
-        # The in-flight time so far is time this sample measured the CPU of; none is once the last one is through
+        # The in-flight time up to the sample's end is time it measured the CPU of (a request that began while
+        # the reading was awaited is not in it); none is once the last one is through
         if self._in_flight and not self._closed:
-            now = time.monotonic()
+            if in_flight is None:
+                in_flight, versions = self._in_flight_mark()
             for key, record in self._in_flight.items():
-                self._advance(record, now)
-                record.measured_ms = (
-                    record.window_ms if in_flight is None else min(in_flight.get(key, 0.0), record.window_ms)
-                )
+                self._advance(record, time.monotonic())
+                record.measured_ms = min(in_flight.get(key, 0.0), record.window_ms)
+                by_version = (versions or {}).get(key, {})
+                for served, version in record.versions.items():
+                    version.measured_ms = min(by_version.get(served, 0.0), version.window_ms)
         self._end_unmeasured = False
 
         # Track peaks (user-facing — always, regardless of billing gate)
@@ -2364,11 +2454,45 @@ class TaskMetrics:
                 the report (a control released and unregistered meanwhile).
         """
         record = self._record(control_key)
-        record.requests += 1
         if attribution is not None:
+            self._follow_version(control_key, record, attribution)
             record.attribution = attribution
+        record.requests += 1
 
-    def request_began(self, control_key: str) -> None:
+    def _follow_version(self, control_key: str, record: Any, attribution: TraceUsage) -> None:
+        """
+        A control now serves another publication or version than its usage is posted under: post under the new one.
+
+        A control moved to a new version keeps its key and its engine, so its
+        entry here outlives the move. The requests admitted before it are
+        posted first, under what served them. The CPU measured before it,
+        and what that version's open requests still measure, is kept apart
+        (``ControlUsage.earlier``) and posted under that version at the next
+        reports; what comes after is posted under ``attribution``.
+
+        Args:
+            control_key: The control's registry key.
+            record: The control's request record.
+            attribution: Who the control is now.
+        """
+        control = self._controls.get(control_key)
+        before = control.attribution if control is not None else record.attribution
+        if before is None or _served(before) == _served(attribution):
+            return
+        if record.requests > 0:
+            self.usage_sink.post(record.attribution or before, {'tokens': 0.0}, requests=record.requests)
+            record.requests = 0
+        # An entry even when no tree has reached a snapshot yet: one made later, from a tree of the version left,
+        # would post what comes after the move under that version
+        if control is None:
+            control = self._control(before)
+        control.earlier[_served(before)] = EarlierVersion(attribution=before, closed=control.closed, seen=control.seen)
+        # Back on a version it served before: that version's figures are the current ones again
+        back = control.earlier.pop(_served(attribution), None)
+        control.closed, control.seen = (back.closed, back.seen) if back is not None else ({}, {})
+        control.attribution = attribution
+
+    def request_began(self, control_key: str, usage: Optional[TraceUsage] = None) -> Tuple[Any, ...]:
         """
         The server sent one of a control's frames to this engine and awaits the answer (``TaskEngine.request_in_flight``).
 
@@ -2379,25 +2503,43 @@ class TaskMetrics:
 
         Args:
             control_key: The registry key of the control the frame came through.
+            usage: What serves the frame's binding, as its admission recorded
+                it; None for what the control serves now.
+
+        Returns:
+            What serves the frame, to end it with (``request_ended``).
         """
         now = time.monotonic()
         record = self._record(control_key)
         self._advance(record, now)
         record.in_flight += 1
         self._in_flight_seen = True
+        if usage is None:
+            control = self._controls.get(control_key)
+            usage = control.attribution if control is not None else record.attribution
+        served = _served(usage) if usage is not None else ()
+        record.versions.setdefault(served, VersionTime()).in_flight += 1
+        return served
 
-    def request_ended(self, control_key: str) -> None:
+    def request_ended(self, control_key: str, served: Optional[Tuple[Any, ...]] = None) -> None:
         """
         The engine answered a frame ``request_began`` counted (or the send failed).
 
         Args:
             control_key: The registry key of the control the frame came through.
+            served: What ``request_began`` answered for the frame; None for
+                any version with a frame in flight.
         """
         record = self._in_flight.get(control_key)
         if record is None or record.in_flight <= 0:
             return
         self._advance(record, time.monotonic())
         record.in_flight -= 1
+        version = record.versions.get(served) if served is not None else None
+        if version is None:
+            version = next((held for held in record.versions.values() if held.in_flight > 0), None)
+        if version is not None:
+            version.in_flight = max(0, version.in_flight - 1)
 
     def control_in_flight(self, control_key: str) -> int:
         """
@@ -2438,9 +2580,14 @@ class TaskMetrics:
         if record.in_flight > 0:
             record.window_ms += elapsed_ms
             record.in_flight_ms += elapsed_ms
+        for version in record.versions.values():
+            if version.in_flight > 0:
+                version.window_ms += elapsed_ms
         record.since = now
 
-    def _read_window(self) -> Tuple[Dict[str, float], Dict[str, int]]:
+    def _read_window(
+        self,
+    ) -> Tuple[Dict[str, float], Dict[str, int], Dict[str, Dict[Tuple[Any, ...], float]]]:
         """
         Each control's in-flight milliseconds and admitted bindings since the last report, read but not yet taken.
 
@@ -2452,23 +2599,30 @@ class TaskMetrics:
         window was measured after it.
 
         Returns:
-            ``(in_flight_ms, requests)`` by control key, each holding only the
-            controls with a positive figure.
+            ``(in_flight_ms, requests, version_ms)`` by control key, the first two holding only the
+            controls with a positive figure; ``version_ms`` is each version's part of the in-flight time.
         """
         now = time.monotonic()
         in_flight_ms: Dict[str, float] = {}
         requests: Dict[str, int] = {}
+        version_ms: Dict[str, Dict[Tuple[Any, ...], float]] = {}
         for key, record in self._in_flight.items():
             self._advance(record, now)
-            unmeasured = self._end_unmeasured or self._closed
-            window_ms = min(record.window_ms, record.measured_ms) if unmeasured else record.window_ms
+            version_ms[key] = {served: self._read_ms(version) for served, version in record.versions.items()}
+            window_ms = self._read_ms(record)
             if window_ms > 0:
                 in_flight_ms[key] = window_ms
             if record.requests > 0:
                 requests[key] = record.requests
-        return in_flight_ms, requests
+        return in_flight_ms, requests, version_ms
 
-    def _take_window(self, busy_ms: float, in_flight_ms: Dict[str, float], requests: Dict[str, int]) -> None:
+    def _take_window(
+        self,
+        busy_ms: float,
+        in_flight_ms: Dict[str, float],
+        requests: Dict[str, int],
+        version_ms: Dict[str, Dict[Tuple[Any, ...], float]],
+    ) -> None:
         """
         Take what ``_read_window`` read, and the window's busy CPU, off the running figures.
 
@@ -2478,6 +2632,7 @@ class TaskMetrics:
             busy_ms: The busy CPU the report charges.
             in_flight_ms: The in-flight milliseconds it read.
             requests: The admitted bindings it read.
+            version_ms: The versions' in-flight milliseconds it read.
         """
         self._busy_cpu_ms = max(0.0, self._busy_cpu_ms - busy_ms)
         self._idle_cpu_ms = 0.0
@@ -2485,6 +2640,39 @@ class TaskMetrics:
             record.window_ms = max(0.0, record.window_ms - in_flight_ms.get(key, 0.0))
             record.measured_ms = max(0.0, record.measured_ms - in_flight_ms.get(key, 0.0))
             record.requests = max(0, record.requests - requests.get(key, 0))
+            read = version_ms.get(key, {})
+            for served, version in list(record.versions.items()):
+                version.window_ms = max(0.0, version.window_ms - read.get(served, 0.0))
+                version.measured_ms = max(0.0, version.measured_ms - read.get(served, 0.0))
+                if version.in_flight <= 0 and version.window_ms <= 0:
+                    del record.versions[served]
+
+    def _read_ms(self, time_of: Union[InFlightTime, VersionTime]) -> float:
+        """The in-flight time a report splits by: the window's, or at an end with no sample the part one measured."""
+        unmeasured = self._end_unmeasured or self._closed
+        return min(time_of.window_ms, time_of.measured_ms) if unmeasured else time_of.window_ms
+
+    def _version_ms(self, control_key: str) -> Dict[Tuple[Any, ...], Tuple[float, float]]:
+        """
+        A moved control's in-flight time of the window by version, and the share of it a sample measured.
+
+        Args:
+            control_key: The registry key of a control with an entry.
+
+        Returns:
+            ``{served: (ms, share)}`` for each version in flight in the
+            window: ``ms`` as ``_read_ms`` reads it, ``served`` a version the
+            control has moved off, or ``()`` for all the others.
+        """
+        record = self._in_flight.get(control_key)
+        earlier = self._controls[control_key].earlier
+        read: Dict[Tuple[Any, ...], float] = {}
+        whole: Dict[Tuple[Any, ...], float] = {}
+        for served, version in record.versions.items() if record is not None else ():
+            served = served if served in earlier else ()
+            read[served] = read.get(served, 0.0) + self._read_ms(version)
+            whole[served] = whole.get(served, 0.0) + version.window_ms
+        return {served: (read[served], read[served] / ms) for served, ms in whole.items() if ms > 0}
 
     def _window_room(self, control_key: str, in_flight_ms: Dict[str, float]) -> float:
         """
@@ -2643,7 +2831,7 @@ class TaskMetrics:
             key
             for key, record in self._in_flight.items()
             if record.in_flight > 0 or record.window_ms > 0 or record.requests > 0
-        } | {key for _control, key in self._reserved_claims.values()}
+        } | {key for _control, key, _attribution in self._reserved_claims.values()}
         # And its end, so an entry the split that takes them makes (_known_control) is ended too
         for key in [key for key, ended in self._ended.items() if now - ended >= window and key not in busy]:
             del self._ended[key]
@@ -2722,7 +2910,14 @@ class TaskMetrics:
         if fields or custom:
             self._dirty_controls.add(control.attribution.control_key)
 
-    def _post_cpu_share(self, control: ControlUsage, ms: float, rate: float, requests: int = 0) -> None:
+    def _post_cpu_share(
+        self,
+        control: ControlUsage,
+        ms: float,
+        rate: float,
+        requests: int = 0,
+        attribution: Optional[TraceUsage] = None,
+    ) -> None:
         """
         Post a control's share of a shared engine's CPU, and count it where the task and the control show it.
 
@@ -2737,13 +2932,16 @@ class TaskMetrics:
             rate: The ``cpu_compute`` rate, tokens per ms.
             requests: The bindings the server admitted for the control since
                 the last report, counted with the share.
+            attribution: What served the share, when it is a version the
+                control has moved off; the control's own otherwise.
         """
         tokens = _tokens(ms, rate)
-        self.usage_sink.post(control.attribution, {'tokens': tokens}, requests=requests)
+        attribution = attribution or control.attribution
+        self.usage_sink.post(attribution, {'tokens': tokens}, requests=requests)
         record = self._in_flight.get(control.attribution.control_key)
         if record is not None:
             record.charged_ms += ms
-        if has_payer(control.attribution):
+        if has_payer(attribution):
             self._shared_cpu_tokens += tokens
             control.shown['cpu_utilization'] = control.shown.get('cpu_utilization', 0.0) + tokens
             if tokens:
@@ -2773,10 +2971,11 @@ class TaskMetrics:
 
         A control whose binding opened before any of its trees reached a
         snapshot has no entry; the server knows who it is all the same: from
-        the registry (``attribute_control``) while the control is there, or
-        from what the server knew when it admitted the control's binding
-        (``open_binding``), so a control released and unregistered before the
-        report still has its requests counted.
+        what it knew when it admitted the control's binding
+        (``open_binding``), so a control released and unregistered, or moved
+        to another version, before the report still has its requests counted
+        under what served them; or else from the registry
+        (``attribute_control``).
 
         Args:
             control_key: The control's registry key.
@@ -2787,10 +2986,10 @@ class TaskMetrics:
         control = self._controls.get(control_key)
         if control is not None:
             return control
-        usage = self._attribute_control(control_key) if self._attribute_control is not None else None
-        if usage is None:
-            record = self._in_flight.get(control_key)
-            usage = record.attribution if record is not None else None
+        record = self._in_flight.get(control_key)
+        usage = record.attribution if record is not None else None
+        if usage is None and self._attribute_control is not None:
+            usage = self._attribute_control(control_key)
         return self._control(usage) if usage is not None else None
 
     def control_tokens(self, control_key: str) -> Optional[Dict[str, Any]]:
@@ -2921,16 +3120,22 @@ class TaskMetrics:
         """
         return {key: self.control_tokens(key) for key in self._controls}
 
-    def _open_totals(self) -> Dict[str, Dict[str, float]]:
+    def _open_totals(self) -> Dict[str, Dict[Tuple[Any, ...], Dict[str, float]]]:
         """
-        The split timers of the open trees, summed per control in one pass over the trees.
+        The split timers of the open trees, summed per control and what serves them, in one pass over the trees.
 
         Returns:
-            ``{control_key: {timer: ms}}`` for each control with an open tree.
+            ``{control_key: {served: {timer: ms}}}`` for each control with an
+            open tree, ``served`` as ``_served`` names it, or ``()`` for all
+            that is not of a version the control has moved off.
         """
-        totals: Dict[str, Dict[str, float]] = {}
+        totals: Dict[str, Dict[Tuple[Any, ...], Dict[str, float]]] = {}
         for usage in self.traces.values():
-            sums = totals.setdefault(usage.control_key, {})
+            control = self._controls.get(usage.control_key)
+            served = _served(usage)
+            if control is None or served not in control.earlier:
+                served = ()
+            sums = totals.setdefault(usage.control_key, {}).setdefault(served, {})
             for name in CONST_SPLIT_TIMERS:
                 sums[name] = sums.get(name, 0.0) + float(usage.timers.get(name, 0.0))
         return totals
@@ -3063,19 +3268,28 @@ class TaskMetrics:
         opened = self._open_totals()
         self._open_controls = set(opened)
         deltas: Dict[str, Dict[str, float]] = {}
-        control_seen: Dict[str, Dict[str, float]] = {}
+        tally_seen: List[Tuple[Union[ControlUsage, EarlierVersion], Dict[str, float]]] = []
+        # The delta of a control that moved to another version, by version (() for the current one)
+        version_deltas: Dict[str, Dict[Tuple[Any, ...], Dict[str, float]]] = {}
         for key, control in self._controls.items():
             running = opened.get(key, {})
-            now = {name: control.closed.get(name, 0.0) + running.get(name, 0.0) for name in CONST_SPLIT_TIMERS}
-            deltas[key] = {name: now[name] - control.seen.get(name, 0.0) for name in CONST_SPLIT_TIMERS}
-            control_seen[key] = now
+            total = {name: 0.0 for name in CONST_SPLIT_TIMERS}
+            for served, tally in [((), control), *control.earlier.items()]:
+                open_now = running.get(served, {})
+                now = {name: tally.closed.get(name, 0.0) + open_now.get(name, 0.0) for name in CONST_SPLIT_TIMERS}
+                delta = {name: now[name] - tally.seen.get(name, 0.0) for name in CONST_SPLIT_TIMERS}
+                total = {name: total[name] + delta[name] for name in CONST_SPLIT_TIMERS}
+                tally_seen.append((tally, now))
+                if control.earlier:
+                    version_deltas.setdefault(key, {})[served] = delta
+            deltas[key] = total
 
         def commit_window() -> None:
             # The window and what each control has seen of it, taken together; the
             # weights of the trees given up since the last split are this window's alone
-            self._take_window(busy_ms, in_flight_ms, requests)
-            for key, now in control_seen.items():
-                self._controls[key].seen = now
+            self._take_window(busy_ms, in_flight_ms, requests, version_read)
+            for tally, now in tally_seen:
+                tally.seen = now
             self._given_up_weights.clear()
             self._closing_weights = {}
 
@@ -3084,7 +3298,7 @@ class TaskMetrics:
         # server's own records: read now, taken below once the charges are
         # worked out
         busy_ms = self._busy_cpu_ms
-        in_flight_ms, requests = self._read_window()
+        in_flight_ms, requests, version_read = self._read_window()
         # A control the server admitted a binding for, or forwarded a frame
         # of, is known by its own attribution, though none of its trees has
         # reached a snapshot yet
@@ -3141,6 +3355,20 @@ class TaskMetrics:
             else 0.0
             for key, delta in deltas.items()
         }
+        # A control that moved to another version weighs by each version's own CPU and in-flight time, and its
+        # share is divided among them the same way
+        version_ms = {key: self._version_ms(key) for key in version_deltas}
+        version_weights: Dict[str, Dict[Tuple[Any, ...], float]] = {}
+        for key, by_version in version_deltas.items():
+            if in_flight_ms.get(key, 0.0) <= 0:
+                continue
+            version_weights[key] = {
+                # Its CPU in the share of its own time a sample measured; the control's, for one with no time here
+                served: _cpu_weight(delta) * version_ms[key].get(served, (0.0, measured_share[key]))[1]
+                for served, delta in by_version.items()
+            }
+            # No less than it weighed at the last sample of a pipeline that reported down, as any control
+            weights[key] = max(sum(version_weights[key].values()), self._closing_weights.get(key, 0.0))
         measured = sum(weights.values()) + sum(tree_weights.values()) + given_up > 0
         if not measured:
             # No request measured any CPU: the server's in-flight time
@@ -3164,6 +3392,19 @@ class TaskMetrics:
         # in-flight share, it goes to the window's other controls with room
         shares = self._bounded(shares, weights, in_flight_ms, spread=not measured)
 
+        # The parts of a moved control's share that the versions it left pay: by the CPU they measured, or by
+        # their in-flight time when nothing measured any. The rest is the current version's
+        earlier_parts: Dict[str, List[Tuple[TraceUsage, float]]] = {}
+        for key in version_deltas:
+            earlier = self._controls[key].earlier
+            figures = version_weights.get(key, {}) if measured else {k: ms for k, (ms, _) in version_ms[key].items()}
+            whole = sum(figures.values())
+            earlier_parts[key] = [
+                (earlier[served].attribution, figure / whole)
+                for served, figure in figures.items()
+                if served in earlier and figure > 0
+            ]
+
         # Step 6: the charges are worked out: the window is taken, then posted
         commit_window()
         for trace_id, weighed in tree_weighed.items():
@@ -3171,6 +3412,13 @@ class TaskMetrics:
         for key in deltas:
             ms = shares.get(key, 0.0)
             count = requests.get(key, 0)
+            if ms > 0 and rate is not None:
+                whole_ms = ms
+                for attribution, fraction in earlier_parts.get(key, ()):
+                    part_ms = min(ms, whole_ms * fraction)
+                    ms -= part_ms
+                    if part_ms > 0:
+                        self._post_cpu_share(self._controls[key], part_ms, rate, attribution=attribution)
             if ms > 0 and rate is not None:
                 self._post_cpu_share(self._controls[key], ms, rate, requests=count)
             elif count > 0:
@@ -3446,6 +3694,16 @@ class TaskMetrics:
             # none), as the usage rows carry it
             'app_id': self.app_id or None,
         }
+        # The publication the run is for, under the names the usage rows carry it by
+        published = self._publication() if self._publication is not None else None
+        self._published = published or self._published
+        if self._published is not None:
+            writes.context.update(
+                pipe=_registry_name(self._published.address),
+                rung=self._published.rung,
+                team=self._published.team or None,
+                version=self._published.version,
+            )
         return writes
 
     async def _write_report(self, writes: ReportWrites) -> None:
@@ -3565,9 +3823,9 @@ class TaskMetrics:
                 # event loop for about 12 ms a sample. Other tasks run during the read, so whether
                 # the sample was busy is taken first: a request that begins during the read is the
                 # next sample's, not this one's
-                tree = None
+                tree = mark = None
                 if self._sampler is None:
-                    busy = self._take_busy()
+                    busy, mark = self._take_busy(), self._in_flight_mark()
                     self._busy_taken_by_loop = busy
                     try:
                         tree = await asyncio.to_thread(self._read_process_tree)
@@ -3615,7 +3873,8 @@ class TaskMetrics:
                             cpu_ready = self._ready_seconds(cpu_start, tree.at)
                             self._scale_psutil_cpu(cpu_ready, tree.at - cpu_start)
                             cpu_ready_reached = cpu_ready > 0.0
-                        self._accumulate_sample(ready, busy, cpu_ready=cpu_ready_reached)
+                        in_flight, versions = mark if mark is not None else (None, None)
+                        self._accumulate_sample(ready, busy, in_flight, cpu_ready=cpu_ready_reached, versions=versions)
                         busy = None
                     elif reading is not None:
                         # Shown and kept in the peaks only: whether a request was in
@@ -3888,9 +4147,10 @@ class TaskMetrics:
             self.usage_sink.post(usage, tokens, requests=0)
             self._show(control, usage, priced)
             self._attribute_posted(usage, tokens)
-            # Its final split figures stay with its control for the reports to come
+            # Its final split figures stay with its control (its version of it) for the reports to come
+            tally = control.tally(usage)
             for name in CONST_SPLIT_TIMERS:
-                control.closed[name] = control.closed.get(name, 0.0) + float(usage.timers.get(name, 0.0))
+                tally.closed[name] = tally.closed.get(name, 0.0) + float(usage.timers.get(name, 0.0))
             self._remember_closed(trace_id)
             # A copy of its own, so nothing else that holds the accumulator moves it
             self._final_usage[trace_id] = replace(usage, timers=dict(usage.timers), counters=dict(usage.counters))
@@ -4021,10 +4281,11 @@ class TaskMetrics:
             self.usage_sink.post(grown, tokens, requests=0)
             self._show(control, grown, added)
             self._attribute_posted(grown, tokens)
+        tally = control.tally(grown)
         for name in CONST_SPLIT_TIMERS:
             rise = float(grown.timers.get(name, 0.0)) - float(final.timers.get(name, 0.0))
             if rise > 0:
-                control.closed[name] = control.closed.get(name, 0.0) + rise
+                tally.closed[name] = tally.closed.get(name, 0.0) + rise
 
     def _unclaimed_trees(self) -> Dict[int, Dict[str, float]]:
         """
@@ -4050,8 +4311,10 @@ class TaskMetrics:
         """
         # Its totals now count with its control's: what earlier splits
         # already weighed for it is counted as seen once, so retries never weigh it twice
+        usage = self.traces.get(trace_id) or self._final_usage.get(trace_id)
+        tally = control.tally(usage) if usage is not None else control
         for name, ms in (self._weighed.pop(trace_id, None) or {}).items():
-            control.seen[name] = control.seen.get(name, 0.0) + ms
+            tally.seen[name] = tally.seen.get(name, 0.0) + ms
         reserved = self._reserved.get(trace_id, 0.0)
         if reserved <= 0:
             self._reserved.pop(trace_id, None)
@@ -4059,7 +4322,10 @@ class TaskMetrics:
             return
         # Retain claim attribution until settlement completes so a finalized tree
         # whose reservation fails during a rate outage can still retry later.
-        self._reserved_claims[trace_id] = (control, key)
+        # Who it was then goes with it: the control may move to another version before the retry
+        claimed = self._reserved_claims.get(trace_id)
+        attribution = tally.attribution if usage is not None or claimed is None else claimed[2]
+        self._reserved_claims[trace_id] = (control, key, attribution)
         # At the rate in force now, not the windows' it was reserved in; keep the
         # reservation pending if reading billing rates fails so a later report retries it.
         from ai.account import account
@@ -4069,7 +4335,7 @@ class TaskMetrics:
         # Held to the control's bound like any share; what it cannot take is charged to nobody
         bounded = self._bounded({key: reserved}, {key: 1.0}).get(key, 0.0)
         if rate is not None and bounded > 0:
-            self._post_cpu_share(control, bounded, rate)
+            self._post_cpu_share(control, bounded, rate, attribution=attribution)
         self._reserved.pop(trace_id, None)
         self._reserved_claims.pop(trace_id, None)
 
@@ -4080,7 +4346,7 @@ class TaskMetrics:
             if usage is not None:
                 control, key = self._control(usage), usage.control_key
             elif trace_id in self._reserved_claims:
-                control, key = self._reserved_claims[trace_id]
+                control, key, _attribution = self._reserved_claims[trace_id]
             else:
                 continue
             try:
@@ -4449,6 +4715,10 @@ class TaskMetrics:
             self._status.tokens.custom = {}
             self._status.tokens.total = 0.0
 
+            # Who a run nobody called is for, while its control is registered: a run removed before its first
+            # report is gone from the registry by its last one
+            self._published = self._publication() if self._publication is not None else None
+
             # Start monitoring
             self._stop_monitoring.clear()
             self._monitoring_task = asyncio.create_task(self._monitoring_loop())
@@ -4606,6 +4876,7 @@ class TaskMetrics:
             interval = self._ready_seconds(last, now)
             # As in the loop: whether the sample was busy is taken before the read is awaited
             busy = self._take_busy() or self._busy_taken_by_loop
+            in_flight, versions = self._in_flight_mark()
             prev_cpu_at = self._last_child_sample
             try:
                 tree = await asyncio.to_thread(self._read_process_tree)
@@ -4622,7 +4893,7 @@ class TaskMetrics:
             cpu_start = prev_cpu_at if prev_cpu_at is not None else last
             cpu_ready = self._ready_seconds(cpu_start, tree.at)
             self._scale_psutil_cpu(cpu_ready, tree.at - cpu_start)
-            self._accumulate_sample(interval, busy, cpu_ready=cpu_ready > 0.0)
+            self._accumulate_sample(interval, busy, in_flight, cpu_ready=cpu_ready > 0.0, versions=versions)
             self._close_after(closes_at, self._control_weights())
             return now
         except Exception as e:
@@ -4686,7 +4957,9 @@ class TaskMetrics:
             if self._has_odometer():
                 # A total read here is a start to add from: the percent bills the time up to it
                 self._take_container_cpu(odo, began, self._ready_seconds(last, end.at if odo is None else began))
-            self._accumulate_sample(self._ready_seconds(last, end.at), busy or end.busy, end.in_flight)
+            self._accumulate_sample(
+                self._ready_seconds(last, end.at), busy or end.busy, end.in_flight, versions=end.versions
+            )
             billed = True
             return end.at
         except asyncio.CancelledError:
@@ -4726,7 +4999,7 @@ class TaskMetrics:
         self._note_window()
         if not self._take_container_cpu(odo, began, None, ended=end.at):
             return False
-        self._accumulate_sample(self._ready_seconds(last, end.at), end.busy, end.in_flight)
+        self._accumulate_sample(self._ready_seconds(last, end.at), end.busy, end.in_flight, versions=end.versions)
         return True
 
     def _bill_windows(self, last: float, end: SampleEnd, closing: bool) -> bool:
@@ -4754,7 +5027,7 @@ class TaskMetrics:
         if not self._sample_cpu_ms:
             self._track_peaks()
             return False
-        self._accumulate_sample(self._ready_seconds(last, end.at), end.busy, end.in_flight)
+        self._accumulate_sample(self._ready_seconds(last, end.at), end.busy, end.in_flight, versions=end.versions)
         return True
 
     async def _audit_task_usage(self) -> None:

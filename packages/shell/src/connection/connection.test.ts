@@ -533,6 +533,27 @@ test('a listener that throws is logged and the next one still runs, for emit and
 	assert.deepEqual(logged, ["[ConnectionManager] Handler for 'shell:telemetry' threw:", "[ConnectionManager] Handler for 'shell:myApps' threw:"]);
 });
 
+test('the debug log and its live listeners show a login without its key, and the login itself still carries it', async () => {
+	const { manager } = createTestManager();
+	const bus = manager as unknown as {
+		emit(event: string, payload: unknown): void;
+		on(event: string, handler: (payload: { user: ConnectResult }) => void): () => void;
+		onAny(handler: (event: string, payload: unknown) => void): () => void;
+	};
+	delete (manager as { emit?: unknown }).emit;
+	const traced: unknown[] = [];
+	const delivered: string[] = [];
+	bus.onAny((event, payload) => { if (event === 'shell:login') traced.push(payload); });
+	bus.on('shell:login', ({ user }) => delivered.push(user.userToken));
+	bus.emit('shell:login', { user: authenticatedResult });
+	await Promise.resolve();
+
+	assert.deepEqual(delivered, ['rr_test-token']);
+	assert.equal(traced.length, 1);
+	const shown = JSON.stringify([traced, manager.getDebugLog()]);
+	assert.ok(shown.includes('user-123') && !shown.includes('rr_test-token'), shown);
+});
+
 test('a fact held because nobody listens is in the debug log too, so the ALT+D panel shows every fact', () => {
 	const { manager } = createTestManager();
 	manager.reportTelemetry('auth:complete', { is_new: true, waitlisted: true, source: 'shell' });

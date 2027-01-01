@@ -188,7 +188,15 @@ a terminal and `--yes` in scripts.
 
 ## Permissions
 
-Mutations require `task.control` on the TARGET team. Reads follow the visibility model: an org admin sees every team and every personal space; a user sees their own personal space and the teams they are a member of.
+Each mutation names the permission it needs. An org admin holds all of them on every team.
+
+- Publishing needs the publish permission of the artifact's kind: `pipeline.publish` for a pipeline, `app.publish` for an app, `node.publish` for a node. Adding a version (`deploy.add`) needs it on at least one of your teams. Pointing a team at a version, enabling, disabling or removing that deployment, and reading what publishing to a team would use, need it on the TARGET team.
+- Running needs `task.control` on the TARGET team: starting a deployed source now (`deploy.run`), setting, pausing or resuming its schedule, and changing its source settings.
+- Deleting a version (`deploy.delete`) needs `task.control` on at least one of your teams.
+
+A key made with `task.control` alone can run and schedule what is published, but cannot add a version or publish one.
+
+Reads follow the visibility model: an org admin sees every team and every personal space; a user sees their own personal space and the teams they are a member of.
 
 ## App publish ladder
 

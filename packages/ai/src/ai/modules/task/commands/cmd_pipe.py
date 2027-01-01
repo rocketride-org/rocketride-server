@@ -837,6 +837,7 @@ class DeployPipeCommands(_DeployBase):
                 attribution=attribution,
                 deployment=DeploymentRef(org_id=org_id, team_id=team_id, project_id=project_id),
                 trigger='manual',
+                version=dep['version'],
                 ttl=None,
                 trace_level=sched.get('traceLevel') or 'full',
                 debug_out=bool(sched.get('debugOut')),

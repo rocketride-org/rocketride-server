@@ -878,7 +878,7 @@ The shell reports its own product facts on its own reporter, stamped with app `s
 
 ### Debug logging
 
-All events are automatically captured in a circular buffer (500 entries) visible in the Debug Panel (ALT+D).
+All events are automatically captured in a circular buffer (500 entries) visible in the Debug Panel (ALT+D). Credentials in a payload, such as your `rr_` key, are shown as `[redacted]`, both in the panel and in what `getDebugLog()` and `onAny()` give you.
 
 ```typescript
 import { ConnectionManager } from 'shell';

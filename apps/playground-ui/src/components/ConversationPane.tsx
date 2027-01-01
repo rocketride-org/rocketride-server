@@ -35,6 +35,7 @@ import { planHeld } from '../core/friendly';
 import type { FailureViewer } from '../core/friendly';
 import type { AgentSessionMeta } from '../core/history';
 import type { AgentInfo, AgentSource } from '../core/model';
+import { retryDelay } from '../core/notRunning';
 import { openingNeed } from '../core/refusal';
 import { askOnOpen, failureOf, openingFor } from '../core/send';
 import type { Opening, SendFailure } from '../core/send';
@@ -136,19 +137,41 @@ export const ConversationPane: React.FC<IConversationPaneProps> = ({ agentId, se
 	const [aboutOpen, setAboutOpen] = useState(false);
 	// Whether this pane has read its agent: only its first read is the open.
 	const readBefore = useRef(false);
+	// Counts the reads made again while the agent is not running; the effect tells one from an open by it, and
+	// counts the attempts from the last open (retryDelay slows them down, then stops them)
+	const [retry, setRetry] = useState(0);
+	const lastRetry = useRef(0);
+	const openedAtRetry = useRef(0);
 	// The pane's conversation, where the question box is
 	const rootRef = useRef<HTMLDivElement>(null);
 
-	// step: read the agent once per opened agent, when connected
+	// step: read the agent once per opened agent, when connected; one that is not running is read again,
+	// ever less often and for a while only (Open in Playground on a stopped run starts it under the address this
+	// pane already shows; the same answer also means an agent that was removed or is not shared with you)
 	useEffect(() => {
 		if (!client || !isConnected) return undefined;
 		let cancelled = false;
-		setAgent(null);
-		setAgentError(null);
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const again = () => setRetry((n) => n + 1);
+		// A tab in the background reads again only once it is shown
+		const whenShown = () => {
+			if (document.hidden) return;
+			document.removeEventListener('visibilitychange', whenShown);
+			again();
+		};
+		// A read made again leaves the card up until it is answered; an open starts the attempts over
+		if (lastRetry.current === retry) {
+			setAgent(null);
+			setAgentError(null);
+			openedAtRetry.current = retry;
+		}
+		lastRetry.current = retry;
+		const attempt = retry - openedAtRetry.current;
 		loadAgent(client, agentId)
 			.then((info) => {
 				if (cancelled) return;
 				setAgent(info);
+				setAgentError(null);
 				// step: the first read that succeeds is the open (a failed one showed no bar, so
 				// nothing was sent); every later one re-reads after the connection came back
 				const first = !readBefore.current;
@@ -163,13 +186,23 @@ export const ConversationPane: React.FC<IConversationPaneProps> = ({ agentId, se
 				}
 			})
 			.catch((err: unknown) => {
-				if (!cancelled) setAgentError(failureOf(err).message);
+				if (cancelled) return;
+				const failure = failureOf(err);
+				setAgentError(failure.message);
+				const delay = retryDelay(failure.code, attempt);
+				if (delay === null) return;
+				timer = setTimeout(() => {
+					if (document.hidden) document.addEventListener('visibilitychange', whenShown);
+					else again();
+				}, delay);
 			});
 		return () => {
 			cancelled = true;
+			clearTimeout(timer);
+			document.removeEventListener('visibilitychange', whenShown);
 		};
 		// eslint-disable-next-line react-hooks/exhaustive-deps -- read once per opened agent; the callback is the host's
-	}, [client, isConnected, agentId]);
+	}, [client, isConnected, agentId, retry]);
 
 	// The consent dialog, with the refused answer's row it was opened from (null: asked as the agent was opened); null while closed.
 	// A request refused for consent opens it by itself; one already open stays.
