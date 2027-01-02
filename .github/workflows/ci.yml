@@ -569,6 +569,8 @@ jobs:
       # The test suites a pull request runs, picked from the files it changes;
       # also that every tracked file is in an area of scripts/ci/test-scope.json
       - run: node --test scripts/ci/select-tests.test.mjs
+      # The warnings and the job summary of a check-externals run
+      - run: node --test scripts/ci/externals-report.test.mjs
       # Changelog entries: their files in changelog.d/, the check of changelog.yml,
       # and the release notes made from them
       - run: node --test scripts/release/collect-changelog.test.mjs scripts/release/check-changelog-pr.test.mjs scripts/release/release-body.test.mjs

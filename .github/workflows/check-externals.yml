@@ -37,6 +37,7 @@ on:
       - 'packages/**'
       - 'nodes/**'
       - 'tools/contract_checks/**'
+      - 'scripts/ci/externals-report*.mjs'
       - '.github/workflows/check-externals.yml'
   merge_group:
     types: [checks_requested]
@@ -120,8 +121,8 @@ jobs:
       - name: Run check-externals (markers respected)
         # The builder task's own steps build the engine + the four trees, then
         # invoke the CLI. No --install-all: the 7 skip-install bundles and the
-        # 2 disable files stay uninstalled (fast). Tee the output so the
-        # annotate step can scan it.
+        # 2 disable files stay uninstalled (fast). The checker also writes its
+        # failure rows to CHECK_EXTERNALS_ROWS_FILE, for the annotate step.
         #
         # --autoinstall: let the builder install its own Node deps + missing
         #                tooling on a fresh runner (mirrors _build.yaml's Build).
@@ -129,8 +130,8 @@ jobs:
         #                compile; install clang-18 system-wide, like that Build.
         shell: bash
         run: |
-          set -o pipefail
-          ./builder check-externals:run --autoinstall --system-compiler 2>&1 | tee check-externals.log
+          export CHECK_EXTERNALS_ROWS_FILE="$RUNNER_TEMP/check-externals-rows.txt"
+          ./builder check-externals:run --autoinstall --system-compiler
 
       - name: Annotate failures
         # Always run so warnings surface even when the run "succeeded"
@@ -138,14 +139,8 @@ jobs:
         # and [install-failed] lines never set non-zero by design).
         if: always()
         shell: bash
-        run: |
-          # FAIL rows = real interface drift; install-failed = install-layer drift.
-          grep -E '^\[FAIL\]' check-externals.log | while IFS= read -r line; do
-            echo "::warning title=check-externals drift::${line}"
-          done || true
-          grep -E '^\[install-failed\]' check-externals.log | while IFS= read -r line; do
-            echo "::warning title=check-externals install-failed::${line}"
-          done || true
+        # FAIL rows = real interface drift; install-failed = install-layer drift.
+        run: node scripts/ci/externals-report.mjs "$RUNNER_TEMP/check-externals-rows.txt"
 
   # ===========================================================================
   # Nightly lane — full install, fresh constraints, drift detection
@@ -208,24 +203,19 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           INSTALL_ALL_INPUT: ${{ github.event.inputs.install_all }}
         run: |
-          set -o pipefail
+          # The checker writes its failure rows there too, for the annotate step.
+          export CHECK_EXTERNALS_ROWS_FILE="$RUNNER_TEMP/check-externals-rows.txt"
           INSTALL_ALL='--install-all'
           if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$INSTALL_ALL_INPUT" = "false" ]; then
             INSTALL_ALL=''
           fi
           # --system-compiler: clang-18 system-wide, matching _build.yaml's Build.
-          ./builder check-externals:run --rebuild-cache $INSTALL_ALL --autoinstall --system-compiler 2>&1 | tee check-externals.log
+          ./builder check-externals:run --rebuild-cache $INSTALL_ALL --autoinstall --system-compiler
 
       - name: Annotate failures
         if: always()
         shell: bash
-        run: |
-          grep -E '^\[FAIL\]' check-externals.log | while IFS= read -r line; do
-            echo "::warning title=check-externals drift::${line}"
-          done || true
-          grep -E '^\[install-failed\]' check-externals.log | while IFS= read -r line; do
-            echo "::warning title=check-externals install-failed::${line}"
-          done || true
+        run: node scripts/ci/externals-report.mjs "$RUNNER_TEMP/check-externals-rows.txt"
 
       # -----------------------------------------------------------------------
       # PHASE 2 (NOT YET ENABLED): auto-file a GitHub issue on nightly failure.
@@ -245,9 +235,9 @@ jobs:
       #   with:
       #     script: |
       #       const fs = require('fs');
-      #       let log = '';
-      #       try { log = fs.readFileSync('check-externals.log', 'utf8'); } catch (e) {}
-      #       const fails = log.split('\n').filter(l => l.startsWith('[FAIL]') || l.startsWith('[install-failed]'));
+      #       let rows = '';
+      #       try { rows = fs.readFileSync(`${process.env.RUNNER_TEMP}/check-externals-rows.txt`, 'utf8'); } catch (e) {}
+      #       const fails = rows.split('\n').filter(Boolean);
       #       const date = new Date().toISOString().split('T')[0];
       #       const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
       #       const body = [

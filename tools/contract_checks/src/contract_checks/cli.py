@@ -19,10 +19,12 @@ not absence.
 from __future__ import annotations
 
 import argparse
+import functools
 import hashlib
 import importlib.metadata
 import importlib.util
 import json
+import os
 import re
 import subprocess
 import sys
@@ -259,6 +261,43 @@ def resolve_distributions_to_modules(distributions: set[str]) -> set[str]:
 # --------------------------------------------------------------------------- #
 
 
+#: Names the file that also gets every ``[FAIL]`` and ``[install-failed]`` row, one per line. CI makes its
+#: warnings from it: the builder puts a prefix before each line of the output, and can cut one in two. A
+#: process of its own inherits the variable and adds its rows to the same file.
+ROWS_FILE_ENV = 'CHECK_EXTERNALS_ROWS_FILE'
+
+
+@functools.lru_cache(maxsize=None)
+def _note_unwritable_rows_file(rows_file: str, error: str) -> None:
+    """Say on stderr that the rows file cannot be written; the cache keeps it to one note per file and error."""
+    print(f'check-externals: cannot write {rows_file}, CI will not list every failed row: {error}', file=sys.stderr)
+
+
+def _print_failure(row: str, file=None) -> None:
+    """
+    Print one ``[FAIL]`` or ``[install-failed]`` row, and add it to the rows file when CI names one.
+
+    The row holds names and error texts of third parties, so its line breaks are
+    escaped: one row is one line, and no part of it can start a line of its own.
+    A rows file that cannot be written is noted once on stderr: the report must
+    not change the result of the run.
+
+    Args:
+        row:  The row, tag included.
+        file: The stream to print to; stdout when not given.
+    """
+    row = '\\n'.join(row.splitlines())
+    print(row, file=file)
+    rows_file = os.environ.get(ROWS_FILE_ENV)
+    if rows_file:
+        # A file name can hold bytes that are not UTF-8: the row is written all the same
+        try:
+            with open(rows_file, 'a', encoding='utf-8', errors='backslashreplace', newline='\n') as rows:
+                rows.write(f'{row}\n')
+        except OSError as e:
+            _note_unwritable_rows_file(rows_file, f'{type(e).__name__}: {e}')
+
+
 def _emit(triple_id: str, where: str, status: str, message: str, verbose: bool) -> None:
     """
     Print one result row, respecting verbosity.
@@ -277,7 +316,11 @@ def _emit(triple_id: str, where: str, status: str, message: str, verbose: bool) 
         return
     tag = {'ok': 'OK  ', 'skip': 'SKIP', 'fail': 'FAIL'}[status]
     suffix = f': {where}' if where else ''
-    print(f'[{tag}] {triple_id}{suffix}: {message}')
+    row = f'[{tag}] {triple_id}{suffix}: {message}'
+    if status == 'fail':
+        _print_failure(row)
+    else:
+        print(row)
 
 
 # --------------------------------------------------------------------------- #
@@ -573,7 +616,7 @@ def _install_all_requirements(
             # the file again to install it: a marker written after this read takes effect on the next run
             admitted_bytes = req.read_bytes()
         except OSError as e:
-            print(f'[install-failed] {req}: {type(e).__name__}: {e}', file=sys.stderr)
+            _print_failure(f'[install-failed] {req}: {type(e).__name__}: {e}', file=sys.stderr)
             continue
         disabled, disable_reason = requirements_file_disabled(req, admitted_bytes)
         if disabled:
@@ -605,7 +648,7 @@ def _install_all_requirements(
             # The refusal is of the file as the engine read it: one that no longer holds the admitted bytes
             # (a marker written meanwhile) is no file to hand on, as after an install
             if not _still_admitted(req, admitted_bytes):
-                print(
+                _print_failure(
                     f'[install-failed] {req}: RuntimeError: the file changed or went away during its install',
                     file=sys.stderr,
                 )
@@ -622,7 +665,7 @@ def _install_all_requirements(
             # Files with fundamental incompatibilities should use the
             # stronger `# contract-check: disable` marker so they never
             # reach this branch.
-            print(
+            _print_failure(
                 f'[install-failed] {req}: {type(e).__name__}: {e}',
                 file=sys.stderr,
             )
@@ -778,7 +821,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             # Its versions are that resolve's: the engine's own pins hold only for what it did not move
             use_constraints_of(str(only))
         except Exception as e:
-            print(f'[install-failed] {only}: {type(e).__name__}: {e}', file=sys.stderr)
+            _print_failure(f'[install-failed] {only}: {type(e).__name__}: {e}', file=sys.stderr)
             not_installed = True
     elif not args.no_install:
         ensure_constraints()
