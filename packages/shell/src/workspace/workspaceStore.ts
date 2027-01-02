@@ -341,6 +341,13 @@ export class WorkspaceStore {
 		const scopeChanged = workspace !== undefined && this.lastWorkspace !== undefined && workspace !== this.lastWorkspace;
 		const replaced = !!client && ((this.lastClient !== null && client !== this.lastClient) || scopeChanged);
 		const changed = client !== this.client || isConnected !== this.isConnected || replaced;
+		// Only previously requested partitions need a fresh baseline. The headless
+		// active partition is an in-memory placeholder, never a file to probe.
+		const invalidated = replaced
+			? [...new Set([...Object.keys(this.partitions), ...this.provisional.keys()])].filter(
+				(partition) => !this.headless || partition !== this.activePartition
+			)
+			: [];
 		if (changed) {
 			this.connectionRevision++;
 			this.partitionLoads.clear();
@@ -368,7 +375,15 @@ export class WorkspaceStore {
 		if (workspace !== undefined) this.lastWorkspace = workspace;
 		this.client = client;
 		this.isConnected = isConnected;
-		if (replaced) this.commit();
+		if (replaced) {
+			this.commit();
+			// Retained topics otherwise keep the former workspace's values until
+			// a realm happens to attach again. Publish the cleared bags before
+			// hydrating the same requested partitions against the replacement.
+			this.notifyPrefs(SHELL_PARTITION);
+			for (const partition of invalidated) this.notifyPrefs(partition);
+			for (const partition of invalidated) void this.ensurePartition(partition);
+		}
 		if (!client) return;
 
 		if (!isConnected) {

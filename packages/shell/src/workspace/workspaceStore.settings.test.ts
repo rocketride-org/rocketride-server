@@ -666,3 +666,56 @@ test('a case-variant listing entry cannot establish that a workspace file is abs
 	assert.equal(writes.has(file), false);
 	assert.equal(store.prefsFor(partition).activeView, 'new-view');
 });
+
+test('replacement clears retained prefs and settings, then hydrates an already attached partition', async () => {
+	const partition = appPartition('acme.tool');
+	const file = '.workspace/acme.tool.workspace.json';
+	const { store } = await makeStore({
+		[file]: { prefs: { activeView: 'old' }, appState: {}, settings: { 'acme.tool.flag': true } },
+	});
+	await store.ensurePartition(partition);
+	let retainedPrefs = store.prefsFor(partition);
+	let retainedSettings = store.settingsFor(partition);
+	const unsubscribe = store.onPrefsChanged((changed) => {
+		if (changed === partition) {
+			retainedPrefs = store.prefsFor(partition);
+			retainedSettings = store.settingsFor(partition);
+		}
+	});
+	let finishRead!: (value: unknown) => void;
+	const read = new Promise<unknown>((resolve) => { finishRead = resolve; });
+	const replacement = makeClient({}, async (path) => {
+		if (path === file) return read;
+		throw new Error('ENOENT');
+	});
+	store.setConnection(replacement.client, true);
+	assert.deepEqual(retainedPrefs, {}, 'the old retained prefs must be invalidated synchronously');
+	assert.deepEqual(retainedSettings, {}, 'the old retained settings must be invalidated synchronously');
+	finishRead({ prefs: { activeView: 'new' }, appState: {}, settings: { 'acme.tool.flag': false } });
+	await settle();
+	assert.equal(retainedPrefs.activeView, 'new');
+	assert.deepEqual(retainedSettings, { 'acme.tool.flag': false });
+	assert.equal(replacement.reads.filter((path) => path === file).length, 1);
+	assert.equal(replacement.writes.size, 0);
+	unsubscribe();
+});
+
+test('headless replacement reconnects requested partitions without probing the placeholder', async () => {
+	const partition = appPartition('acme.tool');
+	const file = '.workspace/acme.tool.workspace.json';
+	const original = makeClient({ [file]: { prefs: { activeView: 'old' }, appState: {} } });
+	const store = new WorkspaceStore({ defaultAppId: 'vscode', headless: true });
+	store.setConnection(original.client, true);
+	await store.ensurePartition(partition);
+	await settle();
+	const replacement = makeClient({ [file]: { prefs: { activeView: 'new' }, appState: {} } });
+	store.setConnection(replacement.client, false);
+	assert.notEqual(store.prefsFor(partition).activeView, 'old');
+	assert.equal(replacement.reads.length, 0);
+	store.setConnection(replacement.client, true);
+	await settle();
+	assert.equal(store.prefsFor(partition).activeView, 'new');
+	assert.equal(replacement.reads.filter((path) => path === file).length, 1);
+	assert.equal(replacement.reads.some((path) => path.endsWith('/vscode.workspace.json')), false);
+	assert.equal(replacement.writes.size, 0);
+});
