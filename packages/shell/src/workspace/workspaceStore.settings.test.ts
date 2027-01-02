@@ -344,7 +344,7 @@ test('the same workspace reconnect restarts a pending attach and ignores the sta
 test('a later edit on a replacement client uses that workspace baseline', async () => {
 	const file = '.workspace/test.app.workspace.json';
 	const saved = { prefs: { activeView: 'other-workspace' }, appState: { other: 43 } };
-	const { store, client, writes } = await makeStore({ [file]: { prefs: { activeView: 'old-workspace' }, appState: { old: 42 } } });
+	const { store, writes } = await makeStore({ [file]: { prefs: { activeView: 'old-workspace' }, appState: { old: 42 } } });
 	const replacement = makeClient({ [file]: saved });
 	store.setAppStateKey(store.activePartition, 'oldPending', true);
 	store.setConnection(null, false);
