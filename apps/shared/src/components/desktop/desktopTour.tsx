@@ -21,24 +21,23 @@
 // SOFTWARE.
 
 // =============================================================================
-// DESKTOP TOUR: the stops of the Desktop's first-run guided tour
+// DESKTOP TOUR: the stops of the Desktop's guided tour
 // =============================================================================
 //
-// What the shared GuidedTour says about the Desktop: the apps on it, the
-// RocketRide and Playground tiles when they are there (or, for a person
-// invited into a workspace, their team's apps), the way to add more, and the
-// way to make it yours. The host adds stops for its own chrome: its Catalog
-// button before "Make it yours", its account button last. No welcome or
-// finish card: the tour opens on its first stop.
+// What the mascot guide says about the Desktop, each stop about one real
+// thing: the apps on it, the way to the Catalog (the host's own stop), the
+// pencil, and the account button (the host's, last). For a person invited
+// into a workspace the first stop is their team's apps. Shown again from the
+// account menu it is shorter: no account stop, fewer words, nothing about a
+// first day.
 //
-// A stop whose element is missing is passed over by the tour.
+// The words name only the apps that are on the Desktop when they are read.
+// A stop whose element is missing is passed over by the guide.
 
-import { LayoutGrid, MessageSquare, Palette, PlusCircle, Users } from 'lucide-react';
-import { RocketRideMark } from 'shell';
-import type { IGuidedTourCard, IGuidedTourStop, FirstUseMode } from 'shell';
+import type { IGuidedTourStop, FirstUseMode } from 'shell';
+import type { GuideStop } from '../guide';
 import { START_APPS } from './firstUseApps';
 import { EDIT_BUTTON } from './headerStyles';
-import { listNames } from './tileFrom';
 import type { DesktopApp } from './types';
 
 // =============================================================================
@@ -48,21 +47,25 @@ import type { DesktopApp } from './types';
 /** The stop that points at a tile's dots; the view shows them while it does. */
 export const TILE_MENU_STOP = 'tile-menu';
 
-/** The stop that puts the Desktop into edit mode while it shows (not for an invited person). */
-export const EDIT_STOP = 'edit';
+/** The stop that points at the pencil. */
+const EDIT_STOP = 'edit';
+
+/** The first stop: the apps on the Desktop. */
+const APPS_STOP = 'apps';
 
 /** Marks the greeting block (set by DesktopView). */
 export const HEADER_ATTR = 'data-rr-desktop-header';
+
+/** Marks the box that hugs the greeting and the pencil after it. */
+export const GREETING_ATTR = 'data-rr-desktop-greeting';
 /** Marks the "Add apps and agents" tile (set by DesktopView). */
 export const ADD_ATTR = 'data-rr-desktop-add';
-
-const ICON = 18;
 
 const BUILDER_ID = 'rocketride.pipeBuilder';
 const PLAYGROUND_ID = 'rocketride.playground';
 
-/** Counts said as words, for "We've started you with three: ...". */
-const COUNT = ['', 'one', 'two', 'three', 'four', 'five', 'six'];
+/** Taller than this share of the window, the Day 1 block is not one thing to point at: the first tile is. */
+const BLOCK_MAX = 0.4;
 
 // =============================================================================
 // TYPES
@@ -84,7 +87,7 @@ export interface IDesktopTourInput {
 	workspace?: string;
 	/** The tiles a team or the workspace put on the Desktop, in Desktop order. */
 	teamTiles?: readonly string[];
-	/** The tiles on the desktop (their names, for the stops' words, and whether there are any). */
+	/** The tiles on the Desktop now (never one still on its way). */
 	apps: readonly DesktopApp[];
 	/** The tile whose dots the tour may point at, or null when the desktop has none. */
 	menuAppId: string | null;
@@ -92,17 +95,73 @@ export interface IDesktopTourInput {
 	canAdd: boolean;
 	/** The user's first name. */
 	name?: string;
-	/** False when the Desktop has no groups, so no edit mode and no "Make it yours" stop. Default true. */
+	/** False when the Desktop has no groups, so no edit mode and no pencil stop. Default true. */
 	edit?: boolean;
-	/** The host's own stops, shown last. */
+	/** The host's own stops: its Catalog button, and its account button (id 'account'), which comes last. */
 	hostStops: readonly IGuidedTourStop[];
+	/** Opens RocketRide: offered on the last card of a first tour when its tile is on the Desktop. */
+	onOpenBuilder?: () => void;
 }
 
-/** A whole tour: what GuidedTour is mounted with. */
+/** A whole tour: what MascotGuide is mounted with. */
 export interface IDesktopTour {
-	stops: IGuidedTourStop[];
-	welcome?: IGuidedTourCard;
-	finish?: IGuidedTourCard;
+	stops: GuideStop[];
+	/** Where the mascot rests when the tour ends: the host's account button, when it has a stop for it. */
+	dock?: string;
+}
+
+/** The part of the first-use record a visit is weighed from. */
+export interface IVisitRecord {
+	/** True once the workspace file has been read. */
+	ready: boolean;
+	/** The first-use answer. */
+	mode: FirstUseMode | undefined;
+	/** True while a key of the record is not set. */
+	isFirstUse: (key: string) => boolean;
+	/** True when the tour's own flag is there and cleared, which only "Tour" in an account menu writes. */
+	asked?: boolean;
+}
+
+// =============================================================================
+// THE RECORD: a first visit, or the tour shown again
+// =============================================================================
+
+/**
+ * The record's key for "this Desktop's tour has ended once". It is written
+ * once the tour's own flag is set: right after the tour closes, and on load
+ * for a record whose tour was seen before the key existed.
+ *
+ * @param hostAppId - The app hosting the Desktop.
+ * @returns The key.
+ */
+export function tourSeenKey(hostAppId: string): string {
+	return `${hostAppId}:replay`;
+}
+
+/**
+ * Whether this Desktop's tour has ended before, finished or skipped.
+ *
+ * @param record - The first-use record.
+ * @param hostAppId - The app hosting the Desktop.
+ * @returns True when it has: the tour is then a replay.
+ */
+export function tourSeen(record: IVisitRecord, hostAppId: string): boolean {
+	return !!record.asked || !record.isFirstUse(tourSeenKey(hostAppId)) || !record.isFirstUse(`${hostAppId}:finished`);
+}
+
+/**
+ * Whether this is the person's first visit: no answer, and the tour never
+ * ended or asked for again. "Tour" in the account menu clears only the
+ * tour's own flag, so a record with no answer (an invited person, an account
+ * older than the question) is not a first visit again: only the tour replays.
+ *
+ * @param record - The first-use record.
+ * @param hostAppId - The app hosting the Desktop.
+ * @returns True on a first visit.
+ */
+export function firstVisit(record: IVisitRecord, hostAppId: string): boolean {
+	if (!record.ready || !hostAppId || record.mode) return false;
+	return record.isFirstUse(hostAppId) && !tourSeen(record, hostAppId);
 }
 
 // =============================================================================
@@ -132,6 +191,67 @@ export function tourMenuApp(mode: FirstUseMode | undefined, apps: readonly Deskt
 	return preferred ?? apps[0]?.id ?? null;
 }
 
+/**
+ * What the apps stop points at: on Day 1 the block of tiles, when it is one
+ * small thing; else the first of the given tiles; on an empty Desktop the
+ * greeting. A phone gets the named tiles together when they are small enough, so the card never covers one.
+ *
+ * @param ids - The tiles the words are about, first choice first.
+ * @param phone - True on a phone-sized window.
+ * @returns The element getter.
+ */
+function appsTarget(ids: readonly string[], phone: boolean): () => Element | null {
+	return () => {
+		if (typeof document === 'undefined') return null;
+		// A tile still inside its reserved slot is not on the Desktop yet
+		const landed = (el: Element): boolean => !el.closest('[data-rr-desktop-slot]');
+		const named = ids.map((id) => [...document.querySelectorAll(tileSelector(id))].find(landed)).filter((el): el is Element => !!el);
+		const tile = named[0] ?? [...document.querySelectorAll('[data-rr-desktop-tile]')].find(landed) ?? null;
+		if (!tile) return document.querySelector(`[${HEADER_ATTR}]`);
+		const small = (el: Element | null): el is Element => !!el && el.getBoundingClientRect().height <= window.innerHeight * BLOCK_MAX;
+		const block = phone ? null : tile.closest('[data-rr-desktop-day1]');
+		if (small(block)) return block;
+		// The tiles the words name, together: the nearest box that holds them all, when it is small enough
+		// for the card to sit clear of it (on a phone the card would otherwise cover the second tile).
+		if (named.length > 1) {
+			let box: Element | null = tile.parentElement;
+			while (box && !named.every((el) => box?.contains(el))) box = box.parentElement;
+			if (small(box)) return box;
+		}
+		return tile;
+	};
+}
+
+/**
+ * The first stop's words on a first tour: the starter apps that are on the
+ * Desktop, in start order, and what each is for.
+ *
+ * @param mode - The first-use answer.
+ * @param apps - The tiles on the Desktop.
+ * @returns The sentence.
+ */
+function startWords(mode: FirstUseMode | undefined, apps: readonly DesktopApp[]): string {
+	const has = (id: string): boolean => apps.some((a) => a.id === id);
+	const start = mode ? START_APPS[mode] : [];
+	const builder = start.includes(BUILDER_ID) && has(BUILDER_ID);
+	const playground = start.includes(PLAYGROUND_ID) && has(PLAYGROUND_ID);
+	if (builder && playground) return 'This is your Desktop. You start with RocketRide, where you build apps and agents, and Playground, where you talk to them.';
+	if (builder) return 'This is your Desktop. You start with RocketRide, where you build apps and agents.';
+	if (playground) return 'This is your Desktop. You start with Playground, where you talk to agents.';
+	if (apps.length === 0) return 'This is your Desktop. Apps and agents you add from the Catalog appear here.';
+	return 'This is your Desktop. Your apps live here, and only you see it.';
+}
+
+/**
+ * A host's stop, as the guide takes it.
+ *
+ * @param stop - The host's stop.
+ * @returns The guide's stop.
+ */
+function fromHost(stop: IGuidedTourStop): GuideStop {
+	return { id: stop.id, target: stop.selector, title: stop.title, body: stop.text };
+}
+
 // =============================================================================
 // TOUR
 // =============================================================================
@@ -140,122 +260,77 @@ export function tourMenuApp(mode: FirstUseMode | undefined, apps: readonly Deskt
  * Builds the desktop's tour.
  *
  * @param input - {@link IDesktopTourInput}.
- * @returns The stops.
+ * @returns The stops, and where the mascot rests afterwards.
  */
-export function desktopTour({ mode, invite = false, first = true, admin = false, phone = false, workspace = '', teamTiles = [], apps, canAdd, edit = true, hostStops }: IDesktopTourInput): IDesktopTour {
-	const has = (appId: string): boolean => apps.some((a) => a.id === appId);
-	const press = phone ? 'tap' : 'press';
-	// The host's account stop, and any after it, come last; its others (the Catalog) before "Make it yours"
+export function desktopTour({ mode, invite = false, first = true, admin = false, phone = false, teamTiles = [], apps, edit = true, hostStops, onOpenBuilder }: IDesktopTourInput): IDesktopTour {
+	// The host's account stop, and any after it, come last; its others (the Catalog) before the pencil
 	const accountAt = hostStops.findIndex((stop) => stop.id === 'account');
-	const hostBefore = accountAt < 0 ? hostStops : hostStops.slice(0, accountAt);
-	const hostAfter = accountAt < 0 ? [] : hostStops.slice(accountAt);
-	// The first stop points at the tiles; an empty Desktop has none, so the header instead
-	const deskSelector = apps.length > 0 ? '[data-rr-desktop-tile]' : `[${HEADER_ATTR}]`;
+	const hostBefore = (accountAt < 0 ? hostStops : hostStops.slice(0, accountAt)).map(fromHost);
+	// Shown again, the tour was opened from the account menu: it does not point back at it
+	const hostAfter = accountAt < 0 || !first ? [] : hostStops.slice(accountAt).map(fromHost);
+	const dock = accountAt < 0 ? undefined : hostStops[accountAt].selector;
+	const starters = (mode ? START_APPS[mode] : []).filter((id) => apps.some((a) => a.id === id));
+	const press = phone ? 'Tap' : 'Press';
+	const stops: GuideStop[] = [];
 
-	if (invite) {
-		const stops: IGuidedTourStop[] = [
-			{
-				id: 'desk',
-				selector: deskSelector,
-				title: 'Your Desktop',
-				text: first
-					? `${workspace || 'Your workspace'} has been set up for you. Your team\u2019s apps are here and ready, with nothing to connect.`
-					: 'Your team\u2019s apps are here, next to anything you\u2019ve added.',
-				icon: <LayoutGrid size={ICON} />,
-			},
-		];
-		if (teamTiles.length > 0) {
-			stops.push({
-				id: 'team',
-				selector: teamTiles.map(tileSelector).join(', '),
-				title: 'Your team\u2019s apps',
-				text: 'Added for your team, so everyone on it has them. You can still move them wherever suits you.',
-				icon: <Users size={ICON} />,
-			});
-		}
-		stops.push(...hostBefore);
-		if (edit) {
-			stops.push({
-				id: EDIT_STOP,
-				selector: `.${EDIT_BUTTON}`,
-				title: 'Make it yours',
-				text: `${phone ? 'Tap' : 'Press'} the pencil to move things between groups and pick a wallpaper.`,
-				icon: <Palette size={ICON} />,
-			});
-		}
-		stops.push(...hostAfter);
-		return { stops };
-	}
-
-	// First run names the apps the answer started the desktop with, as their tiles name them
-	const starters = mode && first ? apps.filter((a) => START_APPS[mode].includes(a.id) || a.id === PLAYGROUND_ID) : [];
-	const names = starters.map((a) => a.name);
-	const started = names.length > 1 && COUNT[names.length] ? `${COUNT[names.length]}: ${listNames(names)}` : listNames(names);
-
-	const stops: IGuidedTourStop[] = [
-		{
-			id: 'desk',
-			selector: deskSelector,
-			title: 'Your Desktop',
-			text: started
-				? `This is where your apps live. Only you see these. We\u2019ve started you with ${started}.`
-				: mode === 'user'
-					? 'This is where your apps live, ready to open whenever you need them.'
-					: 'This is where your apps live. Open one, move them around, or add more from the Catalog.',
-			icon: <LayoutGrid size={ICON} />,
-		},
-	];
-
-	const rocketride: IGuidedTourStop = {
-		id: `tile:${BUILDER_ID}`,
-		selector: tileSelector(BUILDER_ID),
-		title: mode && first ? 'This is RocketRide' : 'RocketRide',
-		text: 'Where you build, monitor and publish your apps and agents.',
-		icon: <RocketRideMark size={ICON} color="var(--rr-text-primary)" />,
-	};
-	const playground: IGuidedTourStop = {
-		id: `tile:${PLAYGROUND_ID}`,
-		selector: tileSelector(PLAYGROUND_ID),
-		title: mode && first ? 'This is Playground' : 'Playground',
-		text:
-			mode === 'builder'
-				? 'An interface to try out and use agents you build or add from the Catalog, right in your browser.'
-				: 'Where you talk to agents. Pick one, ask it something, and see what it does.',
-		icon: <MessageSquare size={ICON} />,
-	};
-	const tiles = mode === 'builder' ? [rocketride, playground] : [playground, rocketride];
-	for (const stop of tiles) if (has(stop.id.slice(5))) stops.push(stop);
-
-	if (canAdd) {
+	// Everything on an invited person's Desktop came from their team: the tour opens on that
+	const teamOnly = invite && teamTiles.length > 0 && apps.every((a) => teamTiles.includes(a.id));
+	if (!teamOnly) {
 		stops.push({
-			id: 'add',
-			selector: `[${ADD_ATTR}]`,
-			title: 'Add apps and agents',
-			text: 'Opens the Catalog, where you pick more apps and agents to put on this desktop.',
-			icon: <PlusCircle size={ICON} />,
+			id: APPS_STOP,
+			target: appsTarget(starters, phone),
+			title: apps.length > 0 ? 'Your apps' : 'Your Desktop',
+			body: !first
+				? apps.length > 0
+					? 'Open an app from here. Only you see this Desktop.'
+					: 'Apps and agents you add from the Catalog appear here.'
+				: invite
+					? apps.length > 0
+						? 'This is your Desktop. Your team\u2019s apps are here, next to anything you add.'
+						: 'This is your Desktop. Apps your team adds will appear here.'
+					: startWords(mode, apps),
+			side: 'bottom',
+		});
+	}
+	if (invite && teamTiles.length > 0) {
+		stops.push({
+			id: 'team',
+			target: appsTarget(teamTiles, phone),
+			title: 'Your team\u2019s apps',
+			body: first ? 'Added for your team, so everyone on it has them. You can move them wherever suits you.' : 'Added for your team. Open one from here.',
+			side: 'bottom',
 		});
 	}
 	stops.push(...hostBefore);
-	// The Desktop goes into edit mode for this stop (the view turns it on), so the light takes in the groups and the edit bar
 	if (edit) {
 		stops.push({
 			id: EDIT_STOP,
-			selector: `[${HEADER_ATTR}], [data-rr-group], [data-rr-well], [data-rr-edit-bar]`,
-			title: 'Make it yours',
-			text: `Drag a shortcut to move it between groups. Pick a wallpaper and how tiles look below, then ${press} Done.`,
-			icon: <Palette size={ICON} />,
+			// The greeting with its pencil, not the pencil alone: beside so small a button the mascot would
+			// stand on the name. Beside this box it stands clear of the words, and the card goes under them.
+			target: (): Element | null => {
+				if (typeof document === 'undefined') return null;
+				const pencil = document.querySelector(`.${EDIT_BUTTON}`);
+				return pencil?.closest(`[${GREETING_ATTR}]`) ?? pencil;
+			},
+			side: 'bottom',
+			title: 'Edit your Desktop',
+			body: first ? `${press} the pencil to move apps around, group them and pick a wallpaper.` : 'The pencil moves apps, groups them and picks a wallpaper.',
 		});
 	}
 	// An admin whose Desktop has a team's apps: how to give an app to a team
-	if (admin && teamTiles.length > 0) {
+	if (first && !invite && admin && teamTiles.length > 0) {
 		stops.push({
 			id: 'share',
-			selector: tileSelector(teamTiles[0]),
+			target: tileSelector(teamTiles[0]),
 			title: 'Share with your team',
-			text: 'To give an app to a team, open its menu and choose Share with. It goes on the Desktop of everyone on that team.',
-			icon: <Users size={ICON} />,
+			body: 'To give an app to a team, open its menu and choose Share with. It goes on the Desktop of everyone on that team.',
 		});
 	}
 	stops.push(...hostAfter);
-	return { stops };
+	// The last card of a first tour offers the next step
+	const last = stops[stops.length - 1];
+	if (first && onOpenBuilder && last && apps.some((a) => a.id === BUILDER_ID)) {
+		stops[stops.length - 1] = { ...last, action: { label: 'Open RocketRide', run: onOpenBuilder } };
+	}
+	return { stops, dock };
 }

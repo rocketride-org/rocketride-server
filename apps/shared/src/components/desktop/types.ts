@@ -179,7 +179,9 @@ export interface DesktopFirstUse {
 	/**
 	 * Tour stops for the HOST's own chrome (its nav, its account menu). A
 	 * stop with the id 'account', and any after it, come last; the others
-	 * come before the Desktop's "Make it yours" stop.
+	 * come before the Desktop's pencil stop. Shown again from the account
+	 * menu, the tour leaves the account stop out. Only `id`, `selector`,
+	 * `title` and `text` are used.
 	 */
 	tourStops?: readonly IGuidedTourStop[];
 	/** The same stops, worded for who the tour is for; when given, used in place of `tourStops`. */

@@ -25,7 +25,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, FolderPlus, Pencil, Plus } from 'lucide-react';
-import { useSubscriptions, Banner, Button, GuidedTour, ToastHost, forgetFirstUse, useAppTour, useFirstUse, type FirstUseMode, useOptionalWorkspace, isOrgAdminOf, ConnectionManager, isAgent, installKeyboardMode, PlanBox, shownPlan, useViewportSize, useAuthUser } from 'shell';
+import { useSubscriptions, Banner, Button, ToastHost, showToast, forgetFirstUse, useAppTour, useFirstUse, type FirstUseMode, useOptionalWorkspace, isOrgAdminOf, ConnectionManager, isAgent, installKeyboardMode, PlanBox, shownPlan, useViewportSize, useAuthUser, SHELL_PARTITION, realmPrefsHub, typedPrefs, usePref, type ShellPrefsMap } from 'shell';
 import { DesktopAppCard } from './DesktopAppCard';
 import { DesktopGroup, type IDesktopGroupControls } from './DesktopGroup';
 import type { GroupAct } from './GroupMenu';
@@ -34,8 +34,9 @@ import { FindOffDesktop } from './FindOffDesktop';
 import { findTiles, offDesktopRows, type FindGroup } from './findDesktop';
 import { FirstUseDialog, type FirstUseStep, type IFirstUseSetup } from './FirstUseDialog';
 import { onOpenAppInfo } from './openAppInfo';
-import { ADD_ATTR, EDIT_STOP, HEADER_ATTR, TILE_MENU_STOP, desktopTour, tourMenuApp } from './desktopTour';
-import { confetti } from './confetti';
+import { MascotGuide } from '../guide';
+import { ADD_ATTR, GREETING_ATTR, HEADER_ATTR, TILE_MENU_STOP, desktopTour, firstVisit, tourMenuApp, tourSeen, tourSeenKey, type IDesktopTour } from './desktopTour';
+import { StarterLanding, StarterSlot, firstPerch, setTileDown } from './StarterLanding';
 import { START_APPS, startAppName, startChanges } from './firstUseApps';
 import { COPY, canMoveGroup, createGroup, day1Groups, deleteGroup, drawnGroups, dropResult, moveApp, moveGroup, newGroupId, onShownApps, readLayout, renameGroup, setCollapsed, showGroups, withShownApps, type EditResult, type LayoutDoc, type ShownGroup } from './groups';
 import { useDesktopLayout } from './useDesktopLayout';
@@ -120,6 +121,9 @@ const S = {
 		alignItems: 'center',
 	} as CSSProperties,
 
+	/** The greeting and its pencil, hugged. */
+	words: { display: 'flex', alignItems: 'center', minWidth: 0, flex: '0 1 auto' } as CSSProperties,
+
 	/** The greeting: one line, page-title type. */
 	greeting: {
 		flex: '0 1 auto',
@@ -130,6 +134,8 @@ const S = {
 		lineHeight: 1.15,
 		letterSpacing: -0.5,
 		color: 'var(--rr-text-primary)',
+		// A long name with no space breaks instead of running off a narrow window
+		overflowWrap: 'anywhere',
 	} as CSSProperties,
 
 	/** The greeting on a phone. */
@@ -300,7 +306,46 @@ const NONE_REMOVED: ReadonlySet<string> = new Set();
 const REMOVE_GRACE_MS = 4000;
 
 /** How long the tour waits at most for the first-use answer's starter tiles to arrive. */
-const START_WAIT_MS = 4000;
+const START_WAIT_MS = 8000;
+
+/** A to Z by name, then by id: the order of a Desktop nobody has arranged (the server's, and the host's). */
+function byName(a: { id: string; name?: string }, b: { id: string; name?: string }): number {
+	const x = (a.name ?? '').toLowerCase();
+	const y = (b.name ?? '').toLowerCase();
+	return x < y ? -1 : x > y ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
+
+/**
+ * The tiles with the places kept for apps on their way, each where its tile
+ * will land: A to Z among the others on a Desktop nobody has arranged (the
+ * order the server gives it), at the end once the person has arranged it.
+ *
+ * @param apps - The tiles on the Desktop, in the host's order.
+ * @param kept - The places to keep.
+ * @param unarranged - True when no arrangement of the person's is stored.
+ * @returns The tiles and the places, in drawing order.
+ */
+export function withKeptPlaces<A extends { id: string; name?: string }>(apps: readonly A[], kept: readonly A[], unarranged: boolean): A[] {
+	const sorted = unarranged && apps.every((app, i) => i === 0 || byName(apps[i - 1], app) <= 0);
+	return sorted ? [...apps, ...kept].sort(byName) : [...apps, ...kept];
+}
+
+/** How long a starter app's place is kept for it; after that the place goes and a notice says it has not arrived. */
+const SLOT_KEEP_MS = 20000;
+
+/** The app the last card of a first tour offers to open. */
+const BUILDER_ID = 'rocketride.pipeBuilder';
+
+/** The host's stop on its account button. */
+const ACCOUNT_STOP = 'account';
+
+/** No starter app is on its way (a stable reference). */
+const NO_IDS: readonly string[] = [];
+
+/** The tile inside a kept place: it gives the place its size and is never seen or pressed. */
+const UNSEEN: CSSProperties = { visibility: 'hidden' };
+const NO_ADAPTER: DesktopAdapter = {};
+const NO_REMOVAL = (): void => {};
 
 /** A host that passes no tour stops of its own (a stable reference, so the tour is not rebuilt each render). */
 const NO_STOPS: readonly never[] = [];
@@ -365,15 +410,51 @@ export function starterAddsMessage(failed: readonly string[]): string {
 	const named = failed.map(startAppName);
 	const names = named.length === 1 ? named[0] : `${named.slice(0, -1).join(', ')} and ${named[named.length - 1]}`;
 	const them = failed.length === 1 ? 'it' : 'them';
-	return `${names} could not be added to your desktop. You can add ${them} from the Catalog.`;
+	return `${names} could not be added to your Desktop. You can add ${them} from the Catalog.`;
+}
+
+/**
+ * The sentence naming the starter apps that have not arrived in time.
+ *
+ * @param late - Their ids (at least one).
+ * @returns The message.
+ */
+function starterLateMessage(late: readonly string[]): string {
+	const named = late.map(startAppName);
+	const names = named.length === 1 ? named[0] : `${named.slice(0, -1).join(', ')} and ${named[named.length - 1]}`;
+	return `${names} ${late.length === 1 ? 'has' : 'have'} not been added yet. If ${late.length === 1 ? 'it does' : 'they do'} not appear, add ${late.length === 1 ? 'it' : 'them'} from the Catalog.`;
+}
+
+/** The starter apps the tour is waiting for: the ones being added, and whether every add has settled. */
+export interface IStartWait {
+	ids: readonly string[];
+	settled: boolean;
+}
+
+/**
+ * Whether the tour must wait: for the first-use window, for the starter
+ * apps (their adds to settle and their tiles to be on the Desktop), and for
+ * those tiles to be set down. A tour that opened sooner pointed at tiles
+ * that were still moving, or not drawn yet.
+ *
+ * @param o - The window is open; the starter apps awaited (null: none, or the wait ran out); the tiles on the Desktop; a landing is under way.
+ * @returns True while the tour stays closed.
+ */
+export function tourWaits(o: { window: boolean; wait: IStartWait | null; onDesktop: readonly string[]; landing: boolean }): boolean {
+	if (o.window || o.landing) return true;
+	return !!o.wait && (!o.wait.settled || o.wait.ids.some((id) => !o.onDesktop.includes(id)));
 }
 
 /** Props for {@link StarterAddsNotice}. */
 export interface IStarterAddsNoticeProps {
 	/** The starter apps whose add failed; none draws nothing. */
 	failed: readonly string[];
+	/** The starter apps that have not arrived in time (their adds may still land). */
+	late?: readonly string[];
 	/** Hides the notice. */
 	onDismiss: () => void;
+	/** Its box, when not the grid's width (on Day 1 the centred block's, clear of the plan box). */
+	style?: CSSProperties;
 }
 
 /**
@@ -383,13 +464,16 @@ export interface IStarterAddsNoticeProps {
  * @param props - {@link IStarterAddsNoticeProps}.
  * @returns The banner, or null when every add landed.
  */
-export function StarterAddsNotice({ failed, onDismiss }: IStarterAddsNoticeProps): React.ReactElement | null {
-	if (failed.length === 0) return null;
+export function StarterAddsNotice({ failed, late = NO_IDS, onDismiss, style }: IStarterAddsNoticeProps): React.ReactElement | null {
+	if (failed.length === 0 && late.length === 0) return null;
+	// an add that fails after its place was given up is named once, as failed
+	const waiting = late.filter((id) => !failed.includes(id));
+	const text = [failed.length > 0 ? starterAddsMessage(failed) : '', waiting.length > 0 ? starterLateMessage(waiting) : ''].filter(Boolean).join(' ');
 	return (
-		<div style={S.notice}>
+		<div style={style ?? S.notice}>
 			<Banner variant="warning">
 				<div style={S.noticeRow}>
-					<span style={S.noticeText}>{starterAddsMessage(failed)}</span>
+					<span style={S.noticeText}>{text}</span>
 					<Button variant="secondary" small onClick={onDismiss}>
 						Dismiss
 					</Button>
@@ -431,28 +515,32 @@ function givenNameOf(who: NameIdentity | null | undefined): string {
 
 /**
  * Saves the name from the name step to the person's profile: the full name,
- * its first word as the given name and the rest as the family name. A failed
- * save is logged; the name step does not come back for it.
+ * its first word as the given name and the rest as the family name. The name
+ * step does not come back for a failed save: the Desktop says so and offers
+ * to try again.
  *
  * @param name - The confirmed name.
  * @param who - The signed-in identity (its other fields are sent as they are).
+ * @returns True when the name was saved.
  */
-async function saveName(name: string, who: NameIdentity): Promise<void> {
+async function saveName(name: string, who: NameIdentity): Promise<boolean> {
 	const words = name.split(' ').filter(Boolean);
 	try {
-		await ConnectionManager.getInstance()
-			.getClient()
-			?.account.updateProfile({
-				displayName: name,
-				givenName: words[0] ?? name,
-				familyName: words.slice(1).join(' '),
-				preferredUsername: who.preferredUsername ?? '',
-				email: who.email ?? '',
-				phoneNumber: who.phoneNumber ?? '',
-				locale: who.locale ?? '',
-			});
+		const client = ConnectionManager.getInstance().getClient();
+		if (!client) return false;
+		await client.account.updateProfile({
+			displayName: name,
+			givenName: words[0] ?? name,
+			familyName: words.slice(1).join(' '),
+			preferredUsername: who.preferredUsername ?? '',
+			email: who.email ?? '',
+			phoneNumber: who.phoneNumber ?? '',
+			locale: who.locale ?? '',
+		});
+		return true;
 	} catch (err) {
 		console.log('[desktop] saving the name failed:', err);
+		return false;
 	}
 }
 
@@ -520,6 +608,8 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	const windowWidth = viewport.w;
 	const railRoomy = hasPlanBox && railOn(planRail, windowWidth);
 	const fold = usePlanBox(windowWidth);
+	// The stop the tour is on (the tile-menu stop shows one tile's dots; the account stop tucks the plan box away)
+	const [tourStop, setTourStop] = useState<string | null>(null);
 	const open = !fold.minimised;
 	const rootRef = useRef<HTMLDivElement>(null);
 
@@ -573,10 +663,28 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 		};
 		removal.then(back, restore);
 	}, []);
-	const apps = useMemo(() => (deferIds || removed.size > 0 ? allApps.filter((app) => !deferIds?.has(app.id) && !removed.has(app.id)) : allApps), [allApps, deferIds, removed]);
+	const realApps = useMemo(() => (deferIds || removed.size > 0 ? allApps.filter((app) => !deferIds?.has(app.id) && !removed.has(app.id)) : allApps), [allApps, deferIds, removed]);
+	// The starter apps on their way after the name step: each has its place on the Desktop before it arrives, so
+	// nothing shifts when it does. `slots` are the ones being added; `openSlots` adds the ones that will be
+	// (while the name step is still up). A place is drawn as a tile (StarterSlot), so every layout counts it.
+	const [slots, setSlots] = useState<readonly string[]>(NO_IDS);
+	// The starter apps the first-use answer could not add. A place is given up in the same draw that says so,
+	// so the notice and the place's going are one change, not two.
+	const [failedAdds, setFailedAdds] = useState<string[]>([]);
+	const [preSlots, setPreSlots] = useState<readonly string[]>(NO_IDS);
+	// A place is kept where its tile will land. On a Desktop nobody has arranged (no stored groups: none sent,
+	// or `rev` 0) the server and the host order the tiles A to Z, so the place goes in by name; once the
+	// person has arranged it, a new tile is added at the end, and so is its place.
+	const unarranged = !layout || !((layout.rev ?? 0) > 0);
+	const { apps, slotIds } = useMemo(() => {
+		const ids = [...preSlots, ...slots].filter((id, i, all) => all.indexOf(id) === i && !failedAdds.includes(id) && !realApps.some((app) => app.id === id));
+		if (ids.length === 0) return { apps: realApps, slotIds: new Set<string>(NO_IDS) };
+		const kept = ids.map((id): DesktopApp => ({ id, moduleId: id, name: startAppName(id) }));
+		return { apps: withKeptPlaces(realApps, kept, unarranged), slotIds: new Set(ids) };
+	}, [realApps, slots, preSlots, unarranged, failedAdds]);
 	// The tiles now, for the console's first-visit reset (rrFirstUse), which reads them when it is called
-	const appsRef = useRef(apps);
-	appsRef.current = apps;
+	const appsRef = useRef(realApps);
+	appsRef.current = realApps;
 	// Editing (the pencil): every group drawn, headings always, the "New group" well; and the group being renamed
 	const [editing, setEditing] = useState(false);
 	const [renaming, setRenaming] = useState<string | null>(null);
@@ -686,7 +794,14 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	// The groups as drawn: the drag's preview while one is under way
 	const shownDoc = drag?.preview ?? doc;
 	// The groups as the person placed them (no edit-only groups), shared by Find, Day 1 and the drawn groups
-	const ownGroups = useMemo(() => (shownDoc ? showGroups(shownDoc, apps) : null), [shownDoc, apps]);
+	const ownGroups = useMemo(() => {
+		if (!shownDoc) return null;
+		const shown = showGroups(shownDoc, apps);
+		// showGroups puts what the document does not hold at the end of My apps. A kept place goes where the
+		// server will put its tile: on a Desktop nobody has arranged, A to Z among the others.
+		if (slotIds.size === 0 || !unarranged) return shown;
+		return shown.map((group) => (group.mine && group.apps.some((app) => slotIds.has(app.id)) ? { ...group, apps: [...group.apps].sort(byName) } : group));
+	}, [shownDoc, apps, slotIds, unarranged]);
 	const findGroups = useMemo<FindGroup[]>(
 		() =>
 			ownGroups
@@ -732,8 +847,24 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	const welcome = !!firstUse?.welcome;
 	// A person invited into someone else's workspace hears what was set up for them instead of the question
 	const invited = welcome && !isOrgAdminOf(authUser);
-	// A first visit: nothing answered, the tour never seen, and not asked for again from the account menu
-	const fresh = record.ready && !!hostAppId && !record.mode && record.isFirstUse(hostAppId) && record.isFirstUse(`${hostAppId}:replay`);
+	// A first visit: nothing answered and the tour never ended. "Tour" in the account menu clears only the tour's
+	// own flag, so the record must say elsewhere that the tour has ended once. That mark is written here, as
+	// soon as the record shows the tour's flag set: right after the tour closes, and on load for a record whose
+	// tour ended before the mark existed. (A write of its own, after the tour's: two writes to the record in one
+	// tick can be answered out of step, and the tour would flicker open.) Without the mark a record with no
+	// answer (an invited person, an older account) took the menu's Tour for a first visit, name step and all.
+	// Read from the record itself as well: the menu's Tour leaves the tour's flag there, cleared, which a flag
+	// never set does not look like.
+	const shellPrefs = useMemo(() => typedPrefs<ShellPrefsMap>(realmPrefsHub(ConnectionManager.getInstance()).partition(SHELL_PARTITION)), []);
+	const rawRecord = usePref(shellPrefs, 'firstUse');
+	const visit = useMemo(() => ({ ready: record.ready, mode: record.mode, isFirstUse: record.isFirstUse, asked: !!hostAppId && rawRecord?.[hostAppId] === false }), [record, rawRecord, hostAppId]);
+	const tourEnded = useRef(false);
+	const seenKey = tourSeenKey(hostAppId);
+	useEffect(() => {
+		if (!firstUse || !record.ready || !hostAppId) return;
+		if (!record.isFirstUse(hostAppId) && record.isFirstUse(seenKey)) record.markUsed(seenKey);
+	}, [firstUse, record, hostAppId, seenKey]);
+	const fresh = firstVisit(visit, hostAppId) && !tourEnded.current;
 	const askMode = !!firstUse?.askMode;
 	const wanted = useMemo<FirstUseStep[]>(() => {
 		const out: FirstUseStep[] = [];
@@ -750,7 +881,9 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 		if (flow === null && wanted.length > 0) setFlow(wanted);
 	}, [flow, wanted]);
 	const [stepNow, setStepNow] = useState<FirstUseStep | null>(null);
-	const nameOpen = !!steps && (stepNow ?? steps[0]) === 'name';
+	// The window is closing for good after Continue: the name is given, so the greeting shows it while the window goes
+	const [windowLeaving, setWindowLeaving] = useState(false);
+	const nameOpen = !!steps && (stepNow ?? steps[0]) === 'name' && !windowLeaving;
 	// The name the person confirmed, shown until the host's own catches up with it
 	const [confirmed, setConfirmed] = useState<string | null>(null);
 	const hostName = useRef(greetingName);
@@ -840,8 +973,12 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	const inFlow = hasPlanBox && !rail && (!!planRail || windowWidth < MINIMISED_BELOW);
 	// Where the box is drawn: the rail; without room for it, its own line under the greeting, or minimised, its ring at
 	// the right of the greeting row; else the column beside the Desktop, which keeps it open
+	// While the tour is on the account button, the open box folds to its ring: the button is right above it, so
+	// the tour's card would otherwise lie on top of it. Only how the box is drawn changes: the Desktop keeps the
+	// room it gave the open box, so nothing else moves, and the person's own choice is not touched.
+	const planTucked = tourStop === ACCOUNT_STOP && open;
 	const planAt = rail ? 'rail' : inFlow ? (open ? 'line' : 'head') : hasPlanBox ? 'side' : null;
-	const planBox = planAt === 'side' ? <PlanBox /> : <PlanBox minimised={fold.minimised} onMinimise={fold.onMinimise} instant={fold.instant} foldRef={fold.foldRef} />;
+	const planBox = planAt === 'side' ? <PlanBox /> : <PlanBox minimised={fold.minimised || planTucked} onMinimise={fold.onMinimise} instant={fold.instant && !planTucked} foldRef={fold.foldRef} />;
 	const planOpen = rail && open;
 	// The root takes the rail's room (margin and padding) only outside the Day 1 look
 	const railShift = rail && !day1.composed;
@@ -853,8 +990,9 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	useFlip(rootRef, { composed: day1.composed, style: tileStyle, planOpen, planPref: fold.pref, moves, order });
 	// The starter apps the first-use answer is adding: the tour waits until their writes settle and their
 	// tiles are on the Desktop (they arrive later, with the account's next update), so it can name them all
-	const [startWait, setStartWait] = useState<{ ids: readonly string[]; settled: boolean } | null>(null);
-	const starting = !!startWait && (!startWait.settled || startWait.ids.some((id) => !apps.some((a) => a.id === id)));
+	const [startWait, setStartWait] = useState<IStartWait | null>(null);
+	const onDesktop = useMemo(() => realApps.map((a) => a.id), [realApps]);
+	const starting = tourWaits({ window: false, wait: startWait, onDesktop, landing: false });
 	const waitingStart = startWait !== null;
 	useEffect(() => {
 		if (!waitingStart) return;
@@ -866,47 +1004,154 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	// starts with START_APPS.builder after the name step, and the tour runs as for "Build your own". Invited
 	// people and hosts without welcome (hello-ui) are untouched.
 	const autoStart = welcome && !askMode && !invited;
-	// The tour waits for the steps (the name step among them), and then for the starter tiles: giveName calls
-	// answer() in the same handler that ends the steps, so `starting` takes the hold over with no gap
-	const appTour = useAppTour(firstUse ? hostAppId : '', !!steps || starting);
+	// From the window to the tour, one mascot (StarterLanding): it starts where the window's stood, sets the
+	// starter tiles down as they arrive, and ends on the tour's first stop. `done` once the tour may open.
+	const [landing, setLanding] = useState<{ from: { left: number; top: number; width: number; height: number } | null; done: boolean } | null>(null);
+	/** The starter apps of this visit's start; the ones a place was kept for; and the ones set down in it. */
+	const startIds = useRef<readonly string[]>(NO_IDS);
+	const awaited = useRef(new Set<string>());
+	const setDown = useRef(new Set<string>());
+	slotIds.forEach((id) => awaited.current.add(id));
+	// A tile whose place was kept is set down in it as it is drawn: the same way with the mascot beside it
+	// (the landing) or after the tour has opened, whenever the tile comes
+	const settling = useRef<(() => void)[]>([]);
+	useLayoutEffect(() => {
+		for (const id of onDesktop) {
+			if (!awaited.current.has(id) || setDown.current.has(id)) continue;
+			setDown.current.add(id);
+			const stop = setTileDown(id);
+			if (stop) settling.current.push(stop);
+		}
+	}, [onDesktop]);
+	useEffect(() => {
+		const running = settling.current;
+		return () => {
+			running.forEach((stop) => stop());
+		};
+	}, []);
+	// The tour waits for the steps (the name step among them), then for the starter tiles to be on the Desktop
+	// and set down: the name step's Continue starts the adds and the landing in the handler that closes the
+	// window, so one hold takes over from the other with no gap
+	const appTour = useAppTour(firstUse ? hostAppId : '', tourWaits({ window: !!steps, wait: startWait, onDesktop, landing: !!landing && !landing.done }));
 	const touring = appTour.open;
-	// The stop the tour is on: the tile-menu stop shows one tile's dots.
-	const [tourStop, setTourStop] = useState<string | null>(null);
+	// The stop the tour is on (the tile-menu stop shows one tile's dots), and its place among the stops
+	const [tourAt, setTourAt] = useState(-1);
 
-	// The starter apps the first-use answer could not add: shown until dismissed,
-	// since a refused add does not bring the question back
-	const [failedAdds, setFailedAdds] = useState<string[]>([]);
-	const dismissFailedAdds = useCallback(() => setFailedAdds([]), []);
+	// The starter apps the first-use answer could not add, and the ones that have not arrived in time: shown
+	// until dismissed, since a refused add does not bring the question back
+	const [lateAdds, setLateAdds] = useState<readonly string[]>(NO_IDS);
+	const dismissFailedAdds = useCallback(() => {
+		setFailedAdds([]);
+		setLateAdds(NO_IDS);
+	}, []);
+	// A place is given up when its app arrives or its add fails; one still empty after a long while goes, with a notice
+	useEffect(() => {
+		if (slots.length === 0) return;
+		const open = slots.filter((id) => !onDesktop.includes(id) && !failedAdds.includes(id));
+		if (open.length !== slots.length) setSlots(open.length === 0 ? NO_IDS : open);
+	}, [slots, onDesktop, failedAdds]);
+	const slotsOpen = slots.length > 0;
+	useEffect(() => {
+		if (!slotsOpen) return;
+		const timer = setTimeout(() => {
+			setSlots((open) => {
+				if (open.length > 0) setLateAdds(open);
+				return NO_IDS;
+			});
+		}, SLOT_KEEP_MS);
+		return () => clearTimeout(timer);
+	}, [slotsOpen]);
+	// A late app that arrives after all is no longer late
+	useEffect(() => {
+		if (lateAdds.length === 0 || !lateAdds.some((id) => onDesktop.includes(id))) return;
+		setLateAdds((late) => late.filter((id) => !onDesktop.includes(id)));
+	}, [lateAdds, onDesktop]);
+	// While the name step is up on a first visit, the starter apps that Continue will add already have their places
+	const willStart = autoStart && fresh && !!steps && !record.mode;
+	useEffect(() => {
+		const ids = willStart ? startChanges('builder', onDesktop).add : NO_IDS;
+		setPreSlots((was) => (was.join('\n') === ids.join('\n') ? was : ids));
+	}, [willStart, onDesktop]);
 
-	/** The first-use answer: remember it, then start the desktop from it. */
+	// A name that could not be saved: said on the Desktop, with a way to try again
+	const [unsavedName, setUnsavedName] = useState<string | null>(null);
+	const keepName = useCallback(
+		(name: string) => {
+			if (!authUser) return;
+			void saveName(name, authUser).then((saved) => {
+				setUnsavedName(saved ? null : name);
+				if (saved) setUnsaved((n) => n + 1);
+			});
+		},
+		[authUser],
+	);
+	// Counts saves that landed after a failed one, so "Name saved." is said once for each
+	const [unsaved, setUnsaved] = useState(0);
+	const retried = useRef(false);
+	useEffect(() => {
+		if (unsaved > 0 && retried.current) showToast('Name saved.');
+		retried.current = false;
+	}, [unsaved]);
+
+	/**
+	 * The first-use answer: remember it, then start the desktop from it.
+	 *
+	 * @param mode - The answer.
+	 * @param keepWindow - The window closes by itself (the name step's Continue): it is not taken away here.
+	 */
 	const answer = useCallback(
-		(mode: FirstUseMode) => {
-			const desktop = apps.map((a) => a.id);
+		(mode: FirstUseMode, keepWindow = false) => {
+			const desktop = realApps.map((a) => a.id);
+			const add = startChanges(mode, desktop).add;
 			// A first day: the starter apps may start Day 1 with as many as fit
 			markFirstDay(authUser?.defaultOrgId ?? '');
-			setFlow('done');
-			setStartWait({ ids: startChanges(mode, desktop).add, settled: false });
+			if (!keepWindow) setFlow('done');
+			startIds.current = add;
+			setSlots(add.length === 0 ? NO_IDS : add);
+			setStartWait({ ids: add, settled: false });
 			void startDesktop(mode, desktop, adapter, record.setMode).then((failed) => {
 				setFailedAdds(failed);
 				setStartWait((wait) => wait && { ids: wait.ids.filter((id) => !failed.includes(id)), settled: true });
 			});
 		},
-		[apps, adapter, record, authUser?.defaultOrgId],
+		[realApps, adapter, record, authUser?.defaultOrgId],
 	);
+	const onAnswer = useCallback((mode: FirstUseMode) => answer(mode), [answer]);
 
 	/** Continue on the name step: remembered, shown at once, and saved to the profile when it changed. */
 	const giveName = useCallback(
 		(name: string) => {
 			record.markUsed(NAMED_KEY);
 			setConfirmed(name);
+			// The last step: the window closes by itself (onWindowClosed), into the mascot that goes on to the tour
 			if (steps && steps[steps.length - 1] === 'name') {
-				if (autoStart && !record.mode) answer('builder');
-				else setFlow('done');
+				setWindowLeaving(true);
+				if (autoStart && !record.mode) answer('builder', true);
 			}
-			if (authUser && name !== (authUser.displayName ?? '').trim()) void saveName(name, authUser);
+			if (authUser && name !== (authUser.displayName ?? '').trim()) keepName(name);
 		},
-		[record, steps, authUser, autoStart, answer],
+		[record, steps, authUser, autoStart, answer, keepName],
 	);
+
+	/** The window starts to close with the tour to come: the mascot goes on from where the window's stood. */
+	const onWindowLeave = useCallback((from: DOMRect | null) => {
+		setLanding({ from: from ? { left: from.left, top: from.top, width: from.width, height: from.height } : null, done: false });
+	}, []);
+	/** The window has closed after the name step. */
+	const onWindowClosed = useCallback(() => {
+		setFlow('done');
+		setWindowLeaving(false);
+	}, []);
+
+	// A record that says the name step is done but holds no answer (the person left before the question, when
+	// one followed the name): the starter apps are added now, once, as Continue would have
+	const lateStart = useRef(false);
+	useEffect(() => {
+		if (lateStart.current || !autoStart || !fresh || steps || flow !== null || record.isFirstUse(NAMED_KEY)) return;
+		lateStart.current = true;
+		setLanding({ from: null, done: false });
+		answer('builder');
+	}, [autoStart, fresh, steps, flow, record, answer]);
 
 	// Typed in the browser console, rrFirstUse() plays this person's first visit again with no reload: the
 	// tour, and on a host with welcome the name step and then the start (or, when invited, what was set up).
@@ -923,7 +1168,17 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 			setStepNow(null);
 			setConfirmed(null);
 			setFailedAdds([]);
+			setLateAdds(NO_IDS);
 			setStartWait(null);
+			setSlots(NO_IDS);
+			setLanding(null);
+			setWindowLeaving(false);
+			setUnsavedName(null);
+			startIds.current = NO_IDS;
+			setDown.current.clear();
+			awaited.current.clear();
+			tourEnded.current = false;
+			lateStart.current = false;
 			const save = 'Wait a second before reloading, so the reset is saved.';
 			if (!autoStart) return `First visit reset: it plays again. ${save}`;
 			const missing = START_APPS.builder.filter((id) => !appsRef.current.some((a) => a.id === id)).map(startAppName);
@@ -962,58 +1217,77 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	const setupDone = useCallback(
 		(tour: boolean) => {
 			setFlow('done');
-			if (!tour) closeTourNow();
+			if (tour) return;
+			// Straight to the Desktop: the tour is done, and from here on it is a replay
+			tourEnded.current = true;
+			closeTourNow();
 		},
 		[closeTourNow],
 	);
 
-	const menuAppId = tourMenuApp(record.mode, apps);
+	const menuAppId = tourMenuApp(record.mode, realApps);
 	const hostStops = firstUse?.tourStops ?? NO_STOPS;
 	const stopsFor = firstUse?.tourStopsFor;
 	// Day 1 has no add tile, so its tour has no stop for one
 	const canAdd = !!onAddApps && !day1.composed;
 	const tourPhone = windowWidth <= 600;
-	const tourFirst = record.isFirstUse(`${hostAppId}:replay`);
+	// The first tour, or one shown again from the account menu (shorter, and it never brings the first visit back)
+	const tourFirst = !tourSeen(visit, hostAppId) && !tourEnded.current;
 	const tourAdmin = isOrgAdminOf(authUser);
 	const workspaceName = authUser?.organization?.name ?? '';
+	// The last card's "Open RocketRide": the tour finishes first, then the app opens
+	const openAfter = useRef(false);
+	const openBuilder = useCallback(() => {
+		openAfter.current = true;
+	}, []);
+	// The first stop's words name the starter apps that are on the Desktop: built again when one arrives late, but
+	// only while the tour is still on that stop
+	const startersNow = (record.mode ? START_APPS[record.mode] : NO_IDS).filter((id) => onDesktop.includes(id)).join(',');
+	const startersSaid = useRef(startersNow);
+	if (tourAt <= 0) startersSaid.current = startersNow;
+	const guided = touring || !!landing;
+	const lastTour = useRef<IDesktopTour | null>(null);
 	const tour = useMemo(() => {
-		if (!touring) return null;
+		if (!guided) return lastTour.current;
 		const stops = stopsFor ? stopsFor({ kind: invited ? 'invite' : record.mode, admin: tourAdmin, phone: tourPhone, first: tourFirst, workspace: workspaceName }) : hostStops;
-		return desktopTour({ mode: record.mode, invite: invited, first: tourFirst, admin: tourAdmin, phone: tourPhone, workspace: workspaceName, teamTiles, apps, menuAppId, canAdd, name: greetingName, edit: !!doc, hostStops: stops });
-		// eslint-disable-next-line react-hooks/exhaustive-deps -- the tiles' NAMES and the groups are read once, when the tour starts: rebuilding it as they arrive would restart the stop it is on
-	}, [touring, record.mode, menuAppId, canAdd, greetingName, hostStops, stopsFor, invited]);
-	// The tour's "Make it yours" stop puts the Desktop into edit mode while it shows (an invited person's only points at the pencil)
-	const tourEdit = useRef(false);
-	const onTourStop = useCallback(
-		(id: string | null) => {
-			setTourStop(id);
-			const want = id === EDIT_STOP && !invited;
-			if (want && !editingRef.current) {
-				tourEdit.current = true;
-				setEditing(true);
-			} else if (!want && tourEdit.current) {
-				tourEdit.current = false;
-				setEditing(false);
-			}
-		},
-		[invited],
-	);
+		return desktopTour({ mode: record.mode, invite: invited, first: tourFirst, admin: tourAdmin, phone: tourPhone, workspace: workspaceName, teamTiles, apps: realApps, menuAppId, canAdd, name: greetingName, edit: !!doc, hostStops: stops, onOpenBuilder: openBuilder });
+		// eslint-disable-next-line react-hooks/exhaustive-deps -- the tiles and the groups are read when the tour starts (and when a starter app arrives on its first stop): building it again as they change would swap the stops under the person
+	}, [guided, record.mode, menuAppId, canAdd, greetingName, hostStops, stopsFor, invited, tourFirst, tourPhone, startersSaid.current]);
+	lastTour.current = tour;
+	const tourRef = useRef(tour);
+	tourRef.current = tour;
+	const perch = useCallback(() => (tourRef.current ? firstPerch(tourRef.current.stops) : null), []);
+	const onLanded = useCallback(() => setLanding((was) => was && { ...was, done: true }), []);
+	const onLandingGone = useCallback(() => setLanding(null), []);
+	const onTourStop = useCallback((id: string, index: number) => {
+		setTourStop(id);
+		setTourAt(index);
+	}, []);
 	const closeTour = appTour.close;
+	const afterTour = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+	useEffect(() => () => clearTimeout(afterTour.current), []);
+	const launchRef = useRef<(appId: string) => void>(() => {});
 	const endTour = useCallback(
-		(completed: boolean) => {
+		(reason: 'finished' | 'skipped') => {
 			setTourStop(null);
-			if (tourEdit.current) {
-				tourEdit.current = false;
-				setEditing(false);
-			}
-			// Confetti only the first time a person finishes it
-			if (completed && record.isFirstUse(`${hostAppId}:finished`)) {
-				record.markUsed(`${hostAppId}:finished`);
-				confetti();
-			}
+			setTourAt(-1);
+			// From here on the tour is a replay: the menu's Tour never brings the first visit back
+			tourEnded.current = true;
 			closeTour();
+			const open = openAfter.current && reason === 'finished';
+			openAfter.current = false;
+			clearTimeout(afterTour.current);
+			afterTour.current = setTimeout(() => {
+				if (open) {
+					launchRef.current(BUILDER_ID);
+					return;
+				}
+				// The first tour started from the name window, which is gone: focus would be left on nothing
+				const active = document.activeElement;
+				if (!active || active === document.body) rootRef.current?.querySelector<HTMLElement>(`.${TILE.hit}`)?.focus({ preventScroll: true });
+			}, 0);
 		},
-		[closeTour, record, hostAppId],
+		[closeTour],
 	);
 
 	/**
@@ -1026,7 +1300,17 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	 * @returns The card.
 	 */
 	const renderCard = (app: DesktopApp, i: number, gid?: string, day1Size?: Day1TileSize): React.ReactElement => {
-		const landing = arrivals.arriving(app.id) && !deferred.current?.has(app.id) && !prefersReducedMotion();
+		// A starter app on its way: its place, the size of its tile, so nothing shifts when it arrives
+		if (slotIds.has(app.id)) {
+			return (
+				<StarterSlot key={`slot:${app.id}`} appId={app.id} label={slots.includes(app.id) ? `Adding ${app.name}` : undefined}>
+					<DesktopAppCard app={app} onLaunch={() => {}} adapter={NO_ADAPTER} allowRemove={false} resolveIcon={resolveIcon} animStyle={UNSEEN} look={tileStyle} day1={day1Size} phone={phoneGrid} onRemoved={NO_REMOVAL} />
+				</StarterSlot>
+			);
+		}
+		// A tile whose place was kept is set down in it (setTileDown), and never plays the plain landing as well
+		const carried = awaited.current.has(app.id);
+		const dropping = !carried && arrivals.arriving(app.id) && !deferred.current?.has(app.id) && !prefersReducedMotion();
 		return (
 			<DesktopAppCard
 				key={app.id}
@@ -1036,8 +1320,8 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 				status={statusOf(app.id)}
 				allowRemove={allowRemove}
 				resolveIcon={resolveIcon}
-				animStyle={landing ? LAND_STYLE : reveal.getItemStyle(i)}
-				arriving={landing}
+				animStyle={carried ? undefined : dropping ? LAND_STYLE : reveal.getItemStyle(i)}
+				arriving={dropping}
 				tourDots={tourStop === TILE_MENU_STOP && app.id === menuAppId}
 				menuOpen={menuFor === app.id}
 				onMenu={(on) => setMenuFor(on ? app.id : null)}
@@ -1065,7 +1349,8 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	 * @param appId - The app.
 	 * @param open - Opens it.
 	 */
-	const leaveThen = (appId: string, open: () => void): void => {
+	launchRef.current = (appId: string) => leaveThen(appId, () => launch(appId));
+	function leaveThen(appId: string, open: () => void): void {
 		const root = rootRef.current;
 		if (!root || typeof root.animate !== 'function' || prefersReducedMotion()) return open();
 		const box = root.querySelector<HTMLElement>(`[data-rr-desktop-tile="${appId.replace(/["\\]/g, '\\$&')}"] .rr-dk-tile-box`);
@@ -1091,7 +1376,7 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 			setTimeout(() => out.forEach((animation) => animation.cancel()), 600);
 		};
 		setTimeout(go, 240);
-	};
+	}
 
 	// The "Add apps and agents" tile: with a Catalog to open, the last cell of the grid (of My apps, with groups).
 	// Hidden while a search is on, so only matches show.
@@ -1424,6 +1709,8 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	const onRootKey = (e: React.KeyboardEvent<HTMLDivElement>): void => {
 		if (e.key !== 'Escape' || !editing || renaming !== null || dragNow()) return;
 		const target = e.target as Element | null;
+		// A key from something drawn elsewhere (the tour's card, in the page body) is not the Desktop's
+		if (rootRef.current && target && !rootRef.current.contains(target)) return;
 		if (target?.closest?.('input, textarea, [role="menu"], [role="dialog"]')) return;
 		setEditing(false);
 	};
@@ -1436,6 +1723,8 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	const onRootClick = (e: React.MouseEvent<HTMLDivElement>): void => {
 		if (!editing || renaming !== null) return;
 		const target = e.target as Element | null;
+		// A press on something drawn elsewhere (the tour's card, a menu, in the page body) is not on the Desktop's background
+		if (rootRef.current && target && !rootRef.current.contains(target)) return;
 		if (target?.closest?.(`button, input, textarea, a, label, h2, [role="menu"], [role="dialog"], [data-rr-desktop-tile], [data-rr-edit-bar], .${GROUP.head}`)) return;
 		setEditing(false);
 	};
@@ -1504,6 +1793,42 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	);
 	const findField = findOn && <FindField value={findText} onChange={setFindText} onKeyDown={onFindKey} compact={isPhone} />;
 
+	// A notice is as wide as the grid; on Day 1, as the centred block (at least 440px), so it keeps clear of the plan box
+	const noticeStyle: CSSProperties | undefined = day1.layout ? { width: Math.max(day1.layout.blockW, 440), maxWidth: '100%', marginLeft: 2 * day1.layout.shift, marginTop: 16 } : undefined;
+
+	// The notices: a starter app that could not be added or has not arrived, and a name that could not be saved
+	const notices = (
+		<>
+			{/* Starter apps the first-use answer could not add, and where to add them */}
+			<StarterAddsNotice failed={failedAdds} late={lateAdds} onDismiss={dismissFailedAdds} style={noticeStyle} />
+
+			{/* A name that could not be saved: kept for this visit, with a way to try again */}
+			{unsavedName !== null && !landing && (
+				<div style={noticeStyle}>
+					<Banner variant="warning">
+						<div style={S.noticeRow}>
+							<span style={S.noticeText}>Your name was not saved, so it will not be here next time.</span>
+							<Button
+								variant="secondary"
+								small
+								onClick={() => {
+									retried.current = true;
+									keepName(unsavedName);
+								}}
+							>
+								Try again
+							</Button>
+							<span style={{ width: 8, flex: 'none' }} />
+							<Button variant="secondary" small onClick={() => setUnsavedName(null)}>
+								Dismiss
+							</Button>
+						</div>
+					</Banner>
+				</div>
+			)}
+		</>
+	);
+
 	// The desktop itself: the greeting row, the notice, the host's slot and the cards
 	const content = (
 		<>
@@ -1529,10 +1854,13 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 						    telemetry selectors; see replay.ts maskTextSelector). Hosts add
 						    their own masking markers via greetingAttrs; the built-in marker
 						    is spread last so it can never be overridden away. */}
-						<h1 {...greetingAttrs} data-rr-private="" data-flip-key="greeting" data-flip-kind="box" style={isPhone ? { ...S.greeting, ...S.greetingPhone } : S.greeting}>
-							{greeting}
-						</h1>
-						{pencil}
+						{/* The greeting and its pencil as one box that hugs them: what the tour's pencil stop rings */}
+						<span style={S.words} {...{ [GREETING_ATTR]: '' }}>
+							<h1 {...greetingAttrs} data-rr-private="" data-flip-key="greeting" data-flip-kind="box" style={isPhone ? { ...S.greeting, ...S.greetingPhone } : S.greeting}>
+								{greeting}
+							</h1>
+							{pencil}
+						</span>
 					</div>
 					{findInHeader && (
 						<div style={isPhone ? { ...S.tools, ...S.toolsPhone } : S.tools} data-flip-key="tools" data-flip-kind="lt">
@@ -1559,8 +1887,8 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 				</div>
 			)}
 
-			{/* Starter apps the first-use answer could not add, and where to add them */}
-			<StarterAddsNotice failed={failedAdds} onDismiss={dismissFailedAdds} />
+			{/* The notices: above the tiles, except on Day 1 (below) */}
+			{!day1.layout && notices}
 
 			{/* The host's content above the cards (its plan, its balance): shown with or without the header, and on an empty desktop */}
 			{aboveApps != null && aboveApps !== false && <div style={S.aboveApps}>{aboveApps}</div>}
@@ -1592,6 +1920,8 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 							{renderWell()}
 						</div>
 					)}
+					{/* On Day 1 the notices go under the tiles, so one that appears never pushes them down */}
+					{notices}
 				</>
 			) : (apps.length > 0 || onAddApps || doc) && (
 				doc ? (
@@ -1678,11 +2008,28 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 					setup={setupInfo}
 					onStep={setStepNow}
 					onName={giveName}
-					onAnswer={answer}
+					onAnswer={onAnswer}
 					onSetupDone={setupDone}
+					onLeave={onWindowLeave}
+					onClosed={onWindowClosed}
 				/>
 			)}
-			{tour && <GuidedTour stops={tour.stops} welcome={tour.welcome} finish={tour.finish} onStop={onTourStop} onClose={endTour} />}
+			{/* From the window to the tour: the mascot sets the starter tiles down, then stands where the tour's first stop is */}
+			{landing && (
+				<StarterLanding
+					from={landing.from}
+					pending={slots}
+					arrived={startIds.current.filter((id) => onDesktop.includes(id))}
+					ready={!steps && !starting}
+					perch={perch}
+					onDone={onLanded}
+					onGone={onLandingGone}
+				/>
+			)}
+			{/* The tour: no dim, the page stays usable. It stays mounted after it closes, for the mascot's way to the account button */}
+			{firstUse && tour && (
+				<MascotGuide stops={tour.stops} open={touring} onStop={onTourStop} onClose={endTour} dock={tour.dock} replay={!tourFirst} colour label="Desktop tour" />
+			)}
 		</div>
 	);
 };
