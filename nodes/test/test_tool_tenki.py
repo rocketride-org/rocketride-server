@@ -922,17 +922,20 @@ def _no_control_plane(monkeypatch):
     return opened
 
 
-@pytest.mark.parametrize('host', ['eu.tenki.cloud', 'tenki.cloud'])
+@pytest.mark.parametrize('host', ['eu.tenki.cloud', 'tenki.cloud', 'eu.tenki.cloud.'])
 def test_another_tenki_host_is_used_as_given_and_warned_about_as_retired(monkeypatch, logs, host):
     _, built = _started(monkeypatch, connection={'base_url': f'https://{host}'})
     assert built[0]['base_url'] == f'https://{host}'
     assert logs == [
-        f"tool_tenki: the Luxor Sandbox connection's API URL points at {host}, which Luxor has retired: set it to "
+        f"tool_tenki: the Luxor Sandbox connection's API URL points at {host.removesuffix('.')}, which Luxor has retired: set it to "
         'https://api.luxor.ai'
     ]
 
 
-@pytest.mark.parametrize('base_url', ['https://api.tenki.cloud', 'API.Tenki.Cloud:443', 'https://api.tenki.cloud/'])
+@pytest.mark.parametrize(
+    'base_url',
+    ['https://api.tenki.cloud', 'API.Tenki.Cloud:443', 'https://api.tenki.cloud/', 'https://api.tenki.cloud.'],
+)
 def test_tenkis_api_host_is_swapped_for_luxors_so_a_deployed_pipeline_still_connects(monkeypatch, logs, base_url):
     _, built = _started(monkeypatch, connection={'base_url': base_url})
     assert built[0]['base_url'] == 'https://api.luxor.ai'

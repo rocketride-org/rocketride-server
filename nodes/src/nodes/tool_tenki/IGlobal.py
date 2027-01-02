@@ -112,7 +112,8 @@ def _host_of(base_url: str) -> str:
         parts = urllib.parse.urlsplit(url)
     except ValueError:  # a stray [ or ], or a bracketed host that is not an IP address
         return ''
-    return parts.hostname or ''  # hostname is already lower case
+    # hostname is already lower case; a final dot only marks the name as complete.
+    return (parts.hostname or '').removesuffix('.')
 
 
 def _effective_base_url(base_url: str) -> str:
