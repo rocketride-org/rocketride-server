@@ -1,0 +1,1 @@
+- **shell**: reconnecting preserves saved tool state and switching workspaces refreshes attached tools with the new workspace’s preferences and settings.
