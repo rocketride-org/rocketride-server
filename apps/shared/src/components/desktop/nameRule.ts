@@ -30,7 +30,7 @@ export const NAME_NEEDED = 'Add your name to continue.';
 /** Why a typed character or length was refused, as the field says it. */
 export const NAME_WHY = {
 	chars: 'Letters, spaces, hyphens, apostrophes and periods only.',
-	long: 'That is as long as a name can be here.',
+	long: 'Names can be up to 50 characters.',
 } as const;
 
 /** Why something typed was taken out. */

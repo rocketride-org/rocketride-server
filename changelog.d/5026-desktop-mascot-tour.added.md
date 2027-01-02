@@ -1,0 +1,2 @@
+- **shared (guide)**: `MascotGuide` in `shared/components/guide` is a tour with no overlay that any app can show: stops with a target, a title and a body, an optional action, and a dock the mascot goes home to.
+- **Desktop (trying the first visit again)**: in the browser console, `rrFirstUse()` on the Desktop plays the first visit again without a reload.

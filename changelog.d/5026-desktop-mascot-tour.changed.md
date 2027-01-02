@@ -1,0 +1,3 @@
+- **Desktop (tour)**: the tour no longer dims the page. A mascot stands on the thing each stop is about, its card says what it is, and the page stays usable. The tour never opens over a dialog or a menu, and never takes the cursor out of a text field.
+- **Desktop (first visit)**: after the name step the starter apps are set down in places kept for them, and the tour opens only once they are there. The last card of a first tour offers to open RocketRide. There is no confetti at the end.
+- **Desktop (Tour in the account menu)**: shows a shorter tour, and the mascot comes out of the account button and goes back into it.

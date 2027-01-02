@@ -12,13 +12,14 @@
 
 import React, { type CSSProperties, type ReactNode } from 'react';
 import type { Day1Layout, Day1TileSize } from './day1Layout';
-import { HEADER_ATTR } from './desktopTour';
+import { GREETING_ATTR, HEADER_ATTR } from './desktopTour';
 import { DESK_ROW_GAP } from './tileStyle';
 import type { DesktopApp } from './types';
 
 const S = {
 	header: { position: 'relative', textAlign: 'center', width: '100%', boxSizing: 'border-box' } as CSSProperties,
 	line: { display: 'flex', justifyContent: 'center', alignItems: 'center' } as CSSProperties,
+	words: { display: 'flex', alignItems: 'center', minWidth: 0 } as CSSProperties,
 	end: { display: 'flex', justifyContent: 'center', marginTop: 16 } as CSSProperties,
 	ring: { position: 'absolute', right: 0, width: 44, zIndex: 3 } as CSSProperties,
 };
@@ -68,24 +69,31 @@ export function ComposedHeader({
 			)}
 			{/* The words stay centred: the pencil hangs after them (its width and gap padded on the left) */}
 			<div style={afterGreeting ? { ...S.line, paddingLeft: PENCIL_ROOM } : S.line}>
-				{/* data-rr-private comes after the host's attributes, so the built-in masking marker cannot be overridden */}
-				<h1
-					{...greetingAttrs}
-					data-rr-private=""
-					data-flip-key="greeting"
-					data-flip-kind="box"
-					style={{
-						margin: 0,
-						fontSize: layout.greetingPx,
-						fontWeight: 800,
-						lineHeight: 1.15,
-						letterSpacing: -0.5,
-						color: 'var(--rr-text-primary)',
-					}}
-				>
-					{greeting}
-				</h1>
-				{afterGreeting}
+				{/* The greeting and its pencil as one box that hugs them: what the tour's pencil stop rings */}
+				<span style={S.words} {...{ [GREETING_ATTR]: '' }}>
+					{/* data-rr-private comes after the host's attributes, so the built-in masking marker cannot be overridden */}
+					<h1
+						{...greetingAttrs}
+						data-rr-private=""
+						data-flip-key="greeting"
+						data-flip-kind="box"
+						style={{
+							margin: 0,
+							fontSize: layout.greetingPx,
+							fontWeight: 800,
+							lineHeight: 1.15,
+							letterSpacing: -0.5,
+							color: 'var(--rr-text-primary)',
+							// A long one-word name wraps inside the centred column and never runs under the plan box
+							minWidth: 0,
+							maxWidth: 640,
+							overflowWrap: 'anywhere',
+						}}
+					>
+						{greeting}
+					</h1>
+					{afterGreeting}
+				</span>
 			</div>
 			{headerEnd != null && headerEnd !== false && (
 				<div style={S.end} data-flip-key="tools" data-flip-kind="lt">

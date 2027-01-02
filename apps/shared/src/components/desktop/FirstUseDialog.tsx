@@ -27,9 +27,12 @@
 // Shown once, the first time a person reaches the Desktop. One window and one
 // dim, in steps:
 //
-//   name   "What should we call you?" with a live face, prefilled with the
-//          name the sign-in has. The name is required: Continue with the
-//          field empty shakes it and says so, and Escape does nothing.
+//   name   "What should we call you?" with the mascot peeking over the top
+//          of the card: it watches the field while the person types and is
+//          glad once there is a name, and the line under the field answers
+//          with the name. Prefilled with the name the sign-in has. The name
+//          is required: Continue with the field empty shakes it and says so,
+//          and Escape does nothing.
 //   setup  For a person who joined by invite: what their workspace set up
 //          for them, then "Show me around" (the tour) or "Go to my Desktop".
 //   role   "Where do you want to start?": two cards in a radio group. The
@@ -40,14 +43,19 @@
 // glides. The role question has its own wider box: the window travels into
 // it, and back on Back. On a phone every step is a sheet from the bottom.
 // Reduced motion: nothing travels or slides; the words cross-fade.
+//
+// When the window closes for good it closes into its mascot and tells the
+// Desktop where the mascot is (onLeave), so the Desktop's own mascot carries
+// on from that spot: one character from the name to the tour's first stop.
+// On a short window the card scrolls inside itself and the mascot steps aside.
 
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowLeft } from 'lucide-react';
 import { acquireOverlayLayer, FOCUSABLE_SELECTOR, isTopOverlayLayer, releaseOverlayLayer, trapFocus, EASE } from 'shell';
 import type { FirstUseMode } from 'shell';
-import { NameAvatar } from './NameAvatar';
-import { NAME_NEEDED, NAME_WHY, cleanName, nameInitials, nameReady, type NameRefusal } from './nameRule';
+import { GuideMascot, type GuideMood } from '../guide';
+import { NAME_NEEDED, NAME_WHY, cleanName, nameReady, type NameRefusal } from './nameRule';
 
 // =============================================================================
 // TYPES
@@ -82,6 +90,13 @@ export interface IFirstUseDialogProps {
 	onAnswer?: (mode: FirstUseMode) => void;
 	/** The setup step closes: true to start the tour, false to go to the Desktop. */
 	onSetupDone?: (tour: boolean) => void;
+	/**
+	 * The window starts to close with more to come (the starter apps, the tour): where its mascot is on screen,
+	 * or null when it shows none (a short window), so the Desktop's mascot can carry on from there.
+	 */
+	onLeave?: (from: DOMRect | null) => void;
+	/** The window has closed after the name step, when that is its last step. */
+	onClosed?: () => void;
 }
 
 /** One answer's card. */
@@ -109,6 +124,14 @@ const HOVER_GRACE_MS = 350;
 const GLIDE_MS = 320;
 /** How long the line under the field says why a key was refused. */
 const WHY_MS = 2200;
+/** The mascot's size over the card, in px. */
+const MASCOT_PX = 104;
+/** After the last key, how long before the mascot is glad and the line answers with the name. */
+const MEET_MS = 520;
+/** How long the mascot stays glad. */
+const GLAD_MS = 1500;
+/** How long the window takes to close into its mascot. */
+const LEAVE_MS = 240;
 
 // =============================================================================
 // STYLES
@@ -156,14 +179,20 @@ const CSS = [
 	`.${C.wrap} *{box-sizing:border-box}`,
 	'@-webkit-keyframes rr-dk-ask-fade{from{opacity:0}}@keyframes rr-dk-ask-fade{from{opacity:0}}',
 	// The dim: soft and blurred when the steps end at the question, darker and clear before an invited person's tour
-	`.${C.dim}{position:absolute;top:0;right:0;bottom:0;left:0;background:var(--rr-shadow-widget);-webkit-backdrop-filter:blur(5px);backdrop-filter:blur(5px);-webkit-animation:rr-dk-ask-fade .25s ease;animation:rr-dk-ask-fade .25s ease}`,
-	`.${C.dim}.is-deep{background:var(--rr-shadow-widget);-webkit-backdrop-filter:none;backdrop-filter:none}`,
+	`.${C.dim}{position:absolute;top:0;right:0;bottom:0;left:0;background:rgba(14,13,24,.3);-webkit-backdrop-filter:blur(5px);backdrop-filter:blur(5px);-webkit-animation:rr-dk-ask-fade .25s ease;animation:rr-dk-ask-fade .25s ease}`,
+	`.${C.dim}.is-deep{-webkit-backdrop-filter:none;backdrop-filter:none}`,
+	`[data-rr-mode='dark'] .${C.dim}.is-deep{background:rgba(0,0,0,.44)}`,
 	'@keyframes rr-dk-fu-pop{from{opacity:0;-webkit-transform:translate(-50%,-46%) scale(.94);transform:translate(-50%,-46%) scale(.94)}to{opacity:1;-webkit-transform:translate(-50%,-50%) scale(1);transform:translate(-50%,-50%) scale(1)}}',
 	`@keyframes rr-dk-ask-pop{from{opacity:0;-webkit-transform:translate(-50%,-50%) translateY(12px) scale(.97);transform:translate(-50%,-50%) translateY(12px) scale(.97)}}`,
 	// The box: the window, or the wider question
 	`.${C.box}{position:absolute;left:50%;top:50%;display:-webkit-box;display:-webkit-flex;display:flex;-webkit-box-orient:vertical;-webkit-flex-direction:column;flex-direction:column;width:440px;max-width:calc(100% - 32px);max-height:calc(100% - 32px);padding:12px 32px 28px;border-radius:24px;overflow:hidden;background:var(--rr-bg-paper);box-shadow:0 30px 80px var(--rr-shadow-widget);text-align:center;outline:none;-webkit-transform:translate(-50%,-50%);transform:translate(-50%,-50%);-webkit-animation:rr-dk-fu-pop .32s cubic-bezier(.2,.9,.3,1.2);animation:rr-dk-fu-pop .32s cubic-bezier(.2,.9,.3,1.2)}`,
 	`.${C.box}.${C.ask}{width:580px;padding:12px 28px 28px;overflow:auto;-webkit-animation:rr-dk-ask-pop .32s ${EASE};animation:rr-dk-ask-pop .32s ${EASE}}`,
 	`.${C.box}.is-still{-webkit-animation:none;animation:none}`,
+	// The window: the mascot stands over its top edge, so it does not crop; its words scroll inside it when the window is short
+	`.${C.box}.${C.win}{width:400px;margin-top:22px;max-height:calc(100% - 132px);padding:0 28px 24px;border:1px solid var(--rr-border);border-radius:20px;overflow:visible}`,
+	`.${C.box}.${C.win} h2{font-size:22px;letter-spacing:-.3px;overflow-wrap:anywhere}`,
+	// Closing for good: into the mascot at its top
+	`.${C.box}.is-closing{opacity:0;-webkit-transform:translate(-50%,-50%) scale(.6);transform:translate(-50%,-50%) scale(.6);-webkit-transform-origin:50% 0;transform-origin:50% 0;transition:opacity ${LEAVE_MS - 60}ms cubic-bezier(.4,0,1,1),-webkit-transform ${LEAVE_MS}ms ${EASE};transition:opacity ${LEAVE_MS - 60}ms cubic-bezier(.4,0,1,1),transform ${LEAVE_MS}ms ${EASE}}`,
 	// While the box travels into its new size, it waits see-through and its words come in late
 	`.${C.box}.is-morph-in{background:transparent;box-shadow:none;-webkit-animation:none;animation:none}`,
 	`.${C.box}.is-ghost{z-index:0;-webkit-animation:none;animation:none;pointer-events:none;-webkit-transform:none;transform:none;max-width:none;max-height:none}`,
@@ -171,6 +200,8 @@ const CSS = [
 	// The top row: Back keeps its place when hidden, so the dots never shift. It comes last in the Tab order.
 	`.${C.top}{-webkit-box-ordinal-group:0;-webkit-order:-1;order:-1;-webkit-flex:none;flex:none;display:grid;grid-template-columns:1fr auto 1fr;-webkit-box-align:center;-webkit-align-items:center;align-items:center;min-height:28px;margin:0 -20px}`,
 	`.${C.ask} .${C.top}{margin:0 -16px}`,
+	// In the window the row lies over the card's top corners, clear of the mascot: Back at the left, the dots at the right
+	`.${C.win} .${C.top}{position:absolute;top:4px;left:6px;right:18px;margin:0;grid-template-columns:1fr auto}`,
 	`.${C.back}{position:relative;z-index:0;justify-self:start;display:grid;place-items:center;width:44px;height:44px;margin:0 0 0 2px;padding:0;border:0;border-radius:50%;background:none;color:var(--rr-text-primary);cursor:pointer}`,
 	`.${C.back}::before{content:'';position:absolute;top:3px;right:3px;bottom:3px;left:3px;z-index:-1;border-radius:50%;background:var(--rr-bg-surface-alt);transition:box-shadow .12s}`,
 	`.${C.back}:hover::before{box-shadow:0 0 0 2px var(--rr-bg-paper),0 0 0 4px var(--rr-border-hover)}`,
@@ -182,11 +213,14 @@ const CSS = [
 	`.${C.dots}>i+i{margin-left:6px}`,
 	`.${C.dots}>i.is-on{background:var(--rr-text-primary)}`,
 	// The face
-	`.${C.av}{position:relative;-webkit-flex:none;flex:none;width:56px;height:56px;margin:8px auto 16px}`,
-	`.${C.face}{position:absolute;top:0;left:0;display:-webkit-box;display:-webkit-flex;display:flex;-webkit-box-align:center;-webkit-align-items:center;align-items:center;-webkit-box-pack:center;-webkit-justify-content:center;justify-content:center;width:56px;height:56px;border-radius:50%;background:var(--rr-bg-surface-alt);color:var(--rr-text-primary);font-size:18px;font-weight:700;line-height:1.3;letter-spacing:.5px}`,
+	// The mascot: its place in the card is 32px tall; it stands on that, the rest of it over the card's top edge
+	`.${C.av}{position:relative;-webkit-flex:none;flex:none;width:${MASCOT_PX}px;height:32px;margin:0 auto 4px;pointer-events:none}`,
+	`.${C.face}{position:absolute;left:0;bottom:0;display:block;width:${MASCOT_PX}px;height:${MASCOT_PX}px;color:var(--rr-text-primary)}`,
+	`.${C.av}.is-handed .${C.face}{visibility:hidden}`,
+	`.${C.av}.is-no .${C.face}{-webkit-animation:rr-dk-fu-no-soft 420ms cubic-bezier(.36,.07,.19,.97) both;animation:rr-dk-fu-no-soft 420ms cubic-bezier(.36,.07,.19,.97) both}`,
 	// The words
-	`.${C.view}{position:relative;-webkit-flex:0 1 auto;flex:0 1 auto;min-height:0;margin:0 -8px;overflow:hidden}`,
-	`.${C.body}{display:flow-root;padding:0 10px 2px}`,
+	`.${C.view}{position:relative;-webkit-flex:0 1 auto;flex:0 1 auto;min-height:0;margin:0 -8px;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain}`,
+	`.${C.body}{display:flow-root;padding:0 10px 4px}`,
 	`.${C.box} h2{margin:0;font-size:24px;font-weight:800;line-height:1.2;letter-spacing:-.4px;color:var(--rr-text-primary)}`,
 	`.${C.body} p{max-width:340px;margin:8px auto 0;font-size:13px;font-weight:400;line-height:1.5;color:var(--rr-text-secondary)}`,
 	`.${C.quote}{max-width:340px;margin:12px auto 0;padding:12px 16px;border-radius:4px 16px 16px 16px;background:var(--rr-bg-surface-alt);text-align:left;font-size:13px;line-height:1.5;color:var(--rr-text-primary)}`,
@@ -195,13 +229,15 @@ const CSS = [
 	`.${C.field}>span{font-size:13px;font-weight:600;line-height:1;color:var(--rr-text-primary)}`,
 	`.${C.field} input{width:100%;height:44px;margin:0;padding:0 12px;border:1px solid var(--rr-border-hover);border-radius:10px;background:transparent;color:var(--rr-text-primary);font-family:inherit;font-size:16px;font-weight:400;line-height:1.35;outline:none;transition:border-color 120ms ease-out,box-shadow 120ms ease-out}`,
 	`.${C.field} input:focus{border-color:var(--rr-text-primary);box-shadow:0 0 0 3px var(--rr-border)}`,
-	`.${C.field} input[aria-invalid='true'],.${C.field} input[aria-invalid='true']:focus{border-color:var(--rr-color-error)}`,
+	// No name: the ink, a line heavier (never red)
+	`.${C.field} input[aria-invalid='true'],.${C.field} input[aria-invalid='true']:focus{border-color:var(--rr-text-primary);box-shadow:0 0 0 1px var(--rr-text-primary)}`,
 	`.${C.field}.is-shaking input{-webkit-animation:rr-dk-fu-no 420ms cubic-bezier(.36,.07,.19,.97) both;animation:rr-dk-fu-no 420ms cubic-bezier(.36,.07,.19,.97) both}`,
 	`.${C.field}.is-shaking-soft input{-webkit-animation:rr-dk-fu-no-soft 420ms cubic-bezier(.36,.07,.19,.97) both;animation:rr-dk-fu-no-soft 420ms cubic-bezier(.36,.07,.19,.97) both}`,
 	'@keyframes rr-dk-fu-no{0%,100%{-webkit-transform:translateX(0);transform:translateX(0)}15%{-webkit-transform:translateX(-6px);transform:translateX(-6px)}30%{-webkit-transform:translateX(5px);transform:translateX(5px)}45%{-webkit-transform:translateX(-3px);transform:translateX(-3px)}60%{-webkit-transform:translateX(2px);transform:translateX(2px)}75%{-webkit-transform:translateX(-1px);transform:translateX(-1px)}}',
 	'@keyframes rr-dk-fu-no-soft{0%,100%{-webkit-transform:translateX(0);transform:translateX(0)}15%{-webkit-transform:translateX(-3px);transform:translateX(-3px)}30%{-webkit-transform:translateX(2.5px);transform:translateX(2.5px)}45%{-webkit-transform:translateX(-1.5px);transform:translateX(-1.5px)}60%{-webkit-transform:translateX(1px);transform:translateX(1px)}75%{-webkit-transform:translateX(-.5px);transform:translateX(-.5px)}}',
 	// The line under the field: the note, or what to do; both share one place so nothing jumps
-	`.${C.body} p.${C.note}{display:grid;max-width:340px;margin:6px auto 0;font-size:12px;line-height:1.45;text-align:left}`,
+	`.${C.body} p.${C.note}{display:grid;max-width:340px;margin:6px auto 0;font-size:12px;line-height:1.45;text-align:left;overflow-wrap:anywhere}`,
+	`.${C.note}>.is-calm.is-swapping{opacity:0}`,
 	`.${C.note}>span{grid-area:1/1;transition:opacity 160ms ease-out,-webkit-transform 160ms ease-out;transition:opacity 160ms ease-out,transform 160ms ease-out}`,
 	`.${C.note}>.is-err{opacity:0;visibility:hidden;-webkit-transform:translateY(-2px);transform:translateY(-2px);color:var(--rr-text-primary);font-weight:600;transition:opacity 160ms ease-out,-webkit-transform 160ms ease-out,visibility 0s linear 160ms;transition:opacity 160ms ease-out,transform 160ms ease-out,visibility 0s linear 160ms}`,
 	`.${C.note}.is-error>.is-calm{opacity:0;transition-duration:90ms}`,
@@ -244,8 +280,11 @@ const CSS = [
 	`.${C.also}{display:block;margin-top:2px;font-size:12px;font-weight:400;line-height:1.45;color:var(--rr-text-secondary)}`,
 	// A phone: every step is a sheet from the bottom, the buttons full width, the cards stacked
 	'@keyframes rr-dk-ask-sheet{from{-webkit-transform:translateY(100%);transform:translateY(100%)}}',
-	'@media (max-width:600px){' + `.${C.box},.${C.box}.${C.ask}{left:0;right:0;top:auto;bottom:0;width:auto;max-width:none;max-height:calc(100% - 48px);padding:10px 20px calc(20px + env(safe-area-inset-bottom,0px));border-radius:24px 24px 0 0;-webkit-transform:none;transform:none;-webkit-animation:rr-dk-ask-sheet .32s ${EASE};animation:rr-dk-ask-sheet .32s ${EASE}}` + `.${C.top},.${C.ask} .${C.top}{margin:0 -10px}` + `.${C.av}{margin:4px auto 12px}` + `.${C.body} p,.${C.field},.${C.quote},.${C.body} p.${C.note}{max-width:none}` + `.${C.foot}{-webkit-box-align:stretch;-webkit-align-items:stretch;align-items:stretch;margin-top:20px}` + `.${C.btn}{height:44px}` + `.${C.btn}.${C.main}{width:100%;height:48px}` + `.${C.alt}{height:52px}` + `.${C.alt} .${C.btn}{width:100%}` + `.${C.roles}{grid-template-columns:1fr}` + `.${C.words}{padding:16px}` + '}',
-	`@media (prefers-reduced-motion:reduce){.${C.dim},.${C.box},.${C.box}.${C.ask}{-webkit-animation:rr-dk-ask-fade .15s linear;animation:rr-dk-ask-fade .15s linear}.${C.role},.${C.role}.${C.lit},.${C.soft},.${C.soft}::before,.${C.note}>span{transition:none}.${C.field}.is-shaking input,.${C.field}.is-shaking-soft input,.${C.btn}.is-waking{-webkit-animation:none;animation:none}}`,
+	'@media (max-width:600px){' + `.${C.box},.${C.box}.${C.ask},.${C.box}.${C.win}{left:0;right:0;top:auto;bottom:0;width:auto;max-width:none;max-height:calc(100% - 48px);margin-top:0;padding:10px 20px calc(20px + env(safe-area-inset-bottom,0px));border-radius:24px 24px 0 0;-webkit-transform:none;transform:none;-webkit-animation:rr-dk-ask-sheet .32s ${EASE};animation:rr-dk-ask-sheet .32s ${EASE}}` + `.${C.box}.${C.win}{max-height:calc(100% - 96px);padding-top:0;border-width:1px 0 0}` + `.${C.box}.is-closing{-webkit-transform:scale(.6);transform:scale(.6)}` + `.${C.top},.${C.ask} .${C.top}{margin:0 -10px}` + `.${C.win} .${C.top}{margin:0}` + `.${C.body} p,.${C.field},.${C.quote},.${C.body} p.${C.note}{max-width:none}` + `.${C.foot}{-webkit-box-align:stretch;-webkit-align-items:stretch;align-items:stretch;margin-top:20px}` + `.${C.btn}{height:44px}` + `.${C.btn}.${C.main}{width:100%;height:48px}` + `.${C.alt}{height:52px}` + `.${C.alt} .${C.btn}{width:100%}` + `.${C.roles}{grid-template-columns:1fr}` + `.${C.words}{padding:16px}` + '}',
+	// A short window (a phone on its side, a laptop at 200%): the mascot steps aside and the card takes the height; its words scroll
+	`@media (max-height:520px){.${C.box}.${C.win}{margin-top:0;max-height:calc(100% - 24px);padding-top:20px}.${C.box}.${C.win}.has-top{padding-top:44px}.${C.av}{display:none}.${C.foot}{margin-top:16px}}`,
+	`@media (prefers-reduced-motion:reduce){.${C.box}.is-closing{-webkit-transform:translate(-50%,-50%);transform:translate(-50%,-50%);transition:opacity .15s linear}.${C.av}.is-no .${C.face},.${C.note}>.is-calm{-webkit-animation:none;animation:none}.${C.dim},.${C.box},.${C.box}.${C.ask}{-webkit-animation:rr-dk-ask-fade .15s linear;animation:rr-dk-ask-fade .15s linear}.${C.role},.${C.role}.${C.lit},.${C.soft},.${C.soft}::before,.${C.note}>span{transition:none}.${C.field}.is-shaking input,.${C.field}.is-shaking-soft input,.${C.btn}.is-waking{-webkit-animation:none;animation:none}}`,
+	`@media (prefers-reduced-motion:reduce) and (max-width:600px){.${C.box}.is-closing{-webkit-transform:none;transform:none}}`,
 ].join('');
 
 /** Inject the window's stylesheet once per document. */
@@ -304,7 +343,7 @@ interface Leaving {
  * @param props - {@link IFirstUseDialogProps}.
  * @returns The window, in a portal on the page's body.
  */
-export function FirstUseDialog({ steps, givenName = '', setup, onStep, onName, onAnswer, onSetupDone }: IFirstUseDialogProps): React.ReactElement {
+export function FirstUseDialog({ steps, givenName = '', setup, onStep, onName, onAnswer, onSetupDone, onLeave, onClosed }: IFirstUseDialogProps): React.ReactElement {
 	injectAskStyles();
 	const wrapRef = useRef<HTMLDivElement>(null);
 	const boxRef = useRef<HTMLDivElement>(null);
@@ -333,6 +372,16 @@ export function FirstUseDialog({ steps, givenName = '', setup, onStep, onName, o
 	const [refused, setRefused] = useState(0);
 	const [live, setLive] = useState('');
 	const [closing, setClosing] = useState(false);
+	/** The mascot has been handed to the Desktop: the window's own is hidden where it stood. */
+	const [handed, setHanded] = useState(false);
+	/** The mascot's mood, where its eyes go, and the name the line under the field answers with ('' for the calm line). */
+	const [mood, setMood] = useState<GuideMood>('idle');
+	const [lookAt, setLookAt] = useState<{ x: number; y: number } | null>(null);
+	const [met, setMet] = useState('');
+	const [swapping, setSwapping] = useState(false);
+	const meetTimer = useRef<number | undefined>(undefined);
+	const gladTimer = useRef<number | undefined>(undefined);
+	const swapTimer = useRef<number | undefined>(undefined);
 	/** True once the box has travelled into another layout: its opening pop must not play again. */
 	const [glided, setGlided] = useState(false);
 	const ready = nameReady(name, given);
@@ -356,6 +405,9 @@ export function FirstUseDialog({ steps, givenName = '', setup, onStep, onName, o
 	useEffect(
 		() => () => {
 			timers.current.forEach((t) => window.clearTimeout(t));
+			window.clearTimeout(meetTimer.current);
+			window.clearTimeout(gladTimer.current);
+			window.clearTimeout(swapTimer.current);
 		},
 		[]
 	);
@@ -367,7 +419,7 @@ export function FirstUseDialog({ steps, givenName = '', setup, onStep, onName, o
 		if (box) {
 			const morph = (steps[to] === 'role') !== (step === 'role');
 			let copy: HTMLElement | null = null;
-			let face: HTMLElement | null = null;
+			const face: HTMLElement | null = null;
 			if (morph) {
 				copy = box.cloneNode(true) as HTMLElement;
 				// The old words keep their width, so the travelling box crops them instead of re-wrapping
@@ -378,7 +430,6 @@ export function FirstUseDialog({ steps, givenName = '', setup, onStep, onName, o
 			} else {
 				const body = viewRef.current?.firstElementChild;
 				copy = body ? (body.cloneNode(true) as HTMLElement) : null;
-				if (avRef.current && steps[to] !== step) face = avRef.current.firstElementChild?.cloneNode(true) as HTMLElement | null;
 			}
 			copy?.querySelectorAll('[id]').forEach((el) => el.removeAttribute('id'));
 			leaving.current = { dir: to > at ? 1 : -1, rect: box.getBoundingClientRect(), morph, copy, face };
@@ -500,6 +551,7 @@ export function FirstUseDialog({ steps, givenName = '', setup, onStep, onName, o
 	/** A key or paste the field would not take: the face's "no", a soft shake, and the reason for a moment. */
 	const nudge = (reason: NameRefusal): void => {
 		setRefused((n) => n + 1);
+		replay(avRef.current, 'is-no');
 		replay(fieldRef.current, 'is-shaking-soft');
 		later(() => fieldRef.current?.classList.remove('is-shaking-soft'), 460);
 		if (invalid) return;
@@ -513,6 +565,7 @@ export function FirstUseDialog({ steps, givenName = '', setup, onStep, onName, o
 		setWhy(null);
 		setInvalid(true);
 		setRefused((n) => n + 1);
+		replay(avRef.current, 'is-no');
 		replay(fieldRef.current, 'is-shaking');
 		later(() => fieldRef.current?.classList.remove('is-shaking'), 460);
 		inputRef.current?.focus();
@@ -537,6 +590,57 @@ export function FirstUseDialog({ steps, givenName = '', setup, onStep, onName, o
 		}
 		setName(clean.value);
 		if (nameReady(clean.value, given)) setInvalid(false);
+		react(f, clean.value);
+	};
+
+	/**
+	 * The mascot follows the typing: it watches the end of what is typed, and a moment after the last key it is
+	 * glad and the line under the field answers with the name. An empty field brings the calm line back.
+	 *
+	 * @param f - The field.
+	 * @param value - What it holds.
+	 */
+	const react = (f: HTMLInputElement, value: string): void => {
+		window.clearTimeout(meetTimer.current);
+		window.clearTimeout(gladTimer.current);
+		const said = value.trim();
+		if (!said) {
+			setMood('idle');
+			setLookAt(null);
+			say('');
+			return;
+		}
+		const r = f.getBoundingClientRect();
+		setMood('watching');
+		setLookAt({ x: r.left + 12 + Math.min(r.width - 24, value.length * 9), y: r.top + r.height / 2 });
+		meetTimer.current = window.setTimeout(() => {
+			setMood('glad');
+			setLookAt(null);
+			say(said);
+			gladTimer.current = window.setTimeout(() => setMood('idle'), GLAD_MS);
+		}, MEET_MS);
+	};
+
+	/**
+	 * Changes the calm line under the field with a short fade (none under reduced motion).
+	 *
+	 * @param who - The name to answer with, or '' for the calm line.
+	 */
+	const say = (who: string): void => {
+		// a swap still on its way would bring back the line this call replaces
+		window.clearTimeout(swapTimer.current);
+		setSwapping(false);
+		if (who === met) return;
+		if (who) setLive(`Good to meet you, ${who}.`);
+		if (stillness()) {
+			setMet(who);
+			return;
+		}
+		setSwapping(true);
+		swapTimer.current = window.setTimeout(() => {
+			setMet(who);
+			setSwapping(false);
+		}, 150);
 	};
 
 	// Continue comes up to full with one small lift when the first letter goes in
@@ -545,10 +649,24 @@ export function FirstUseDialog({ steps, givenName = '', setup, onStep, onName, o
 		wasReady.current = ready;
 	}, [ready]);
 
-	const close = (then: () => void): void => {
+	/**
+	 * Closes the window, then runs `then`.
+	 *
+	 * @param then - What follows once it has gone.
+	 * @param handOff - More is coming (the starter apps, the tour): the Desktop is told where the mascot is, and takes it from there.
+	 */
+	const close = (then: () => void, handOff = false): void => {
 		if (closing) return;
+		if (handOff) {
+			const face = avRef.current?.firstElementChild;
+			const from = face && face.getClientRects().length > 0 ? face.getBoundingClientRect() : null;
+			onLeave?.(from);
+			if (from) setHanded(true);
+		}
+		window.clearTimeout(meetTimer.current);
+		window.clearTimeout(gladTimer.current);
 		setClosing(true);
-		later(then, stillness() ? 170 : 220);
+		later(then, stillness() ? 170 : LEAVE_MS);
 	};
 
 	const next = (): void => {
@@ -559,18 +677,19 @@ export function FirstUseDialog({ steps, givenName = '', setup, onStep, onName, o
 			}
 			onName?.(name.trim() || given);
 			if (at + 1 < steps.length) go(at + 1);
+			else close(() => onClosed?.(), true);
 			return;
 		}
 		if (step === 'setup') {
 			const tour = (setup?.count ?? 0) > 0;
-			close(() => onSetupDone?.(tour));
+			close(() => onSetupDone?.(tour), tour);
 		}
 	};
 
 	const alt = (): void => {
 		if (step !== 'setup') return;
 		const tour = (setup?.count ?? 0) === 0;
-		close(() => onSetupDone?.(tour));
+		close(() => onSetupDone?.(tour), tour);
 	};
 
 	// While open: the top overlay layer, focus kept inside; Escape goes back a step, and does nothing on the first
@@ -647,17 +766,30 @@ export function FirstUseDialog({ steps, givenName = '', setup, onStep, onName, o
 	function setupTitle(): string {
 		const first = given.split(' ')[0] ?? '';
 		if (!setup || setup.count === 0) return first ? `Welcome, ${first}` : 'Welcome';
-		return `${setup.workspace || 'Your workspace'} has been set up for you`;
+		return `${setup.workspace || 'Your workspace'} is ready for you`;
 	}
 	const setupLine = (): string => {
-		if (!setup || setup.count === 0) return 'Nothing has been added for you yet. When it is, it shows up here.';
+		if (!setup || setup.count === 0) return 'Nothing has been added for you yet. Apps your team adds will appear on your Desktop.';
 		const n = setup.count;
-		return `${COUNT[n] ?? String(n)} app${n === 1 ? '' : 's'} from ${setup.from} ${n === 1 ? 'is' : 'are'} ready on your Desktop.`;
+		return `${setup.from || 'Your team'} added ${(COUNT[n] ?? String(n)).toLowerCase()} app${n === 1 ? '' : 's'} to your Desktop.`;
 	};
 	const hasApps = (setup?.count ?? 0) > 0;
 	const mainLabel = step === 'name' ? 'Continue' : hasApps ? 'Show me around' : 'Go to my Desktop';
 	const altLabel = step === 'setup' ? (hasApps ? 'Go to my Desktop' : 'Show me around') : null;
 
+	// The window's own row: Back and the dots, only when there is more than one step (a lone name step has neither, and no row)
+	const winTop = steps.length > 1 && (
+		<div className={C.top}>
+			<button type="button" className={C.back} aria-label="Back" title="Back" disabled={at === 0} onClick={() => go(at - 1)}>
+				<ArrowLeft size={18} aria-hidden="true" />
+			</button>
+			<span className={C.dots} aria-hidden="true">
+				{steps.map((s, i) => (
+					<i key={s} className={i === at ? 'is-on' : undefined} />
+				))}
+			</span>
+		</div>
+	);
 	const topRow = (
 		<div className={C.top}>
 			{at > 0 || step !== 'role' ? (
@@ -745,15 +877,19 @@ export function FirstUseDialog({ steps, givenName = '', setup, onStep, onName, o
 	} else {
 		const errorShown = invalid || why !== null;
 		box = (
-			<div ref={boxRef} className={`${C.box} ${C.win}${glided ? ' is-still' : ''}${step === 'name' && !ready ? ' is-unnamed' : ''}`} role="dialog" aria-modal="true" aria-labelledby="rr-dk-fu-title" tabIndex={-1} data-step={step}>
-				<div ref={avRef} className={C.av} aria-hidden="true">
-					{step === 'name' ? (
-						<NameAvatar key="name" name={name} refused={refused} />
-					) : (
-						<span key="setup" className={C.face}>
-							{nameInitials(setup?.workspace || 'Your workspace').join('')}
-						</span>
-					)}
+			<div
+				ref={boxRef}
+				className={`${C.box} ${C.win}${glided ? ' is-still' : ''}${closing ? ' is-closing' : ''}${winTop ? ' has-top' : ''}${step === 'name' && !ready ? ' is-unnamed' : ''}`}
+				role="dialog"
+				aria-modal="true"
+				aria-labelledby="rr-dk-fu-title"
+				tabIndex={-1}
+				data-step={step}
+			>
+				<div ref={avRef} className={handed ? `${C.av} is-handed` : C.av} aria-hidden="true" data-refused={refused || undefined}>
+					<span className={C.face}>
+						<GuideMascot mood={step === 'name' ? mood : 'glad'} size={MASCOT_PX} colour lookAt={step === 'name' ? lookAt : null} />
+					</span>
 				</div>
 				<div ref={viewRef} className={C.view}>
 					{step === 'name' ? (
@@ -782,8 +918,8 @@ export function FirstUseDialog({ steps, givenName = '', setup, onStep, onName, o
 								/>
 							</label>
 							<p className={errorShown ? `${C.note} is-error` : C.note}>
-								<span className="is-calm" id="rr-dk-fu-note">
-									You can change this any time.
+								<span className={swapping ? 'is-calm is-swapping' : 'is-calm'} id="rr-dk-fu-note">
+									{met ? `Good to meet you, ${met}.` : 'You can change this any time.'}
 								</span>
 								<span className="is-err" id="rr-dk-fu-err">
 									{why ? NAME_WHY[why] : NAME_NEEDED}
@@ -809,14 +945,14 @@ export function FirstUseDialog({ steps, givenName = '', setup, onStep, onName, o
 						</div>
 					)}
 				</div>
-				{topRow}
+				{winTop}
 			</div>
 		);
 	}
 
 	return createPortal(
 		<div ref={wrapRef} className={closing ? `${C.wrap} is-leaving` : C.wrap}>
-			<div className={steps.includes('role') ? C.dim : `${C.dim} is-deep`} />
+			<div className={steps.includes('role') ? C.dim : `${C.dim} is-deep`} data-rr-first-use-dim="" />
 			{box}
 			<div className={C.live} aria-live="polite">
 				{live}
