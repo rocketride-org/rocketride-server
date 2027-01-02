@@ -45,6 +45,20 @@ def test_without_the_variable_rows_are_only_printed(tmp_path, monkeypatch, capsy
     assert list(tmp_path.iterdir()) == []
 
 
+def test_a_rows_file_that_cannot_be_written_does_not_stop_the_run(tmp_path, monkeypatch, capsys):
+    """The file is only for the report: without it the rows are still printed, and the run goes on."""
+    path = tmp_path / 'missing' / 'rows.txt'
+    monkeypatch.setenv(cli.ROWS_FILE_ENV, str(path))
+
+    for _ in range(2):
+        cli._emit('t/node/pkg', '', 'fail', 'message', False)
+
+    printed = capsys.readouterr()
+    assert printed.out == '[FAIL] t/node/pkg: message\n' * 2
+    assert printed.err.count('cannot write') == 1
+    assert str(path) in printed.err
+
+
 def test_a_row_with_line_breaks_is_one_line(rows_file, capsys):
     """No part of a third-party text can start a line, which GitHub could read as a workflow command."""
     cli._emit('t/node\n::notice::x/pkg', '', 'fail', 'first\r\nsecond', False)

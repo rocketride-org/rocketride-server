@@ -19,6 +19,7 @@ not absence.
 from __future__ import annotations
 
 import argparse
+import functools
 import hashlib
 import importlib.metadata
 import importlib.util
@@ -266,12 +267,20 @@ def resolve_distributions_to_modules(distributions: set[str]) -> set[str]:
 ROWS_FILE_ENV = 'CHECK_EXTERNALS_ROWS_FILE'
 
 
+@functools.lru_cache(maxsize=None)
+def _note_unwritable_rows_file(rows_file: str, error: str) -> None:
+    """Say on stderr that the rows file cannot be written; the cache keeps it to one note per file and error."""
+    print(f'check-externals: cannot write {rows_file}, CI will not list every failed row: {error}', file=sys.stderr)
+
+
 def _print_failure(row: str, file=None) -> None:
     """
     Print one ``[FAIL]`` or ``[install-failed]`` row, and add it to the rows file when CI names one.
 
     The row holds names and error texts of third parties, so its line breaks are
     escaped: one row is one line, and no part of it can start a line of its own.
+    A rows file that cannot be written is noted once on stderr: the report must
+    not change the result of the run.
 
     Args:
         row:  The row, tag included.
@@ -282,8 +291,11 @@ def _print_failure(row: str, file=None) -> None:
     rows_file = os.environ.get(ROWS_FILE_ENV)
     if rows_file:
         # A file name can hold bytes that are not UTF-8: the row is written all the same
-        with open(rows_file, 'a', encoding='utf-8', errors='backslashreplace', newline='\n') as rows:
-            rows.write(f'{row}\n')
+        try:
+            with open(rows_file, 'a', encoding='utf-8', errors='backslashreplace', newline='\n') as rows:
+                rows.write(f'{row}\n')
+        except OSError as e:
+            _note_unwritable_rows_file(rows_file, f'{type(e).__name__}: {e}')
 
 
 def _emit(triple_id: str, where: str, status: str, message: str, verbose: bool) -> None:

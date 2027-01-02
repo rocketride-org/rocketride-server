@@ -29,6 +29,7 @@ import { fileURLToPath } from 'node:url';
 const WARNING_LIMIT = 10;
 /** GitHub does not show a step summary over 1 MiB; this keeps a margin below it. */
 const SUMMARY_LIMIT = 900 * 1024;
+/** Longer rows are cut, in the summary only: one long error text must not use up its limit. */
 const MAX_ROW_LENGTH = 1000;
 
 const KINDS = [
@@ -51,11 +52,13 @@ function warning(title, message) {
 }
 
 /** `33 [FAIL]`, or `33 [FAIL] and 1 [install-failed]`. */
-function count(rows) {
-	return KINDS.map(({ tag }) => [rows.filter(({ kind }) => kind.tag === tag).length, tag])
-		.filter(([number]) => number)
-		.map(([number, tag]) => `${number} ${tag}`)
-		.join(' and ');
+function describeCounts(rows) {
+	const counts = [];
+	for (const { tag } of KINDS) {
+		const number = rows.filter(({ kind }) => kind.tag === tag).length;
+		if (number) counts.push(`${number} ${tag}`);
+	}
+	return counts.join(' and ');
 }
 
 /** One warning per row, or the first ones and a count of the others when GitHub would drop some. */
@@ -63,7 +66,7 @@ export function renderWarnings(rows) {
 	const shown = rows.length > WARNING_LIMIT ? rows.slice(0, WARNING_LIMIT - 1) : rows;
 	const lines = shown.map(({ kind, row }) => warning(kind.title, row));
 	const rest = rows.slice(shown.length);
-	if (rest.length) lines.push(warning('check-externals', `${count(rest)} more row(s): see the job summary`));
+	if (rest.length) lines.push(warning('check-externals', `${describeCounts(rest)} more row(s): see the job summary`));
 	return lines.join('');
 }
 
@@ -79,13 +82,16 @@ export function renderSummary(rows, { limit = SUMMARY_LIMIT } = {}) {
 	}
 	const body = kept.join('\n');
 	// A code fence longer than any run of backticks in the rows
-	const longest = (body.match(/`+/g) ?? []).reduce((length, run) => Math.max(length, run.length), 2);
+	let longest = 2;
+	for (const [run] of body.matchAll(/`+/g)) {
+		if (run.length > longest) longest = run.length;
+	}
 	const marks = '`'.repeat(longest + 1);
 	const omitted = rows.length - kept.length;
 	const note = omitted
 		? `\n_${omitted} row(s) left out to stay under the summary size limit; see the job log._\n`
 		: '';
-	return `## check-externals\n\n${count(rows)} row(s).\n\n${marks}text\n${body}\n${marks}\n${note}`;
+	return `## check-externals\n\n${describeCounts(rows)} row(s).\n\n${marks}text\n${body}\n${marks}\n${note}`;
 }
 
 /** Report the rows in the file `args[0]`; resolves to the exit code. */
