@@ -99,7 +99,7 @@ CONNECTION_TYPE = 'tenki'
 
 # Luxor's API: a connection's API URL when it names none; what Tenki's API host is read as, and named in warnings.
 _DEFAULT_BASE_URL = 'https://api.luxor.ai'
-# Tenki's API host, which Luxor serves as api.luxor.ai until it stops answering on 2027-01-01.
+# Tenki's API host, which Luxor retired on 2027-01-01 and serves as api.luxor.ai. Connections saved with it remain.
 _TENKI_API_HOST = 'api.tenki.cloud'
 
 
@@ -122,30 +122,22 @@ def _effective_base_url(base_url: str) -> str:
     return base_url
 
 
-def _retired_names(apikey: str, base_url: str) -> list[str]:
-    """A warning for each Tenki-era name the connection holds: Luxor retires tk_ keys and tenki.cloud hosts in 2027."""
-    # TODO(#3411): once 2027-01-01 has passed, drop the tk_ handling and the dated warnings. Keep
-    # _effective_base_url's swap: connections saved with api.tenki.cloud need it most once that host stops answering.
-    retired = []
-    if apikey.startswith('tk_'):
-        retired.append(
-            "the Luxor Sandbox connection's API key is a Tenki key (tk_), which stops working on 2027-01-01: create "
-            'a Luxor key (lx_) in the Luxor dashboard and put it in the connection instead'
-        )
+def _retired_host(base_url: str) -> str:
+    """A warning when the connection's API URL is on a tenki.cloud host, which Luxor retired on 2027-01-01, or ''."""
     host = _host_of(base_url)
     effective = _effective_base_url(base_url)
     if effective != base_url:
-        retired.append(
-            f"the Luxor Sandbox connection's API URL points at {host}, which stops working on 2027-01-01, so the "
-            f"node connects to {effective}, the same service, instead: set the connection's API URL to {effective} "
-            'to drop this warning'
+        return (
+            f"the Luxor Sandbox connection's API URL points at {host}, which Luxor has retired, so the node connects "
+            f"to {effective}, the same service, instead: set the connection's API URL to {effective} to drop this "
+            'warning'
         )
-    elif host == 'tenki.cloud' or host.endswith('.tenki.cloud'):
-        retired.append(
-            f"the Luxor Sandbox connection's API URL points at {host}, which stops working on 2027-01-01: set it to "
+    if host == 'tenki.cloud' or host.endswith('.tenki.cloud'):
+        return (
+            f"the Luxor Sandbox connection's API URL points at {host}, which Luxor has retired: set it to "
             f'{_DEFAULT_BASE_URL}'
         )
-    return retired
+    return ''
 
 
 def _gateway_problem(gateway_url: str) -> str | None:
@@ -571,7 +563,7 @@ class IGlobal(IGlobalBase):
         # here: given one the SDK would fall back to LUXORAI_API_KEY, TENKI_API_KEY and the like, letting the engine
         # host's environment decide which workspace is billed
         apikey, base_url, gateway_url = self._fetch_connection()
-        if not apikey.startswith(('lx_', 'tk_')):
+        if not apikey.startswith('lx_'):
             warning(
                 "tool_tenki: the Luxor Sandbox connection's API key must be a Luxor workspace API key, which starts "
                 'with lx_'
@@ -599,9 +591,10 @@ class IGlobal(IGlobalBase):
 
         # Step 3: the endpoint, the connection's: never empty (Luxor's public API when the connection names none), so
         # the SDK never reads LUXORAI_API_ENDPOINT, TENKI_API_ENDPOINT and the like from the engine host's environment
-        for retired in _retired_names(apikey, base_url):
+        retired = _retired_host(base_url)
+        if retired:
             warning(f'tool_tenki: {retired}')
-        # Swapped, not only warned about: a deployed pipeline shows nobody the warning, and would break on 2027-01-01.
+        # Swapped, not only warned about: a deployed pipeline shows nobody the warning, and would not connect.
         base_url = _effective_base_url(base_url)
 
         # Step 4: the sandbox gateway, always passed: given none, luxor-ai reads LUXORAI_SANDBOX_GATEWAY_URL /
