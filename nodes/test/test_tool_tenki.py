@@ -775,7 +775,7 @@ def test_a_client_that_refuses_its_urls_closes_the_nodes_control_plane_connectio
         glb.beginGlobal()
     (rpc,) = rpcs
     assert rpc.closed, 'the control-plane connection, which carries the key, was left open'
-    assert not any('2027-01-01' in line for line in logs)
+    assert not any('has retired' in line for line in logs)
 
 
 def test_a_close_that_fails_after_the_client_refused_keeps_the_clients_error(monkeypatch, logs):
@@ -843,7 +843,7 @@ def test_an_unparseable_endpoint_stops_startup_naming_the_field_before_a_client_
     # No retired-name check stands in the way; the gateway's derivation names the field, as the SDK would refuse it
     with pytest.raises(Exception, match="connection's API URL is not a valid URL: check it"):
         _started(monkeypatch, connection={'base_url': 'https://[api.tenki.cloud'})
-    assert not any('2027-01-01' in line for line in logs)
+    assert not any('has retired' in line for line in logs)
 
 
 @pytest.mark.parametrize(
@@ -922,28 +922,21 @@ def _no_control_plane(monkeypatch):
     return opened
 
 
+@pytest.mark.parametrize('host', ['eu.tenki.cloud', 'tenki.cloud', 'eu.tenki.cloud.'])
+def test_another_tenki_host_is_used_as_given_and_warned_about_as_retired(monkeypatch, logs, host):
+    _, built = _started(monkeypatch, connection={'base_url': f'https://{host}'})
+    assert built[0]['base_url'] == f'https://{host}'
+    assert logs == [
+        f"tool_tenki: the Luxor Sandbox connection's API URL points at {host.removesuffix('.')}, which Luxor has retired: set it to "
+        'https://api.luxor.ai'
+    ]
+
+
 @pytest.mark.parametrize(
-    ('connection', 'retired'),
-    [
-        ({'apikey': 'tk_mock-tenki-placeholder-for-tests'}, 'Tenki key (tk_)'),
-        ({'base_url': 'https://eu.tenki.cloud'}, 'points at eu.tenki.cloud'),
-        ({'base_url': 'https://tenki.cloud'}, 'points at tenki.cloud,'),
-    ],
+    'base_url',
+    ['https://api.tenki.cloud', 'API.Tenki.Cloud:443', 'https://api.tenki.cloud/', 'https://api.tenki.cloud.'],
 )
-def test_a_tenki_key_or_host_still_works_and_is_warned_about_before_luxor_retires_it(
-    monkeypatch, logs, connection, retired
-):
-    _, built = _started(monkeypatch, connection=connection)
-    assert built and built[0]['auth_token'] == connection.get('apikey', _KEY)
-    assert built[0]['base_url'] == connection.get('base_url', 'https://api.luxor.ai')
-    assert any(retired in line and 'stops working on 2027-01-01' in line for line in logs), logs
-    assert any("Luxor Sandbox connection's" in line for line in logs), logs
-
-
-@pytest.mark.parametrize('base_url', ['https://api.tenki.cloud', 'API.Tenki.Cloud:443', 'https://api.tenki.cloud/'])
-def test_tenkis_api_host_is_swapped_for_luxors_so_a_deployed_pipeline_survives_the_retirement(
-    monkeypatch, logs, base_url
-):
+def test_tenkis_api_host_is_swapped_for_luxors_so_a_deployed_pipeline_still_connects(monkeypatch, logs, base_url):
     _, built = _started(monkeypatch, connection={'base_url': base_url})
     assert built[0]['base_url'] == 'https://api.luxor.ai'
     assert any('api.tenki.cloud' in line and 'connects to https://api.luxor.ai' in line for line in logs), logs
@@ -1003,9 +996,11 @@ def test_a_command_allowed_to_outlive_the_session_is_warned_about(monkeypatch, l
     assert any('can never finish' in line for line in logs) is warns
 
 
-def test_a_key_without_the_lx_or_tk_prefix_is_used_with_a_warning(monkeypatch, logs):
-    _, built = _started(monkeypatch, connection={'apikey': 'mock-key'})
-    assert built[0]['auth_token'] == 'mock-key'
+@pytest.mark.parametrize('key', ['mock-key', 'tk_mock-tenki-placeholder-for-tests'])
+def test_a_key_without_the_lx_prefix_is_used_with_a_warning(monkeypatch, logs, key):
+    """A Tenki key (tk_) has no wording of its own: Luxor retired those, so it is a wrong key like any other."""
+    _, built = _started(monkeypatch, connection={'apikey': key})
+    assert built[0]['auth_token'] == key
     assert any('starts with lx_' in line for line in logs)
 
 

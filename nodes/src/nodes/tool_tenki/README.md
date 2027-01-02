@@ -99,10 +99,11 @@ The node runs on a **Luxor Sandbox** connection (Settings > Agent Connections > 
 Luxor Sandbox), which its configuration names (`"connection": "Luxor Sandbox"`). Create a Luxor
 workspace API key (`lx_...`) in the Luxor dashboard
 ([Luxor: API keys](https://luxor.ai/docs/account/api-keys)) and put it in the connection. It
-never enters the VM. A Tenki key (`tk_...`) still works until 2027-01-01, when Luxor retires the
-Tenki names ([Luxor: migrate to Luxor](https://luxor.ai/docs/migrate-to-luxor)); the node warns
-about one when the pipeline starts until it is replaced. Secret policies also need **Allow Secrets
-access**, chosen when the key is created
+never enters the VM. A Tenki key (`tk_...`) no longer works: Luxor retired the Tenki names on
+2027-01-01 ([Luxor: the announcement](https://luxor.ai/blog/tenki-is-now-luxor-agent-cloud),
+[Luxor: migrate to Luxor](https://luxor.ai/docs/migrate-to-luxor)). The node warns when the
+pipeline starts about a key that does not start with `lx_`. Secret policies also need **Allow
+Secrets access**, chosen when the key is created
 ([Luxor: access permissions](https://luxor.ai/docs/secrets/manage-secrets#access-permissions)).
 That access can change every secret and policy in the workspace, so give the node a key of its
 own.
@@ -110,8 +111,8 @@ own.
 The connection also holds, optionally:
 
 - **API URL**: empty is Luxor's public API, `https://api.luxor.ai`. `https://api.tenki.cloud` is
-  read as `https://api.luxor.ai`, the same service, so a connection keeps working past 2027-01-01
-  once its key is a Luxor key.
+  read as `https://api.luxor.ai`, the same service, so a connection saved with it keeps working
+  once its key is a Luxor key. Any other `tenki.cloud` host is used as given, with a warning.
 - **Sandbox gateway URL**: leave it blank, and the node derives Luxor's sandbox gateway from the
   API URL the way Luxor's SDK does, such as `wss://sandbox-gateway.luxor.ai` for
   `https://api.luxor.ai`. Set a `wss://` (or `ws://`) URL only for a gateway of your own. The node

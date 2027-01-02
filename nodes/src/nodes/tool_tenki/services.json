@@ -18,7 +18,7 @@
 		"tenki_connection.apikey": {
 			"type": "string",
 			"title": "API Key",
-			"description": "Luxor workspace API key (starts with lx_), from the API Keys screen in the Luxor dashboard. A Tenki key (tk_) still works until 2027-01-01.",
+			"description": "Luxor workspace API key (starts with lx_), from the API Keys screen in the Luxor dashboard. Tenki keys (tk_) no longer work.",
 			"secret": true,
 			"required": true
 		},
